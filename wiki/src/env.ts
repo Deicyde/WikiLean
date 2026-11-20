@@ -16,8 +16,9 @@ export interface Env {
   // Anonymous flag-report limiter, keyed flag:<CF-Connecting-IP> (an IPv6 /64,
   // limiterIp in security.ts; the flag endpoint has no auth, so the user-keyed
   // EDIT_LIMITER can't cover it). It also caps the CSP report sink under
-  // csp:<CF-Connecting-IP> keys (security.ts): separate counters, shared limit
-  // and period.
+  // csp:<CF-Connecting-IP> keys (security.ts) and the /review loads the server's
+  // GitHub token pays for under review:<CF-Connecting-IP> keys (review.ts):
+  // separate counters, shared limit and period.
   FLAG_LIMITER: {
     limit: (opts: { key: string }) => Promise<{ success: boolean }>;
   };
@@ -116,7 +117,10 @@ export interface Env {
   // contents, /markdown). Authenticated reads get 5000/hr vs the shared 60/hr
   // unauthenticated limit a single page load would blow. A no-scope classic PAT
   // (or fine-grained read-only) suffices — it only reads public PRs. Posting
-  // still uses the logged-in reviewer's own OAuth token.
+  // still uses the logged-in reviewer's own OAuth token. It reads only for a
+  // reader not signed in with GitHub, only the repositories in review.ts
+  // SERVER_TOKEN_REPOS, within a per-address budget (FLAG_LIMITER), and at most
+  // review.ts MAX_GITHUB_CALLS calls a load.
   GITHUB_API_TOKEN?: string;
 
   // Dedicated GitHub *App* for the /review tool's POSTING flow only — kept SEPARATE
@@ -136,6 +140,8 @@ export interface Env {
   // exempt from OAuth-App restrictions. SECURITY: used ONLY for its owner — the
   // submitter must be connected AS the PAT account — so this public endpoint can't
   // post through it on anyone else's behalf. Comments appear from the PAT owner.
+  // Its owner's login is looked up once and cached (review.ts postingPatLogin), so
+  // a connected stranger's requests do not spend the token's rate limit.
   REVIEW_POSTING_PAT?: string;
   // Seals /review GitHub user tokens at rest (review.ts sealReviewTok): with it
   // set, a stored token is AES-GCM ciphertext bound to its cookie id, under a

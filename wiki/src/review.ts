@@ -22,7 +22,7 @@
 
 import type { Context, Hono } from "hono";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
-import { MAX_JSON_BODY_BYTES, readJsonCapped } from "./security.js";
+import { limiterIp, MAX_JSON_BODY_BYTES, readJsonCapped } from "./security.js";
 import type { Env } from "./env.js";
 import { getUser, internalReturnPath } from "./auth.js";
 
@@ -248,16 +248,10 @@ type Ctx = Context<{ Bindings: Env }>;
 
 // ---- GitHub fetch helpers (server-side; optional token for rate limits) ----
 
-function ghHeaders(token?: string, accept = "application/vnd.github+json"): HeadersInit {
+function ghHeaders(token?: string, accept = "application/vnd.github+json"): Record<string, string> {
   const h: Record<string, string> = { "User-Agent": UA, Accept: accept };
   if (token) h.Authorization = `Bearer ${token}`;
   return h;
-}
-
-async function ghJson<T>(url: string, token?: string): Promise<T> {
-  const r = await fetch(url, { headers: ghHeaders(token) });
-  if (!r.ok) throw new Error(`GitHub ${r.status} for ${url}: ${(await r.text()).slice(0, 200)}`);
-  return r.json() as Promise<T>;
 }
 
 // The authenticated user's GitHub login (for per-author idempotency). Null if
@@ -274,19 +268,97 @@ async function ghLogin(token: string | undefined): Promise<string | null> {
   }
 }
 
-// Paginate a GitHub list endpoint (follows rel="next" Link headers).
-async function ghPaginate<T>(url: string, token?: string): Promise<T[]> {
-  const out: T[] = [];
+// What one load of a PR may ask of GitHub, whoever's token pays for it, so that
+// a pull request's size, or anything its author or commenters write, cannot
+// make a load cost more:
+// - the pull request and its diff (2 calls);
+// - each list (review comments, issue comments): MAX_LIST_PAGES pages of 100;
+// - reactions: of MAX_REACTION_LISTS reacted crossref comments (the shown tags'
+//   first), MAX_REACTION_PAGES page each;
+// - POST /markdown: MAX_MARKDOWN_CALLS bodies, of the MAX_MARKDOWN_BODIES looked
+//   up in the KV cache first (a cached body costs no call); the rest are shown as
+//   escaped text until a later load has rendered them;
+// - file contents: MAX_FILE_FETCHES files, a 404 cached too (FILE_MISS_TTL);
+//   past that, a declaration is shown as its diff lines.
+// MAX_GITHUB_CALLS is their sum, and every call of a load is counted against it
+// (GitHubLoad), so no load makes more. The page also shows at most MAX_TAGS tags
+// and MAX_REMOVED_TAGS removed ones, which bounds the Wikidata and Wikipedia
+// lookups and the KV operations that go with them. A tagging batch is 10 tags
+// (bot/pool.py BATCH_SIZE; earlier ones held about 20), on PRs of a few dozen
+// comments, about a dozen of them reacted (#41139, #42608): inside every cap.
+// GITHUB_CONCURRENCY bounds the calls in flight.
+export const MAX_LIST_PAGES = 3;
+export const MAX_REACTION_LISTS = 20;
+export const MAX_REACTION_PAGES = 1;
+export const MAX_MARKDOWN_CALLS = 20;
+export const MAX_MARKDOWN_BODIES = 100;
+export const MAX_FILE_FETCHES = 20;
+export const MAX_TAGS = 50;
+export const MAX_REMOVED_TAGS = 30;
+export const MAX_GITHUB_CALLS =
+  2 + 2 * MAX_LIST_PAGES + MAX_REACTION_LISTS * MAX_REACTION_PAGES + MAX_MARKDOWN_CALLS + MAX_FILE_FETCHES;
+const FILE_MISS_TTL = 10 * 60;
+const GITHUB_CONCURRENCY = 6;
+
+// One load's GitHub calls: the token they carry and how many of MAX_GITHUB_CALLS
+// are left. Once none are, ghFetch makes no call and records that the load was
+// cut short. The caps above already add up to MAX_GITHUB_CALLS, so this is the
+// backstop for a call a later change adds without a cap of its own. (Exported,
+// with ghPaginate, for test/review.test.ts.)
+export interface GitHubLoad {
+  token: string | undefined;
+  left: number;
+  cut: boolean;
+}
+
+export function gitHubLoad(token: string | undefined): GitHubLoad {
+  return { token, left: MAX_GITHUB_CALLS, cut: false };
+}
+
+// A GitHub call counted against the load, or null when the load has none left.
+async function ghFetch(
+  load: GitHubLoad,
+  url: string,
+  accept?: string,
+  init: { method?: string; body?: string; headers?: Record<string, string> } = {},
+): Promise<Response | null> {
+  if (load.left <= 0) {
+    load.cut = true;
+    return null;
+  }
+  load.left--;
+  return fetch(url, { ...init, headers: { ...ghHeaders(load.token, accept), ...init.headers } });
+}
+
+async function ghJson<T>(load: GitHubLoad, url: string): Promise<T> {
+  const r = await ghFetch(load, url);
+  if (!r) throw new Error(`no GitHub calls left for ${url}`);
+  if (!r.ok) throw new Error(`GitHub ${r.status} for ${url}: ${(await r.text()).slice(0, 200)}`);
+  return r.json() as Promise<T>;
+}
+
+// Paginate a GitHub list endpoint, following rel="next" Link headers on the API's
+// own origin only (the token goes nowhere else), for at most `maxPages` pages.
+// `complete` is false when a next page was left unread.
+export async function ghPaginate<T>(
+  load: GitHubLoad,
+  url: string,
+  maxPages = MAX_LIST_PAGES,
+): Promise<{ items: T[]; complete: boolean }> {
+  const items: T[] = [];
   let next: string | null = `${url}${url.includes("?") ? "&" : "?"}per_page=100`;
-  while (next !== null) {
-    const r: Response = await fetch(next, { headers: ghHeaders(token) });
+  for (let page = 0; next !== null; page++) {
+    if (page >= maxPages) return { items, complete: false };
+    const r: Response | null = await ghFetch(load, next);
+    if (!r) return { items, complete: false };
     if (!r.ok) throw new Error(`GitHub ${r.status} for ${next}`);
-    out.push(...((await r.json()) as T[]));
+    items.push(...((await r.json()) as T[]));
     const link: string = r.headers.get("Link") || "";
     const m: RegExpMatchArray | null = link.match(/<([^>]+)>;\s*rel="next"/);
+    if (m && !m[1].startsWith(`${GH_API}/`)) return { items, complete: false };
     next = m ? m[1] : null;
   }
-  return out;
+  return { items, complete: true };
 }
 
 // ---- diff parsing: find every +@[wikidata Q…] line + its hunk context ----
@@ -300,52 +372,132 @@ export interface DeclTag {
   hunk: string[]; // a few source lines starting at the tag (for display)
 }
 
-// Parse a unified diff: track the current file (+++ b/…) and new-file line
-// counter (from @@ -a,b +c,d @@), and for each added line containing
-// `wikidata Q…` record (qid, file, line) plus the next few added/context lines
-// as a display hunk.
+// git's C-quoted path form (quote.c): a path holding a '"', a '\', a control
+// character or (core.quotePath, on by default) any byte over 0x7f is written in
+// double quotes, with \" \\ \a \b \t \n \v \f \r and three-digit octal escapes.
+// Returns the path itself, its bytes decoded as UTF-8, or null when `quoted` is
+// not one quoted string (unquote_c_style's errors); anything after the closing
+// quote is ignored.
+const C_ESCAPES: ReadonlyMap<string, number> = new Map([
+  ['"', 0x22], ["\\", 0x5c], ["a", 0x07], ["b", 0x08], ["t", 0x09], ["n", 0x0a], ["v", 0x0b], ["f", 0x0c], ["r", 0x0d],
+]);
+
+export function unquoteGitPath(quoted: string): string | null {
+  if (!quoted.startsWith('"')) return null;
+  const bytes: number[] = [];
+  for (let i = 1; i < quoted.length; ) {
+    const ch = quoted[i];
+    if (ch === '"') return new TextDecoder().decode(new Uint8Array(bytes));
+    if (ch !== "\\") {
+      // A character git left as it is (a non-ASCII one only when core.quotePath is off).
+      const char = String.fromCodePoint(quoted.codePointAt(i)!);
+      bytes.push(...enc.encode(char));
+      i += char.length;
+      continue;
+    }
+    const escape = quoted[i + 1];
+    const named = escape === undefined ? undefined : C_ESCAPES.get(escape);
+    if (named !== undefined) {
+      bytes.push(named);
+      i += 2;
+    } else if (/^[0-3][0-7]{2}$/.test(quoted.slice(i + 1, i + 4))) {
+      bytes.push(parseInt(quoted.slice(i + 1, i + 4), 8));
+      i += 4;
+    } else {
+      return null;
+    }
+  }
+  return null; // no closing quote
+}
+
+// The path a "+++ " header line names, without its "b/" prefix: the quoted form
+// decoded (unquoteGitPath), the bare form up to the tab git appends after a name
+// holding a space. A bare name never holds a tab (git would have quoted it).
+export function diffHeaderPath(header: string): string {
+  const quoted = header.startsWith('"') ? unquoteGitPath(header) : null;
+  const path = quoted ?? header.split("\t")[0];
+  return path.replace(/^b\//, "");
+}
+
+// A hunk header's ranges, "@@ -a[,b] +c[,d] @@": b old lines and d new lines
+// follow, starting at new-file line c (a count left out is 1).
+const HUNK_RE = /^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
+
+// What a line inside a hunk is: "+" added, "-" removed, " " context (an empty
+// line too, as patch(1) reads it), "\" git's "No newline at end of file";
+// anything else is not a hunk line at all.
+function hunkLineKind(ln: string): "added" | "removed" | "context" | "marker" | null {
+  if (ln === "" || ln[0] === " ") return "context";
+  if (ln[0] === "+") return "added";
+  if (ln[0] === "-") return "removed";
+  if (ln[0] === "\\") return "marker";
+  return null;
+}
+
+// Parse a unified diff (git's form, which GitHub's diff media type sends) and,
+// for each added line containing `wikidata Q…`, record its qid, file and
+// new-file line, plus the next few added/context lines of its hunk as a display
+// hunk. Each hunk is read for exactly the line counts its "@@" header gives, so
+// every line inside it is the file's content, whatever it begins with: a file is
+// named only by a "+++ " line outside any hunk, right after the "--- " line of
+// the same header. (Taking every "+++ " line as a header let an added line
+// beginning "++ " name any file it liked.) A line inside a hunk that is no hunk
+// line ends the hunk early; git never writes one.
 export function parseWikidataTags(diff: string): DeclTag[] {
   const tags: DeclTag[] = [];
-  let file = "";
-  let newLine = 0;
   const lines = diff.split("\n");
+  let file = "";
+  let oldLeft = 0; // lines of the current hunk still to come, old side
+  let newLeft = 0; // and new side
+  let newLine = 0; // the new-file line of the next added or context line
+  let afterOldHeader = false; // the line before was a file header's "--- " line
   for (let i = 0; i < lines.length; i++) {
     const ln = lines[i];
-    if (ln.startsWith("+++ b/")) {
-      file = ln.slice(6);
-      continue;
-    }
-    if (ln.startsWith("+++ ")) {
-      file = ln.slice(4).replace(/^b\//, "");
-      continue;
-    }
-    if (ln.startsWith("@@")) {
-      const m = ln.match(/\+(\d+)/);
-      newLine = m ? parseInt(m[1], 10) : newLine;
-      continue;
-    }
-    if (ln.startsWith("diff --git") || ln.startsWith("index ") || ln.startsWith("--- ")) continue;
-    // Hunk body lines: "+" added, " " context (both advance the new-file line),
-    // "-" removed (does NOT advance the new-file counter).
-    if (ln.startsWith("+") && !ln.startsWith("++")) {
-      const content = ln.slice(1);
-      const m = content.match(WIKIDATA_RE);
-      if (m) {
-        // Display hunk: this line + up to 7 following added/context lines.
-        const hunk: string[] = [content];
-        for (let j = i + 1; j < lines.length && hunk.length < 8; j++) {
-          const nx = lines[j];
-          if (nx.startsWith("+") && !nx.startsWith("++")) hunk.push(nx.slice(1));
-          else if (nx.startsWith(" ")) hunk.push(nx.slice(1));
-          else break;
+    if (oldLeft > 0 || newLeft > 0) {
+      const kind = hunkLineKind(ln);
+      if (kind === "added") {
+        const content = ln.slice(1);
+        const m = content.match(WIKIDATA_RE);
+        if (m) {
+          // Display hunk: this line + up to 7 following added/context lines of the hunk.
+          const hunk: string[] = [content];
+          let more = newLeft - 1;
+          for (let j = i + 1; j < lines.length && hunk.length < 8 && more > 0; j++, more--) {
+            const nx = lines[j];
+            const nk = hunkLineKind(nx);
+            if (nk === "added" || (nk === "context" && nx !== "")) hunk.push(nx.slice(1));
+            else break;
+          }
+          tags.push({ qid: m[1], file, line: newLine, hunk });
         }
-        tags.push({ qid: m[1], file, line: newLine, hunk });
+        newLeft = Math.max(0, newLeft - 1);
+        newLine++;
+        continue;
       }
-      newLine++;
-    } else if (ln.startsWith(" ")) {
-      newLine++;
+      if (kind === "removed") {
+        oldLeft = Math.max(0, oldLeft - 1);
+        continue;
+      }
+      if (kind === "context") {
+        oldLeft = Math.max(0, oldLeft - 1);
+        newLeft = Math.max(0, newLeft - 1);
+        newLine++;
+        continue;
+      }
+      if (kind === "marker") continue;
+      oldLeft = newLeft = 0; // not a hunk line: the hunk is over, read it as a header
     }
-    // "-" lines and others: no new-line advance.
+    const hunk = HUNK_RE.exec(ln);
+    if (hunk) {
+      oldLeft = hunk[1] === undefined ? 1 : parseInt(hunk[1], 10);
+      newLine = parseInt(hunk[2], 10);
+      newLeft = hunk[3] === undefined ? 1 : parseInt(hunk[3], 10);
+      afterOldHeader = false;
+      continue;
+    }
+    if (ln.startsWith("+++ ") && afterOldHeader) file = diffHeaderPath(ln.slice(4));
+    else if (ln.startsWith("diff --git ")) file = "";
+    afterOldHeader = ln.startsWith("--- ");
   }
   return tags;
 }
@@ -394,32 +546,42 @@ async function sha256Hex(s: string): Promise<string> {
   return Array.from(new Uint8Array(d), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-// Render a comment body to HTML via GitHub's own /markdown (GFM) endpoint, so
-// it matches GitHub exactly AND is sanitized by GitHub (safe to inject — public
-// PR comments are untrusted). Cached in KV by content hash; null on failure
-// (caller falls back to escaped plaintext).
-async function ghRenderMarkdown(
-  text: string,
+// Render comment bodies to HTML via GitHub's own /markdown (GFM) endpoint, so
+// they match GitHub exactly AND are sanitized by GitHub (safe to inject — public
+// PR comments are untrusted). Cached in KV by a hash of the repository (in
+// lowercase, as GitHub compares names) and the text; null on failure, and past
+// one load's caps (MAX_MARKDOWN_BODIES looked up, MAX_MARKDOWN_CALLS rendered by
+// GitHub, each counted as it starts), when the caller falls back to escaped
+// plaintext.
+function markdownRenderer(
   repoFull: string,
-  token: string | undefined,
+  load: GitHubLoad,
   env: Env,
-): Promise<string | null> {
-  try {
-    const key = "md:" + (await sha256Hex(repoFull + "\n" + text));
-    const cached = await env.RENDER_CACHE.get(key);
-    if (cached !== null) return cached;
-    const r = await fetch(`${GH_API}/markdown`, {
-      method: "POST",
-      headers: { ...ghHeaders(token), "Content-Type": "application/json" },
-      body: JSON.stringify({ text, mode: "gfm", context: repoFull }),
-    });
-    if (!r.ok) return null;
-    const html = await r.text();
-    await env.RENDER_CACHE.put(key, html, { expirationTtl: 60 * 60 * 24 * 7 });
-    return html;
-  } catch {
-    return null;
-  }
+): (text: string) => Promise<string | null> {
+  let bodies = MAX_MARKDOWN_BODIES;
+  let calls = MAX_MARKDOWN_CALLS;
+  return async (text) => {
+    if (bodies <= 0) return null;
+    bodies--;
+    try {
+      const key = "md:" + (await sha256Hex(repoFull.toLowerCase() + "\n" + text));
+      const cached = await env.RENDER_CACHE.get(key);
+      if (cached !== null) return cached;
+      if (calls <= 0) return null;
+      calls--;
+      const r = await ghFetch(load, `${GH_API}/markdown`, undefined, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text, mode: "gfm", context: repoFull }),
+      });
+      if (!r || !r.ok) return null;
+      const html = await r.text();
+      await env.RENDER_CACHE.put(key, html, { expirationTtl: 60 * 60 * 24 * 7 });
+      return html;
+    } catch {
+      return null;
+    }
+  };
 }
 
 function keyOf(path: string, line: number): string {
@@ -468,6 +630,15 @@ function statusOnlyReviewComment(body: string): boolean {
     .join("\n")
     .trim();
   return rest === "" || rest === "_(no note)_";
+}
+
+// Whether the page shows a comment's body rendered, so it is worth a /markdown
+// call: not a status-only review comment, and not a crossref per-tag comment,
+// which the client drops from the card (the Wikidata pane says the same) and
+// reads only for its 👍/👎 reactions.
+function bodyShownRendered(body: string): boolean {
+  if (statusOnlyReviewComment(body)) return false;
+  return !/crossref-bot:Q/.test(body) || /wikilean-review:Q/.test(body);
 }
 
 // ---- Wikidata label/description/enwiki + Wikipedia lead (cached) ----
@@ -883,22 +1054,32 @@ export function extractDeclName(lines: string[], qid: string): string | null {
   return short;
 }
 
-// Fetch a file's text at a commit (raw contents API), KV-cached by sha+path.
+// Fetch a file's text at a commit (raw contents API), KV-cached by sha+path. A
+// 404 is cached as well, for FILE_MISS_TTL, so a path the commit does not hold
+// costs one call, not one on every load. Null when there is no text to show.
 async function fetchFileLines(
   repoFull: string,
   path: string,
   sha: string,
-  token: string | undefined,
+  load: GitHubLoad,
   env: Env,
 ): Promise<string[] | null> {
   const key = `ghfile:${sha}:${path}`;
-  const cached = await env.RENDER_CACHE.get(key);
-  if (cached !== null) return cached.split("\n");
+  const missKey = `ghfile404:${sha}:${path}`;
   try {
-    const r = await fetch(
+    const cached = await env.RENDER_CACHE.get(key);
+    if (cached !== null) return cached.split("\n");
+    if ((await env.RENDER_CACHE.get(missKey)) !== null) return null;
+    const r = await ghFetch(
+      load,
       `${GH_API}/repos/${repoFull}/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${sha}`,
-      { headers: ghHeaders(token, "application/vnd.github.raw") },
+      "application/vnd.github.raw",
     );
+    if (!r) return null;
+    if (r.status === 404) {
+      await env.RENDER_CACHE.put(missKey, "1", { expirationTtl: FILE_MISS_TTL });
+      return null;
+    }
     if (!r.ok) return null;
     const text = await r.text();
     await env.RENDER_CACHE.put(key, text, { expirationTtl: 60 * 60 * 24 * 30 });
@@ -926,6 +1107,17 @@ export interface ReviewPayload {
   title: string;
   decls: Array<DeclTag & { comments: ReviewComment[]; source: string; wd: WdInfo | null; decl: string | null }>;
   removed: RemovedTag[];
+  // A load cap (MAX_GITHUB_CALLS and the caps it adds up) left something out:
+  // comments, reactions, tags past MAX_TAGS or MAX_REMOVED_TAGS, or the full
+  // source of a declaration, which is then shown as its diff lines.
+  truncated: boolean;
+}
+
+// A path as git keeps it in a tree: relative, with no empty, "." or ".."
+// segment. Only such a path is read from the contents API; a header naming
+// anything else ("/dev/null", or a malformed diff's) is shown, never fetched.
+function isTreePath(path: string): boolean {
+  return path !== "" && path.split("/").every((part) => part !== "" && part !== "." && part !== "..");
 }
 
 async function buildReviewPayload(
@@ -937,53 +1129,58 @@ async function buildReviewPayload(
   renderMarkdown = false,
 ): Promise<ReviewPayload> {
   const full = `${owner}/${repo}`;
-  const meta = await ghJson<{ head: { sha: string }; title: string }>(
-    `${GH_API}/repos/${full}/pulls/${pr}`,
-    token,
-  );
-  const diffResp = await fetch(`${GH_API}/repos/${full}/pulls/${pr}`, {
-    headers: ghHeaders(token, "application/vnd.github.diff"),
-  });
-  if (!diffResp.ok) throw new Error(`GitHub diff ${diffResp.status}`);
+  const load = gitHubLoad(token);
+  const meta = await ghJson<{ head: { sha: string }; title: string }>(load, `${GH_API}/repos/${full}/pulls/${pr}`);
+  const diffResp = await ghFetch(load, `${GH_API}/repos/${full}/pulls/${pr}`, "application/vnd.github.diff");
+  if (!diffResp || !diffResp.ok) throw new Error(`GitHub diff ${diffResp?.status ?? "not fetched"}`);
   const diff = await diffResp.text();
-  const tags = parseWikidataTags(diff);
+  const allTags = parseWikidataTags(diff);
+  // The page shows at most MAX_TAGS tags; posting (no page) resolves every one.
+  const tags = renderMarkdown ? allTags.slice(0, MAX_TAGS) : allTags;
+  let truncated = tags.length < allTags.length;
 
-  const comments = await ghPaginate<GhReviewComment>(
-    `${GH_API}/repos/${full}/pulls/${pr}/comments`,
-    token,
-  );
-  // Render bodies to HTML in parallel (cached). Only for the page read path —
-  // and skip status-only review comments (the client drops them), saving a
-  // GitHub /markdown call each.
+  const listed = await ghPaginate<GhReviewComment>(load, `${GH_API}/repos/${full}/pulls/${pr}/comments`);
+  const comments = listed.items;
+  if (!listed.complete) truncated = true;
+  // Render bodies to HTML (cached), a few calls at a time, within the load's
+  // markdown caps. Only for the page read path, and only bodies the page shows
+  // rendered (bodyShownRendered), saving a /markdown call each.
   const htmlById = new Map<number, string>();
-  if (renderMarkdown && env) {
-    const rendered = await Promise.all(
-      comments.map(async (c) =>
-        statusOnlyReviewComment(c.body)
-          ? ([c.id, null] as const)
-          : ([c.id, await ghRenderMarkdown(c.body, full, token, env)] as const),
-      ),
+  const render = renderMarkdown && env ? markdownRenderer(full, load, env) : null;
+  if (render) {
+    await runPool(
+      comments.filter((c) => bodyShownRendered(c.body)),
+      GITHUB_CONCURRENCY,
+      async (c) => {
+        const html = await render(c.body);
+        if (html !== null) htmlById.set(c.id, html);
+      },
     );
-    for (const [id, html] of rendered) if (html !== null) htmlById.set(id, html);
   }
   // 👍/👎 reactions on the crossref per-tag comments = approve/reject by the reactor.
   // Page mode only, and only for comments the free list-summary says actually have a
-  // thumbs reaction — so we add at most one /reactions call per reacted crossref comment.
+  // thumbs reaction — so we add one /reactions call per reacted crossref comment, for
+  // at most MAX_REACTION_LISTS of them: the shown tags' comments first, so that
+  // past the cap it is removed tags' reactions that are left out.
   const reactionsById = new Map<number, ReactionVerdict[]>();
   if (renderMarkdown) {
-    const withThumbs = comments.filter(
-      (c) =>
-        /crossref-bot:Q\d+/.test(c.body || "") &&
-        c.reactions &&
-        ((c.reactions["+1"] ?? 0) + (c.reactions["-1"] ?? 0)) > 0,
-    );
-    await Promise.all(
-      withThumbs.map(async (c) => {
-        const rs = await ghPaginate<GhReaction>(
+    const shownQids = new Set(tags.map((t) => t.qid));
+    const crossrefQid = (c: GhReviewComment) => /crossref-bot:(Q\d+)/.exec(c.body || "")?.[1];
+    const withThumbs = comments
+      .filter((c) => crossrefQid(c) && c.reactions && ((c.reactions["+1"] ?? 0) + (c.reactions["-1"] ?? 0)) > 0)
+      .sort((a, b) => Number(!shownQids.has(crossrefQid(a)!)) - Number(!shownQids.has(crossrefQid(b)!)));
+    if (withThumbs.length > MAX_REACTION_LISTS) truncated = true;
+    await runPool(
+      withThumbs.slice(0, MAX_REACTION_LISTS),
+      GITHUB_CONCURRENCY,
+      async (c) => {
+        const listedReactions = await ghPaginate<GhReaction>(
+          load,
           `${GH_API}/repos/${full}/pulls/comments/${c.id}/reactions`,
-          token,
-        ).catch(() => [] as GhReaction[]);
-        const v = rs
+          MAX_REACTION_PAGES,
+        ).catch(() => ({ items: [] as GhReaction[], complete: true }));
+        if (!listedReactions.complete) truncated = true;
+        const v = listedReactions.items
           .filter((r) => r.content === "+1" || r.content === "-1")
           .map((r) => ({
             user: r.user?.login ?? "",
@@ -992,7 +1189,7 @@ async function buildReviewPayload(
           }))
           .filter((r) => r.user);
         if (v.length) reactionsById.set(c.id, v);
-      }),
+      },
     );
   }
   // One ReviewComment per GitHub comment, shared between the per-line index
@@ -1043,12 +1240,14 @@ async function buildReviewPayload(
       user: { login: string } | null;
       html_url: string;
       created_at: string;
-    }>(`${GH_API}/repos/${full}/issues/${pr}/comments`, token);
-    for (const ic of issueComments) {
+    }>(load, `${GH_API}/repos/${full}/issues/${pr}/comments`);
+    if (!issueComments.complete) truncated = true;
+    for (const ic of issueComments.items) {
       if (!ic.body || !isWikiLeanReview(ic.body)) continue;
       for (const e of parseClipboardReview(ic.body)) {
         const body = synthReviewBody(e.qid, e.status, e.note);
-        const bodyHtml = e.note && env ? await ghRenderMarkdown(body, full, token, env) : null;
+        // The same caps as the inline comments above.
+        const bodyHtml = e.note && render ? await render(body) : null;
         if (!pastedByQid.has(e.qid)) pastedByQid.set(e.qid, []);
         pastedByQid.get(e.qid)!.push({
           id: ic.id,
@@ -1062,8 +1261,12 @@ async function buildReviewPayload(
     }
   }
 
-  // Cross-check: qids discussed on the PR but absent from its current diff.
-  const removedFiles = collectRemovedQids(new Set(tags.map((t) => t.qid)), comments, pastedByQid.keys());
+  // Cross-check: qids discussed on the PR but absent from its current diff (all
+  // of it: a tag past MAX_TAGS is not shown, but it is not removed either). At
+  // most MAX_REMOVED_TAGS of them, as markers in comments are anyone's to write.
+  const removedAll = [...collectRemovedQids(new Set(allTags.map((t) => t.qid)), comments, pastedByQid.keys())];
+  if (removedAll.length > MAX_REMOVED_TAGS) truncated = true;
+  const removedFiles = new Map(removedAll.slice(0, MAX_REMOVED_TAGS));
 
   // Page mode (renderMarkdown): also fetch the full decl body per tag and the
   // Wikidata description + Wikipedia lead per qid. Skipped for the POST path.
@@ -1071,14 +1274,14 @@ async function buildReviewPayload(
   const declByQid = new Map<string, string>();
   let wdByQid = new Map<string, WdInfo>();
   if (renderMarkdown && env) {
-    // Full bodies: fetch each unique file once, in parallel, then slice.
+    // Full bodies: fetch each unique file once, a few at a time and at most
+    // MAX_FILE_FETCHES of them, then slice. Past that, a tag shows its diff lines.
     const fileCache = new Map<string, string[] | null>();
-    const uniqueFiles = [...new Set(tags.map((t) => t.file))];
-    await Promise.all(
-      uniqueFiles.map(async (f) => {
-        fileCache.set(f, await fetchFileLines(full, f, meta.head.sha, token, env));
-      }),
-    );
+    const uniqueFiles = [...new Set(tags.map((t) => t.file))].filter(isTreePath);
+    if (uniqueFiles.length > MAX_FILE_FETCHES) truncated = true;
+    await runPool(uniqueFiles.slice(0, MAX_FILE_FETCHES), GITHUB_CONCURRENCY, async (f) => {
+      fileCache.set(f, await fetchFileLines(full, f, meta.head.sha, load, env));
+    });
     for (const t of tags) {
       const lines = fileCache.get(t.file) ?? null;
       const body = lines ? extractDeclBody(lines, t.qid) : null;
@@ -1121,26 +1324,112 @@ async function buildReviewPayload(
       decl: declByQid.get(t.qid) ?? null,
     })),
     removed,
+    truncated: truncated || load.cut,
   };
 }
 
 // ---- routes -------------------------------------------------------------
 
-const OWNER_RE = /^[A-Za-z0-9_.-]+$/;
+// GitHub's own name rules, which also keep every API URL built from them on the
+// path it names: an account (user or organization) is 1 to 39 letters, digits
+// and hyphens, not starting with a hyphen; a repository is 1 to 100 letters,
+// digits, '.', '-' and '_', and never dots alone ("." and ".." are dot segments).
+const OWNER_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/;
+const REPO_RE = /^(?!\.+$)[A-Za-z0-9._-]{1,100}$/;
 
+export function validRepoName(owner: string, repo: string): boolean {
+  return OWNER_RE.test(owner) && REPO_RE.test(repo);
+}
+
+// The repositories whose pull requests anyone may load through the server's own
+// token (GITHUB_API_TOKEN): the tagging bot's two. Compared in lowercase, as
+// GitHub compares names. Any other repository is read with the reader's own
+// GitHub token (their GitHub sign-in), or not at all.
+export const SERVER_TOKEN_REPOS: ReadonlySet<string> = new Set([
+  "leanprover-community/mathlib4",
+  "deicyde/mathlib4",
+]);
+
+const NO_STORE = { "Cache-Control": "no-store" };
+const SIGN_IN_ERROR =
+  "Sign in with GitHub to load a pull request outside leanprover-community/mathlib4 and Deicyde/mathlib4.";
+
+// A load the server's token pays for takes a budget per address (an IPv6 client
+// by its /64, limiterIp): FLAG_LIMITER's 5 a minute, under review:<ip> keys, a
+// counter of their own beside the flag:<ip> and csp:<ip> ones. Over it: 429 with
+// Retry-After (the limiter's period is 60 seconds), never stored by a cache.
+async function serverReadAllowed(c: Ctx): Promise<boolean> {
+  const ip = limiterIp(c.req.header("CF-Connecting-IP")) || "unknown";
+  const { success } = await c.env.FLAG_LIMITER.limit({ key: `review:${ip}` });
+  return success;
+}
+
+// The payload cache's key, the repository in lowercase as GitHub compares
+// names, so that a URL in other letter cases is the same entry and not a fresh
+// load at the address's expense.
 function reviewCacheKey(owner: string, repo: string, pr: number): string {
-  return `reviewpayload:${owner}/${repo}:${pr}`;
+  return `reviewpayload:${`${owner}/${repo}`.toLowerCase()}:${pr}`;
+}
+
+// The GitHub login REVIEW_POSTING_PAT belongs to. /api/review/connected and a
+// POST that posts compare it with the connected reviewer's, and anyone can
+// connect, so it is not asked of GitHub on every request: it is kept in
+// RENDER_CACHE for PAT_LOGIN_TTL (a failed lookup, as no login, for
+// PAT_LOGIN_MISS_TTL), with an HMAC keyed by the token itself, so that a KV writer
+// cannot make another account the token's owner, and a rotated token looks its
+// owner up afresh. Null when the token is unset or names no account.
+const PAT_LOGIN_KEY = "reviewpat:login:v1";
+const PAT_LOGIN_TTL = 6 * 60 * 60;
+const PAT_LOGIN_MISS_TTL = 5 * 60;
+
+async function postingPatLogin(env: Env): Promise<string | null> {
+  const pat = env.REVIEW_POSTING_PAT;
+  if (!pat) return null;
+  const key = await crypto.subtle.importKey("raw", enc.encode(pat), { name: "HMAC", hash: "SHA-256" }, false, [
+    "sign",
+    "verify",
+  ]);
+  const message = (login: string) => enc.encode(`wikilean/review-posting-pat-login/v1\n${login}`);
+  try {
+    const cached = await env.RENDER_CACHE.get(PAT_LOGIN_KEY);
+    const dot = cached === null ? -1 : cached.lastIndexOf(".");
+    if (cached !== null && dot >= 0) {
+      const login = cached.slice(0, dot);
+      if (await crypto.subtle.verify("HMAC", key, fromB64url(cached.slice(dot + 1)), message(login))) return login || null;
+    }
+  } catch {
+    // Unreadable or not ours: look the owner up again.
+  }
+  const login = await ghLogin(pat);
+  try {
+    const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, message(login ?? "")));
+    await env.RENDER_CACHE.put(PAT_LOGIN_KEY, `${login ?? ""}.${b64url(mac)}`, {
+      expirationTtl: login ? PAT_LOGIN_TTL : PAT_LOGIN_MISS_TTL,
+    });
+  } catch {
+    // Not cached: the next request asks again.
+  }
+  return login;
 }
 
 export function registerReviewRoutes(app: Hono<{ Bindings: Env }>): void {
-  // JSON: PR tags + existing comments. Public PRs need no auth; if the reviewer
-  // is logged in with a stored GitHub token we use it (5000/hr vs 60/hr).
+  // JSON: PR tags + existing comments, read with the reader's own GitHub token
+  // when they are signed in with GitHub (5000/hr vs 60/hr). Without one, only
+  // SERVER_TOKEN_REPOS load, through the server's token and a per-address budget.
   app.get("/api/review/:owner/:repo/:pr", async (c) => {
     const owner = c.req.param("owner");
     const repo = c.req.param("repo");
     const pr = parseInt(c.req.param("pr"), 10);
-    if (!OWNER_RE.test(owner) || !OWNER_RE.test(repo) || !Number.isInteger(pr) || pr <= 0) {
+    if (!validRepoName(owner, repo) || !Number.isInteger(pr) || pr <= 0) {
       return c.json({ ok: false, error: "bad owner/repo/pr" }, 400);
+    }
+    const serverRepo = SERVER_TOKEN_REPOS.has(`${owner}/${repo}`.toLowerCase());
+    // Another repository needs the reader's own token before anything else, the
+    // payload cache included: without one, 401 and no GitHub call.
+    let token: string | undefined;
+    if (!serverRepo) {
+      token = (await githubAccountFor(c)).token;
+      if (!token) return c.json({ ok: false, error: SIGN_IN_ERROR, needsSignIn: true }, 401, NO_STORE);
     }
     // Full-payload cache (60s) — a refresh within the window returns instantly
     // from KV with zero GitHub calls. Busted on POST so a just-submitted review
@@ -1149,13 +1438,23 @@ export function registerReviewRoutes(app: Hono<{ Bindings: Env }>): void {
     const cached = await c.env.RENDER_CACHE.get(pageKey);
     if (cached) return c.body(cached, 200, { "Content-Type": "application/json" });
 
-    // Reads use the logged-in user's token if present, else the server token
-    // (5000/hr) — a single page load makes ~50 GitHub calls and would blow the
-    // shared 60/hr unauthenticated limit otherwise.
-    const { token } = await githubAccountFor(c);
-    const readToken = token || c.env.GITHUB_API_TOKEN;
+    if (!token) token = (await githubAccountFor(c)).token;
+    if (!token) {
+      // Not signed in with GitHub, so a SERVER_TOKEN_REPOS pull request read with
+      // the server's token. A load makes at most MAX_GITHUB_CALLS GitHub calls
+      // (a real one about 15, up to 40 before its caches fill); the address's
+      // budget is taken before the first.
+      if (!(await serverReadAllowed(c))) {
+        return c.json(
+          { ok: false, error: "too many pull requests loaded from this address; try again in a minute, or sign in with GitHub" },
+          429,
+          { "Retry-After": "60", ...NO_STORE },
+        );
+      }
+      token = c.env.GITHUB_API_TOKEN;
+    }
     try {
-      const payload = await buildReviewPayload(owner, repo, pr, readToken, c.env, true);
+      const payload = await buildReviewPayload(owner, repo, pr, token, c.env, true);
       const json = JSON.stringify({ ok: true, ...payload });
       await c.env.RENDER_CACHE.put(pageKey, json, { expirationTtl: 60 });
       return c.body(json, 200, { "Content-Type": "application/json" });
@@ -1176,7 +1475,7 @@ export function registerReviewRoutes(app: Hono<{ Bindings: Env }>): void {
     const owner = c.req.param("owner");
     const repo = c.req.param("repo");
     const pr = parseInt(c.req.param("pr"), 10);
-    if (!OWNER_RE.test(owner) || !OWNER_RE.test(repo) || !Number.isInteger(pr) || pr <= 0) {
+    if (!validRepoName(owner, repo) || !Number.isInteger(pr) || pr <= 0) {
       return c.json({ ok: false, error: "bad owner/repo/pr" }, 400);
     }
     if (!c.env.REVIEW_GITHUB_CLIENT_ID || !c.env.REVIEW_GITHUB_CLIENT_SECRET) {
@@ -1217,11 +1516,19 @@ export function registerReviewRoutes(app: Hono<{ Bindings: Env }>): void {
     // posting through your token. Everyone else keeps their own token (posts as
     // themselves; 403s cleanly until the App is installed for them). The comment
     // author is always myLogin, since the PAT is used only when owner == connectee.
-    let postToken = token;
-    if (c.env.REVIEW_POSTING_PAT && myLogin) {
-      const patLogin = await ghLogin(c.env.REVIEW_POSTING_PAT);
-      if (patLogin && patLogin.toLowerCase() === myLogin.toLowerCase()) postToken = c.env.REVIEW_POSTING_PAT;
-    }
+    // Decided when the first comment is about to be posted, so a POST that posts
+    // nothing never looks the PAT's owner up (postingPatLogin, cached).
+    let postToken: string | null = null;
+    const postingToken = async (): Promise<string> => {
+      if (postToken === null) {
+        postToken = token;
+        if (c.env.REVIEW_POSTING_PAT && myLogin) {
+          const patLogin = await postingPatLogin(c.env);
+          if (patLogin && patLogin.toLowerCase() === myLogin.toLowerCase()) postToken = c.env.REVIEW_POSTING_PAT;
+        }
+      }
+      return postToken;
+    };
     const myLatest = new Map<string, { status: string; at: string }>();
     for (const d of payload.decls) {
       for (const cm of d.comments) {
@@ -1264,7 +1571,7 @@ export function registerReviewRoutes(app: Hono<{ Bindings: Env }>): void {
       const commentBody = buildReviewCommentBody(qid, status, notes, prior);
       const r = await fetch(`${GH_API}/repos/${owner}/${repo}/pulls/${pr}/comments`, {
         method: "POST",
-        headers: { ...ghHeaders(postToken), "Content-Type": "application/json" },
+        headers: { ...ghHeaders(await postingToken()), "Content-Type": "application/json" },
         body: JSON.stringify({
           body: commentBody,
           commit_id: payload.head_sha,
@@ -1294,7 +1601,7 @@ export function registerReviewRoutes(app: Hono<{ Bindings: Env }>): void {
         `. <!-- wikilean-review-summary -->`;
       await fetch(`${GH_API}/repos/${owner}/${repo}/issues/${pr}/comments`, {
         method: "POST",
-        headers: { ...ghHeaders(postToken), "Content-Type": "application/json" },
+        headers: { ...ghHeaders(await postingToken()), "Content-Type": "application/json" },
         body: JSON.stringify({ body: summary }),
       }).catch(() => {});
     }
@@ -1315,7 +1622,8 @@ export function registerReviewRoutes(app: Hono<{ Bindings: Env }>): void {
   // PAT posts to any public repo), or (2) the WikiLean App is installed on `owner`'s org
   // (an org-owner action) so the user's user-to-server token can write there. Everyone
   // else is blocked by GitHub, so the client steers them to Copy review instead of a
-  // Submit button that would 403. Per-request + uncached (it depends on this session).
+  // Submit button that would 403. Per-request + uncached (it depends on this session);
+  // the PAT owner's login comes from postingPatLogin's cache, not a GitHub call per request.
   app.get("/api/review/connected", async (c) => {
     const cid = c.env.REVIEW_GITHUB_CLIENT_ID;
     const configured = !!(cid && c.env.REVIEW_GITHUB_CLIENT_SECRET);
@@ -1329,7 +1637,7 @@ export function registerReviewRoutes(app: Hono<{ Bindings: Env }>): void {
     let canPost = false;
     let postVia = "none";
     if (login && owner) {
-      const patLogin = c.env.REVIEW_POSTING_PAT ? (await ghLogin(c.env.REVIEW_POSTING_PAT))?.toLowerCase() : null;
+      const patLogin = (await postingPatLogin(c.env))?.toLowerCase() ?? null;
       if (patLogin && patLogin === login.toLowerCase()) {
         canPost = true;
         postVia = "pat";
@@ -1721,12 +2029,60 @@ ${reviewClientScript()}
 </script></body></html>`;
 }
 
+// The start of the page's script: escaping, every link a card builds from the
+// PR's data, and the entries "Copy review" writes. A file path is untrusted (a
+// PR may name any file), so each of its segments is percent-encoded into the
+// URL, every attribute value goes through esc(), and a pasted entry holds it on
+// one line. Self-contained, so test/review.test.ts runs it on its own.
+export const REVIEW_CLIENT_LINKS = String.raw`
+const esc = (s) => (s||"").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+// A repository path as a URL path, each segment percent-encoded: a quote, a
+// space, a "#" or a non-ASCII letter in a file name stays inside its segment.
+function pathUrl(p){ return String(p == null ? "" : p).split("/").map(encodeURIComponent).join("/"); }
+// A card's file:line location. A Mathlib file links to its declaration in the
+// Mathlib docs (module page + #name anchor), with a small "src ↗" to the exact
+// line on GitHub; any other file links to the line on GitHub. Both point at
+// master, not the PR branch: the @[wikidata] PR only ADDS the attribute line,
+// and the reviewer wants the merged declaration.
+function locLinksHtml(repo, file, line, decl){
+  file = String(file == null ? "" : file);
+  const text = esc(file) + ":" + esc(String(line));
+  const src = "https://github.com/" + pathUrl(repo) + "/blob/master/" + pathUrl(file) + "#L" + encodeURIComponent(String(line));
+  if(!/^Mathlib\//.test(file))
+    return '<a class="loc" href="' + esc(src) + '" target="_blank" rel="noopener" title="View source on GitHub">' + text + '</a>';
+  const docs = "https://leanprover-community.github.io/mathlib4_docs/" + pathUrl(file.replace(/\.lean$/, ".html")) +
+    (decl ? "#" + encodeURIComponent(decl) : "");
+  return '<a class="loc" href="' + esc(docs) + '" target="_blank" rel="noopener" title="Open in Mathlib docs">' + text + '</a>' +
+    ' <a class="loc-src" href="' + esc(src) + '" target="_blank" rel="noopener" title="View source on GitHub">src&nbsp;↗</a>';
+}
+// The English Wikipedia URL of Wikidata's sitelink, or "" (not linked) for anything else.
+function enwikiHref(url){ return typeof url === "string" && url.indexOf("https://en.wikipedia.org/") === 0 ? url : ""; }
+// A field of the pasted review kept to its line: a control character (a file
+// name git quoted may hold a newline), a Unicode line separator or a backtick
+// could add lines to the review or close its code span, so each becomes U+FFFD.
+// (Built from a string: the bundler writes a \u escape for a character outside
+// ASCII out as the character, and U+2028 would end a regex literal's line.)
+const NOT_ONE_LINE = new RegExp("[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\x60]", "g");
+function oneLine(s){ return String(s == null ? "" : s).replace(NOT_ONE_LINE, String.fromCharCode(0xfffd)); }
+// One entry of the "## WikiLean review" comment, in the shape
+// parseClipboardReview (review.ts) and bot/settle.py parse_pasted read back.
+// Only the reviewer's own note may span lines; emo maps a status to its emoji.
+function clipboardEntry(qid, label, loc, change, was, note, emo){
+  const bt = String.fromCharCode(96);
+  let line = "- **["+qid+"](https://www.wikidata.org/wiki/"+qid+")**" +
+    (label ? " "+oneLine(label) : "") + (loc ? " — "+bt+oneLine(loc)+bt : "");
+  if(change) line += "\n  - status: "+(emo[change]||"")+" **"+change+"**" +
+    (was && was!==change ? " _(was "+(emo[was]||"")+" "+was+")_" : "");
+  if(note) line += "\n  - "+note.split("\n").join("\n    ");
+  return line;
+}
+`;
+
 function reviewClientScript(): string {
   // Vanilla JS. Loads /api/review/:owner/:repo/:pr, renders decls + comments +
   // a decision/notes form. Decisions persist in localStorage per repo+pr.
-  return String.raw`
+  return String.raw`${REVIEW_CLIENT_LINKS}
 const $ = (s) => document.querySelector(s);
-const esc = (s) => (s||"").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 let STATE = {};   // qid -> {status, notes}
 let KEY = "";
 let CUR = null;   // {owner, repo, pr} of the loaded PR
@@ -1750,7 +2106,16 @@ async function fetchAndRender(owner, repo, pr){
   try {
     const r = await fetch("/api/review/" + owner + "/" + repo + "/" + pr);
     const data = await r.json();
-    if(!data.ok){ $("#status").textContent = "Error: " + data.error; return false; }
+    if(!data.ok){
+      $("#status").textContent = "Error: " + data.error;
+      if(data.needsSignIn){   // a repository outside the server token's two: the reader's own GitHub sign-in
+        const a = document.createElement("a");
+        a.href = "/login?returnTo=" + encodeURIComponent("/review?repo=" + encodeURIComponent(owner + "/" + repo) + "&pr=" + encodeURIComponent(pr));
+        a.textContent = "Sign in";
+        $("#status").append(" ", a);
+      }
+      return false;
+    }
     DATA_AT = Date.now();   // fetch time — a filter re-render must NOT refresh this
     render(data);
     refreshConnected();   // re-check canPost now that the PR's org is known
@@ -1765,8 +2130,10 @@ function save(){ localStorage.setItem(KEY, JSON.stringify(STATE)); }
 async function loadPR(){
   const repo = $("#repo").value.trim();
   const pr = $("#pr").value.trim();
-  const m = repo.match(/^([\w.-]+)\/([\w.-]+)$/);
-  if(!m || !pr){ $("#status").textContent = "Enter owner/repo and a PR number."; return; }
+  // The server's name rules (validRepoName): no "." or ".." segment, and a PR
+  // number of digits only, so the API path below is exactly the one meant.
+  const m = repo.match(/^([A-Za-z0-9][A-Za-z0-9-]*)\/([A-Za-z0-9._-]+)$/);
+  if(!m || /^\.+$/.test(m[2]) || !/^[1-9][0-9]*$/.test(pr)){ $("#status").textContent = "Enter owner/repo and a PR number."; return; }
   KEY = storageKey(repo, pr); STATE = load();
   CUR = { owner: m[1], repo: m[2], pr: pr };
   $("#status").textContent = "Loading " + repo + " #" + pr + "…";
@@ -1817,29 +2184,52 @@ function statusBadge(s){
   return '<span class="badge '+s+'">'+(EMO[s]||"")+' '+label+'</span>';
 }
 
-// For a wikilean-review comment, return just the NOTE html (the status label +
-// marker are already shown by the "Existing review" row, so they'd be
-// redundant). Returns "" for a status-only comment (nothing to add).
+// For a wikilean-review comment, the NOTE html to show (the status label and the
+// marker footer are already shown by the "Reviews" row, so they'd be redundant),
+// or "" for a status-only comment (nothing to add). GitHub's rendered HTML is
+// never edited as text, where a cut could fall inside a tag or an attribute value
+// and change what the browser parses: it is returned as GitHub sent it, to go
+// into a "gh-note" element, from which stripReviewChrome then removes the label
+// and the footer as parsed elements. Whether anything is left is decided the same
+// way, on an inert parse (a <template>: nothing in it loads or runs).
 function reviewNote(c){
-  let h = c.bodyHtml || "";
+  const h = c.bodyHtml || "";
   if(!h){
     const lines=(c.body||"").split("\n").filter(l=>!/^\*\*/.test(l.trim())&&!/<sub>/.test(l)&&l.trim()!=="");
     const t=lines.map(l=>l.replace(/^>\s?/,"")).join("\n").trim();
     return (t && t!=="_(no note)_") ? "<p>"+esc(t)+"</p>" : "";
   }
-  h = h.replace(/<p[^>]*>\s*<strong>[^<]*(WikiLean reviewer note|Deletion candidate)[^<]*<\/strong>[^<]*<\/p>/i,"");
-  h = h.replace(/<p[^>]*>\s*<sub>[\s\S]*?<\/sub>\s*<\/p>/i,"");
-  h = h.replace(/<sub>[\s\S]*?<\/sub>/i,"");
-  h = h.trim();
-  if(h==="" || /^<p[^>]*>\s*<em>\(no note\)<\/em>\s*<\/p>$/i.test(h)) return "";
+  const probe = document.createElement("template");
+  probe.innerHTML = h;
+  stripReviewChrome(probe.content);
+  const rest = (probe.content.textContent || "").trim();
+  if((rest === "" || rest === "(no note)") && !probe.content.querySelector("img,picture,video,audio,svg,math")) return "";
   return h;
+}
+// Remove what a rendered review comment repeats from the card, from a parsed
+// tree: the label paragraph ("🔴 WikiLean reviewer note (reject)", a top-level
+// <p> opening with that <strong>) and the marker footer (the last <sub> of the
+// last block, with the block when nothing else is in it).
+function stripReviewChrome(root){
+  const label = [...root.children].find(b => {
+    const s = b.firstElementChild;
+    if(b.tagName !== "P" || !s || s.tagName !== "STRONG") return false;
+    if(b.firstChild !== s && (b.firstChild.textContent || "").trim()) return false;
+    return /WikiLean reviewer note|Deletion candidate/i.test(s.textContent || "");
+  });
+  if(label) label.remove();
+  const last = root.lastElementChild;
+  const subs = last ? last.querySelectorAll("sub") : [];
+  if(!subs.length) return;
+  subs[subs.length - 1].remove();
+  if(!(last.textContent || "").trim() && !last.querySelector("img,picture,video,audio,svg,math")) last.remove();
 }
 // Render one comment; review comments show note-only (or are dropped), others full.
 function commentHtml(c){
   if(/wikilean-review:Q/.test(c.body||"")){
     const note = reviewNote(c);
     if(!note) return "";
-    return '<div class="cmt"><div class="who">'+esc(c.user)+'</div><div class="body md">'+note+'</div></div>';
+    return '<div class="cmt"><div class="who">'+esc(c.user)+'</div><div class="body md gh-note">'+note+'</div></div>';
   }
   return '<div class="cmt"><div class="who">'+esc(c.user)+'</div>'+
     (c.bodyHtml ? '<div class="body md">'+c.bodyHtml+'</div>' : '<div class="body">'+esc(c.body)+'</div>')+'</div>';
@@ -1881,7 +2271,7 @@ function reviewsBlockHtml(d){
       return '<div class="rev-item">' + statusBadge(x.status) +
         ' <span class="by">@' + esc(login) + '</span>' +
         (x.reaction ? ' <span class="by" title="via 👍/👎 reaction">(reacted)</span>' : '') +
-        (x.note ? '<div class="rev-note md">' + x.note + '</div>' : '') + '</div>';
+        (x.note ? '<div class="rev-note md gh-note">' + x.note + '</div>' : '') + '</div>';
     }).join("") + '</div>';
 }
 
@@ -1895,7 +2285,7 @@ function render(data){
   removed.forEach(d => known.add(d.qid));
   Object.keys(STATE).forEach(qid => {
     const s = STATE[qid] || {};
-    if(!known.has(qid) && (s.changeStatus || (s.note && s.note.trim())))
+    if(/^Q\d+$/.test(qid) && !known.has(qid) && (s.changeStatus || (s.note && s.note.trim())))
       removed.push({ qid, file: "", comments: [], wd: null });
   });
   // Per-decl existing status (latest verdict — comment OR reaction).
@@ -1908,8 +2298,9 @@ function render(data){
   $("#controls").hidden = false;
   $("#status").innerHTML = "<b>" + esc(data.title) + "</b> — " + data.decls.length +
     " tagged declarations" + (removed.length ? " · " + removed.length + " removed" : "") +
-    " · commit <code>" + data.head_sha.slice(0,10) + "</code>" +
-    ' · <a href="' + prUrl() + '" target="_blank" rel="noopener">' + esc(data.repo) + ' #' + data.pr + ' ↗</a>';
+    " · commit <code>" + esc(String(data.head_sha || "").slice(0,10)) + "</code>" +
+    ' · <a href="' + esc(prUrl()) + '" target="_blank" rel="noopener">' + esc(data.repo) + ' #' + esc(String(data.pr)) + ' ↗</a>' +
+    (data.truncated ? ' · <span class="note">part of this pull request was not loaded (too much to fetch at once)</span>' : '');
 
   const filter = $("#filter").value;
   const root = $("#entries"); root.innerHTML = "";
@@ -1930,33 +2321,21 @@ function render(data){
     // Reviews block: one row per reviewer, written verdicts AND 👍/👎 reactions, newest first.
     const reviewBlock = reviewsBlockHtml(d);
     const wd = d.wd || {};
-    const wikiHead = wd.enwikiUrl
-      ? '<p class="wd-head"><a href="' + wd.enwikiUrl + '" target="_blank">' + esc(wd.enwikiTitle || wd.label || d.qid) + '</a></p>'
+    const enwiki = enwikiHref(wd.enwikiUrl);
+    const wikiHead = enwiki
+      ? '<p class="wd-head"><a href="' + esc(enwiki) + '" target="_blank">' + esc(wd.enwikiTitle || wd.label || d.qid) + '</a></p>'
       : (wd.label ? '<p class="wd-head">' + esc(wd.label) + '</p>' : '');
     const descHtml = wd.description
       ? '<p class="wd-desc">' + esc(wd.description) + '</p>'
       : '<p class="wd-desc empty">(no Wikidata description)</p>';
     const leadHtml = wd.lead
       ? '<details class="wd-lead"><summary>Wikipedia lead ↓</summary><p>' + esc(wd.lead.slice(0,900)) + '</p>' +
-        (wd.enwikiUrl ? '<p class="more"><a href="' + wd.enwikiUrl + '" target="_blank">Read full article ↗</a></p>' : '') +
+        (enwiki ? '<p class="more"><a href="' + esc(enwiki) + '" target="_blank">Read full article ↗</a></p>' : '') +
         '</details>'
-      : (wd.enwikiUrl ? '<p class="wd-lead"><a href="' + wd.enwikiUrl + '" target="_blank">Read on Wikipedia ↗</a></p>' : '');
+      : (enwiki ? '<p class="wd-lead"><a href="' + esc(enwiki) + '" target="_blank">Read on Wikipedia ↗</a></p>' : '');
     const showStatus = !!st.changeStatus;
     const showNote = !!(st.note && st.note.length);
-    // file:line links to the Mathlib docs for the decl (module page + #name
-    // anchor); a small "src ↗" links to the exact line of GitHub source. For a
-    // non-Mathlib file (no docs page) the location itself links to source.
-    // Link to the canonical decl on master (not the PR branch): the @[wikidata]
-    // PR only ADDS the attribute line; the reviewer wants the merged declaration.
-    const srcUrl = "https://github.com/" + data.repo + "/blob/master/" + d.file + "#L" + d.line;
-    const docsUrl = /^Mathlib\//.test(d.file || "")
-      ? "https://leanprover-community.github.io/mathlib4_docs/" + d.file.replace(/\.lean$/, ".html") +
-        (d.decl ? "#" + encodeURIComponent(d.decl) : "")
-      : null;
-    const locHtml = docsUrl
-      ? '<a class="loc" href="' + docsUrl + '" target="_blank" rel="noopener" title="Open in Mathlib docs">' + esc(d.file) + ':' + d.line + '</a>' +
-        ' <a class="loc-src" href="' + srcUrl + '" target="_blank" rel="noopener" title="View source on GitHub">src&nbsp;↗</a>'
-      : '<a class="loc" href="' + srcUrl + '" target="_blank" rel="noopener" title="View source on GitHub">' + esc(d.file) + ':' + d.line + '</a>';
+    const locHtml = locLinksHtml(data.repo, d.file, d.line, d.decl);
     el.innerHTML =
       '<header><span class="qid"><a href="https://www.wikidata.org/wiki/' + d.qid +
         '" target="_blank">' + d.qid + '</a></span>' +
@@ -1980,6 +2359,7 @@ function render(data){
         '<textarea class="note-ctrl" data-qid="' + d.qid + '"' + (showNote?"":" hidden") +
           ' placeholder="Your note (verbatim, posted to GitHub)…">' + esc(st.note||"") + '</textarea>' +
       '</div>';
+    el.querySelectorAll(".gh-note").forEach(stripReviewChrome);
     root.appendChild(el);
   });
   // Removed tags: reviewed/bot-tracked qids with no line in the PR's CURRENT
@@ -1996,8 +2376,9 @@ function render(data){
       const el = document.createElement("article");
       el.className = "entry removed";
       const wd = d.wd || {};
-      const wikiHead = wd.enwikiUrl
-        ? '<p class="wd-head"><a href="' + wd.enwikiUrl + '" target="_blank">' + esc(wd.enwikiTitle || wd.label || d.qid) + '</a></p>'
+      const enwiki = enwikiHref(wd.enwikiUrl);
+      const wikiHead = enwiki
+        ? '<p class="wd-head"><a href="' + esc(enwiki) + '" target="_blank">' + esc(wd.enwikiTitle || wd.label || d.qid) + '</a></p>'
         : (wd.label ? '<p class="wd-head">' + esc(wd.label) + '</p>' : '');
       const descHtml = wd.description ? '<p class="wd-desc">' + esc(wd.description) + '</p>' : '';
       const otherCmts = (d.comments||[]).filter(c =>
@@ -2019,6 +2400,7 @@ function render(data){
         ((wikiHead || descHtml) ? '<div class="wiki-pane">' + wikiHead + descHtml + '</div>' : '') +
         (otherHtml ? '<div class="comments"><div class="comments-label">Other comments</div>' + otherHtml + '</div>' : '') +
         '<div class="form">' + reviewsBlockHtml(d) + pendWarn + '</div>';
+      el.querySelectorAll(".gh-note").forEach(stripReviewChrome);
       root.appendChild(el);
     });
     root.querySelectorAll('.ghost-discard').forEach(b => b.addEventListener("click", e => {
@@ -2109,7 +2491,6 @@ function buildClipboardReview(){
     loc: d.file + ":" + d.line,
     was: parseStatus(d.comments).status,
   };});
-  const bt = String.fromCharCode(96); // backtick char, built indirectly to avoid breaking String.raw
   const items = [];
   Object.keys(STATE).forEach(qid => {
     const s = STATE[qid] || {}; const ch=(s.changeStatus||"").trim(); const note=(s.note||"").trim();
@@ -2118,12 +2499,7 @@ function buildClipboardReview(){
     // not be pasted as a review of a tag that isn't there (#41139 Q91050456).
     const m = meta[qid];
     if(!m) return;
-    let line = "- **["+qid+"](https://www.wikidata.org/wiki/"+qid+")**" +
-      (m.label?(" "+m.label):"") + (m.loc?(" — "+bt+m.loc+bt):"");
-    if(ch){ const e=EMO[ch]||""; line += "\n  - status: "+e+" **"+ch+"**" +
-      (m.was && m.was!==ch ? (" _(was "+(EMO[m.was]||"")+" "+m.was+")_") : ""); }
-    if(note){ line += "\n  - "+note.split("\n").join("\n    "); }
-    items.push(line);
+    items.push(clipboardEntry(qid, m.label, m.loc, ch, m.was, note, EMO));
   });
   if(!items.length) return "";
   // PR-specific review-page link (Johan's request): a GitHub reader who doesn't
@@ -2146,7 +2522,7 @@ async function copyReview(){
   const link = $("#pr-link"); if(link) link.href = prUrl();
   try {
     await navigator.clipboard.writeText(md);
-    $("#submit-note").innerHTML = '✓ Copied — paste it as a comment on <a href="' + prUrl() + '" target="_blank" rel="noopener">the PR ↗</a>.';
+    $("#submit-note").innerHTML = '✓ Copied — paste it as a comment on <a href="' + esc(prUrl()) + '" target="_blank" rel="noopener">the PR ↗</a>.';
   } catch(e){
     // Clipboard blocked → show a dialog with the text to copy manually.
     const ta = $("#copytext"); ta.value = md; const dlg = $("#copybox");
@@ -2186,7 +2562,7 @@ function updateSubmitBtn(){
     b.title = "GitHub blocks in-app posting for @"+GH_LOGIN+" on "+org+" — the WikiLean review app isn’t installed there. Use “📋 Copy review” (it posts as you).";
     b.disabled=true; b.style.opacity=".5"; b.style.cursor="not-allowed";
     if(note) note.innerHTML = "In-app Submit isn’t available for <b>@"+esc(GH_LOGIN)+"</b> on "+esc(org)+" — use <b>📋 Copy review</b> (posts as you, no install needed)."
-      + (GH_INSTALL_URL ? " An org owner can enable it by <a href=\""+GH_INSTALL_URL+"\" target=\"_blank\" rel=\"noopener\">installing the app</a>." : "");
+      + (GH_INSTALL_URL ? " An org owner can enable it by <a href=\""+esc(GH_INSTALL_URL)+"\" target=\"_blank\" rel=\"noopener\">installing the app</a>." : "");
   } else if(GH_CONFIGURED){
     b.textContent = "🔗 Connect GitHub to post"; b.title="Authorize the review app to post on your behalf";
   } else {
@@ -2252,7 +2628,7 @@ async function submitToGitHub(){
         + (j.installUrl ? " (Or an org owner can install the app: "+j.installUrl+")" : "");
     }
     if(j.posted>0){
-      note.innerHTML = "✓ "+msg+' — see <a href="'+prUrl()+'" target="_blank" rel="noopener">the PR ↗</a>. Reloading…';
+      note.innerHTML = "✓ "+esc(msg)+' — see <a href="'+esc(prUrl())+'" target="_blank" rel="noopener">the PR ↗</a>. Reloading…';
       loadPR();
     } else {
       note.textContent = (errs.length?"⚠️ ":"")+msg+(res.length?"":" — nothing to submit.");
