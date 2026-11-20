@@ -24,7 +24,7 @@ import type { Context, Hono } from "hono";
 import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { limiterIp, MAX_JSON_BODY_BYTES, readJsonCapped } from "./security.js";
 import type { Env } from "./env.js";
-import { getUser, internalReturnPath } from "./auth.js";
+import { internalReturnPath } from "./auth.js";
 
 const GH_API = "https://api.github.com";
 const UA = "WikiLean-review/0.1 (+https://wikilean.jackmccarthy.org)";
@@ -1341,23 +1341,23 @@ export function validRepoName(owner: string, repo: string): boolean {
   return OWNER_RE.test(owner) && REPO_RE.test(repo);
 }
 
-// The repositories whose pull requests anyone may load through the server's own
-// token (GITHUB_API_TOKEN): the tagging bot's two. Compared in lowercase, as
-// GitHub compares names. Any other repository is read with the reader's own
-// GitHub token (their GitHub sign-in), or not at all.
-export const SERVER_TOKEN_REPOS: ReadonlySet<string> = new Set([
-  "leanprover-community/mathlib4",
-  "deicyde/mathlib4",
-]);
+// The only repositories this page reviews: the tagging bot's two, whose pull
+// requests anyone may load, always through the server's own token
+// (GITHUB_API_TOKEN). Compared in lowercase, as GitHub compares names. Any
+// other repository is refused, whoever asks: the server's token is not spent on
+// it, and there is no reader's token to read instead (sign-in stores none: auth.ts).
+const REVIEWED_REPOS = ["leanprover-community/mathlib4", "Deicyde/mathlib4"] as const;
+export const SERVER_TOKEN_REPOS: ReadonlySet<string> = new Set(REVIEWED_REPOS.map((name) => name.toLowerCase()));
 
 const NO_STORE = { "Cache-Control": "no-store" };
-const SIGN_IN_ERROR =
-  "Sign in with GitHub to load a pull request outside leanprover-community/mathlib4 and Deicyde/mathlib4.";
+const OTHER_REPO_ERROR = `This page reviews pull requests of ${REVIEWED_REPOS.join(" and ")} only.`;
 
-// A load the server's token pays for takes a budget per address (an IPv6 client
-// by its /64, limiterIp): FLAG_LIMITER's 5 a minute, under review:<ip> keys, a
-// counter of their own beside the flag:<ip> and csp:<ip> ones. Over it: 429 with
-// Retry-After (the limiter's period is 60 seconds), never stored by a cache.
+// Every load the payload cache does not answer is paid for by the server's
+// token, so it takes a budget per address (an IPv6 client by its /64,
+// limiterIp), signed in or not: FLAG_LIMITER's 5 a minute, under review:<ip>
+// keys, a counter of their own beside the flag:<ip> and csp:<ip> ones. Over it:
+// 429 with Retry-After (the limiter's period is 60 seconds), never stored by a
+// cache.
 async function serverReadAllowed(c: Ctx): Promise<boolean> {
   const ip = limiterIp(c.req.header("CF-Connecting-IP")) || "unknown";
   const { success } = await c.env.FLAG_LIMITER.limit({ key: `review:${ip}` });
@@ -1413,9 +1413,12 @@ async function postingPatLogin(env: Env): Promise<string | null> {
 }
 
 export function registerReviewRoutes(app: Hono<{ Bindings: Env }>): void {
-  // JSON: PR tags + existing comments, read with the reader's own GitHub token
-  // when they are signed in with GitHub (5000/hr vs 60/hr). Without one, only
-  // SERVER_TOKEN_REPOS load, through the server's token and a per-address budget.
+  // JSON: a SERVER_TOKEN_REPOS pull request's tags + existing comments, read
+  // with the server's token (GITHUB_API_TOKEN) whoever asks, signed in or not,
+  // behind a per-address budget (serverReadAllowed). Any other repository gets
+  // a 403 before the payload cache, any D1 read or any GitHub call. No reader's
+  // own GitHub token is ever read: sign-in stores none (auth.ts), and posting
+  // has its own "Connect GitHub" token (the POST route below).
   app.get("/api/review/:owner/:repo/:pr", async (c) => {
     const owner = c.req.param("owner");
     const repo = c.req.param("repo");
@@ -1423,38 +1426,29 @@ export function registerReviewRoutes(app: Hono<{ Bindings: Env }>): void {
     if (!validRepoName(owner, repo) || !Number.isInteger(pr) || pr <= 0) {
       return c.json({ ok: false, error: "bad owner/repo/pr" }, 400);
     }
-    const serverRepo = SERVER_TOKEN_REPOS.has(`${owner}/${repo}`.toLowerCase());
-    // Another repository needs the reader's own token before anything else, the
-    // payload cache included: without one, 401 and no GitHub call.
-    let token: string | undefined;
-    if (!serverRepo) {
-      token = (await githubAccountFor(c)).token;
-      if (!token) return c.json({ ok: false, error: SIGN_IN_ERROR, needsSignIn: true }, 401, NO_STORE);
+    if (!SERVER_TOKEN_REPOS.has(`${owner}/${repo}`.toLowerCase())) {
+      return c.json({ ok: false, error: OTHER_REPO_ERROR }, 403, NO_STORE);
     }
     // Full-payload cache (60s) — a refresh within the window returns instantly
-    // from KV with zero GitHub calls. Busted on POST so a just-submitted review
-    // shows immediately; external comments are at most 60s stale.
+    // from KV with zero GitHub calls and takes no budget. Busted on POST so a
+    // just-submitted review shows immediately; external comments are at most
+    // 60s stale.
     const pageKey = reviewCacheKey(owner, repo, pr);
     const cached = await c.env.RENDER_CACHE.get(pageKey);
     if (cached) return c.body(cached, 200, { "Content-Type": "application/json" });
 
-    if (!token) token = (await githubAccountFor(c)).token;
-    if (!token) {
-      // Not signed in with GitHub, so a SERVER_TOKEN_REPOS pull request read with
-      // the server's token. A load makes at most MAX_GITHUB_CALLS GitHub calls
-      // (a real one about 15, up to 40 before its caches fill); the address's
-      // budget is taken before the first.
-      if (!(await serverReadAllowed(c))) {
-        return c.json(
-          { ok: false, error: "too many pull requests loaded from this address; try again in a minute, or sign in with GitHub" },
-          429,
-          { "Retry-After": "60", ...NO_STORE },
-        );
-      }
-      token = c.env.GITHUB_API_TOKEN;
+    // A load makes at most MAX_GITHUB_CALLS GitHub calls (a real one about 15,
+    // up to 40 before its caches fill), all with the server's token; the
+    // address's budget is taken before the first.
+    if (!(await serverReadAllowed(c))) {
+      return c.json(
+        { ok: false, error: "too many pull requests loaded from this address; try again in a minute" },
+        429,
+        { "Retry-After": "60", ...NO_STORE },
+      );
     }
     try {
-      const payload = await buildReviewPayload(owner, repo, pr, token, c.env, true);
+      const payload = await buildReviewPayload(owner, repo, pr, c.env.GITHUB_API_TOKEN, c.env, true);
       const json = JSON.stringify({ ok: true, ...payload });
       await c.env.RENDER_CACHE.put(pageKey, json, { expirationTtl: 60 });
       return c.body(json, 200, { "Content-Type": "application/json" });
@@ -1844,26 +1838,6 @@ function synthReviewBody(qid: string, status: string, note: string): string {
   return buildReviewCommentBody(qid, status, note);
 }
 
-// Read the logged-in user's stored GitHub OAuth token + granted scope
-// (better-auth `accounts`). Empty object if not logged in / no github account.
-async function githubAccountFor(c: Ctx): Promise<{ token?: string; scope?: string }> {
-  const user = await getUser(c);
-  if (!user) return {};
-  // Lazy import to keep this module's top-level deps light.
-  const { drizzle } = await import("drizzle-orm/d1");
-  const { eq, and } = await import("drizzle-orm");
-  const { accounts } = await import("./db/schema.js");
-  const db = drizzle(c.env.DB);
-  const row = (
-    await db
-      .select({ token: accounts.accessToken, scope: accounts.scope })
-      .from(accounts)
-      .where(and(eq(accounts.userId, user.id), eq(accounts.providerId, "github")))
-      .limit(1)
-  )[0];
-  return { token: row?.token ?? undefined, scope: row?.scope ?? undefined };
-}
-
 // ---- page HTML ----------------------------------------------------------
 
 function reviewPageHtml(): string {
@@ -2107,13 +2081,9 @@ async function fetchAndRender(owner, repo, pr){
     const r = await fetch("/api/review/" + owner + "/" + repo + "/" + pr);
     const data = await r.json();
     if(!data.ok){
+      // A repository outside the two this page reviews gets a 403 whose error
+      // names them; signing in changes nothing, so no sign-in link is offered.
       $("#status").textContent = "Error: " + data.error;
-      if(data.needsSignIn){   // a repository outside the server token's two: the reader's own GitHub sign-in
-        const a = document.createElement("a");
-        a.href = "/login?returnTo=" + encodeURIComponent("/review?repo=" + encodeURIComponent(owner + "/" + repo) + "&pr=" + encodeURIComponent(pr));
-        a.textContent = "Sign in";
-        $("#status").append(" ", a);
-      }
       return false;
     }
     DATA_AT = Date.now();   // fetch time — a filter re-render must NOT refresh this

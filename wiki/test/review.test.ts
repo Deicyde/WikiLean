@@ -2,7 +2,8 @@
 // parsing (parseWikidataTags, hunk-aware, git's quoted paths), inline-comment-body
 // construction (buildReviewCommentBody) — the page's link and copy-review
 // helpers, run as the browser runs them, GET /api/review against a GitHub
-// stand-in (the server-token allowlist, the per-address budget, the name rules,
+// stand-in (the two repositories it reads, with the server's token whoever
+// asks, the 403 for any other, the per-address budget, the name rules,
 // the load caps and their ceiling, the caches), and the posting PAT's owner
 // lookup. No network: every fetch is the stand-in's or fails the test. The
 // page's rendering of GitHub's comment HTML runs in a browser: e2e/review.spec.ts.
@@ -35,7 +36,7 @@ import {
   SERVER_TOKEN_REPOS,
 } from "../src/review.js";
 import type { Env } from "../src/env.js";
-import { blockNetwork, get, setup, TEST_IP, type Harness } from "./helpers/harness.js";
+import { blockNetwork, get, setup, TEST_IP, type Harness, type ReqOpts } from "./helpers/harness.js";
 
 blockNetwork();
 
@@ -728,7 +729,9 @@ function reviewHarness(): Harness {
   return h;
 }
 
-// u-human signed in with GitHub: the accounts row better-auth keeps for it.
+// u-human signed in with GitHub, with an accounts row as sign-in wrote one before
+// it stopped keeping tokens (auth.ts): its GitHub token still there, for a test
+// to show that /review never reads it.
 function signInWithGitHub(h: Harness, user = "u-human"): void {
   const now = Math.floor(Date.now() / 1000);
   h.db
@@ -736,7 +739,31 @@ function signInWithGitHub(h: Harness, user = "u-human"): void {
     .run(`acc-${user}`, user, "4242", "github", READER_TOKEN, now, now);
 }
 
+// From now on, every statement the app prepares on D1 (drizzle's and its own
+// alike) and every key it reads from RENDER_CACHE.
+function recordReads(h: Harness): { sql: string[]; kv: string[] } {
+  const reads = { sql: [] as string[], kv: [] as string[] };
+  const d1 = h.env.DB as unknown as { prepare: (sql: string) => unknown };
+  const prepare = d1.prepare;
+  d1.prepare = (sql) => {
+    reads.sql.push(sql);
+    return prepare(sql);
+  };
+  const kvGet = h.renderCache.get;
+  h.renderCache.get = async (key) => {
+    reads.kv.push(key);
+    return kvGet(key);
+  };
+  return reads;
+}
+
 const gitHubCalls = (calls: Call[]) => calls.filter((c) => c.url.startsWith("https://api.github.com/"));
+
+// The pull request most tests load, from one of the two repositories /review reads.
+const PR_PATH = "/api/review/leanprover-community/mathlib4/42";
+const PR_API = "https://api.github.com/repos/leanprover-community/mathlib4";
+const PR_CACHE_KEY = "reviewpayload:leanprover-community/mathlib4:42";
+const OTHER_REPO_ERROR = "This page reviews pull requests of leanprover-community/mathlib4 and Deicyde/mathlib4 only.";
 
 const reviewComment = (id: number, body = `note ${id}`) => ({
   id,
@@ -747,7 +774,7 @@ const reviewComment = (id: number, body = `note ${id}`) => ({
   original_start_line: null,
   body,
   user: { login: "reviewer" },
-  html_url: `https://github.com/octo/widgets/pull/1#discussion_r${id}`,
+  html_url: `https://github.com/leanprover-community/mathlib4/pull/42#discussion_r${id}`,
   created_at: "2026-11-01T00:00:00Z",
 });
 
@@ -756,43 +783,81 @@ describe("GET /api/review: whose token reads", () => {
     expect([...SERVER_TOKEN_REPOS].sort()).toEqual(["deicyde/mathlib4", "leanprover-community/mathlib4"]);
   });
 
-  it("another repository without the reader's own GitHub token: 401, before the cache, the budget or any call", async () => {
+  it("another repository: 403 naming the two, before the payload cache, any D1 read, the budget or any call", async () => {
     const h = reviewHarness();
     const events: string[] = [];
     const keys = reviewLimiter(h.env, true, events);
     const calls = gitHubStandIn({}, events);
-    // Not even a payload a signed-in reader left in the cache is served.
+    // Not even a payload left in the cache from before is served.
     h.renderCache.store.set("reviewpayload:octo/widgets:1", JSON.stringify({ ok: true, decls: [] }));
-    // Anonymous, and signed in without GitHub (u-patroller has no GitHub account).
-    for (const opts of [{ ip: TEST_IP }, { ip: TEST_IP, user: "u-patroller" }]) {
-      const res = await get(h.env, "/api/review/octo/widgets/1", opts);
-      expect(res.status).toBe(401);
-      expect(res.headers.get("Cache-Control")).toBe("no-store");
-      expect(await res.json()).toEqual({
-        ok: false,
-        needsSignIn: true,
-        error: "Sign in with GitHub to load a pull request outside leanprover-community/mathlib4 and Deicyde/mathlib4.",
-      });
+    const reads = recordReads(h);
+    // Anonymous, signed in without GitHub (u-patroller has no GitHub account), and
+    // names near the two: another owner's mathlib4, another repository of Deicyde.
+    const cases: Array<[string, ReqOpts]> = [
+      ["/api/review/octo/widgets/1", { ip: TEST_IP }],
+      ["/api/review/octo/widgets/1", { ip: TEST_IP, user: "u-patroller" }],
+      ["/api/review/octo/mathlib4/1", { ip: TEST_IP }],
+      ["/api/review/Deicyde/WikiLean/1", { ip: TEST_IP }],
+    ];
+    for (const [path, opts] of cases) {
+      const res = await get(h.env, path, opts);
+      expect(res.status, path).toBe(403);
+      expect(res.headers.get("Cache-Control"), path).toBe("no-store");
+      expect(await res.json(), path).toEqual({ ok: false, error: OTHER_REPO_ERROR });
     }
     expect(calls).toEqual([]);
     expect(keys).toEqual([]);
+    expect(reads).toEqual({ sql: [], kv: [] });
   });
 
-  it("a reader signed in with GitHub reads any repository with their own token and takes no budget", async () => {
-    for (const path of ["/api/review/octo/widgets/1", "/api/review/leanprover-community/mathlib4/42"]) {
-      const h = reviewHarness();
-      signInWithGitHub(h);
-      const keys = reviewLimiter(h.env, false);
-      const calls = gitHubStandIn();
-      const res = await get(h.env, path, { user: "u-human", ip: TEST_IP });
-      expect(res.status, path).toBe(200);
-      expect(keys, path).toEqual([]);
-      expect(gitHubCalls(calls).length, path).toBeGreaterThan(0);
-      expect(new Set(gitHubCalls(calls).map((c) => c.auth)), path).toEqual(new Set([`Bearer ${READER_TOKEN}`]));
-    }
+  it("a reader signed in with GitHub is refused another repository the same way: no call, no accounts query", async () => {
+    const h = reviewHarness();
+    signInWithGitHub(h);
+    const keys = reviewLimiter(h.env, true);
+    const calls = gitHubStandIn();
+    const reads = recordReads(h);
+    const res = await get(h.env, "/api/review/octo/widgets/1", { user: "u-human", ip: TEST_IP });
+    expect(res.status).toBe(403);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect(await res.json()).toEqual({ ok: false, error: OTHER_REPO_ERROR });
+    expect(calls).toEqual([]);
+    expect(keys).toEqual([]);
+    expect(reads.sql.filter((sql) => /\baccounts\b/i.test(sql))).toEqual([]);
+    // Nor any other D1 read: whose session it is does not matter here.
+    expect(reads.sql).toEqual([]);
   });
 
-  it("anyone else loads the server token's repositories, the address's budget taken before the first call", async () => {
+  it("a reader signed in with GitHub loads the two with the server token and the address's budget, never their own", async () => {
+    const h = reviewHarness();
+    signInWithGitHub(h);
+    const events: string[] = [];
+    const keys = reviewLimiter(h.env, true, events);
+    const calls = gitHubStandIn({}, events);
+    const reads = recordReads(h);
+    const signedIn = { user: "u-human", ip: TEST_IP };
+    const res = await get(h.env, PR_PATH, signedIn);
+    expect(res.status).toBe(200);
+    expect(keys).toEqual([`review:${TEST_IP}`]);
+    expect(events[0]).toBe(`limit review:${TEST_IP}`);
+    expect(gitHubCalls(calls).length).toBeGreaterThan(0);
+    expect(new Set(gitHubCalls(calls).map((c) => c.auth))).toEqual(new Set([`Bearer ${SERVER_PAT}`]));
+    expect(reads.sql.filter((sql) => /\baccounts\b/i.test(sql))).toEqual([]);
+    // The payload cache answers their next load free, as it does anyone's.
+    const made = calls.length;
+    expect((await get(h.env, PR_PATH, signedIn)).status).toBe(200);
+    expect(keys).toEqual([`review:${TEST_IP}`]);
+    expect(calls).toHaveLength(made);
+    // Over the budget, they wait like anyone else.
+    const spent = reviewHarness();
+    signInWithGitHub(spent);
+    const spentKeys = reviewLimiter(spent.env, false);
+    const refused = await get(spent.env, PR_PATH, signedIn);
+    expect(refused.status).toBe(429);
+    expect(spentKeys).toEqual([`review:${TEST_IP}`]);
+    expect(calls).toHaveLength(made);
+  });
+
+  it("a reader not signed in loads the two the same way, the address's budget taken before the first call", async () => {
     for (const [path, ip, key] of [
       ["/api/review/leanprover-community/mathlib4/42", TEST_IP, `review:${TEST_IP}`],
       ["/api/review/Deicyde/Mathlib4/7", "2001:db8:1:2::a", "review:2001:db8:1:2::/64"],
@@ -819,11 +884,12 @@ describe("GET /api/review: whose token reads", () => {
     const h = reviewHarness();
     const keys = reviewLimiter(h.env, false);
     const calls = gitHubStandIn();
-    const res = await get(h.env, "/api/review/leanprover-community/mathlib4/42", { ip: TEST_IP });
+    const res = await get(h.env, PR_PATH, { ip: TEST_IP });
     expect(res.status).toBe(429);
     expect(res.headers.get("Retry-After")).toBe("60");
     expect(res.headers.get("Cache-Control")).toBe("no-store");
-    expect(await res.json()).toMatchObject({ ok: false });
+    // Signing in would not help, so the answer does not suggest it.
+    expect(await res.json()).toEqual({ ok: false, error: "too many pull requests loaded from this address; try again in a minute" });
     expect(keys).toEqual([`review:${TEST_IP}`]);
     expect(calls).toEqual([]);
     expect([...h.renderCache.store.keys()].filter((k) => k.startsWith("reviewpayload:"))).toEqual([]);
@@ -887,18 +953,17 @@ describe("GET /api/review: names", () => {
 describe("GET /api/review: what one load may ask of GitHub", () => {
   it("reads at most MAX_LIST_PAGES pages of a list, says so, and follows a next link only on the API", async () => {
     const h = reviewHarness();
-    signInWithGitHub(h);
     const calls = gitHubStandIn({
       reviewComments: (page) => ({
         items: [reviewComment(page)],
-        next: `https://api.github.com/repos/octo/widgets/pulls/1/comments?per_page=100&page=${page + 1}`,
+        next: `${PR_API}/pulls/42/comments?per_page=100&page=${page + 1}`,
       }),
-      issueComments: () => ({ items: [], next: "https://elsewhere.example/repos/octo/widgets/issues/1/comments?page=2" }),
+      issueComments: () => ({ items: [], next: "https://elsewhere.example/repos/leanprover-community/mathlib4/issues/42/comments?page=2" }),
     });
-    const res = await get(h.env, "/api/review/octo/widgets/1", { user: "u-human" });
+    const res = await get(h.env, PR_PATH, { ip: TEST_IP });
     expect(res.status).toBe(200);
     const body = (await res.json()) as { truncated: boolean; decls: Array<{ comments: Array<{ id: number }> }> };
-    expect(calls.filter((c) => c.url.includes("/pulls/1/comments"))).toHaveLength(MAX_LIST_PAGES);
+    expect(calls.filter((c) => c.url.includes("/pulls/42/comments"))).toHaveLength(MAX_LIST_PAGES);
     expect(body.decls[0].comments.map((c) => c.id)).toEqual(Array.from({ length: MAX_LIST_PAGES }, (_, i) => i + 1));
     expect(calls.filter((c) => !c.url.startsWith("https://api.github.com/") && !c.url.startsWith("https://www.wikidata.org/"))).toEqual([]);
     expect(body.truncated).toBe(true);
@@ -906,7 +971,6 @@ describe("GET /api/review: what one load may ask of GitHub", () => {
 
   it("sends at most MAX_MARKDOWN_CALLS bodies to POST /markdown a load, never a crossref comment's, and a cached body costs none", async () => {
     const h = reviewHarness();
-    signInWithGitHub(h);
     const notes = Array.from({ length: MAX_MARKDOWN_BODIES + 20 }, (_, i) => reviewComment(i + 1));
     const crossref = reviewComment(9999, '<a href="https://www.wikidata.org/wiki/Q167">Q167</a> <!-- crossref-bot:Q167 -->');
     const calls = gitHubStandIn({ reviewComments: () => ({ items: [crossref, ...notes] }) });
@@ -915,9 +979,9 @@ describe("GET /api/review: what one load may ask of GitHub", () => {
     const markdownCalls: number[] = [];
     const rendered: number[] = [];
     for (let load = 0; load < MAX_MARKDOWN_BODIES / MAX_MARKDOWN_CALLS + 1; load++) {
-      h.renderCache.store.delete("reviewpayload:octo/widgets:1");
+      h.renderCache.store.delete(PR_CACHE_KEY);
       const before = calls.length;
-      const res = await get(h.env, "/api/review/octo/widgets/1", { user: "u-human" });
+      const res = await get(h.env, PR_PATH, { ip: TEST_IP });
       expect(res.status).toBe(200);
       const body = (await res.json()) as { truncated: boolean; decls: Array<{ comments: Array<{ id: number; bodyHtml: string | null }> }> };
       markdownCalls.push(calls.slice(before).filter((c) => c.url === "https://api.github.com/markdown").length);
@@ -935,7 +999,6 @@ describe("GET /api/review: what one load may ask of GitHub", () => {
 
   it("reads reactions for at most MAX_REACTION_LISTS comments, MAX_REACTION_PAGES pages each, a shown tag's first", async () => {
     const h = reviewHarness();
-    signInWithGitHub(h);
     // Reacted crossref comments of removed tags, then the one of the PR's own tag (Q167).
     const removed = Array.from({ length: MAX_REACTION_LISTS + 5 }, (_, i) => ({
       ...reviewComment(i + 1, `<!-- crossref-bot:Q${i + 1000} -->`),
@@ -946,10 +1009,10 @@ describe("GET /api/review: what one load may ask of GitHub", () => {
       reviewComments: () => ({ items: [...removed, live] }),
       reactions: (id, page) => ({
         items: [{ content: id === 500 ? "-1" : "+1", user: { login: "maintainer" }, created_at: "2026-11-02T00:00:00Z" }],
-        next: `https://api.github.com/repos/octo/widgets/pulls/comments/${id}/reactions?per_page=100&page=${page + 1}`,
+        next: `${PR_API}/pulls/comments/${id}/reactions?per_page=100&page=${page + 1}`,
       }),
     });
-    const res = await get(h.env, "/api/review/octo/widgets/1", { user: "u-human" });
+    const res = await get(h.env, PR_PATH, { ip: TEST_IP });
     expect(res.status).toBe(200);
     const reactionCalls = calls.filter((c) => c.url.includes("/reactions"));
     expect(reactionCalls).toHaveLength(MAX_REACTION_LISTS * MAX_REACTION_PAGES);
@@ -966,7 +1029,6 @@ describe("GET /api/review: what one load may ask of GitHub", () => {
 
   it("reads at most MAX_FILE_FETCHES files a load, a few at a time, and remembers a file and a 404", async () => {
     const h = reviewHarness();
-    signInWithGitHub(h);
     const n = MAX_FILE_FETCHES + 5;
     const diff = Array.from({ length: n }, (_, k) => [
       `diff --git a/Mathlib/F${k}.lean b/Mathlib/F${k}.lean`,
@@ -984,11 +1046,11 @@ describe("GET /api/review: what one load may ask of GitHub", () => {
       inFlight,
     });
     const contents = () => calls.filter((c) => c.url.includes("/contents/"));
-    const res = await get(h.env, "/api/review/octo/widgets/1", { user: "u-human" });
+    const res = await get(h.env, PR_PATH, { ip: TEST_IP });
     expect(res.status).toBe(200);
     const body = (await res.json()) as { truncated: boolean; decls: Array<{ qid: string; decl: string | null; source: string }> };
     expect(contents().map((c) => new URL(c.url).pathname).sort()).toEqual(
-      Array.from({ length: MAX_FILE_FETCHES }, (_, k) => `/repos/octo/widgets/contents/Mathlib/F${k}.lean`).sort(),
+      Array.from({ length: MAX_FILE_FETCHES }, (_, k) => `/repos/leanprover-community/mathlib4/contents/Mathlib/F${k}.lean`).sort(),
     );
     expect(inFlight.max).toBeGreaterThan(1);
     expect(inFlight.max).toBeLessThanOrEqual(6);
@@ -996,15 +1058,14 @@ describe("GET /api/review: what one load may ask of GitHub", () => {
     expect(body.decls[n - 1]).toMatchObject({ decl: null, source: `@[wikidata Q${n}]` });
     expect(body.truncated).toBe(true);
     // The next load reads neither the file nor the 404s again.
-    h.renderCache.store.delete("reviewpayload:octo/widgets:1");
+    h.renderCache.store.delete(PR_CACHE_KEY);
     const made = contents().length;
-    expect((await get(h.env, "/api/review/octo/widgets/1", { user: "u-human" })).status).toBe(200);
+    expect((await get(h.env, PR_PATH, { ip: TEST_IP })).status).toBe(200);
     expect(contents()).toHaveLength(made);
   });
 
   it("shows at most MAX_TAGS tags and MAX_REMOVED_TAGS removed ones, and looks only those up on Wikidata", async () => {
     const h = reviewHarness();
-    signInWithGitHub(h);
     const tagCount = MAX_TAGS + 5;
     const diff = [
       "--- a/Mathlib/Foo.lean",
@@ -1019,7 +1080,7 @@ describe("GET /api/review: what one load may ask of GitHub", () => {
       diff,
       reviewComments: () => ({ items: [reviewComment(1, markers), reviewComment(2, `<!-- crossref-bot:Q${tagCount} -->`)] }),
     });
-    const res = await get(h.env, "/api/review/octo/widgets/1", { user: "u-human" });
+    const res = await get(h.env, PR_PATH, { ip: TEST_IP });
     expect(res.status).toBe(200);
     const body = (await res.json()) as { truncated: boolean; decls: Array<{ qid: string }>; removed: Array<{ qid: string }> };
     expect(body.decls.map((d) => d.qid)).toEqual(Array.from({ length: MAX_TAGS }, (_, k) => `Q${k + 1}`));

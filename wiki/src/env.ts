@@ -17,8 +17,9 @@ export interface Env {
   // limiterIp in security.ts; the flag endpoint has no auth, so the user-keyed
   // EDIT_LIMITER can't cover it). It also caps the CSP report sink under
   // csp:<CF-Connecting-IP> keys (security.ts) and the /review loads the server's
-  // GitHub token pays for under review:<CF-Connecting-IP> keys (review.ts):
-  // separate counters, shared limit and period.
+  // GitHub token pays for, a signed-in reader's too, under
+  // review:<CF-Connecting-IP> keys (review.ts): separate counters, shared limit
+  // and period.
   FLAG_LIMITER: {
     limit: (opts: { key: string }) => Promise<{ success: boolean }>;
   };
@@ -105,7 +106,8 @@ export interface Env {
   // Setting it rotates every pseudonym once (docs/SECRETS.md).
   RESEARCH_EXPORT_SALT?: string;
 
-  // better-auth (used when AUTH_MODE === "oauth")
+  // better-auth (used when AUTH_MODE === "oauth"). Sign-in identifies a person
+  // and keeps none of the provider's OAuth tokens (auth.ts NO_OAUTH_TOKENS).
   BETTER_AUTH_SECRET?: string;
   BETTER_AUTH_URL?: string;
   GITHUB_CLIENT_ID?: string;
@@ -116,11 +118,13 @@ export interface Env {
   // GitHub token for the /review tool's READ calls (PR diff, comments, file
   // contents, /markdown). Authenticated reads get 5000/hr vs the shared 60/hr
   // unauthenticated limit a single page load would blow. A no-scope classic PAT
-  // (or fine-grained read-only) suffices — it only reads public PRs. Posting
-  // still uses the logged-in reviewer's own OAuth token. It reads only for a
-  // reader not signed in with GitHub, only the repositories in review.ts
-  // SERVER_TOKEN_REPOS, within a per-address budget (FLAG_LIMITER), and at most
-  // review.ts MAX_GITHUB_CALLS calls a load.
+  // (or fine-grained read-only) suffices — it only reads public PRs. Every
+  // /review load reads with it, signed in or not (no reader's own GitHub token
+  // is read, and sign-in stores none: auth.ts), of the repositories in review.ts
+  // SERVER_TOKEN_REPOS only (any other gets a 403 before any call), within a
+  // per-address budget (FLAG_LIMITER), and at most review.ts MAX_GITHUB_CALLS
+  // calls a load. Posting uses the reviewer's own "Connect GitHub" token (the
+  // REVIEW_GITHUB_* app below), never this one.
   GITHUB_API_TOKEN?: string;
 
   // Dedicated GitHub *App* for the /review tool's POSTING flow only — kept SEPARATE

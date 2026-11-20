@@ -167,13 +167,16 @@ test("nothing a pull request's data holds runs, adds markup, or reaches the copi
   expect([...new Set(external)].filter((origin) => origin !== "https://cdn.jsdelivr.net")).toEqual([]);
 });
 
-test("a repository outside the server token's two asks the reader to sign in", async ({ page }) => {
-  const error = "Sign in with GitHub to load a pull request outside leanprover-community/mathlib4 and Deicyde/mathlib4.";
-  await openReview(page, { "/api/review/octo/widgets/1": { status: 401, json: { ok: false, needsSignIn: true, error } } });
-  await page.goto("/review?repo=octo/widgets&pr=1");
-  await expect(page.locator("#status")).toHaveText(`Error: ${error} Sign in`);
-  await expect(page.locator("#status a")).toHaveAttribute(
-    "href",
-    `/login?returnTo=${encodeURIComponent(`/review?repo=${encodeURIComponent("octo/widgets")}&pr=1`)}`,
-  );
+test("a repository outside the two this page reviews is refused, signed in or not, and no sign-in is offered", async ({ page, context, baseURL }) => {
+  const error = "This page reviews pull requests of leanprover-community/mathlib4 and Deicyde/mathlib4 only.";
+  // The Worker's own answer, not a stand-in: it refuses before its cache, D1 or GitHub.
+  await openReview(page, {});
+  for (const signedIn of [false, true]) {
+    if (signedIn) await context.addCookies([{ name: "wl_dev_user", value: "u-human", url: baseURL! }]);
+    const answer = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/review/octo/widgets/1");
+    await page.goto("/review?repo=octo/widgets&pr=1");
+    expect((await answer).status()).toBe(403);
+    await expect(page.locator("#status")).toHaveText(`Error: ${error}`);
+    await expect(page.locator("#status a")).toHaveCount(0);
+  }
 });
