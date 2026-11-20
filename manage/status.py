@@ -114,6 +114,12 @@ def _failing(articles: int, errors: int, tokens: int) -> list[str]:
         found.append(f"errors equal articles ({errors}/{articles})")
     if articles > 0 and tokens == 0:
         found.append("tokens unchanged")
+    # Article errors never outnumber articles. site/moderate.py counts a run
+    # that crashed outside the per-article code as one more error, and GET
+    # /api/runs serves no notes, so this is how a crash differs from a night
+    # with no work (0 articles, 0 errors).
+    if errors > articles:
+        found.append(f"errors exceed articles ({errors}/{articles}), so a run crashed")
     return found
 
 
