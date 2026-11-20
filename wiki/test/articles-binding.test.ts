@@ -62,6 +62,7 @@ function parseJsonc(text: string): unknown {
 
 interface WranglerConfig {
   vars: Record<string, string>;
+  observability?: unknown;
   assets?: { binding?: string };
   version_metadata?: { binding?: string };
   d1_databases?: Array<{ binding: string }>;
@@ -117,6 +118,12 @@ describe("wrangler.jsonc", () => {
     expect(bucket.gets).toContain("articles/v1/current.json");
     expect(bucket.gets).toContain(`articles/v1/articles/${WIDGET_PAGEID}.json`);
     expect(bucket.gets.every((key) => key.startsWith("articles/v1/"))).toBe(true);
+  });
+
+  // Roadmap 1.4, beside the handled errors that log at error level (worker-errors.test.ts).
+  // observability.issues takes one key, enabled, in the pinned Wrangler (4.151.3).
+  it("keeps observability on and turns Workers Issues on", () => {
+    expect(config.observability).toEqual({ enabled: true, issues: { enabled: true } });
   });
 });
 

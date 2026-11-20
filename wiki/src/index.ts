@@ -248,7 +248,7 @@ async function renderArticleBase(env: Env, row: ArticleRow): Promise<string> {
   // all 709 rows carry a non-null revid, so this log line firing means a
   // create/seed path regressed.
   if (row.revid === null) {
-    console.log(JSON.stringify({ event: "render-null-revid", slug, resolved_revid: wp.revid }));
+    console.error(JSON.stringify({ event: "render-null-revid", slug, resolved_revid: wp.revid }));
   }
 
   const annotations = JSON.parse(row.annotations) as Annotation[];

@@ -577,7 +577,7 @@ export async function loadReaderHtml(reader: ArticlesReader, article: ArticlesAr
   const html = await reader.text(`reader/${pageid}.html`);
   if (html === null) return null;
   if ((await sha256Hex(html)) !== info.sha256) {
-    console.log(JSON.stringify({ event: "articles-reader-mismatch", pageid }));
+    console.error(JSON.stringify({ event: "articles-reader-mismatch", pageid }));
     return null;
   }
   return html;
@@ -695,7 +695,7 @@ export async function articlesSummaryFor(env: Env, wikipediaTitle: string): Prom
     if (!(await loadCurrent(reader))) return null;
     return await lookupTitle(reader, wikipediaTitle);
   } catch (error) {
-    console.log(JSON.stringify({ event: "articles-box-error", msg: String(error) }));
+    console.error(JSON.stringify({ event: "articles-box-error", msg: String(error) }));
     return null;
   }
 }
@@ -764,7 +764,7 @@ export async function articlesExample(env: Env): Promise<ArticlesExample | null>
     const article = await loadArticle(reader, best.pageid);
     return article ? exampleFrom(current, best, article) : null;
   } catch (error) {
-    console.log(JSON.stringify({ event: "articles-example-error", msg: String(error) }));
+    console.error(JSON.stringify({ event: "articles-example-error", msg: String(error) }));
     return null;
   }
 }
