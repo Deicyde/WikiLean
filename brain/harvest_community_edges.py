@@ -38,11 +38,12 @@ HarvestError = SnapshotBundleError
 NODES = BRAIN / "data" / "nodes.jsonl"
 OUT = BRAIN / "data" / "community_edges.jsonl"
 # A Tau Ceti roadmap (brain/SCHEMA.md "Plan cells") is a plan: never the same object as
-# anything (`xref`) and never a formalization. The Worker refuses both kinds on one
-# (wiki/src/brain-edits.ts); a row stored before that check, or past it, is dropped here,
-# because test_acceptance P18 fails the whole build on a graduated xref that names a plan.
+# anything (`xref`, `matches`) and never a formalization (`formalizes`). The Worker
+# refuses the three kinds on one (wiki/src/brain-edits.ts); a row stored before that
+# check, or past it, is dropped here, because test_acceptance P18 fails the whole build on
+# a graduated xref that names a plan (build_shards folds only the xref rows).
 # The ids are plans_layer.py's PLAN_PREFIX and PLANS_ROOT (test_harvest pins them equal).
-PLAN_REFUSED_KINDS = frozenset({"xref", "formalizes"})
+PLAN_REFUSED_KINDS = frozenset({"xref", "matches", "formalizes"})
 PLAN_PREFIXES = ("tauceti:", "cell:tauceti:", "path:Plans/")
 PLANS_ROOT = "path:Plans"
 XREF_DBS = {
@@ -116,7 +117,7 @@ def validate_edge(
     if src not in node_ids:
         return None, "src not a known node"
     if kind in PLAN_REFUSED_KINDS and (is_plan_id(src) or is_plan_id(dst)):
-        return None, "xref or formalizes on a plan"
+        return None, "xref, matches or formalizes on a plan"
     if kind == "xref":
         if not (isinstance(dst, str) and dst.startswith("xref:")):
             return None, "xref dst malformed"

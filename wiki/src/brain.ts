@@ -700,11 +700,15 @@ export interface BrainLabelRow {
   f?: number;
 }
 
-// Facet bit 16: the row is a Tau Ceti plan cell, a roadmap (brain/build_common.py
-// F_PLAN; brain/SCHEMA.md "Plan cells"). A plan never stands in for the topic it plans.
-// A function declaration, so the modules in brain.ts's import cycle can call it.
-export function isPlanRow(r: { f?: number } | null | undefined): boolean {
-  return ((r?.f ?? 0) & (1 << 16)) !== 0;
+// A labels row of a Tau Ceti plan cell, a roadmap (brain/SCHEMA.md "Plan cells"): facet
+// bit 16 (brain/build_common.py F_PLAN) or a `cell:tauceti:` id. A build gives the two
+// to the same cells (brain/test_cell_shards.py); reading either fails closed, so a row
+// with one and not the other still sorts, gates and is marked as a plan. A plan never
+// stands in for the topic it plans. A function declaration, so the modules in
+// brain.ts's import cycle can call it.
+export function isPlanRow(r: { f?: number; id?: unknown } | null | undefined): boolean {
+  if (((r?.f ?? 0) & (1 << 16)) !== 0) return true;
+  return typeof r?.id === "string" && r.id.startsWith("cell:tauceti:");
 }
 
 export function searchLabels(

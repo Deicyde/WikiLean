@@ -184,7 +184,10 @@ touches it (`plan_cells`, brain/build_cells.py). Built only when plan nodes exis
   `unqualified_names`, `arxiv_ids`, `stacks_tags`, as the plan node gives them
   (`PLAN_ORGAN_FIELDS`), so the shards and their verifier pass it through unchanged. A
   layer id resolves to its roadmap's cell through `aliases.json`, and layer titles are
-  search aliases.
+  search aliases, at most 16 a cell (`AKA_CAP`, `build_cell_shards.py`): a longer roadmap
+  drops the rest, counted in `caps.aka_labels_dropped`, and search finds a dropped title
+  nowhere (102 layer titles on 12 roadmaps in the export reviewed on 2026-11-28). The
+  layer's own id still resolves.
 - **Bonds are synapses of their own kinds**, so a plan never passes for a formalization
   claim: `plan-depends` (one roadmap depends on another: a README line naming it,
   verified at the pin; never the kernel-extracted `depends`), `plan-mentions` (a Lean
@@ -204,28 +207,46 @@ touches it (`plan_cells`, brain/build_cells.py). Built only when plan nodes exis
   roadmaps are titled like the topics they plan. The transfer fallback never resolves to
   one, and the bridge ranks it after every library atom (both its search and statement
   passes); when only plans match, both answer the 404, whose suggestions list every plan
-  those passes found. So a plan is the atom a transfer or the bridge answers with only
-  when q is one of its own ids (the cell's, the roadmap's, a layer's, a `path:Plans`
-  container's). The answer is then that plan alone, with no hits and no `depends`: the
-  bridge reads no library name out of the id. A transfer to a `path:Plans` container
+  those passes found (none for a q under two characters, where suggestions list nothing),
+  and the bridge reads no shard to say so. So a plan is the atom a transfer or the bridge
+  answers with only when q is one of its own ids (the cell's, the roadmap's, a layer's, a
+  `path:Plans` container's). The answer is then that plan alone, with `plan: true`, a note
+  saying what a roadmap is, no hits and no `depends`: the bridge reads no library name
+  out of the id. A transfer to a `path:Plans` container
   answers `match: "none"`, never `field`. On the page a plan is violet, never the formal
   blue, and `path:Plans` is never a library.
-- **The marker.** `plan: true` is on every row that names a plan cell or a `path:Plans`
-  container, and on every answer about one: search and filter hits, suggestions, the
-  bridge's `atoms` and `nearest`, both transfer directions, a card (`cell`, `unit`) and its
-  `synapses_preview`, a neighborhood and its rows, `snippets`, the MCP tools that wrap
-  these, and every `brain/query.py` command. Nothing else carries the key. A bare id inside an answer (a breadcrumb, `containers`, a folder's
-  `cells` or `children`) and the community overlay's stored rows (`/api/brain/edges`) have
-  none: there a plan is known by its id, `cell:tauceti:…` or `path:Plans…`.
-  `test_cell_shards` checks that the prefix and facet bit 16 name the same cells.
-- **Order.** A synapse to a plan cell (`plan-*` kinds only) comes after every library
-  partner, whatever its weight, on a card and in `/api/brain/neighborhood`: a
-  `plan-mentions` weight counts mentions.
-- **Community edges.** No `xref` and no `formalizes` may have a plan (a plan cell, one of
-  its ids, or a `path:Plans` container) at either end: the Worker refuses them on both
-  write routes (`brain-edits.ts`), `harvest_community_edges.py` drops any stored one, and
-  `test_acceptance` P18 fails a build whose base-graph or graduated xref rows name a plan.
-  The other community kinds are allowed.
+- **The marker.** `plan: true` is on every row object that lists a plan cell or a
+  `path:Plans` container, and on every answer about one: search and filter hits,
+  suggestions, the bridge's `atoms` and `nearest` and its answer to a plan's own id, both
+  transfer directions, a card (`cell`, `unit`) and its `synapses_preview`, a neighborhood
+  and its rows, `snippets`, the MCP tools that wrap these, and every `brain/query.py`
+  command (a card's and a folder's `syn` rows included). No library row or answer
+  carries it (a plan card's `organs_by_kind.plan` counts organs of kind `plan`; it is not
+  the marker). A breadcrumb's `{id, label}` entries, a bare id inside an answer
+  (`containers`, a folder's `cells` or `children`) and the community overlay's stored rows
+  (`/api/brain/edges`) have none: there a plan is known by its id, `cell:tauceti:…` or
+  `path:Plans…` (a breadcrumb is all `path:Plans` containers or none, and the answer it
+  sits in carries the marker). Where `f` is at
+  hand too (a labels or filter row, a fetched cell), facet bit 16 or the
+  `cell:tauceti:` id makes a plan, either one, so a row with one and not the other fails
+  closed; a synapse partner, a bare id and the bridge's exact lookup are read by the id.
+  A build gives the two to the same cells, which `test_cell_shards` checks.
+- **Order.** A synapse whose partner is a plan cell or a `path:Plans` container, read by
+  the partner's id, comes after every library partner, whatever its weight: a card's
+  `synapses_preview`, `/api/brain/neighborhood` and its cursor, `brain/query.py`'s cards,
+  folders and neighborhoods, and the page's card, folder panel and ego view (which seats
+  library partners before its 60-seat cut). Within each group the shard's order (weight,
+  then id) holds. On a roadmap's own card every bond is `plan-*`, and its library partners
+  still come first. A `plan-mentions` weight counts mentions, so by weight alone a
+  roadmap would lead most library cards.
+- **Community edges.** No `xref`, no `matches` (a statement that IS a Lean theorem) and
+  no `formalizes` may have a plan (a plan cell, one of its ids, or a `path:Plans`
+  container) at either end: the Worker refuses them on both write routes
+  (`brain-edits.ts`; the page's form does not offer them on a plan), and
+  `harvest_community_edges.py` drops any stored one. `relates`, `mentions` and `cites`
+  are allowed. `test_acceptance` P18 fails a build whose base-graph or graduated xref
+  rows name a plan; it checks xref rows alone because `build_shards.py` folds only those
+  into `xref_index.json`, the one build output a community edge reaches.
 - **Layout.** Outside the core sim, as module discs (layout, "Module bubbles").
 - A dependency between two layers of one roadmap is a bond inside one cell, so it is
   counted (`intracell_plan-depends`) and shows on no card.
@@ -813,6 +834,11 @@ v2 datapoints (active once `catalog/data/external/` is populated):
     roadmap and layer is a plan node, and every held edge is accounted for against the
     previous build: `previous − emitted − gone + newly held = current` by kind and reason
     ("Plans layer" below; skips when no export is staged).
+12. (P18) No base-graph or graduated community xref row names a plan (type `plan`,
+    `tauceti:*`, `cell:tauceti:*`, `path:Plans*`) or carries a plan's provenance, so
+    `xref_index.json` can name none ("Plan cells", "Community edges"). The index on disk
+    is the previous build's (`build_shards.py` runs after this gate), so it is reported,
+    never gated.
 
 ## Provenance & licensing
 

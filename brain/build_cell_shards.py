@@ -1022,8 +1022,9 @@ def build_cell_shards(
     # slots over the names people actually search: measured, `Module.Dual`,
     # `Surjective function` and `extDeriv` were all UNFINDABLE, because the client's
     # search index is built ONLY from this file. A paper title is not a name for the
-    # atom, so statement organs yield first and every searchable label is kept
-    # (max 12 on live data, under AKA_CAP). Whatever a cap drops is COUNTED below
+    # atom, so statement organs yield first. AKA_CAP still drops what passes it: with
+    # the 2026-11-28 Tau Ceti export, 111 labels, 102 of them the layer titles of 12
+    # roadmaps, which search then finds nowhere. Whatever a cap drops is COUNTED below
     # and declared in manifest.caps — never silently (SCHEMA).
     labels = []
     aka_dropped = 0

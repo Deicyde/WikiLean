@@ -205,11 +205,12 @@ async function resolveNodeEndpoint(
 
 // A Tau Ceti roadmap (brain/SCHEMA.md "Plan cells") is what a library PLANS to
 // formalize: never the same object as anything (`xref`, which the harvest turns into
-// xref_index.json's "same object" pairs) and never a formalization (`formalizes`). An
+// xref_index.json's "same object" pairs; `matches`, a literature statement that IS a
+// Lean theorem) and never a formalization (`formalizes`). An
 // endpoint is a plan when the cell that owns it carries facet bit 16 (every plan node id,
 // `tauceti:…`, resolves to its roadmap's cell; one the release lacks was refused above)
 // or when it is a path:Plans container.
-const PLAN_REFUSED_KINDS = new Set(["xref", "formalizes"]);
+const PLAN_REFUSED_KINDS = new Set(["xref", "matches", "formalizes"]);
 async function isPlanEndpoint(
   c: Context<{ Bindings: Env }>,
   release: BrainReleaseContext,
@@ -238,7 +239,7 @@ async function planEdgeRefusal(
       return {
         side,
         id,
-        error: `${side}: a Tau Ceti roadmap is a plan, never the same object as anything (xref) ` +
+        error: `${side}: a Tau Ceti roadmap is a plan, never the same object as anything (xref, matches) ` +
           "nor a formalization (formalizes); use relates, mentions or cites",
       };
     }

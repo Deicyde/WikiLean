@@ -1086,6 +1086,13 @@ const CELL_PLAN = "#c084fc";          // a Tau Ceti roadmap: a plan, never a for
 // cell, whose path:Plans home is no formalization. Every surface asks THIS.
 const isPlanRow = r => !!r && (((r.f || 0) & PLAN_BIT) !== 0);
 const formalHome = r => !!(r && r.p) && !isPlanRow(r);
+// A synapse partner carries no `f`, so a roadmap partner is told by its id, as
+// /api/brain/neighborhood's planRank tells it: every view lists (and seats) library
+// partners before roadmaps, the shard's weight order kept within each (brain/SCHEMA.md
+// "Order"). A stable sort, so a release without plans lists what it listed.
+const isPlanId = id => typeof id === "string" &&
+  (id.startsWith("cell:tauceti:") || id === "path:Plans" || id.startsWith("path:Plans/"));
+const libraryFirst = (a, b) => (isPlanId(a.id) ? 1 : 0) - (isPlanId(b.id) ? 1 : 0);
 const GOLD = "#eab308";               // a hand-written @[wikidata] tag rides in this atom
 function fillFor(item) {
   // a frontier area's tint IS its mean stateability, on the SAME grey→blue
@@ -1698,9 +1705,10 @@ async function renderCellEgo(seq, entry, anim) {
   const kinds = activeKinds(), provs = activeProv();
   const all = (entry.syn || []).map(s =>
     ({a: id, b: s.id, w: s.w, kinds: s.kinds || {}, traces: s.traces || [], tt: s.tt}));
-  let shown = all.filter(e => synVisible(e, kinds, provs));
+  let shown = all.filter(e => synVisible(e, kinds, provs))
+    .sort((x, y) => libraryFirst({id: x.b}, {id: y.b}));
   const skipped = Math.max(0, shown.length - EGO_CAP);
-  shown = shown.slice(0, EGO_CAP);          // syn ships sorted by weight
+  shown = shown.slice(0, EGO_CAP);          // syn ships sorted by weight; roadmaps go last
   const W = stageEl.clientWidth || 800, H = stageEl.clientHeight || 600;
   const cx = W / 2, cy = H / 2;
   const center = {data: {id, label: entry.cell.label || id, type: "cell",
@@ -3733,14 +3741,11 @@ async function renderCellPanel(id, e) {
   }
 
   // synapses, heaviest first (the shard ships them sorted), every Tau Ceti roadmap after
-  // every library partner, as /api/brain/neighborhood orders them (a stable sort, so a
-  // release without plans lists them exactly as before)
+  // every library partner (libraryFirst)
   const kinds = activeKinds(), provs = activeProv();
-  const planSyn = s => { const ks = Object.keys(s.kinds || {});
-                         return ks.length > 0 && ks.every(k => k.startsWith("plan-")) ? 1 : 0; };
   const syn = (e.syn || []).filter(s =>
     synVisible({kinds: s.kinds, traces: s.traces}, kinds, provs))
-    .sort((a, b) => planSyn(a) - planSyn(b));
+    .sort(libraryFirst);
   if (syn.length) {
     const trunc = (e.truncated && e.truncated.syn) || 0;
     html += `<section class="kind"><h3>Synapses <span class="cnt">(${syn.length}${
@@ -4507,7 +4512,8 @@ async function renderSupercellPanel(p) {
     html += `</div></section>`;
   }
   const kinds = activeKinds(), provs = activeProv();
-  const syn = (sc.syn || []).filter(s => synVisible({kinds: s.kinds, traces: s.traces}, kinds, provs));
+  const syn = (sc.syn || []).filter(s => synVisible({kinds: s.kinds, traces: s.traces}, kinds, provs))
+    .sort(libraryFirst);
   if (syn.length) {
     html += `<section class="kind"><h3>Synapses <span class="cnt">(${syn.length}${
       (sc.counts && sc.counts.syn && sc.counts.syn > syn.length) ? ` of ${sc.counts.syn.toLocaleString()}` : ""})</span></h3>`;
@@ -5832,12 +5838,12 @@ async function renderCommunity(apiId, panelId) {
   }
   if (currentUser) {
     // ADD AN EDGE (a connection between this atom and another). A Tau Ceti roadmap is
-    // never the same object as anything, nor a formalization: the API refuses both
-    // kinds on one (brain-edits.ts), so its form does not offer them.
+    // never the same object as anything (xref, matches), nor a formalization: the API
+    // refuses the three kinds on one (brain-edits.ts), so its form does not offer them.
     const planPanel = isPlanRow(labelById && labelById.get(panelId)) ||
       /^path:Plans(\/|$)/.test(panelId || "");
     const kindsUi = planPanel
-      ? COMMUNITY_KINDS_UI.filter(([k]) => k !== "xref" && k !== "formalizes")
+      ? COMMUNITY_KINDS_UI.filter(([k]) => !["xref", "matches", "formalizes"].includes(k))
       : COMMUNITY_KINDS_UI;
     html += `<details class="caddform"><summary>＋ Add a connection (edge)</summary><div class="cform">
       <label>Type<select id="cf-kind">${

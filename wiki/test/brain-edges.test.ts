@@ -1062,7 +1062,7 @@ describe("a Tau Ceti roadmap is never the same object as anything, nor a formali
   }
   const note = { evidence: { note: "n" } };
 
-  it("refuses xref and formalizes with a plan at either end, by any of its ids", async () => {
+  it("refuses xref, matches and formalizes with a plan at either end, by any of its ids", async () => {
     const h = planHarness();
     for (const body of [
       { src: PLAN_ROADMAP, dst: XREF_DST, kind: "xref" },
@@ -1072,6 +1072,9 @@ describe("a Tau Ceti roadmap is never the same object as anything, nor a formali
       { src: OTHER_PLAN, dst: XREF_DST, kind: "xref" },
       { src: CONCEPT, dst: OTHER_PLAN, kind: "formalizes" },
       { src: "path:Plans/TauCeti/math.RT", dst: XREF_DST, kind: "xref" },
+      { src: PLAN_ROADMAP, dst: DECL, kind: "matches" },
+      { src: DECL, dst: PLAN_LAYER1, kind: "matches" },
+      { src: OTHER_PLAN, dst: CONCEPT, kind: "matches" },
     ]) {
       const res = await postEdge(h, { ...body, ...note }, { user: "u-human" });
       expect(res.status, JSON.stringify(body)).toBe(400);
@@ -1101,17 +1104,19 @@ describe("a Tau Ceti roadmap is never the same object as anything, nor a formali
     expect(((await pair.json()) as { rows: Array<{ ok: boolean }> }).rows[0].ok).toBe(true);
   });
 
-  it("still takes the other kinds on a plan, and xref and formalizes without one", async () => {
+  it("still takes the other kinds on a plan, and xref, matches and formalizes without one", async () => {
     const h = planHarness();
     for (const body of [
       { src: PLAN_ROADMAP, dst: CONCEPT, kind: "relates" },
       { src: OTHER_PLAN, dst: DECL, kind: "mentions" },
+      { src: PLAN_LAYER1, dst: CONCEPT, kind: "cites" },
       { src: CONCEPT, dst: XREF_DST, kind: "xref" },
+      { src: DECL, dst: CONCEPT, kind: "matches" },
       { ...REL },
     ]) {
       const res = await postEdge(h, { ...body, ...note }, { user: "u-human" });
       expect(res.status, JSON.stringify(body)).toBe(201);
     }
-    expect(edgeRows(h)).toHaveLength(4);
+    expect(edgeRows(h)).toHaveLength(6);
   });
 });

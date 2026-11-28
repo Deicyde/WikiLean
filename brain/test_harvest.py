@@ -605,11 +605,12 @@ class HarvestTests(unittest.TestCase):
                 {**base, "kind": kind, "src": src, "dst": dst}, universe, pin)
         for plan in plans:
             for kind, src, dst in (("xref", plan, page), ("formalizes", plan, decl),
-                                   ("formalizes", concept, plan)):
+                                   ("formalizes", concept, plan), ("matches", plan, decl),
+                                   ("matches", decl, plan)):
                 with self.subTest(kind=kind, src=src, dst=dst):
                     self.assertEqual(graduate(kind, src, dst),
-                                     (None, "xref or formalizes on a plan"))
-            for kind in ("relates", "mentions"):        # a plan may carry these
+                                     (None, "xref, matches or formalizes on a plan"))
+            for kind in ("relates", "mentions", "cites"):  # a plan may carry these
                 self.assertIsNotNone(graduate(kind, plan, concept)[0], (kind, plan))
         for src in (concept, *lookalikes):              # and everything else still may
             self.assertIsNotNone(graduate("xref", src, page)[0], src)
@@ -618,7 +619,7 @@ class HarvestTests(unittest.TestCase):
             [{**base, "kind": "xref", "src": plans[0], "dst": page},
              {**base, "kind": "xref", "src": concept, "dst": page}], universe, pin)
         self.assertEqual([e["src"] for e in kept], [concept])
-        self.assertEqual(dropped, {"xref or formalizes on a plan": 1})
+        self.assertEqual(dropped, {"xref, matches or formalizes on a plan": 1})
 
     def test_static_node_metadata_position_and_duplicates_are_strict(self) -> None:
         real_ids = harvest.load_node_ids()

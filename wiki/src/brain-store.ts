@@ -254,7 +254,7 @@ export interface BrainStore {
    *  bridge relies on. 3b adds a
    *  `truncated` flag (the bounded D1 pass stopped early) together with the
    *  bridge field that reports it.               [5]  D1: bridge candidates */
-  statementAtoms(q: string, limit: number): Promise<Array<{ id: string; len: number }>>;
+  statementAtoms(q: string, limit: number): Promise<Array<{ id: string; len: number; plan?: true }>>;
 
   /** Heads for ids: a cell gets its raw labels.json row, a supercell its head.
    *  An unknown id is absent. A cell row is exactly the labels.json row (see

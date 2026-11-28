@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import os
 import re
 import subprocess
@@ -78,7 +79,8 @@ class FrontierPageTest(unittest.TestCase):
         # the API refuses both on a plan (wiki/src/brain-edits.ts), so the form hides them
         self.assertIn("const planPanel = isPlanRow(labelById && labelById.get(panelId)) ||", self.html)
         self.assertIn('/^path:Plans(\\/|$)/.test(panelId || "")', self.html)
-        self.assertIn('COMMUNITY_KINDS_UI.filter(([k]) => k !== "xref" && k !== "formalizes")', self.html)
+        self.assertIn('COMMUNITY_KINDS_UI.filter(([k]) => !["xref", "matches", "formalizes"].includes(k))',
+                      self.html)
         self.assertIn('kindsUi.map(([k, l]) => `<option value="${k}">', self.html)
         self.assertNotIn('COMMUNITY_KINDS_UI.map(([k, l]) => `<option', self.html)
 
@@ -86,8 +88,37 @@ class FrontierPageTest(unittest.TestCase):
         self.assertIn('type: h.plan ? "Tau Ceti plan" : h.type}))', self.html)
 
     def test_a_card_lists_every_roadmap_after_every_library_partner(self):
-        self.assertIn('ks.every(k => k.startsWith("plan-")) ? 1 : 0; };', self.html)
-        self.assertIn(".sort((a, b) => planSyn(a) - planSyn(b));", self.html)
+        # the order is the partner's id, as the API's planRank reads it: a roadmap card's
+        # library partners carry plan-* kinds and still come first
+        start = self.html.index("const isPlanId = id =>")
+        end = self.html.index("\n", self.html.index("const libraryFirst = "))
+        harness = self.html[start:end] + """
+const lib = {id: "cell:Q1", w: 2, kinds: {"plan-mentions": 2}};
+const road = {id: "cell:tauceti:TauCetiRoadmap/B", w: 9, kinds: {"plan-depends": 9}};
+const folder = {id: "path:Plans/TauCeti", w: 8, kinds: {"plan-xref": 8}};
+const other = {id: "path:PlansLib", w: 1, kinds: {relates: 1}};
+const own = [road, lib].sort(libraryFirst).map(s => s.id);
+const card = [folder, road, lib, other].sort(libraryFirst).map(s => s.id);
+const plain = [{id: "cell:Q3"}, {id: "cell:Q2"}, {id: "cell:Q4"}].sort(libraryFirst).map(s => s.id);
+console.log(JSON.stringify({own, card, plain, bad: isPlanId(undefined)}));
+"""
+        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as fh:
+            fh.write(harness)
+            script_path = Path(fh.name)
+        self.addCleanup(script_path.unlink, missing_ok=True)
+        result = subprocess.run(["node", str(script_path)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {
+            "own": ["cell:Q1", "cell:tauceti:TauCetiRoadmap/B"],
+            "card": ["cell:Q1", "path:PlansLib", "path:Plans/TauCeti", "cell:tauceti:TauCetiRoadmap/B"],
+            "plain": ["cell:Q3", "cell:Q2", "cell:Q4"],
+            "bad": False,
+        })
+        # every view that lists or seats partners sorts by it before it cuts
+        self.assertEqual(self.html.count(".sort(libraryFirst);"), 2)
+        self.assertIn(".sort((x, y) => libraryFirst({id: x.b}, {id: y.b}));\n"
+                      "  const skipped = Math.max(0, shown.length - EGO_CAP);", self.html)
+        self.assertNotIn("planSyn", self.html)
 
     def test_assessment_is_visible_and_deprioritized_rows_are_not_filtered(self):
         self.assertIn(">assessment</span>", self.html)

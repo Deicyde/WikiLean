@@ -220,7 +220,7 @@ function containsWord(hay: string, needle: string): boolean {
 // match length: a roadmap is titled like the topic it plans ("The Chebotarev density
 // theorem" vs cell:Q1425529), and the bridge takes its depends from the first atom.
 // (isPlanRow is brain.ts's, a function declaration, called only inside functions here.)
-function atomsInStatement(labels: BrainLabelRow[], ql: string): Array<{ id: string; len: number }> {
+function atomsInStatement(labels: BrainLabelRow[], ql: string): Array<{ id: string; len: number; plan?: true }> {
   const hits: Array<{ id: string; len: number; plan: number }> = [];
   for (const r of labels) {
     let best = 0;
@@ -231,7 +231,7 @@ function atomsInStatement(labels: BrainLabelRow[], ql: string): Array<{ id: stri
     if (best) hits.push({ id: r.id, len: best, plan: isPlanRow(r) ? 1 : 0 });
   }
   hits.sort((a, b) => a.plan - b.plan || b.len - a.len || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  return hits.map(({ id, len }) => ({ id, len }));
+  return hits.map(({ id, len, plan }) => ({ id, len, ...(plan ? { plan: true as const } : {}) }));
 }
 
 // ---- the static xref index (GET /api/brain/edges) -----------------------------
@@ -453,7 +453,7 @@ export class StaticStore implements BrainStore {
     return searchLabels(labels, q.toLowerCase(), "", limit);
   }
 
-  async statementAtoms(q: string, limit: number): Promise<Array<{ id: string; len: number }>> {
+  async statementAtoms(q: string, limit: number): Promise<Array<{ id: string; len: number; plan?: true }>> {
     const labels = await cellLabels(this.c, this.release);
     return atomsInStatement(labels, q.toLowerCase()).slice(0, limit);
   }

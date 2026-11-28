@@ -208,11 +208,19 @@ def atom(key: str, args=None) -> tuple[str, dict] | None:
     return (aid, e) if e is not None else None
 
 
-def plan_mark(aid: str) -> dict:
+def plan_mark(aid: object) -> dict:
     """`plan: true` for a Tau Ceti plan cell or a `path:Plans` container, as the API marks
     one (brain/SCHEMA.md "Plan cells"); nothing for a library atom."""
-    plan = (aid.startswith(("cell:tauceti:", "path:Plans/")) or aid == "path:Plans")
+    plan = isinstance(aid, str) and (aid.startswith(("cell:tauceti:", "path:Plans/"))
+                                     or aid == "path:Plans")
     return {"plan": True} if plan else {}
+
+
+def partners(rows: list[dict]) -> list[dict]:
+    """A card's synapse rows as the API lists them: each marked by plan_mark, library
+    partners before roadmaps (SCHEMA "Order"), shard order (heaviest first) kept within
+    each group. A release without plans prints the rows it printed before."""
+    return sorted(({**s, **plan_mark(s.get("id"))} for s in rows), key=lambda s: "plan" in s)
 
 
 def _fail(msg: str, **kw) -> int:
@@ -225,7 +233,8 @@ def cmd_cell(args) -> int:
     if got is None:
         return _fail("unresolvable key (no atom owns it)", key=args.key)
     aid, e = got
-    print(json.dumps({"ok": True, "key": args.key, "id": aid, **plan_mark(aid), **e},
+    print(json.dumps({"ok": True, "key": args.key, "id": aid, **plan_mark(aid), **e,
+                      **({"syn": partners(e["syn"])} if "syn" in e else {})},
                      ensure_ascii=False))
     return 0
 
@@ -256,7 +265,7 @@ def cmd_neighborhood(args) -> int:
         if kinds:  # filter the traces too — asking for `depends` must not dump `links`
             syn = [{**s, "traces": [t for t in s.get("traces", []) if t["kind"] in kinds]}
                    for s in syn]
-        syn = [{**s, **plan_mark(s["id"])} for s in syn]
+        syn = partners(syn)
         print(json.dumps({"ok": True, "id": aid, **plan_mark(aid), "synapses": syn,
                           "returned": len(syn),
                           "counts": e.get("counts"),
@@ -291,7 +300,7 @@ def cmd_neighborhood(args) -> int:
         if s.get("truncated"):
             row["truncated"] = s["truncated"]
         out.append(row)
-    out.sort(key=lambda s: (-s["w"], s["id"]))
+    out.sort(key=lambda s: ("plan" in s, -s["w"], s["id"]))  # library partners first
     if not out:
         return _fail("no synapses (or unknown atom)", id=aid)
     print(json.dumps({"ok": True, "id": aid, **plan_mark(aid), "synapses": out,
@@ -317,7 +326,8 @@ def cmd_supercell(args) -> int:
     e = supercell_entry(path)
     if e is None:
         return _fail("unknown supercell", path=path)
-    print(json.dumps({"ok": True, **plan_mark(path), **e}, ensure_ascii=False))
+    print(json.dumps({"ok": True, **plan_mark(path), **e,
+                      **({"syn": partners(e["syn"])} if "syn" in e else {})}, ensure_ascii=False))
     return 0
 
 

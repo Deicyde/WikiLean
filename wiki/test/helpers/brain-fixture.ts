@@ -639,6 +639,11 @@ export interface BrainFixtureOpts {
   secondPlanCell?: boolean;
   // the TauCeti LIBRARY's own folder path:TauCeti, which the real tree has beside path:Plans
   libraryTauCeti?: boolean;
+  // with planCell: PLAN_CELL depends on PLAN_PARTNER2, a plan-depends bond heavier than
+  // its library partner's, so shard order lists the roadmap partner first
+  roadmapPartner?: boolean;
+  // with planCell: PLAN_CELL's shard caps its synapse list (5 withheld)
+  planTruncated?: boolean;
   // null → 404 the whole suffix index (decl_exists must still answer; only the
   // namespace-resolution suggestions go away)
   suffixIndex?: null;
@@ -720,6 +725,17 @@ function buildFixtureRelease(opts: BrainFixtureOpts): FixtureRelease {
   const cells = fixtureCells();
   if (opts.planCell) {
     cells[PLAN_CELL] = planCellSpec();
+    if (opts.planTruncated) {
+      const plan = cells[PLAN_CELL];
+      plan.synTotal = (plan.syn ?? []).length + 5;
+      plan.truncated = { syn: 5 };
+    }
+    if (opts.roadmapPartner) {
+      const plan = cells[PLAN_CELL];
+      plan.syn = [{ id: PLAN_PARTNER2, w: 30, kinds: { "plan-depends": 30 }, traces: [
+        { kind: "plan-depends", src: PLAN_ROADMAP, dst: "tauceti:TauCetiRoadmap/Modules", prov: 0,
+          evidence: { method: "atlas-verified-line" } }] }, ...(plan.syn ?? [])];
+    }
     if (opts.secondPlanCell) cells[PLAN_CELL_2] = planCell2Spec();
     // the mirror of the roadmap's bond (a synapse ships on both endpoints), heaviest
     // first as the shards order them: a plan-mentions weight counts mentions, so it

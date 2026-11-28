@@ -90,9 +90,10 @@ arXiv statement) · `invocation` and `related` (a formalizes grade that never me
 · `special_case` and `generalization` (an attach grade that did NOT merge) ·
 `plan-depends`, `plan-mentions`, `plan-xref` and `plan-cites` (what a Tau Ceti roadmap
 states: a roadmap it depends on, a Lean name it uses, a Stacks tag or arXiv paper it
-cites — a plan, never a formalization claim; plan cells carry facet bit 16, and every
-row or answer naming one says `plan: true`, so never cite a roadmap as where a concept is
-formalized).
+cites — a plan, never a formalization claim; plan cells carry facet bit 16, every row
+or answer naming one says `plan: true` (a breadcrumb entry or a bare id does not: a
+roadmap's id starts `cell:tauceti:`), and roadmap partners list after every library
+partner, so never cite a roadmap as where a concept is formalized).
 
 **`formalizes` and `matches` are NOT synapse kinds.** They are strong bonds that fuse
 organs INTO one cell, so they never join two atoms — read them off an organ's `bond`

@@ -308,7 +308,10 @@ fixtures.
 - No scheduling of producers 2 and 3, and no switch of the Brain's Tau Ceti layer to them
   ([`BRAIN-PRODUCERS.md`](BRAIN-PRODUCERS.md)); that change lands with
   [`BRAIN-TAUCETI.md`](BRAIN-TAUCETI.md)'s step 8.
-- No plan cells on `/brain` and nothing on D1 yet (below).
+- Plan cells reach `/brain` only from a live build: production serves a replay, which has
+  none (below). Nothing about plans is on D1 yet; the D1 design for their names
+  (`plan_names_from`, migration `0004`) is [`BRAIN-D1.md`](BRAIN-D1.md) section 8, step 3b,
+  and is not built.
 
 ## In the Brain
 
@@ -333,8 +336,9 @@ is authoritative; three things differ from the proposal:
   producer to export the atlas's ids.
 - **A roadmap is a cell, its layers are its organs** (v3 "Plan cells" in `brain/SCHEMA.md`),
   not a supercell as sketched here: supercell ids are `path:` ids everywhere the Worker, the
-  page and `brain/query.py` resolve an atom. The D1 side stays open: the held list served or
-  not, and a `plan_kind`/`state` column on `labels`, decided with `migrations-brain/0002`.
+  page and `brain/query.py` resolve an atom. On D1 a plan's names sort after every library
+  name ([`BRAIN-D1.md`](BRAIN-D1.md), step 3b). Still open there: the held list served or not,
+  and a `plan_kind`/`state` column on `labels`.
 
 ### Running the producer in the nightly
 

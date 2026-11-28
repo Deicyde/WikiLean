@@ -82,6 +82,12 @@ const INSTRUCTIONS =
   "match:'none' with `nearest` candidates instead of a forced weak grounding (a forced " +
   "match is what creates hallucinated citations). When the best hit is a generalization or " +
   "special_case rather than exact, a top-level `note` says so. " +
+  "TAU CETI ROADMAPS: a roadmap (an id cell:tauceti:…, under path:Plans) plans a " +
+  "formalization and is never one. Every row and every answer about one, or about a " +
+  "path:Plans folder, carries plan: true; roadmaps rank after every library atom and " +
+  "partner. When only roadmaps match q, brain_bridge and brain_transfer return an isError " +
+  "404 whose `suggestions` list them; asked for by its own id, a roadmap answers " +
+  "match:'none' with no hits. " +
   "SNAPSHOT ECHO: every response carries release_id plus snapshot:{generated_at,pin}. " +
   "release_id identifies the whole release. generated_at and pin are opaque provenance " +
   "values of the release's inputs: compare them for equality, never parse them, and do " +
@@ -115,6 +121,8 @@ export const TOOLS: ToolDef[] = [
       "stated `confidence_floor` it returns match:'none' with `nearest` candidates rather " +
       "than a forced weak grounding (which is what creates hallucinated citations); when the " +
       "best hit is a generalization/special_case not an exact formalization, a `note` says so. " +
+      "A Tau Ceti roadmap (plan: true) is never a hit: when only roadmaps match, the call is " +
+      "an isError 404 whose `suggestions` list them. " +
       "Ends with `next_tools`. THEN: brain_cell for the full atom, decl_exists to re-verify " +
       "every name you write, brain_neighborhood for the dependency chain.",
     inputSchema: obj(
@@ -174,7 +182,9 @@ export const TOOLS: ToolDef[] = [
       "(e.g. 'nearest is a generalization'). direction=formal_to_informal: q is a Lean decl name " +
       "→ the same atom's concept organs (multi-to-multi: Module answers with BOTH module and " +
       "vector space). A field-of-study concept answers with its supercell (the Mathlib FOLDER " +
-      "that is its formal home) — honest, not a miss. Empty results carry near-miss suggestions.",
+      "that is its formal home) — honest, not a miss. Empty results carry near-miss suggestions. " +
+      "A Tau Ceti roadmap (plan: true) is never the free-text answer: when only roadmaps match, " +
+      "the call is an isError 404 whose `suggestions` list them.",
     inputSchema: obj(
       {
         q: { type: "string", description: "concept text/QID/slug (informal_to_formal) or decl name (formal_to_informal)" },
@@ -206,7 +216,7 @@ export const TOOLS: ToolDef[] = [
       "cannot reach (brain/query.py --full serves it) — it is NOT an unwitnessed bond. " +
       "`withheld_by_shard` counts synapses the shard cap withheld, and `truncated` is true " +
       "whenever any synapse is missing. Stable order (-w, id), every Tau Ceti roadmap partner " +
-      "(plan-* kinds only) after every library partner: walk long chains across turns " +
+      "(a cell:tauceti: id; its row says plan: true) after every library partner: walk long chains across turns " +
       "with the opaque `cursor` (response returns `next_cursor` when more remain — the shard " +
       "cap is the only HARD stop and stays counted in withheld_by_shard). `min_w` floors " +
       "synapse weight. Accepts any organ id.",

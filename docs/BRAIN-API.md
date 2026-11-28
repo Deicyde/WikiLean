@@ -290,14 +290,19 @@ caps at 50.
 
 A Tau Ceti roadmap (a plan cell, facet bit 16) is never the free-text answer: the
 fallback skips it, so a q that only roadmaps match returns 404 with them in
-`suggestions`, as `/api/brain/bridge` does. Asked for by its own id (the roadmap's or one
-of its layers'), a roadmap answers `match: "none"`, `hits: []` and `plan: true` here and on
-the bridge, and so does a `path:Plans` container, which is never a `field`. Every row that
-names either, and every answer about one, carries `plan: true`: search and filter hits,
+`suggestions`, as `/api/brain/bridge` does (a q under two characters lists none, as
+suggestions never do). Asked for by its own id (the roadmap's or one of its layers'), a
+roadmap answers `match: "none"`, `hits: []`, `plan: true` and a note saying it plans a
+formalization, here and on the bridge (whose `depends` is then empty and untruncated), and
+so does a `path:Plans` container, which is never a `field`. Every row object that lists
+either, and every answer about one, carries `plan: true`: search and filter hits,
 `suggestions`, the bridge's `atoms` and `nearest`, both directions here, a card and its
-`synapses_preview`, a neighborhood and its rows, and snippets. A bare id (a breadcrumb,
-`containers`) and `/api/brain/edges` rows do not: know a plan there by its id,
-`cell:tauceti:…` or `path:Plans…`.
+`synapses_preview`, a neighborhood and its rows, and snippets. A breadcrumb's
+`{id, label}` entries, a bare id (`containers`, a folder's cells and children) and
+`/api/brain/edges` rows do not: know a plan there by its id, `cell:tauceti:…` or
+`path:Plans…` (a breadcrumb is all `path:Plans` containers or none, and the answer it sits
+in is marked). Where a row also carries `f`, bit
+16 marks a plan too, either one enough (`brain/SCHEMA.md` "Plan cells", "The marker").
 
 ### `GET /api/brain/neighborhood?id=&kinds=&limit=&traces=&min_w=&cursor=&min_conf=`
 
@@ -307,9 +312,11 @@ filters the traces too, so asking for `depends` never dumps `links`);
 `limit` ≤ 200 (default 50); `traces=0` omits traces for a compact partner list.
 
 Rows come in a **stable `(-w, id)` order** so a long-running agent can walk a
-chain across turns. A Tau Ceti roadmap partner (a synapse of `plan-*` kinds only) comes
-after every library partner, whatever its weight: a `plan-mentions` weight counts a
-roadmap's mentions, not a formal bond. Without plans the order is unchanged.
+chain across turns. A Tau Ceti roadmap partner (a `cell:tauceti:…` or `path:Plans…` id,
+whose row says `plan: true`) comes after every library partner, whatever its weight: a
+`plan-mentions` weight counts a roadmap's mentions, not a formal bond. The partner's id
+decides, not the bond's kinds, so on a roadmap's own card, where every bond is `plan-*`,
+the library partners still come first. Without plans the order is unchanged.
 
 - `cursor` — an **opaque, versioned, release-bound** token; pass the previous
   response's `next_cursor` back to resume. `next_cursor` is present only while
@@ -603,7 +610,12 @@ snapshots comes later.
 - Community-edit writes (`POST /api/brain/edge`, `/node`, `/quickstatements`,
   and the deletes) take a session or a bearer. The pipeline bearer declares
   `actor_type`; an agent token from `/agents` always writes `ai` and deletes
-  only AI-made rows (docs/AGENT-CONTRIBUTIONS.md).
+  only AI-made rows (docs/AGENT-CONTRIBUTIONS.md). An `xref`, `matches` or
+  `formalizes` edge with a Tau Ceti roadmap or a `path:Plans` container at either end
+  is refused with a 400 naming the side (a quickstatements row with one fails whole):
+  a roadmap is never the same object as anything, nor a formalization. `relates`,
+  `mentions` and `cites` may name one (`brain/SCHEMA.md` "Plan cells", "Community
+  edges").
 - `GET /decl/<name>` — durable decl resolver; 302 → mathlib4_docs, or JSON
   (module, docs_url, reverse citations) with `Accept: application/json`.
 

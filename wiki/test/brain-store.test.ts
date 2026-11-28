@@ -376,6 +376,24 @@ describe("a plan cell never stands in for the topic it plans", () => {
     expect(seen).toEqual([...library, ...roadmaps]);
   });
 
+  it("seats a roadmap's library partner before a heavier roadmap partner on its own card", async () => {
+    // every bond on a roadmap's card is plan-*, so the order reads the partner's id
+    const ids = (rows: unknown) => (rows as Array<{ id: string }>).map((r) => r.id);
+    const marks = (rows: unknown) => (rows as Array<{ id: string; plan?: true }>).map((r) => r.plan ?? null);
+    const h = setup();
+    installBrainFixture(h.env, { planCell: true, roadmapPartner: true });
+    const card = (await getJson(h.env, `/api/brain/cell?key=${enc(PLAN_CELL)}`)).j;
+    expect(ids(card.synapses_preview)).toEqual([MODULE_CELL, PLAN_PARTNER2]); // w 20, then w 30
+    expect(marks(card.synapses_preview)).toEqual([null, true]);
+    const url = `/api/brain/neighborhood?id=${enc(PLAN_CELL)}&traces=0`;
+    expect(ids((await getJson(h.env, url)).j.synapses)).toEqual([MODULE_CELL, PLAN_PARTNER2]);
+    const first = (await getJson(h.env, `${url}&limit=1`)).j;
+    expect(ids(first.synapses)).toEqual([MODULE_CELL]);
+    const next = (await getJson(h.env, `${url}&limit=1&cursor=${enc(String(first.next_cursor))}`)).j;
+    expect(ids(next.synapses)).toEqual([PLAN_PARTNER2]);
+    expect(next.next_cursor ?? null).toBeNull();
+  });
+
   it("ranks a plan after every supercell in a search", async () => {
     const h = setup();
     installBrainFixture(h.env, { prependLabels: [{ ...PLAN_ROW, label: "LinearAlgebra roadmap",

@@ -2,8 +2,9 @@
 // roadmap is listed and marked, and never answers for the library. The ordering and
 // store-seam tests are in brain-store.test.ts.
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { _resetBrainAssetMemo } from "../src/brain.js";
-import { _resetXrefCaches, _setBrainStoreForTests } from "../src/brain-store.js";
+import { _resetBrainAssetMemo, BrainReleaseUnavailableError } from "../src/brain.js";
+import { _resetXrefCaches, _setBrainStoreForTests, type CellEntry } from "../src/brain-store.js";
+import { StaticStore } from "../src/brain-store-static.js";
 import { setup, get, blockNetwork } from "./helpers/harness.js";
 import {
   installBrainFixture,
@@ -252,5 +253,214 @@ describe("every listing of a plan says plan: true", () => {
     expect(transfer.j).not.toHaveProperty("plan");
     const filter = await ask("/api/brain/filter?f=0&type=supercell&limit=500", opts);
     expect(marked(filter.j.hits)).not.toContain("path:TauCeti");
+  });
+});
+
+describe("a plan is read from its labels row, its bit or its id", () => {
+  // A build gives facet bit 16 and the cell:tauceti: prefix to the same cells
+  // (brain/test_cell_shards.py). A row with one and not the other is still a plan.
+  const BIT_ONLY = { id: "cell:plansource:Roadmap/Other", label: "Zorblax roadmap", f: 1 << 16, p: PLAN_TOPIC };
+  const ID_ONLY = { id: "cell:tauceti:TauCetiRoadmap/NoBit", label: "Vector space",
+    aka: ["Layer 0: vector spaces"], f: 0, p: PLAN_TOPIC };
+
+  it("a row with the bit and another prefix is listed as a plan and never answers", async () => {
+    const opts = { planCell: true, prependLabels: [BIT_ONLY] };
+    // found by the search pass alone, by both, by the statement pass alone
+    for (const q of ["zorblax", "zorblax roadmap", "Prove the zorblax roadmap."]) {
+      const { status, j } = await bridge(q, opts);
+      expect([q, status]).toEqual([q, 404]);
+      expect(j.suggestions).toEqual([planRow(BIT_ONLY.id)]);
+    }
+    // beside a library atom it is listed after it, and marked
+    const BIT_GROUP = { id: "cell:plansource:Roadmap/Groups", label: "Group roadmap", f: 1 << 16, p: PLAN_TOPIC };
+    const side = await bridge("group", { planCell: true, prependLabels: [BIT_GROUP] });
+    expect(side.status).toBe(200);
+    const atoms = side.j.atoms as Row[];
+    expect(atoms[0]).toMatchObject({ id: ABELIAN_CELL });
+    expect(atoms[0]).not.toHaveProperty("plan");
+    expect(atoms.find((a) => a.id === BIT_GROUP.id)).toEqual(planRow(BIT_GROUP.id));
+    const search = await ask("/api/brain/search?q=zorblax", opts);
+    expect(search.j.hits).toEqual([planRow(BIT_ONLY.id)]);
+    const filter = await ask(`/api/brain/filter?f=${1 << 16}&limit=500`, opts);
+    expect(filter.j.hits).toContainEqual(planRow(BIT_ONLY.id));
+  });
+
+  it("a row with the id and no bit never takes a library atom's name", async () => {
+    const opts = { planCell: true, prependLabels: [ID_ONLY] };
+    const b = await bridge("Vector space", opts);
+    expect(b.status).toBe(200);
+    const atoms = b.j.atoms as Row[];
+    expect(atoms[0]).toMatchObject({ id: MODULE_CELL });
+    expect(atoms[0]).not.toHaveProperty("plan");
+    for (const a of atoms.filter((x) => x.id === ID_ONLY.id)) expect(a).toMatchObject({ plan: true });
+    expect(b.j.hits).toEqual((await bridge("Vector space", {})).j.hits);
+    const t = await toFormal("Vector space", opts);
+    expect(t.j).toMatchObject({ ok: true, id: MODULE_CELL });
+    const search = await ask("/api/brain/search?q=vector%20space", opts);
+    const hits = search.j.hits as Row[];
+    expect(hits[0]).toMatchObject({ id: MODULE_CELL });
+    expect(hits[hits.length - 1]).toEqual(planRow(ID_ONLY.id));
+  });
+});
+
+describe("a fetched cell is a plan by its bit too", () => {
+  // a cell with facet bit 16 under another prefix: every answer about it is marked
+  const OTHER = "cell:plansource:Roadmap/Other";
+  function otherHarness() {
+    class Other extends StaticStore {
+      async cellPage(id: string): Promise<CellEntry | null> {
+        if (id === OTHER) {
+          return { cell: { id: OTHER, anchor: "plansource:Roadmap/Other", label: "Other roadmap", f: 1 << 16 },
+                   organs: [], syn: [{ id: MODULE_CELL, w: 1, kinds: { "plan-mentions": 1 } }],
+                   counts: { syn: 1, organs: 0 } } as unknown as CellEntry;
+        }
+        return super.cellPage(id);
+      }
+    }
+    const h = setup();
+    installBrainFixture(h.env, { planCell: true });
+    _setBrainStoreForTests((c, release) => new Other(c, release));
+    return h;
+  }
+
+  it("on the card, the neighborhood, snippets and both transfer directions", async () => {
+    const h = otherHarness();
+    for (const path of [`cell?key=${enc(OTHER)}`, `neighborhood?id=${enc(OTHER)}`, `snippets?id=${enc(OTHER)}`,
+      `transfer?q=${enc(OTHER)}&direction=informal_to_formal`, `transfer?q=${enc(OTHER)}&direction=formal_to_informal`]) {
+      const res = await get(h.env, `/api/brain/${path}`);
+      const j = (await res.json()) as Row;
+      expect([path, res.status, j.plan]).toEqual([path, 200, true]);
+    }
+    const t = (await (await get(h.env, `/api/brain/transfer?q=${enc(OTHER)}&direction=informal_to_formal`)).json()) as Row;
+    expect(t).toMatchObject({ match: "none", hits: [] });
+    expect(String(t.note)).toContain("Tau Ceti roadmap");
+  });
+});
+
+describe("the bridge's 404 for roadmaps alone", () => {
+  it("reads no roadmap's shard, so an unreadable one is still the 404", async () => {
+    class Broken extends StaticStore {
+      async cellPage(id: string): Promise<CellEntry | null> {
+        if (id === PLAN_CELL) throw new BrainReleaseUnavailableError("r", "ASSETS", "test");
+        return super.cellPage(id);
+      }
+    }
+    const h = setup();
+    installBrainFixture(h.env, { planCell: true });
+    _setBrainStoreForTests((c, release) => new Broken(c, release));
+    const res = await get(h.env, `/api/brain/bridge?q=${enc("Representation theory")}`);
+    expect(res.status).toBe(404);
+    expect(((await res.json()) as Row).suggestions).toEqual([planRow(PLAN_CELL)]);
+    // the fault is live: the plan's own card cannot be read
+    expect((await get(h.env, `/api/brain/cell?key=${enc(PLAN_CELL)}`)).status).toBe(503);
+  });
+
+  it("lists nothing for a one-letter query, as suggestions never do", async () => {
+    const zeta = { id: "cell:tauceti:TauCetiRoadmap/Zeta", label: "ζ functions", f: 1 << 16, p: PLAN_TOPIC };
+    const opts = { planCell: true, prependLabels: [zeta] };
+    const one = await bridge("ζ", opts);
+    expect(one.status).toBe(404);
+    expect(one.j.suggestions).toEqual([]);
+    const two = await bridge("ζ fu", opts);
+    expect(two.status).toBe(404);
+    expect(two.j.suggestions).toEqual([planRow(zeta.id)]);
+  });
+});
+
+describe("a plan's own id on the bridge says what it is", () => {
+  it("marks the answer, gives the roadmap's note and no depends, however capped its shard", async () => {
+    for (const opts of [{ planCell: true }, { planCell: true, planTruncated: true }]) {
+      const { status, j } = await bridge(PLAN_CELL, opts);
+      expect(status).toBe(200);
+      expect(j).toMatchObject({ ok: true, match: "none", plan: true, hits: [] });
+      expect(String(j.note)).toContain("Tau Ceti roadmap: it plans a formalization");
+      expect(String(j.note)).toContain("so no Mathlib declaration is its organ");
+      expect(j.depends).toEqual({ partners: [], returned: 0, total: 0, withheld_by_shard: 0, truncated: false });
+    }
+    // the cap is real: the card counts what the shard withheld
+    const card = await ask(`/api/brain/cell?key=${enc(PLAN_CELL)}`, { planCell: true, planTruncated: true });
+    expect(JSON.stringify(card.j)).toContain('"syn":5');
+    const folder = await bridge(PLAN_TOPIC);
+    expect(folder.j).toMatchObject({ ok: true, match: "none", plan: true, hits: [] });
+    expect(String(folder.j.note)).toContain("folder of Tau Ceti roadmaps");
+    const library = await bridge(MODULE_CELL);
+    expect(library.j).not.toHaveProperty("plan");
+    expect(String(library.j.note ?? "")).not.toContain("Tau Ceti");
+  });
+});
+
+describe("a synapse row without a string id", () => {
+  it("is no plan, and the card and the neighborhood still answer", async () => {
+    const syn = [{ w: 3, kinds: { relates: 3 } }, { id: MODULE_CELL, w: 1, kinds: { links: 1 } }];
+    class Odd extends StaticStore {
+      async cellPage(id: string): Promise<CellEntry | null> {
+        if (id === "cell:Fake") {
+          return { cell: { id: "cell:Fake", anchor: "Q1", label: "Fake" }, organs: [], syn,
+                   counts: { syn: syn.length, organs: 0 } } as unknown as CellEntry;
+        }
+        return super.cellPage(id);
+      }
+    }
+    const h = setup();
+    installBrainFixture(h.env, { planCell: true });
+    _setBrainStoreForTests((c, release) => new Odd(c, release));
+    for (const path of ["/api/brain/cell?key=cell:Fake", "/api/brain/neighborhood?id=cell:Fake&traces=0"]) {
+      const res = await get(h.env, path);
+      expect([path, res.status]).toEqual([path, 200]);
+      expect(JSON.stringify(await res.json())).not.toContain('"plan"');
+    }
+  });
+});
+
+// What the review of 8c64321d found its own suite let through (each kills mutants).
+describe("the marker, by route", () => {
+  const marked = (rows: unknown) => (rows as Row[]).filter((r) => r.plan === true).map((r) => r.id);
+
+  it("a roadmap's own card marks none of its library partners", async () => {
+    const { j } = await ask(`/api/brain/cell?key=${enc(PLAN_CELL)}`);
+    expect((j.synapses_preview as Row[]).map((r) => r.id)).toEqual([MODULE_CELL]);
+    expect(marked(j.synapses_preview)).toEqual([]);
+  });
+
+  it("formal_to_informal tells a roadmap from a folder of roadmaps", async () => {
+    const plan = await toInformal(PLAN_CELL);
+    expect(String(plan.j.note)).not.toContain("folder of");
+    expect(String(plan.j.note)).toContain("so no concept is its organ");
+    const folder = await toInformal(PLAN_TOPIC);
+    expect(String(folder.j.note)).toContain("folder of Tau Ceti roadmaps");
+  });
+
+  it("informal_to_formal says no declaration is a roadmap's organ", async () => {
+    const plan = await toFormal(PLAN_CELL);
+    expect(String(plan.j.note)).toContain("so no Mathlib declaration is its organ");
+    const folder = await toFormal(PLAN_TOPIC);
+    expect(String(folder.j.note)).toContain("not a Mathlib folder");
+  });
+
+  it("a neighborhood marks its roadmap rows with traces=0 and with a kinds filter", async () => {
+    for (const extra of ["&traces=0", "&kinds=plan-mentions", "&kinds=plan-mentions&traces=0"]) {
+      const { j } = await ask(`/api/brain/neighborhood?id=${enc(MODULE_CELL)}${extra}`);
+      expect([extra, marked(j.synapses)]).toEqual([extra, [PLAN_CELL, PLAN_PARTNER2]]);
+    }
+  });
+
+  it("a filter under path:Plans marks every row", async () => {
+    for (const type of ["cell", "supercell"]) {
+      const { j } = await ask(`/api/brain/filter?f=0&type=${type}&under=${enc("path:Plans")}`);
+      const hits = j.hits as Row[];
+      expect(hits.length).toBeGreaterThan(0);
+      expect(hits.every((x) => x.plan === true)).toBe(true);
+    }
+  });
+
+  it("the bridge's 404 lists all ten plans its two passes found, each once", async () => {
+    const A = [1, 2, 3, 4, 5].map((i) => ({ id: `cell:tauceti:K/A${i}`, label: `Quux blat ${"vwxyz"[i - 1]}`, f: 1 << 16 }));
+    const B = [1, 2, 3, 4, 5].map((i) => ({ id: `cell:tauceti:K/B${i}`, label: "Quux", f: 1 << 16 }));
+    const { status, j } = await bridge("quux blat", { planCell: true, prependLabels: [...A, ...B] });
+    expect(status).toBe(404);
+    const ids = (j.suggestions as Row[]).map((x) => x.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect([...ids].sort()).toEqual([...A, ...B].map((r) => r.id).sort());
+    expect(marked(j.suggestions).length).toBe(10);
   });
 });

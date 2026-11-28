@@ -677,6 +677,113 @@ class Cards(unittest.TestCase):
                       supercell_entry=lambda p: {"id": p})
             self.assertEqual(got.get("plan"), want, path)
 
+    def test_every_card_marks_its_partners_and_lists_roadmaps_last(self) -> None:
+        import argparse
+        plan, beta = f"cell:{ALPHA}", "cell:tauceti:TauCetiRoadmap/Beta"
+        # shard order is heaviest first, so two roadmaps lead this library card's rows
+        syn = [{"id": plan, "w": 5, "kinds": {"plan-mentions": 5}, "traces": []},
+               {"id": beta, "w": 4, "kinds": {"plan-mentions": 4}, "traces": []},
+               {"id": "cell:Q1", "w": 3, "kinds": {"depends": 3}, "traces": []},
+               {"id": "cell:Q3", "w": 1, "kinds": {"relates": 1}, "traces": []}]
+        want = [("cell:Q1", None), ("cell:Q3", None), (plan, True), (beta, True)]
+
+        def rows(got: dict, key: str) -> list:
+            return [(r["id"], r.get("plan")) for r in got[key]]
+
+        for fn, key in (("cmd_cell", "syn"), ("cmd_neighborhood", "synapses")):
+            got = self.run_cmd(fn, "cell:Q2", {"syn": [dict(r) for r in syn]})
+            self.assertNotIn("plan", got, fn)
+            self.assertEqual(rows(got, key), want, fn)
+        entry = {"id": "path:Mathlib/AlgebraicGeometry", "kind": "supercell",
+                 "syn": [dict(r) for r in syn], "cells": [plan]}
+        folder = query_run("cmd_supercell", argparse.Namespace(path="Mathlib/AlgebraicGeometry"),
+                           supercell_entry=lambda p: entry)
+        self.assertNotIn("plan", folder)
+        self.assertEqual(rows(folder, "syn"), want)
+        self.assertEqual(folder["cells"], [plan])  # bare ids stay bare
+        # a roadmap's own card: its library partner (plan-mentions) before a heavier
+        # roadmap partner (plan-depends), as the API's planRank orders them by id
+        own = [{"id": beta, "w": 5, "kinds": {"plan-depends": 5}, "traces": []},
+               {"id": "cell:Q1", "w": 2, "kinds": {"plan-mentions": 2}, "traces": []}]
+        for fn, key in (("cmd_cell", "syn"), ("cmd_neighborhood", "synapses")):
+            got = self.run_cmd(fn, plan, {"syn": [dict(r) for r in own]})
+            self.assertIs(got.get("plan"), True, fn)
+            self.assertEqual(rows(got, key), [("cell:Q1", None), (beta, True)], fn)
+
+    def test_a_card_without_roadmap_partners_prints_what_it_printed(self) -> None:
+        import argparse
+        library = [{"id": "cell:Q1", "w": 3, "kinds": {"depends": 3}, "traces": []},
+                   {"id": "cell:Q3", "w": 1, "kinds": {"relates": 1}, "traces": []}]
+        entry = {"label": "x", "syn": [dict(r) for r in library], "counts": {"syn": 2}}
+        got = self.run_cmd("cmd_cell", "cell:Q2", entry)
+        self.assertEqual(list(got), ["ok", "key", "id", "label", "syn", "counts"])
+        self.assertEqual(got["syn"], library)
+        folder = query_run("cmd_supercell", argparse.Namespace(path="path:Mathlib/X"),
+                           supercell_entry=lambda p: {"id": p, "syn": [dict(r) for r in library]})
+        self.assertEqual(list(folder), ["ok", "id", "syn"])
+        self.assertEqual(folder["syn"], library)
+        self.assertEqual(self.run_cmd("cmd_cell", "cell:Q2", {"label": "x"}),
+                         {"ok": True, "key": "cell:Q2", "id": "cell:Q2", "label": "x"})
+
+    def test_the_full_neighborhood_lists_a_heavier_roadmap_after_its_library_partners(self) -> None:
+        import argparse
+        plan = f"cell:{ALPHA}"
+        rows = [{"src": "cell:Q2", "dst": plan, "w": 9, "kinds": {"plan-mentions": 9}},
+                {"src": "cell:Q1", "dst": "cell:Q2", "w": 3, "kinds": {"depends": 3}},
+                {"src": "cell:Q2", "dst": "cell:Q4", "w": 1, "kinds": {"relates": 1}}]
+
+        class Store:
+            def iter_synapses(self, endpoint, kinds):
+                return iter(rows)
+
+        got = query_run("cmd_neighborhood", argparse.Namespace(key="cell:Q2", kinds=None, full=True),
+                        atom=lambda key, args: ("cell:Q2", {}), _store=lambda args: Store(),
+                        _metadata=lambda store, table: {})
+        self.assertEqual([(r["id"], r.get("plan")) for r in got["synapses"]],
+                         [("cell:Q1", None), ("cell:Q4", None), (plan, True)])
+
+    def test_the_marker_reads_the_atom_a_key_resolves_to(self) -> None:
+        import argparse
+        plan = f"cell:{ALPHA}"
+        layer = f"{ALPHA}#layer-0-x"
+        for fn in ("cmd_cell", "cmd_organs", "cmd_path", "cmd_neighborhood"):
+            got = query_run(fn, argparse.Namespace(key=layer, kind=None, kinds=None, full=False),
+                            atom=lambda key, args: (plan, {"syn": []}))
+            self.assertIs(got.get("plan"), True, fn)
+        # a folder named without its path: prefix
+        got = query_run("cmd_supercell", argparse.Namespace(path="Plans/TauCeti"),
+                        supercell_entry=lambda p: {"id": p})
+        self.assertIs(got.get("plan"), True)
+        # a kinds filter keeps the marker on the rows it keeps
+        syn = [{"id": plan, "w": 2, "kinds": {"plan-mentions": 2}, "traces": []},
+               {"id": "cell:Q1", "w": 3, "kinds": {"depends": 3}, "traces": []}]
+        got = query_run("cmd_neighborhood",
+                        argparse.Namespace(key="cell:Q2", kinds="plan-mentions", full=False),
+                        atom=lambda key, args: ("cell:Q2", {"syn": syn}))
+        self.assertEqual([(r["id"], r.get("plan")) for r in got["synapses"]], [(plan, True)])
+
+    def test_a_row_without_a_string_id_is_no_plan(self) -> None:
+        import query
+        self.assertEqual(query.plan_mark(None), {})
+        self.assertEqual(query.plan_mark(7), {})
+        self.assertEqual(query.partners([{"w": 1}]), [{"w": 1}])
+
+
+def query_run(fn: str, args, **patches) -> dict:
+    """Run a brain/query.py command with module attributes patched; its JSON output."""
+    import query
+    saved = {name: getattr(query, name) for name in patches}
+    out = StringIO()
+    try:
+        for name, value in patches.items():
+            setattr(query, name, value)
+        with redirect_stdout(out):
+            getattr(query, fn)(args)
+    finally:
+        for name, value in saved.items():
+            setattr(query, name, value)
+    return json.loads(out.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
