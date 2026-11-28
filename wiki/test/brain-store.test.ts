@@ -274,6 +274,75 @@ describe("a plan cell never stands in for the topic it plans", () => {
     expect((withPlan.j.depends as { total: number }).total).toBeGreaterThan(0);
   });
 
+  it("lists a plan the bridge's search pass alone finds after the library atom", async () => {
+    // q is a substring of the plan's title but does not contain it, so only the search
+    // pass finds the plan and only the statement pass ("vector space") finds Module
+    const h = setup();
+    installBrainFixture(h.env, { prependLabels: [{ ...PLAN_ROW,
+      label: "every finitely generated vector space has a basis", aka: ["Layer 0: modules"] }] });
+    const { status, j } = await getJson(h.env, `/api/brain/bridge?q=${enc("finitely generated vector space")}`);
+    expect(status).toBe(200);
+    const atoms = (j.atoms as Array<{ id: string; resolved_from: string }>)
+      .map(({ id, resolved_from }) => ({ id, resolved_from }));
+    expect(atoms).toEqual([
+      { id: MODULE_CELL, resolved_from: "statement" },
+      { id: PLAN_ROW.id, resolved_from: "search" },
+    ]);
+  });
+
+  // "characters" is in a layer title of the fixture's roadmap and in no library name
+  it("answers the transfer fallback with a 404 when only a plan matches", async () => {
+    const h = setup();
+    installBrainFixture(h.env, { planCell: true });
+    const { status, j } = await getJson(h.env, "/api/brain/transfer?q=characters&direction=informal_to_formal");
+    expect(status).toBe(404);
+    expect(j).toMatchObject({ ok: false, error: "no atom matched q" });
+    expect(j.suggestions).toEqual([expect.objectContaining({ id: PLAN_CELL, plan: true })]);
+  });
+
+  it("answers the bridge with a 404 when only a plan matches", async () => {
+    const h = setup();
+    installBrainFixture(h.env, { planCell: true });
+    const { status, j } = await getJson(h.env, "/api/brain/bridge?q=characters");
+    expect(status).toBe(404);
+    expect(j).toMatchObject({ ok: false, match: "none" });
+    expect(j.suggestions).toEqual([expect.objectContaining({ id: PLAN_CELL, plan: true })]);
+  });
+
+  it("still resolves a plan by its own id, marked and with no formalization", async () => {
+    const h = setup();
+    installBrainFixture(h.env, { planCell: true });
+    const transfer = await getJson(h.env, `/api/brain/transfer?q=${enc(PLAN_CELL)}&direction=informal_to_formal`);
+    expect(transfer.status).toBe(200);
+    expect(transfer.j).toMatchObject({ ok: true, id: PLAN_CELL, match: "none", plan: true, hits: [] });
+    const bridge = await getJson(h.env, `/api/brain/bridge?q=${enc(PLAN_CELL)}`);
+    expect(bridge.status).toBe(200);
+    expect((bridge.j.atoms as object[])[0]).toMatchObject({ id: PLAN_CELL, plan: true });
+    expect(bridge.j).toMatchObject({ match: "none", depends: { total: 0 } });
+  });
+
+  it("never calls a folder of roadmaps a field", async () => {
+    const h = setup();
+    installBrainFixture(h.env, { planCell: true });
+    const { status, j } = await getJson(h.env,
+      `/api/brain/transfer?q=${enc("path:Plans/TauCeti/math.RT")}&direction=informal_to_formal`);
+    expect(status).toBe(200);
+    expect(j).toMatchObject({ ok: true, kind: "supercell", match: "none", plan: true, hits: [] });
+    expect(j).not.toHaveProperty("container");
+  });
+
+  it("marks a plan and a folder of roadmaps plan: true in a search, and nothing else", async () => {
+    const h = setup();
+    installBrainFixture(h.env, { planCell: true });
+    const plans = await getJson(h.env, "/api/brain/search?q=characters");
+    expect(plans.j.hits).toEqual([expect.objectContaining({ id: PLAN_CELL, plan: true })]);
+    const folder = await getJson(h.env, `/api/brain/search?q=${enc("tau ceti")}`);
+    expect(folder.j.hits).toContainEqual(expect.objectContaining({ id: "path:Plans/TauCeti", plan: true }));
+    const library = await getJson(h.env, "/api/brain/search?q=vector");
+    expect(JSON.stringify(library.j)).toContain(MODULE_CELL);
+    expect(JSON.stringify(library.j)).not.toContain('"plan"');
+  });
+
   it("ranks a plan after every supercell in a search", async () => {
     const h = setup();
     installBrainFixture(h.env, { prependLabels: [{ ...PLAN_ROW, label: "LinearAlgebra roadmap",

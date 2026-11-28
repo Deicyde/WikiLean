@@ -231,7 +231,9 @@ export interface BrainStore {
   /** Agent-search name hits in rank order, at most `limit` per kind; the caller
    *  promotes, dedupes and caps. `q` is lowercased by the store (toLowerCase).
    *  Static: searchLabels over the cells, then supercells whose label or organ
-   *  label starts with q, then those containing it; it loads labels.json and
+   *  label starts with q, then those containing it, then the Tau Ceti plan cells
+   *  (facet bit 16), which rank after every cell and every supercell in every
+   *  store (brain/SCHEMA.md "Plan cells"); it loads labels.json and
    *  then supercells.json whatever the kind. D1: exact, prefix and fragment
    *  tiers, cells and supercells interleaved per tier; 3b widens the result
    *  with each hit's tier and the text hits, together with the route that
@@ -239,13 +241,17 @@ export interface BrainStore {
   searchNames(q: string, kind: "" | "cell" | "supercell", limit: number): Promise<AtomHead[]>;
 
   /** Cell name hits only, at most `limit`, for suggestions, the transfer
-   *  fallback and bridge candidates. `q` is lowercased by the store. Static:
-   *  searchLabels over labels.json only.     [5]  D1: search, cells only */
+   *  fallback and bridge candidates. `q` is lowercased by the store. Plan cells
+   *  (facet bit 16) rank after every library cell, whatever their tier: the
+   *  transfer fallback and the bridge rely on it. Static: searchLabels over
+   *  labels.json only.     [5]  D1: search, cells only */
   searchCellNames(q: string, limit: number): Promise<BrainLabelRow[]>;
 
   /** Atoms whose label or aka (4 or more UTF-16 units, lowercased) appears
    *  word-bounded in q (lowercased by the store), each with its longest such
-   *  name's length, sorted by (-len, id), at most `limit`. 3b adds a
+   *  name's length, sorted by (plan, -len, id), at most `limit`: every plan
+   *  cell (facet bit 16) after every library atom, whatever its length, as the
+   *  bridge relies on. 3b adds a
    *  `truncated` flag (the bounded D1 pass stopped early) together with the
    *  bridge field that reports it.               [5]  D1: bridge candidates */
   statementAtoms(q: string, limit: number): Promise<Array<{ id: string; len: number }>>;

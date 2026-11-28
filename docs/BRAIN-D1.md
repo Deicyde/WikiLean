@@ -272,7 +272,10 @@ Order of the hits:
 1. the exact-key promotion, as today (agents only, `brain-api.ts:1554-1565`), tagged
    `matched`;
 2. name hits: exact, then prefix, then fragment, each tier with cells before supercells,
-   deduplicated by owner, tagged `index: "names"` plus `tier`;
+   deduplicated by owner, tagged `index: "names"` plus `tier`; a Tau Ceti plan cell (bit 16
+   of `labels.f`) comes after every other name hit, whatever its tier, as in the static
+   store since PR #231 (`brain/SCHEMA.md`, "Plan cells"), so a plan never pushes a library
+   cell out of the 5 hits the transfer fallback and the bridge read;
 3. text hits, tagged `index: "texts"` plus `node` and `score`, up to `text_limit`.
 
 Page hits also carry the matched name, plus `f` and `libs` for cells, or `type` (`area` or
@@ -302,6 +305,14 @@ D1 version works like this:
    top 5 can have at most four atoms ranked above it in any chunk.
 4. **Bounds.** Only the first 2,000 characters of q are scanned, and at most 4 chunks are
    sent. A call that stops at either bound reports `statement_scan: "truncated"`.
+5. **Plan cells.** A Tau Ceti plan cell (bit 16 of `labels.f`) ranks after every library
+   atom, whatever its length, as `atomsInStatement` does since PR #231 (`brain/SCHEMA.md`,
+   "Plan cells"): a roadmap is titled like the topic it plans, and the bridge reads its
+   `depends` from the first atom. So each chunk's query joins `labels`
+   (`JOIN labels l ON l.ds = n.ds AND l.id = n.owner`) and orders by
+   `(l.f & 65536) != 0, len DESC, owner`, and the stopping rule counts library hits only:
+   it stops once it holds 5 hits that are not plans and the next unqueried candidate is
+   shorter than the 5th of them. A plan fills only the slots no library atom takes.
 
 `len16` is the lowercased name's length in UTF-16 units, stored by the builder, so lengths
 match what JS computes for the lowercased candidates. Within these bounds the results equal
@@ -500,13 +511,13 @@ explorerScope(scope, part) -> {nodes, edges, bubbles, universe} or one precomput
 
 | Reader | Replacement | Change |
 |---|---|---|
-| `searchLabels`, `suggestionsFor`, the free-text fallback, `brain.ts:696-712`, `brain-api.ts:683-688`, `846-854` | The name tiers. | exact matches rank above prefix matches; 2-character queries lose substring matches (`brain.ts:708`) |
+| `searchLabels`, `suggestionsFor`, the free-text fallback, `brain.ts:696-712`, `brain-api.ts:683-688`, `846-854` | The name tiers. | exact matches rank above prefix matches; 2-character queries lose substring matches (`brain.ts:708`); plan cells stay after every other hit, as today |
 | `searchFor`, `brain-api.ts:1512-1586` | The single search endpoint. | Text hits and index tags are new. A supercell prefix hit now ranks above a cell fragment hit; today all supercell hits come after all cell hits (`1574-1584`). Supercells also match on their whole path after `path:`, as the page's area search does (`build_brain_page.py:4524`). |
 | `filterFor` cells, `brain-api.ts:1438-1442`, `1478-1489` | `filterCells`, paging on `labels.ord`. | short pages (decision 7) |
 | `filterFor` `under=`, `1443-1476` | `cell_under`, read in ord order. | none |
 | `filterFor` supercells, `1424-1437` | `filterSupercells`, paging on `supercells.ord`. | short pages |
 | `partnerLabels`, `2238-2245` | `labelRows` for at most 12 ids (`2233`). | none |
-| `bridgeFor` candidates, `atomsInStatement`, `2321-2338`, `2288-2300` | The name tiers limited to 5, then the statement pass. | same results within its bounds; `statement_scan` reports when it stops at one |
+| `bridgeFor` candidates, `atomsInStatement`, `2321-2338`, `2288-2300` | The name tiers limited to 5, then the statement pass. | same results within its bounds, plans last as today; `statement_scan` reports when it stops at one |
 
 **Community edits** (the overlay itself stays in `wikilean`)
 

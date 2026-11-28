@@ -12,10 +12,12 @@
 // requiredBrainAssetJson); the xref caches below are keyed by release id too.
 // A StaticStore instance lives for one request (storeFor) and holds its
 // request, its release and, once /edges has read it, the xref index promise.
-// Keep this module's top level free of brain.ts value uses:
-// brain.ts imports brain-api.ts, which imports this module, so when brain.ts
-// is the entry point this module evaluates before brain.ts's own bindings
-// exist.
+// Keep this module's top level free of brain.ts value uses: brain.ts imports
+// brain-api.ts, which imports brain-store.ts, which imports this module, so when
+// brain.ts is the entry point this module evaluates before brain.ts's own
+// bindings exist. (brain-api.ts is bound the same way, for BRAIN_ID_RE and
+// isPlanRow; a hoisted function declaration such as isPlanRow is callable early,
+// but read nothing of brain.ts's at top level in either module.)
 import type { Context } from "hono";
 import type { Env } from "./env.js";
 import {

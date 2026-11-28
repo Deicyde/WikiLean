@@ -422,12 +422,21 @@ function droppedInV3(key: string): string | null {
   return null;
 }
 
+// The plans tree (brain/SCHEMA.md "Reserved root"): path:Plans and the containers
+// under it hold Tau Ceti roadmaps, never a library's folder.
+function isPlansPath(id: string): boolean {
+  return id === "path:Plans" || id.startsWith("path:Plans/");
+}
+
+// `plan: true` marks a Tau Ceti roadmap (or a container of them) wherever one is
+// listed, so an agent can tell it from a library atom without a second call.
 function pickSuggestion(r: BrainLabelRow): Record<string, unknown> {
   return {
     id: r.id,
     label: r.label,
     ...(r.aka?.length ? { aka: r.aka } : {}),
     ...(r.p ? { supercell: r.p } : {}),
+    ...(isPlanRow(r) ? { plan: true } : {}),
   };
 }
 
@@ -594,10 +603,12 @@ async function informalToFormal(c: Ctx, release: BrainReleaseContext, q: string,
   let resolved = await resolveAtomKey(c, release, q);
   let resolvedFrom: string | null = resolved?.resolved_from ?? null;
   if (!resolved && q.length >= 2) {
-    // free text: best label/aka search hit
-    const hits = await storeFor(c, release).searchCellNames(q, 5);
-    if (hits.length) {
-      resolved = { id: hits[0].id, resolved_from: "label" };
+    // free text: best label/aka search hit. Never a Tau Ceti plan: plans rank last, so
+    // one leads only when no library cell's label or aka contains q, and the honest
+    // answer is then the 404 below, which lists it among the suggestions.
+    const hit = (await storeFor(c, release).searchCellNames(q, 5)).find((r) => !isPlanRow(r));
+    if (hit) {
+      resolved = { id: hit.id, resolved_from: "label" };
       resolvedFrom = "search";
     }
   }
@@ -631,7 +642,18 @@ async function informalToFormal(c: Ctx, release: BrainReleaseContext, q: string,
     // (per-hit breadcrumb is reserved for the bridge, which spans atoms)
     ...(atom.breadcrumb ? { breadcrumb: atom.breadcrumb } : {}),
   };
-  if (atom.kind === "supercell") {
+  if (isPlanRow(atom) || isPlansPath(atom.id)) {
+    // reached only by the plan's own ids: a Tau Ceti roadmap (or a container of them) is
+    // what a library plans to formalize, so it has no formal home of its own
+    body.match = "none";
+    body.hits = [];
+    body.plan = true;
+    body.note =
+      atom.kind === "supercell"
+        ? "this is a folder of Tau Ceti roadmaps, not a Mathlib folder: it holds plans, never a formalization"
+        : "this is a Tau Ceti roadmap: it plans a formalization and is never one, so no Mathlib declaration is its organ";
+    if (atom.cell?.supercells?.length) body.containers = atom.cell.supercells;
+  } else if (atom.kind === "supercell") {
     // rule 5: a field-of-study concept's formal home is a FOLDER, not a decl.
     // That is the honest answer, not an empty result — say so.
     body.match = "field";
@@ -1210,6 +1232,7 @@ export async function searchFor(c: Ctx, release: BrainReleaseContext, qRaw: stri
     label: h.label ?? null,
     ...(h.aka?.length ? { aka: h.aka } : {}),
     ...(h.n_cells ? { n_cells: h.n_cells } : {}),
+    ...(isPlansPath(h.id) ? { plan: true } : {}),
     ...extra,
   });
 
@@ -1942,10 +1965,11 @@ export async function bridgeFor(c: Ctx, release: BrainReleaseContext, qRaw: stri
   }
   const store = storeFor(c, release);
   // labels CONTAINING the query (short concept queries)… A Tau Ceti plan cell found
-  // here waits until after the statement pass: a query equal to a roadmap's title
-  // contains no library label, so the plan would lead and the depends below, read
-  // from the first atom, would be its plan bonds (none). statementAtoms ranks its own
-  // plans last, so every library atom precedes every plan (SCHEMA "Plan cells").
+  // here waits until after the statement pass: no library label contains a query equal
+  // to a roadmap's title, so this pass would find the plan alone, it would lead, and the
+  // depends below, read from the first atom, would be its plan bonds (none).
+  // statementAtoms ranks its own plans last, so every library atom precedes every plan
+  // (SCHEMA "Plan cells").
   const plansFound: string[] = [];
   for (const r of await store.searchCellNames(q, 5)) {
     if (seen.has(r.id)) continue;
@@ -1969,28 +1993,33 @@ export async function bridgeFor(c: Ctx, release: BrainReleaseContext, qRaw: stri
       seen.add(id);
     }
   }
-  if (!considered.length) {
-    return {
-      status: 404,
-      body: {
-        ok: false,
-        error: "no atom matched q",
-        q,
-        match: "none",
-        suggestions: await suggestionsFor(c, release, q),
-        hint: "try /api/brain/search?q= for fuzzy lookup, then /api/brain/cell",
-      },
-    };
-  }
+  const noAtom = async (): Promise<ApiResult> => ({
+    status: 404,
+    body: {
+      ok: false,
+      error: "no atom matched q",
+      q,
+      match: "none",
+      suggestions: await suggestionsFor(c, release, q),
+      hint: "try /api/brain/search?q= for fuzzy lookup, then /api/brain/cell",
+    },
+  });
+  if (!considered.length) return await noAtom();
 
   const top = considered.slice(0, 3);
   const fetched = await Promise.all(top.map((a) => atomFor(c, release, a.id)));
+  // Plans come last, so a plan in the first slot means every candidate is one: only
+  // roadmaps matched, and a roadmap is never the atom whose depends this returns. The
+  // honest answer is the 404, whose suggestions list them. A plan's own id (the exact
+  // lookup) still resolves to it.
+  if (!exact && isPlanRow(fetched[0])) return await noAtom();
   const atomsOut = top.map((a, i) => ({
     id: a.id,
     kind: fetched[i]?.kind ?? null,
     label: fetched[i]?.label ?? null,
     resolved_from: a.resolved_from,
     ...(fetched[i]?.breadcrumb ? { breadcrumb: fetched[i]!.breadcrumb } : {}),
+    ...(isPlanRow(fetched[i]) || isPlansPath(a.id) ? { plan: true } : {}),
   }));
 
   // 2. rank decl organs ACROSS the top atoms (exact first, then atom order, name)
@@ -2434,7 +2463,11 @@ curl 'https://wikilean.jackmccarthy.org/api/brain/filter?f=1&amp;under=path:Math
 <p>Label search over the atom index. Matches an atom's own label AND its <code>aka</code> list —
 every organ's label — so <code>q=Vector space</code> returns the <b>Module</b> atom. A key that
 resolves exactly (QID, decl name, slug, xref id) is promoted to the top hit.
-<code>type</code> ∈ <code>cell|supercell</code>.</p>
+<code>type</code> ∈ <code>cell|supercell</code>. A Tau Ceti roadmap (facet bit 16) ranks after
+every library atom and folder; it, and a folder of roadmaps under <code>path:Plans</code>, says
+<code>plan: true</code> here, in <code>suggestions</code> and in the bridge's <code>atoms</code>.
+Transfer and the bridge answer with a roadmap only when <code>q</code> is one of its own ids;
+when only roadmaps match, they return the 404 with them in <code>suggestions</code>.</p>
 <pre><code>curl 'https://wikilean.jackmccarthy.org/api/brain/search?q=vector%20space'</code></pre>
 
 <h3>Related routes</h3>

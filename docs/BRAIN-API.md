@@ -288,6 +288,13 @@ unformalized. A decl whose atom holds no concept organ is a *formal-only cell*
 (5,082 of these ship), which the `note` says explicitly. `limit` defaults to 10,
 caps at 50.
 
+A Tau Ceti roadmap (a plan cell, facet bit 16) is never the free-text answer: the
+fallback skips it, so a q that only roadmaps match returns 404 with them in
+`suggestions`, as `/api/brain/bridge` does. Asked for by its own id, a roadmap answers
+`match: "none"`, `hits: []` and `plan: true`, and so does a `path:Plans` container,
+which is never a `field`. Every listing of either (search hits, `suggestions`, the
+bridge's `atoms`) carries `plan: true`.
+
 ### `GET /api/brain/neighborhood?id=&kinds=&limit=&traces=&min_w=&cursor=&min_conf=`
 
 An atom's **synapses** — one aggregated row per partner atom, not raw edges.

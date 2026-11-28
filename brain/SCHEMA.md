@@ -199,11 +199,16 @@ touches it (`plan_cells`, brain/build_cells.py). Built only when plan nodes exis
   would claim an external-page or arXiv-statement organ the plan cell does not hold. No
   formalization bit either: a layer's `state` is the roadmap's own claim.
 - **Search.** A plan cell never answers an exact name (it resolves by its own ids
-  through `aliases.json`), ranks after every atom and every supercell in a search, and
-  after every library atom in the bridge (both its search and statement passes), so it
-  never becomes the atom whose `depends` the bridge returns: roadmaps are titled like the
-  topics they plan. On the page it is violet, never the formal blue, and `path:Plans`
-  is never a library.
+  through `aliases.json`) and ranks after every atom and every supercell in a search:
+  roadmaps are titled like the topics they plan. The transfer fallback never resolves to
+  one, and the bridge ranks it after every library atom (both its search and statement
+  passes); when only plans match, both answer the 404, whose suggestions list them. So a
+  plan is the atom a transfer or the bridge answers with only when q is one of its own
+  ids, and then with no hits and no `depends`. Wherever an API lists a plan cell or a
+  `path:Plans` container (search hits, suggestions, the bridge's atoms, a transfer
+  answer) it says `plan: true`, and a transfer to a `path:Plans` container answers
+  `match: "none"`, never `field`. On the page it is violet, never the formal blue, and
+  `path:Plans` is never a library.
 - **Layout.** Outside the core sim, as module discs (layout, "Module bubbles").
 - A dependency between two layers of one roadmap is a bond inside one cell, so it is
   counted (`intracell_plan-depends`) and shows on no card.
