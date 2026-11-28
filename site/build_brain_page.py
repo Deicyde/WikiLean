@@ -415,7 +415,7 @@ body.embed .wl-header, body.embed #crumbbar { display:none; }   /* flex column f
     <label><input type="checkbox" data-k="cites,co-statement" checked> literature</label>
     <label><input type="checkbox" data-k="relates" checked> wikidata relations</label>
     <label><input type="checkbox" data-k="mentions" checked> article mentions</label>
-    <label title="bonds a Tau Ceti roadmap states: a dependency on another roadmap (a README line that names it), a Lean declaration it names, a Stacks tag it cites. A plan, never a formalization claim."><input type="checkbox" data-k="plan-depends,plan-mentions,plan-xref,plan-cites" checked> plans</label>
+    <label class="plan-ui" style="display:none" title="bonds a Tau Ceti roadmap states: a dependency on another roadmap (a README line that names it), a Lean declaration it names, a Stacks tag it cites. A plan, never a formalization claim."><input type="checkbox" data-k="plan-depends,plan-mentions,plan-xref,plan-cites" checked> plans</label>
   </span>
   <span class="grp"><b>Structure</b>
     <label title="Tint each cell by its dependency-flow community — clusters of atoms that lean on each other, regardless of which folder the tree files them under (arXiv 2604.24797's Finding 1). Needs the level's synapse web, so it works where the cells are few enough to fetch."><input type="checkbox" id="commColor" checked> logical communities</label>
@@ -442,8 +442,8 @@ body.embed .wl-header, body.embed #crumbbar { display:none; }   /* flex column f
     <button class="fchip" data-fbit="16" title="cells whose concept is formalized — a Mathlib declaration formalizes it">formalized</button>
     <button class="fchip" data-fbit="64" title="cells holding an annotated WikiLean article organ">article</button>
     <button class="fchip" data-fbit="128" title="cells holding an arXiv statement organ (a TheoremGraph match)">literature</button>
-    <span class="fgrouplabel" title="What a library PLANS to formalize, not what it contains: Tau Ceti's roadmaps, each a cell whose organs are its layers.">Plans:</span>
-    <button class="fchip" data-fbit="65536" title="Tau Ceti roadmaps — a roadmap cell lists its layers, each with the coverage state the roadmap claims for itself (never a formalization status)">Tau Ceti roadmaps</button>
+    <span class="fgrouplabel plan-ui" style="display:none" title="What a library PLANS to formalize, not what it contains: Tau Ceti's roadmaps, each a cell whose organs are its layers.">Plans:</span>
+    <button class="fchip plan-ui" style="display:none" data-fbit="65536" title="Tau Ceti roadmaps — a roadmap cell lists its layers, each with the coverage state the roadmap claims for itself (never a formalization status)">Tau Ceti roadmaps</button>
     <span class="note" id="filterstat"></span>
   </span>
 </div>
@@ -459,7 +459,7 @@ body.embed .wl-header, body.embed #crumbbar { display:none; }   /* flex column f
       dots = <b>cells</b> (atoms of organs) ·
       <span style="color:#3b82f6">blue</span> = has a Lean formalization ·
       <span style="color:#8c959f">grey</span> = no formal home yet ·
-      <span style="color:#c084fc">violet</span> = a Tau Ceti roadmap (a plan) ·
+      <span class="plan-ui" style="display:none"><span style="color:#c084fc">violet</span> = a Tau Ceti roadmap (a plan) ·</span>
       gold ring = a hand-written <span style="color:#eab308">@[wikidata]</span> tag ·
       lines = <b>synapses</b> (thicker = more bonds):
       <span style="color:#a78bfa">formal deps</span> ·
@@ -699,6 +699,7 @@ const crumbEl = $("#crumbpath");   // the bar also holds Sources + the status (r
 const esc = s => String(s ?? "").replace(/[&<>"']/g,
   c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
+const PLAN_BIT = 1 << 16;   // facet bit 16 = the cell is a Tau Ceti plan (SCHEMA "Plan cells")
 const isCellId = id => typeof id === "string" && id.startsWith("cell:");
 const isPathId = id => typeof id === "string" && id.startsWith("path:");
 
@@ -706,6 +707,9 @@ async function ensureLabels() {
   if (!labels) {
     labels = await releaseJson("cells/labels.json");
     labelById = new Map(labels.map(r2 => [r2.id, r2]));
+    // the plan chrome (chip, layer toggle, legend) only for a release that has plans
+    const hasPlans = labels.some(r2 => ((r2.f || 0) & PLAN_BIT) !== 0);
+    document.querySelectorAll(".plan-ui").forEach(el => { el.style.display = hasPlans ? "" : "none"; });
   }
   return labels;
 }
@@ -1077,7 +1081,6 @@ const SHADE = "#22304d";              // supercell fill — the canvas is always
 const CELL_FORMAL = "#3b82f6";        // the atom has a decl organ (a formal home)
 const CELL_INFORMAL = "#8c959f";      // atom with no attached declaration organ
 const CELL_PLAN = "#c084fc";          // a Tau Ceti roadmap: a plan, never a formalization
-const PLAN_BIT = 1 << 16;             // facet bit 16 = the cell is a plan (SCHEMA "Plan cells")
 // "has a formal home": a labels row with a containment path (`p`) — except a plan
 // cell, whose path:Plans home is no formalization. Every surface asks THIS.
 const isPlanRow = r => !!r && (((r.f || 0) & PLAN_BIT) !== 0);

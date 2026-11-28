@@ -2410,7 +2410,8 @@ subtree. Bits (brain/SCHEMA.md): 0 gold <code>@[wikidata]</code> · 1 <code>@[st
 2 <code>@[kerodon]</code> · 3 any xref · 4 formalized · 5 partial · 6 has WikiLean article ·
 7 has literature · <s>8 is ext</s> (never set on a cell — external pages are organs) ·
 9 lmfdb · 10 nlab · 11 mathworld · 12 proofwiki · 13 stacks-tag · 14 oeis · 15 has stored
-snippet. Paginate with the returned <code>next_cursor</code>.</p>
+snippet · 16 is a Tau Ceti plan (a roadmap cell; its organs are its layers). Paginate with the
+returned <code>next_cursor</code>.</p>
 <pre><code>curl 'https://wikilean.jackmccarthy.org/api/brain/filter?f=1&amp;limit=50'
 curl 'https://wikilean.jackmccarthy.org/api/brain/filter?f=1&amp;under=path:Mathlib/Algebra'</code></pre>
 

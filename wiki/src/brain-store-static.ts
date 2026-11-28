@@ -215,18 +215,22 @@ function containsWord(hay: string, needle: string): boolean {
   }
   return false;
 }
+// A Tau Ceti plan cell (facet bit 16) ranks after every library atom here, whatever its
+// match length: a roadmap is titled like the topic it plans ("The Chebotarev density
+// theorem" vs cell:Q1425529), and the bridge takes its depends from the first atom.
+const isPlanRow = (r: { f?: number }) => ((r.f ?? 0) & PLAN_FACET_BIT) !== 0;
 function atomsInStatement(labels: BrainLabelRow[], ql: string): Array<{ id: string; len: number }> {
-  const hits: Array<{ id: string; len: number }> = [];
+  const hits: Array<{ id: string; len: number; plan: number }> = [];
   for (const r of labels) {
     let best = 0;
     for (const name of [r.label, ...(r.aka ?? [])]) {
       const n = (name || "").toLowerCase();
       if (n.length >= MIN_STMT_LABEL && n.length > best && containsWord(ql, n)) best = n.length;
     }
-    if (best) hits.push({ id: r.id, len: best });
+    if (best) hits.push({ id: r.id, len: best, plan: isPlanRow(r) ? 1 : 0 });
   }
-  hits.sort((a, b) => b.len - a.len || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  return hits;
+  hits.sort((a, b) => a.plan - b.plan || b.len - a.len || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return hits.map(({ id, len }) => ({ id, len }));
 }
 
 // ---- the static xref index (GET /api/brain/edges) -----------------------------
@@ -376,14 +380,14 @@ export class StaticStore implements BrainStore {
     const { keyLc, slugLc } = k.name;
 
     // exact label / aka, case-insensitive, over the atom label index. A plan cell
-    // (facet bit 16, a Tau Ceti roadmap: brain/SCHEMA.md "Plan cells") answers a name
-    // only when no library atom or field concept does: roadmaps are titled like the
-    // topics they plan, and a plan must never stand in for the topic itself.
+    // (facet bit 16, a Tau Ceti roadmap: brain/SCHEMA.md "Plan cells") never answers a
+    // name: roadmaps are titled like the topics they plan, and a plan must never stand in
+    // for the topic. It resolves by its own ids (aliases.json) and is found by search.
     const labels = await cellLabels(this.c, this.release);
     const named = (r: (typeof labels)[number]) =>
       (r.label || "").toLowerCase() === keyLc ||
       (r.aka || []).some((a) => a.toLowerCase() === keyLc);
-    const isPlan = (r: (typeof labels)[number]) => ((r.f ?? 0) & PLAN_FACET_BIT) !== 0;
+    const isPlan = isPlanRow;
     const byLabel = labels.find((r) => named(r) && !isPlan(r));
     if (byLabel) return { ...out, name: byLabel.id };
 
@@ -408,8 +412,6 @@ export class StaticStore implements BrainStore {
         return { ...out, name: path };
       }
     }
-    const byPlan = labels.find((r) => named(r) && isPlan(r));
-    if (byPlan) return { ...out, name: byPlan.id };
     return out;
   }
 
@@ -418,9 +420,14 @@ export class StaticStore implements BrainStore {
     const labels = await cellLabels(this.c, this.release);
     const file = await supercellsFile(this.c, this.release);
     const out: AtomHead[] = [];
-    // cells by label + aka (searchLabels already ranks prefix before substring)
+    // cells by label + aka (searchLabels already ranks prefix before substring). A plan
+    // cell waits until after the supercells too: a folder is a library's own area, a
+    // roadmap only plans one.
+    const plans: AtomHead[] = [];
     if (kind !== "supercell") {
-      for (const row of searchLabels(labels, ql, "", limit)) out.push({ kind: "cell", row });
+      for (const row of searchLabels(labels, ql, "", limit)) {
+        (isPlanRow(row) ? plans : out).push({ kind: "cell", row });
+      }
     }
     // supercells, matched on the folder label AND its organ labels — a folder's
     // human name lives on its field concept ("Linear algebra", not
@@ -437,6 +444,7 @@ export class StaticStore implements BrainStore {
       }
       out.push(...[...starts, ...contains].slice(0, limit));
     }
+    out.push(...plans.slice(0, Math.max(0, limit - out.length)));
     return out;
   }
 

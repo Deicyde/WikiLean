@@ -23,6 +23,8 @@ import {
   LINALG_SUPER,
   MODULE_CELL,
   MODULE_Q,
+  PLAN_CELL,
+  PLAN_LAYER1,
 } from "./helpers/brain-fixture.js";
 
 blockNetwork();
@@ -240,6 +242,37 @@ describe("a plan cell never stands in for the topic it plans", () => {
     const { status, j } = await getJson(h.env, "/api/brain/transfer?q=Vector%20space&direction=informal_to_formal");
     expect(status).toBe(200);
     expect(j).toMatchObject({ ok: true, id: MODULE_CELL });
+  });
+
+  it("never lets the plan lead the bridge's statement pass, whatever its match length", async () => {
+    // "finitely generated vector space" (the plan) outmatches "vector space" (Module)
+    const h = setup();
+    installBrainFixture(h.env, { prependLabels: [{ ...PLAN_ROW,
+      aka: [...PLAN_ROW.aka, "finitely generated vector space"] }] });
+    const { status, j } = await getJson(h.env,
+      `/api/brain/bridge?q=${enc("every finitely generated vector space has a basis")}`);
+    expect(status).toBe(200);
+    expect((j.atoms as Array<{ id: string }>)[0].id).toBe(MODULE_CELL);
+  });
+
+  it("ranks a plan after every supercell in a search", async () => {
+    const h = setup();
+    installBrainFixture(h.env, { prependLabels: [{ ...PLAN_ROW, label: "LinearAlgebra roadmap",
+      aka: ["LinearAlgebra"] }] });
+    const { status, j } = await getJson(h.env, "/api/brain/search?q=linearalgebra&limit=20");
+    expect(status).toBe(200);
+    const ids: string[] = JSON.stringify(j).match(/(cell|path):[^"]+/g) ?? [];
+    expect(ids.indexOf(LINALG_SUPER)).toBeGreaterThanOrEqual(0);
+    expect(ids.indexOf(LINALG_SUPER)).toBeLessThan(ids.indexOf(PLAN_ROW.id));
+  });
+
+  it("resolves a layer id to its roadmap's cell, organs and all", async () => {
+    const h = setup();
+    installBrainFixture(h.env, { planCell: true });
+    const { status, j } = await getJson(h.env, `/api/brain/cell?key=${enc(PLAN_LAYER1)}`);
+    expect(status).toBe(200);
+    expect(JSON.stringify(j)).toContain(PLAN_CELL);
+    expect(JSON.stringify(j)).toContain('"state":"partial"');
   });
 
   it("ranks the plan after every atom in a search", async () => {

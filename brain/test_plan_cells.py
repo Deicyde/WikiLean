@@ -205,7 +205,7 @@ class AreaPage(unittest.TestCase):
                  bc._edge("decl:Mathlib:B", page, "xref", "stacks", "m", "p", "high", {}),
                  pl._edge(topic, roadmap, "contains", "tree", "r", {}),
                  pl._edge(roadmap, layer, "contains", "tree", "r", {}),
-                 pl._edge(layer, page, "xref", "pattern-scan", "r", {})]
+                 pl._edge(layer, page, "cites", "pattern-scan", "r", {})]
         by_kind: dict[str, list] = defaultdict(list)
         for e in edges:
             by_kind[e["kind"]].append(e)
@@ -259,6 +259,38 @@ class Frontier(unittest.TestCase):
                     review_output=d / "frontier_review.jsonl", generated_at="t")
             graph = json.loads((d / "frontier_graph.json").read_text())
         self.assertEqual(graph["cells"], ["cell:Q1"])
+
+
+class Search(unittest.TestCase):
+    """brain/query.py search: a plan ranks after every atom and supercell (SCHEMA "Plan cells")."""
+
+    def run_search(self, text: str, labels: list[dict], supercells: dict) -> list[str]:
+        import argparse
+        import query
+        with tempfile.TemporaryDirectory() as tmp:
+            shards = Path(tmp)
+            (shards / "labels.json").write_text(json.dumps(labels))
+            (shards / "supercells.json").write_text(json.dumps({"supercells": supercells}))
+            saved, query.SHARDS = query.SHARDS, shards
+            out = StringIO()
+            try:
+                with redirect_stdout(out):
+                    query.cmd_search(argparse.Namespace(text=text, type=None, limit=10))
+            finally:
+                query.SHARDS = saved
+        return [hit["id"] for hit in json.loads(out.getvalue())["hits"]]
+
+    def test_a_plan_titled_like_the_topic_ranks_last(self) -> None:
+        # labels.json sorts the plan first, as a roadmap's layer titles make it in real data
+        labels = [{"id": f"cell:{ALPHA}", "label": "Class field theory", "f": bc.F_PLAN,
+                   "aka": ["Artin reciprocity"]},
+                  {"id": "cell:Q1", "label": "Class field theory of a local field", "f": 0}]
+        supercells = {"path:Mathlib/NumberTheory/ClassField": {"label": "Class field theory"}}
+        self.assertEqual(self.run_search("class field theory", labels, supercells),
+                         ["cell:Q1", "path:Mathlib/NumberTheory/ClassField", f"cell:{ALPHA}"])
+        # a plan still answers a search nothing else matches
+        self.assertEqual(self.run_search("artin reciprocity", labels, supercells),
+                         [f"cell:{ALPHA}"])
 
 
 if __name__ == "__main__":

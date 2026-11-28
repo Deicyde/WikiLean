@@ -397,6 +397,10 @@ def build_frontier(
     raw_frontier_syn: list[tuple[str, str, int]] = []
     for row in iter_jsonl(synapses_path):
         n_syn += 1
+        # A plan's bond is no evidence about a homeless concept's formal proximity:
+        # a roadmap is neither formalized nor homeless (SCHEMA "Plan cells").
+        if row["src"] in plan_cells or row["dst"] in plan_cells:
+            continue
         kinds = row.get("kinds", {})
         eff = sum(cnt * KIND_MULT.get(k, 1) for k, cnt in kinds.items())
         nbrs[row["src"]].append((row["dst"], kinds, eff))

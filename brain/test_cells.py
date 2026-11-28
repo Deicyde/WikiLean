@@ -485,7 +485,7 @@ def main() -> int:
     # Plan cells are exempt (SCHEMA "Plan cells"): a roadmap's organs are its own
     # layers, never a merge.
     merged = [c for c in cells.values()
-              if not any(o["kind"] == "plan" for o in c["organs"])] or list(cells.values())
+              if not all(o["kind"] == "plan" for o in c["organs"])] or list(cells.values())
     biggest = max(merged, key=lambda c: len(c["organs"]))
     check(f"C3 no cell exceeds {CELL_MAX_ORGANS} organs",
           len(biggest["organs"]) <= CELL_MAX_ORGANS,

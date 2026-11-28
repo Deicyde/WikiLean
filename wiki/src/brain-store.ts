@@ -190,7 +190,8 @@ export interface KeyLookup {
   decl?: string; // aliases.json `decls` key: a bare fully-qualified decl name
   slug?: string; // aliases.json `slugs` key
   // Exact name: the first cell whose label or aka lowercases to keyLc, else the
-  // first supercell with an organ label lowercasing to keyLc or slugLc.
+  // first supercell with an organ label lowercasing to keyLc or slugLc. A Tau Ceti
+  // plan cell (facet bit 16) never answers a name; it resolves by its ids alone.
   name?: { keyLc: string; slugLc: string };
 }
 

@@ -143,9 +143,9 @@ PLAN_ORGAN_FIELDS = ("plan_kind", "key", "state", "ordinal", "origin", "topic", 
                      "stacks_tags")
 PLAN_SYNAPSE_KIND = {"depends": "plan-depends", "mentions": "plan-mentions",
                      "xref": "plan-xref", "cites": "plan-cites"}
-# A plan cell's only facet: bit 16 (build_common.F_PLAN). Its nodes' other bits (3 for a
-# Stacks citation, 7 for an arXiv one) are base-graph facts about edges; on a CELL they
-# mean "holds an external page / arXiv statement organ", which a plan cell never does.
+# A plan cell's only facet: bit 16 (build_common.F_PLAN). Its nodes' other bit (7, for a
+# citation of a Stacks tag or an arXiv paper) is a base-graph fact about edges; on a CELL
+# it means "holds an arXiv statement organ", which a plan cell never does.
 F_PLAN = 1 << 16
 
 
@@ -1090,13 +1090,16 @@ def build_synapses(cells: dict[str, dict], owner: dict[str, str],
     # the card lists every cited paper instead. Either is counted, never silent.
     # An area page (rule 4: claimed by several cells) is no cell's organ but its area's,
     # so a plan citing it bonds to that area (`page_areas`: page -> supercell).
+    # A plan cites a Stacks tag as a `cites` to its page (plans_layer, never an xref):
+    # that bond is `plan-xref`; a cited arXiv paper is `plan-cites`.
     for kind in ("depends", "mentions", "cites", "xref"):
         for edge in edges_by_kind[kind]:
             if not is_plan_edge(edge):
                 continue
-            k = PLAN_SYNAPSE_KIND[kind]
+            to_page = edge["dst"].startswith("xref:")
+            k = "plan-xref" if to_page else PLAN_SYNAPSE_KIND[kind]
             a, b = owner.get(edge["src"]), owner.get(edge["dst"])
-            if b is None and kind == "xref":
+            if b is None and to_page:
                 b = (page_areas or {}).get(edge["dst"])
             if a and b:
                 add(a, b, k, trace_of(edge, k))

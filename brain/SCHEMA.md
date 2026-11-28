@@ -187,18 +187,20 @@ touches it (`plan_cells`, brain/build_cells.py). Built only when plan nodes exis
 - **Bonds are synapses of their own kinds**, so a plan never passes for a formalization
   claim: `plan-depends` (one roadmap depends on another: a README line naming it,
   verified at the pin; never the kernel-extracted `depends`), `plan-mentions` (a Lean
-  name the roadmap uses), `plan-xref` (a Stacks tag it cites) and `plan-cites` (an arXiv
-  paper it cites). A plan's `xref` never claims the page (rule 4 is the libraries'): it
+  name the roadmap uses), `plan-xref` (a Stacks tag it cites: the base graph's `cites`
+  edge to the page, never an `xref`) and `plan-cites` (an arXiv paper it cites). A plan
+  citing a page never claims it (rule 4 is the libraries'): it
   bonds to the cell that owns it, or for an area page to the area that holds it, and
   counts as `unowned_plan-xref` when none does. A cited paper owns no atom in v3, so most `cites` count as
   `unowned_plan-cites`; the card lists every cited arXiv id and Stacks tag instead,
   held ones included. Their provenance class is human: a line the roadmap states.
 - **Facets.** The cell's `f` is bit 16 alone. Its nodes' other bits are base-graph
-  facts about edges (3, a Stacks citation; 7, an arXiv one); on a cell they would claim
-  an external-page or arXiv-statement organ the plan cell does not hold. No
+  facts about edges (7, a citation of a Stacks tag or an arXiv paper); on a cell they
+  would claim an external-page or arXiv-statement organ the plan cell does not hold. No
   formalization bit either: a layer's `state` is the roadmap's own claim.
-- **Search.** A plan cell answers an exact name only when no library atom or field
-  concept does, and ranks after every atom in a search: roadmaps are titled like the
+- **Search.** A plan cell never answers an exact name (it resolves by its own ids
+  through `aliases.json`), ranks after every atom and every supercell in a search, and
+  after every library atom in the bridge's statement pass: roadmaps are titled like the
   topics they plan. On the page it is violet, never the formal blue, and `path:Plans`
   is never a library.
 - **Layout.** Outside the core sim, as module discs (layout, "Module bubbles").

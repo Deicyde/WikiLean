@@ -320,6 +320,9 @@ def cmd_search(args) -> int:
     exact match loses to whatever mentions the phrase first."""
     q = args.text.casefold()
     starts, contains = [], []
+    # A Tau Ceti plan cell (facet bit 16) ranks after every atom and supercell: a
+    # roadmap is titled like the topic it plans (brain/SCHEMA.md "Plan cells").
+    plans: list[dict] = []
 
     def add(row: dict, names: list[str]) -> None:
         names = [n.casefold() for n in names if n]
@@ -330,13 +333,18 @@ def cmd_search(args) -> int:
 
     if args.type != "supercell":
         for r in _load("labels.json") or []:
-            add(r, [r.get("label") or ""] + list(r.get("aka") or []))
+            names = [r.get("label") or ""] + list(r.get("aka") or [])
+            if r.get("f", 0) & (1 << 16):
+                if any(q in n.casefold() for n in names if n):
+                    plans.append(r)
+                continue
+            add(r, names)
     if args.type == "supercell" or not args.type:
         f = _load("supercells.json") or {}
         for path, e in (f.get("supercells") or {}).items():
             add({"id": path, "label": e.get("label"), "kind": "supercell"},
                 [e.get("label") or ""] + [o.get("label") or "" for o in e.get("organs") or []])
-    hits = (starts + contains)[: args.limit]
+    hits = (starts + contains + plans)[: args.limit]
     print(json.dumps({"ok": True, "query": args.text, "hits": hits}, ensure_ascii=False))
     return 0
 
