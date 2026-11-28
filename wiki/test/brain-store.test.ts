@@ -255,6 +255,25 @@ describe("a plan cell never stands in for the topic it plans", () => {
     expect((j.atoms as Array<{ id: string }>)[0].id).toBe(MODULE_CELL);
   });
 
+  it("never lets the plan lead the bridge's search pass, for a query equal to its title", async () => {
+    // only the plan's label CONTAINS the query, so the search pass finds the plan alone;
+    // the statement pass finds Module, which must lead and give the depends
+    const q = "every finitely generated vector space has a basis";
+    const bridge = async (prependLabels: object[]) => {
+      const h = setup();
+      installBrainFixture(h.env, { prependLabels });
+      return getJson(h.env, `/api/brain/bridge?q=${enc(q)}`);
+    };
+    const without = await bridge([]);
+    const withPlan = await bridge([{ ...PLAN_ROW, label: q }]);
+    expect(withPlan.status).toBe(200);
+    const atoms = withPlan.j.atoms as Array<{ id: string; resolved_from: string }>;
+    expect(atoms[0]).toMatchObject({ id: MODULE_CELL, resolved_from: "statement" });
+    expect(atoms.map((a) => a.id)).toContain(PLAN_ROW.id);
+    expect(withPlan.j.depends).toEqual(without.j.depends);
+    expect((withPlan.j.depends as { total: number }).total).toBeGreaterThan(0);
+  });
+
   it("ranks a plan after every supercell in a search", async () => {
     const h = setup();
     installBrainFixture(h.env, { prependLabels: [{ ...PLAN_ROW, label: "LinearAlgebra roadmap",

@@ -700,6 +700,13 @@ export interface BrainLabelRow {
   f?: number;
 }
 
+// Facet bit 16: the row is a Tau Ceti plan cell, a roadmap (brain/build_common.py
+// F_PLAN; brain/SCHEMA.md "Plan cells"). A plan never stands in for the topic it plans.
+// A function declaration, so the modules in brain.ts's import cycle can call it.
+export function isPlanRow(r: { f?: number } | null | undefined): boolean {
+  return ((r?.f ?? 0) & (1 << 16)) !== 0;
+}
+
 export function searchLabels(
   labels: BrainLabelRow[],
   q: string,
@@ -716,7 +723,7 @@ export function searchLabels(
     if (type && r.type !== type) continue;
     const names = [(r.label || "").toLowerCase(), ...(r.aka ?? []).map((a) => a.toLowerCase())];
     const prefix = names.some((n) => n.startsWith(q)) || (isQid && r.id.toLowerCase() === q);
-    if (((r.f ?? 0) & (1 << 16)) !== 0) {
+    if (isPlanRow(r)) {
       if (prefix || names.some((n) => n.includes(q))) plans.push(r);
       continue;
     }

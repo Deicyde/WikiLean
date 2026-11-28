@@ -20,6 +20,7 @@ import type { Context } from "hono";
 import type { Env } from "./env.js";
 import {
   BrainReleaseUnavailableError,
+  isPlanRow,
   own,
   registerBrainReleaseCacheEvictor,
   requiredBrainAssetJson,
@@ -196,8 +197,6 @@ function supercellHead(path: string, e: SupercellEntry): SupercellHead {
 // DECLARED per row (`traces_unavailable`) and counted in `traces_hydrated` —
 // never silent.
 const TRACE_HYDRATION_MAX = 50;
-// facet bit 16: the cell is a Tau Ceti plan (brain/build_common.py F_PLAN)
-const PLAN_FACET_BIT = 1 << 16;
 
 // A statement query ("every finitely generated vector space has a basis")
 // matches no single label, so label search (labels CONTAINING the query) finds
@@ -218,7 +217,7 @@ function containsWord(hay: string, needle: string): boolean {
 // A Tau Ceti plan cell (facet bit 16) ranks after every library atom here, whatever its
 // match length: a roadmap is titled like the topic it plans ("The Chebotarev density
 // theorem" vs cell:Q1425529), and the bridge takes its depends from the first atom.
-const isPlanRow = (r: { f?: number }) => ((r.f ?? 0) & PLAN_FACET_BIT) !== 0;
+// (isPlanRow is brain.ts's, a function declaration, called only inside functions here.)
 function atomsInStatement(labels: BrainLabelRow[], ql: string): Array<{ id: string; len: number }> {
   const hits: Array<{ id: string; len: number; plan: number }> = [];
   for (const r of labels) {
@@ -387,8 +386,7 @@ export class StaticStore implements BrainStore {
     const named = (r: (typeof labels)[number]) =>
       (r.label || "").toLowerCase() === keyLc ||
       (r.aka || []).some((a) => a.toLowerCase() === keyLc);
-    const isPlan = isPlanRow;
-    const byLabel = labels.find((r) => named(r) && !isPlan(r));
+    const byLabel = labels.find((r) => named(r) && !isPlanRow(r));
     if (byLabel) return { ...out, name: byLabel.id };
 
     // supercell labels are not in labels.json (it indexes cells) — match a

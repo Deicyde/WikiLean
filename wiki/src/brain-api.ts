@@ -54,6 +54,7 @@ import {
   own,
   resolveBrainRelease,
   BRAIN_ID_RE,
+  isPlanRow,
   type BrainLabelRow,
   type BrainReleaseContext,
 } from "./brain.js";
@@ -1940,18 +1941,32 @@ export async function bridgeFor(c: Ctx, release: BrainReleaseContext, qRaw: stri
     seen.add(exact.id);
   }
   const store = storeFor(c, release);
-  // labels CONTAINING the query (short concept queries)…
+  // labels CONTAINING the query (short concept queries)… A Tau Ceti plan cell found
+  // here waits until after the statement pass: a query equal to a roadmap's title
+  // contains no library label, so the plan would lead and the depends below, read
+  // from the first atom, would be its plan bonds (none). statementAtoms ranks its own
+  // plans last, so every library atom precedes every plan (SCHEMA "Plan cells").
+  const plansFound: string[] = [];
   for (const r of await store.searchCellNames(q, 5)) {
-    if (!seen.has(r.id)) {
-      considered.push({ id: r.id, resolved_from: "search" });
-      seen.add(r.id);
+    if (seen.has(r.id)) continue;
+    if (isPlanRow(r)) {
+      plansFound.push(r.id);
+      continue;
     }
+    considered.push({ id: r.id, resolved_from: "search" });
+    seen.add(r.id);
   }
   // …then atoms whose label appears IN the query (statement queries)
   for (const s of await store.statementAtoms(q, 5)) {
     if (!seen.has(s.id)) {
       considered.push({ id: s.id, resolved_from: "statement" });
       seen.add(s.id);
+    }
+  }
+  for (const id of plansFound) {
+    if (!seen.has(id)) {
+      considered.push({ id, resolved_from: "search" });
+      seen.add(id);
     }
   }
   if (!considered.length) {

@@ -200,7 +200,8 @@ touches it (`plan_cells`, brain/build_cells.py). Built only when plan nodes exis
   formalization bit either: a layer's `state` is the roadmap's own claim.
 - **Search.** A plan cell never answers an exact name (it resolves by its own ids
   through `aliases.json`), ranks after every atom and every supercell in a search, and
-  after every library atom in the bridge's statement pass: roadmaps are titled like the
+  after every library atom in the bridge (both its search and statement passes), so it
+  never becomes the atom whose `depends` the bridge returns: roadmaps are titled like the
   topics they plan. On the page it is violet, never the formal blue, and `path:Plans`
   is never a library.
 - **Layout.** Outside the core sim, as module discs (layout, "Module bubbles").
