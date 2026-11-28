@@ -215,13 +215,15 @@ class BuildLayer(unittest.TestCase):
                          ("endpoint_missing", "decl:Mathlib:Nat.pred"))
         self.assertFalse(any(k[0] == "mentions" and "planned" in str(k) for k in self.edges))
 
-    def test_stacks_rows_are_xref_and_arxiv_rows_are_cites(self) -> None:
-        self.assertIn(("xref", A_L0, "xref:stacks:0A1B"), self.edges)
+    def test_stacks_and_arxiv_rows_are_both_cites_never_xref(self) -> None:
+        # an xref claims "the same object" (xref_index.json); a plan only cites
+        self.assertIn(("cites", A_L0, "xref:stacks:0A1B"), self.edges)
         self.assertIn(("cites", A_L0, "lit:0704.0001"), self.edges)
         self.assertEqual(self.held[("cites", A_L0, "lit:2101.01234")]["reason"],
                          "endpoint_missing")
-        self.assertEqual(self.held[("xref", A_L2, "xref:stacks:0B3C")]["missing"],
+        self.assertEqual(self.held[("cites", A_L2, "xref:stacks:0B3C")]["missing"],
                          "xref:stacks:0B3C")
+        self.assertFalse([k for k in list(self.edges) + list(self.held) if k[0] == "xref"])
 
     def test_nothing_is_both_emitted_and_held_and_the_counts_add_up(self) -> None:
         self.assertFalse(set(self.edges) & set(self.held))
@@ -292,12 +294,12 @@ class Facets(unittest.TestCase):
         self.assertEqual(bc.F_PLAN, 1 << 16)
         self.assertNotIn(bc.F_PLAN, (bc.F_FORMALIZED, bc.F_PARTIAL, *bc.F_DB_BIT.values()))
 
-    def test_a_plan_xref_marks_the_plan_and_leaves_the_cited_page_as_it_was(self) -> None:
+    def test_a_plan_citing_a_page_leaves_the_page_as_it_was(self) -> None:
         page = {"id": "xref:stacks:0A1B", "type": "ext", "db": "stacks", "label": "t"}
         nodes = [{"id": A_L0, "type": "plan", "plan_kind": "layer", "label": "L"}, page]
-        edges = [pl._edge(A_L0, page["id"], "xref", "pattern-scan", "r", {})]
+        edges = [pl._edge(A_L0, page["id"], "cites", "pattern-scan", "r", {})]
         bc.apply_facets(nodes, edges, [])
-        self.assertEqual(nodes[0]["f"], bc.F_PLAN | bc.F_ANY_XREF)
+        self.assertEqual(nodes[0]["f"], bc.F_PLAN | bc.F_LITERATURE)
         self.assertEqual(page["f"], bc.F_EXT | bc.F_DB_BIT["stacks"])
 
     def test_plans_is_a_reserved_library_root(self) -> None:

@@ -675,10 +675,10 @@ layer mints a `path:Plans` container.
 | `mentions` | concept → decl; plan → decl | `{"role": "citation"}` (provenance.source `annotations`); `{"role": "plan", "resolution", "via_namespace"?, "resolved_name"?, "occurrences", "pointer"}` (`tauceti_plans`) | `decl_qid_roles_v2.json` role=citation — annotation-cited decls; the plans export's resolved names (method `exact` or `declared-scope`). EXCLUDED from all formalization-status logic: a roadmap naming a declaration claims nothing about it |
 | `depends` | decl → decl (rolled up to file/dir/module grains); plan → plan | edge_type from kernel extraction; `{"evidence", "evidence_public": true, "more_evidence"?, "atlas_kinds"}` | TheoremGraph formal_dependency.csv @ pin; the plans export's `edges.jsonl` (consumer → prerequisite, method `atlas-verified-line`) |
 | `matches` | decl ↔ literature | judge + similarity + license flag | theorem_matching.csv (dual-judge) |
-| `xref` | concept → external DB page; decl → Stacks/Kerodon tag; decl:FormalConjectures → erdos/OEIS page; plan → Stacks tag | Wikidata property id; `@[stacks]`/`@[kerodon]` attribute in the mathlib4 source; verbatim reference URL in the FC source / problems.yaml join; `{"system": "stacks", "occurrences", "pointer"}` | P12987 LMFDB, P4215 nLab, P2812 MathWorld, P6781 ProofWiki, P7554 EoM, P7726 PlanetMath, P829 OEIS, P12888 Metamath, P11497 DLMF, P3285 MSC; `mathlib_tag_xrefs.jsonl` (harvest_mathlib_tags.py); `formal_conjectures.jsonl` + `erdos_joins.jsonl`; the plans export's `xrefs.jsonl` (method `pattern-scan`) |
+| `xref` | concept → external DB page; decl → Stacks/Kerodon tag; decl:FormalConjectures → erdos/OEIS page | Wikidata property id; `@[stacks]`/`@[kerodon]` attribute in the mathlib4 source; verbatim reference URL in the FC source / problems.yaml join | P12987 LMFDB, P4215 nLab, P2812 MathWorld, P6781 ProofWiki, P7554 EoM, P7726 PlanetMath, P829 OEIS, P12888 Metamath, P11497 DLMF, P3285 MSC; `mathlib_tag_xrefs.jsonl` (harvest_mathlib_tags.py); `formal_conjectures.jsonl` + `erdos_joins.jsonl`. An `xref` says the page is about the SAME object (`xref_index.json`), so a plan never makes one |
 | `relates` | concept ↔ concept | Wikidata P-property (P279, P361, P2579...) | wikidata_edges.jsonl |
 | `links` | ext → ext; concept → concept (projected); literature paper → paper | `{"context": "statement"\|"proof"\|"body"\|"related"\|"bibliography"}`; projected form adds `{"projected": true, "via": "<db>", "src_page", "dst_page"}`; `bibliography` = src paper's bibliography cites dst paper (OpenAlex `referenced_works`, CC0, both endpoints ours) | `catalog/data/external/<db>_links.jsonl` (v2 ingest adapters); projection joins page-level links through xref anchors; `catalog/data/external/arxiv_citations.jsonl` (brain/ingest/openalex_citations.py, provenance `openalex`) |
-| `cites` | concept → literature; plan → literature paper | lifted via decl (transitive join); `{"system": "arxiv", "occurrences", "pointer"}` | theoremgraph_links.json; the plans export's `xrefs.jsonl` (method `pattern-scan`) |
+| `cites` | concept → literature; plan → literature paper or Stacks tag | lifted via decl (transitive join); `{"system": "arxiv"\|"stacks", "occurrences", "pointer"}` | theoremgraph_links.json; the plans export's `xrefs.jsonl` (method `pattern-scan`) |
 | `invocation` | frontier decl → decl:Mathlib:* | `{"name": "<full FQ name>"}`, method `fq-name-in-statement` | deterministic scan of the frontier harvest's statement snippets for whole-token fully-qualified Mathlib names (suffix-proof; universe = current minted Mathlib decls). Synapse-only — NEVER a merge kind (rule 3). |
 | `instance_of` | object → concept | invariant agreement | LMFDB/OEIS joins (future) |
 
@@ -886,8 +886,11 @@ export's logical_root>}` and confidence `high`; the source is a node's export `l
 | `contains` | the tree above | always | `plans export tree (roadmaps.jsonl)` / `(layers.jsonl)` |
 | `depends` | `edges.jsonl`, consumer → prerequisite, never flipped | `evidence_public` is `true` and both ends are plan nodes | `atlas-verified-line` |
 | `mentions` | `decl_refs.jsonl` rows resolved `mathlib`/`tauceti`; dst `decl:Mathlib:<n>` or `decl:TauCeti:<n>`, `<n>` the `resolved_name` else the `name` | the decl node exists | `exact` or `declared-scope` |
-| `xref` | `xrefs.jsonl` rows of system `stacks`, dst `xref:stacks:<TAG>` | the ext node exists | `pattern-scan` |
-| `cites` | `xrefs.jsonl` rows of system `arxiv`, dst the paper `lit:<id>` (never a statement) | the literature node exists | `pattern-scan` |
+| `cites` | `xrefs.jsonl` rows: system `stacks`, dst `xref:stacks:<TAG>`; system `arxiv`, dst the paper `lit:<id>` (never a statement) | the ext or literature node exists | `pattern-scan` |
+
+A plan's Stacks citation is a `cites`, never an `xref`: an xref says the page is about the
+same object, and `xref_index.json` (build_shards) lists every xref source as the page's
+partner, so a roadmap would read as the same object as the declarations sharing the tag.
 
 Two names of one source that resolve to one declaration make one `mentions` edge (the
 exact resolution kept).

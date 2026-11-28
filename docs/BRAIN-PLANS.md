@@ -314,7 +314,8 @@ fixtures.
 
 The plan-node schema this section proposed on 2026-11-19 is now `brain/SCHEMA.md`'s **Plans
 layer**, built by `brain/plans_layer.py`: plan nodes and their `path:Plans` containers (the
-`Plans` root reserved), facet bit 16, the `depends`, `mentions`, `xref` and `cites` edges, the
+`Plans` root reserved), facet bit 16, the `depends`, `mentions` and `cites` edges (a Stacks
+citation is a `cites`, never an `xref`, which would claim the same object), the
 held list (`brain/data/held_edges.jsonl`, reasons `endpoint_missing` and
 `evidence_not_public`) and its accounting check (`test_acceptance` P17). The nightly runs this
 producer weekly and stages its export (`site/ops/brain_producers.py`, below). That contract

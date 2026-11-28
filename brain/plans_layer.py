@@ -55,7 +55,10 @@ HELD_PREVIOUS_NAME = "held_edges.previous.jsonl"
 _TOPIC_RE = re.compile(r"^[A-Za-z][A-Za-z0-9.\-]{0,63}\Z")
 _HEX64 = re.compile(r"^[0-9a-f]{64}\Z")
 _LIBRARIES = {"mathlib": "Mathlib", "tauceti": "TauCeti"}
-_XREF_KINDS = {"stacks": ("xref", "xref:stacks:"), "arxiv": ("cites", "lit:")}
+# A plan CITES what it names, a Stacks tag as much as an arXiv paper. Never `xref`: an
+# xref is a cross-reference to the SAME object, and build_shards indexes every xref row
+# into xref_index.json, whose consumers read a shared page as "these are one object".
+_XREF_KINDS = {"stacks": ("cites", "xref:stacks:"), "arxiv": ("cites", "lit:")}
 
 
 class PlansExportError(Exception):
@@ -392,7 +395,7 @@ def build_layer(export: PlansExport, *, node_ids: set[str]) -> PlansLayer:
         else:
             hold(edge, "endpoint_missing", row_id, dst)
 
-    # ---- xref (Stacks) and cites (arXiv), routed by the row's system ---------------------
+    # ---- cites: a Stacks tag or an arXiv paper, routed by the row's system ---------------
     for r in rows["xrefs.jsonl"]:
         owner = _owner(r, "xrefs.jsonl", plan_ids)
         kind_prefix = _XREF_KINDS.get(r.get("system"))
