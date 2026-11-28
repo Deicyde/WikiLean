@@ -203,13 +203,21 @@ touches it (`plan_cells`, brain/build_cells.py). Built only when plan nodes exis
   through `aliases.json`) and ranks after every atom and every supercell in a search:
   roadmaps are titled like the topics they plan. The transfer fallback never resolves to
   one, and the bridge ranks it after every library atom (both its search and statement
-  passes); when only plans match, both answer the 404, whose suggestions list them. So a
-  plan is the atom a transfer or the bridge answers with only when q is one of its own
-  ids, and then with no hits and no `depends`. Wherever an API lists a plan cell or a
-  `path:Plans` container (search hits, suggestions, the bridge's atoms, a transfer
-  answer) it says `plan: true`, and a transfer to a `path:Plans` container answers
-  `match: "none"`, never `field`. On the page it is violet, never the formal blue, and
-  `path:Plans` is never a library.
+  passes); when only plans match, both answer the 404, whose suggestions list every plan
+  those passes found. So a plan is the atom a transfer or the bridge answers with only
+  when q is one of its own ids (the cell's, the roadmap's, a layer's, a `path:Plans`
+  container's). The answer is then that plan alone, with no hits and no `depends`: the
+  bridge reads no library name out of the id. A transfer to a `path:Plans` container
+  answers `match: "none"`, never `field`. On the page a plan is violet, never the formal
+  blue, and `path:Plans` is never a library.
+- **The marker.** `plan: true` is on every row that names a plan cell or a `path:Plans`
+  container, and on every answer about one: search and filter hits, suggestions, the
+  bridge's `atoms` and `nearest`, both transfer directions, a card (`cell`, `unit`) and its
+  `synapses_preview`, a neighborhood and its rows, `snippets`, the MCP tools that wrap
+  these, and every `brain/query.py` command. Nothing else carries the key. A bare id inside an answer (a breadcrumb, `containers`, a folder's
+  `cells` or `children`) and the community overlay's stored rows (`/api/brain/edges`) have
+  none: there a plan is known by its id, `cell:tauceti:…` or `path:Plans…`.
+  `test_cell_shards` checks that the prefix and facet bit 16 name the same cells.
 - **Order.** A synapse to a plan cell (`plan-*` kinds only) comes after every library
   partner, whatever its weight, on a card and in `/api/brain/neighborhood`: a
   `plan-mentions` weight counts mentions.

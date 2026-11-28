@@ -82,6 +82,9 @@ class FrontierPageTest(unittest.TestCase):
         self.assertIn('kindsUi.map(([k, l]) => `<option value="${k}">', self.html)
         self.assertNotIn('COMMUNITY_KINDS_UI.map(([k, l]) => `<option', self.html)
 
+    def test_the_connection_picker_names_a_roadmap_as_one(self):
+        self.assertIn('type: h.plan ? "Tau Ceti plan" : h.type}))', self.html)
+
     def test_a_card_lists_every_roadmap_after_every_library_partner(self):
         self.assertIn('ks.every(k => k.startsWith("plan-")) ? 1 : 0; };', self.html)
         self.assertIn(".sort((a, b) => planSyn(a) - planSyn(b));", self.html)

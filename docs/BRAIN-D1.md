@@ -73,8 +73,8 @@ is his (2026-11-08); the others are the design's own:
    - Each row carries a small integer `ds`. The `datasets` table maps it one-to-one to the
      dataset id, which is the logical root of `brain/data/serving-tables.json`. That root
      hashes the whole sidecar (shape in section 4): its schema name and version, each table's
-     row count, digest and delete bounds, `longest_name`, `sup_names_from` and
-     `aliases_counts`. Every FTS input is a digested column, so the id also binds what the
+     row count, digest and delete bounds, `longest_name`, `sup_names_from`,
+     `plan_names_from` and `aliases_counts`. Every FTS input is a digested column, so the id also binds what the
      search indexes are built from.
    - `releases` maps each `release_id` to a dataset. The importer imports a dataset only if
      the database doesn't hold it yet. Pruning deletes a dataset only when no protected
@@ -139,11 +139,11 @@ is his (2026-11-08); the others are the design's own:
   `BRAIN_DB.batch`. A batch runs as one transaction (unchecked), so the check and the reads
   see the same state. The check is:
 
-  `SELECT schema_version, names_mode, longest_name, sup_names_from FROM datasets WHERE dataset_id = ?1 AND state = 'ready'`
+  `SELECT schema_version, names_mode, longest_name, sup_names_from, plan_names_from FROM datasets WHERE dataset_id = ?1 AND state = 'ready'`
 
   It throws `BrainReleaseUnavailableError(release_id, "BRAIN_DB", reason)`
   (`brain.ts:558-568`) in three cases: no row comes back, `schema_version` isn't one this
-  Worker can read, or D1 raises an exception. The last three columns never change for a given
+  Worker can read, or D1 raises an exception. The last four columns never change for a given
   dataset, so the Worker memoizes them by dataset id.
 - **Error handling stays as it is.** `withRelease` and MCP already turn that error into a 503
   carrying `release_id` (`brain-api.ts:2485-2491`, `mcp.ts:476-486`). Any other exception
@@ -179,7 +179,9 @@ aliasHits(key, bare, allowSlug), JS keeps organ > decl > slug       [3 rows]
   SELECT kind, owner FROM aliases WHERE ds = $DS AND ((kind = 'organ' AND key = ?2)
     OR (kind = 'decl' AND key = ?3) OR (?4 = 1 AND kind = 'slug' AND key = ?2))
 exactName(keyLc, slugLc), cells first, then supercell organ labels  [1 row]
-  SELECT owner FROM name_keys WHERE ds = $DS AND ((kind IN ('label', 'aka') AND name_lc = ?2)
+  -- ?4 = plan_names_from: a plan cell never answers an exact name (Search, "Plan cells")
+  SELECT owner FROM name_keys WHERE ds = $DS AND seq < ?4
+    AND ((kind IN ('label', 'aka') AND name_lc = ?2)
     OR (kind = 'sorgan' AND name_lc IN (?2, ?3))) ORDER BY seq LIMIT 1
 organPages(ids, at most 100); organOwners is the same without joins [100 rows]
   SELECT a.key, a.owner, json_extract(cp.json, '$.organs') AS cell_organs,
@@ -231,31 +233,47 @@ It also keeps each name in its original case (`name`), the input the parts token
 That column is digested in the local file but not copied to D1 (section 4).
 
 Its `seq` column follows the result order within a tier: cells in labels order, then
-supercells in file order. Supercell names start at `datasets.sup_names_from`.
+supercells in file order, then Tau Ceti plan cells (bit 16 of `labels.f`) in labels order.
+Supercell names start at `datasets.sup_names_from` and plan cells' names at
+`datasets.plan_names_from`, which is one past the last `seq` when the dataset has no plans.
+
+**Plan cells.** A roadmap is titled like the topic it plans and carries its layer titles as
+aka, so labels order puts plans first, and in that order they would fill every row cap below
+before a library cell was read. With their names last, each library statement adds
+`seq < plan_names_from` (`rowid <` in an FTS statement), and one statement of their own reads
+the plans. The builder on main doesn't do this yet. Step 3b changes `name_rows`,
+`hot_prefix_rows`, the sidecar and `datasets` together and raises `schema_version`; a dataset
+built before that has no plan cells.
 
 For a query q of 2 to 200 characters, lowercased with `toLowerCase`, one batch runs these
 statements:
 
-1. **Exact:** `name_lc = q`, `ORDER BY seq LIMIT 200`.
+1. **Exact:** `name_lc = q AND seq < plan_names_from`, `ORDER BY seq LIMIT 200`.
 2. **Prefix.** The builder lists every hot prefix, meaning one of 2 to 200 UTF-16 units that
    starts more than 1,000 names, in `hot_prefixes`, with three owner lists of up to 100 each:
-   cells, supercells, and supercells whose subtree holds a cell (`live_sups`).
+   cells, supercells, and supercells whose subtree holds a cell (`live_sups`). Plan names
+   neither count toward the 1,000 nor appear in a list.
    - If q is a hot prefix, the Worker reads that one row. The page's search uses `live_sups`,
      because the page hides areas whose subtree is empty (`build_brain_page.py:4518`); the
      agent search uses `sups`.
-   - Otherwise it reads `name_lc > q AND name_lc < q || char(0x10FFFF)` in index order with
-     `LIMIT 1001`. The builder guarantees that is the whole set, and the Worker sorts it by
-     seq.
+   - Otherwise it reads `name_lc > q AND name_lc < q || char(0x10FFFF) AND
+     seq < plan_names_from` in index order with `LIMIT 1001`. The builder guarantees that is
+     the whole set, and the Worker sorts it by seq. The range also passes over the plan names
+     in it (all 3,717 layer titles start with "layer" today).
    - Without the hot list, a prefix range would be unbounded. 80% of a sample of TauCeti
      declarations start with `TauCeti.` (33,957 of 42,461), and decl labels are full names
      (`brain/build_common.py:1039`). So every `tau` keystroke would read and sort about 250k
      index rows.
 3. **Fragment**, for q of 3 or more characters:
 
-   `SELECT rowid FROM names_<hex> WHERE names_<hex> MATCH ?q ORDER BY rowid LIMIT ?k`
+   `SELECT rowid FROM names_<hex> WHERE names_<hex> MATCH ?q AND rowid < ?plan_names_from ORDER BY rowid LIMIT ?k`
 
    Here k = 20 × limit, at most 2,000; rowid = seq; and q is passed as one quoted phrase. A
    type filter adds `rowid < sup_names_from` or `rowid >= sup_names_from`.
+
+   **Plans**, for q of 3 or more characters and unless the type filter is `supercell`: the
+   same statement with `rowid >= ?plan_names_from`. It is the only statement that reads a
+   plan's name.
 4. **Text.** The query keeps up to 8 words after dropping a fixed stopword list. It first
    requires all words (AND), then fills the remaining slots with any word (OR). Each statement
    is:
@@ -272,10 +290,11 @@ Order of the hits:
 1. the exact-key promotion, as today (agents only, `brain-api.ts:1554-1565`), tagged
    `matched`;
 2. name hits: exact, then prefix, then fragment, each tier with cells before supercells,
-   deduplicated by owner, tagged `index: "names"` plus `tier`; a Tau Ceti plan cell (bit 16
-   of `labels.f`) comes after every other name hit, whatever its tier, as in the static
-   store since PR #231 (`brain/SCHEMA.md`, "Plan cells"), so a plan never pushes a library
-   cell out of the 5 hits the transfer fallback and the bridge read;
+   deduplicated by owner, tagged `index: "names"` plus `tier`; then the plan cells, tier
+   `plan`, in labels order. A plan comes after every other name hit, as in the static store
+   since PR #231 (`brain/SCHEMA.md`, "Plan cells"), and because no library statement reads
+   one, it never takes a library cell's place in a row cap or among the 5 hits the transfer
+   fallback and the bridge read. A 2-character query finds no plan;
 3. text hits, tagged `index: "texts"` plus `node` and `score`, up to `text_limit`.
 
 Page hits also carry the matched name, plus `f` and `libs` for cells, or `type` (`area` or
@@ -297,22 +316,23 @@ D1 version works like this:
 2. **Queries.** Candidates are sent longest first, one length class after another, in chunks
    of at most 2,000, each chunk as one JSON parameter:
 
-   `SELECT owner, max(len16) AS len FROM name_keys WHERE ds = $DS AND kind IN ('label', 'aka') AND name_lc IN (SELECT value FROM json_each(?2)) GROUP BY owner ORDER BY len DESC, owner LIMIT 5`
+   `SELECT owner, max(len16) AS len, min(seq) >= ?3 AS plan FROM name_keys WHERE ds = $DS AND kind IN ('label', 'aka') AND name_lc IN (SELECT value FROM json_each(?2)) GROUP BY owner ORDER BY plan, len DESC, owner LIMIT 5`
 
-3. **Stopping.** The Worker keeps each atom's longest match. It stops once it holds 5 hits and
-   the next unqueried candidate is shorter than the 5th hit, so a tie class is always
-   finished. Taking only the top 5 per chunk loses nothing: an atom that belongs in the final
+   with `?3 = plan_names_from` (item 5).
+
+3. **Stopping.** The Worker keeps each atom's longest match. It stops once it holds 5 library
+   hits (`plan = 0`) and the next unqueried candidate is shorter than the 5th of them, so a
+   tie class is always finished. Taking only the top 5 per chunk loses nothing: an atom that belongs in the final
    top 5 can have at most four atoms ranked above it in any chunk.
 4. **Bounds.** Only the first 2,000 characters of q are scanned, and at most 4 chunks are
    sent. A call that stops at either bound reports `statement_scan: "truncated"`.
 5. **Plan cells.** A Tau Ceti plan cell (bit 16 of `labels.f`) ranks after every library
    atom, whatever its length, as `atomsInStatement` does since PR #231 (`brain/SCHEMA.md`,
    "Plan cells"): a roadmap is titled like the topic it plans, and the bridge reads its
-   `depends` from the first atom. So each chunk's query joins `labels`
-   (`JOIN labels l ON l.ds = n.ds AND l.id = n.owner`) and orders by
-   `(l.f & 65536) != 0, len DESC, owner`, and the stopping rule counts library hits only:
-   it stops once it holds 5 hits that are not plans and the next unqueried candidate is
-   shorter than the 5th of them. A plan fills only the slots no library atom takes.
+   `depends` from the first atom. The query tells a plan by its names' `seq`, with no join
+   to `labels` (whose `f` is NULL for most library cells, and `NULL & 65536` sorts before
+   0), and selects the flag, so the Worker merges the chunks in the same order and applies
+   the stopping rule. A plan fills only the slots no library atom takes.
 
 `len16` is the lowercased name's length in UTF-16 units, stored by the builder, so lengths
 match what JS computes for the lowercased candidates. Within these bounds the results equal
@@ -511,7 +531,7 @@ explorerScope(scope, part) -> {nodes, edges, bubbles, universe} or one precomput
 
 | Reader | Replacement | Change |
 |---|---|---|
-| `searchLabels`, `suggestionsFor`, the free-text fallback, `brain.ts:696-712`, `brain-api.ts:683-688`, `846-854` | The name tiers. | exact matches rank above prefix matches; 2-character queries lose substring matches (`brain.ts:708`); plan cells stay after every other hit, as today |
+| `searchLabels`, `suggestionsFor`, the free-text fallback, `brain.ts:696-712`, `brain-api.ts:683-688`, `846-854` | The name tiers. | exact matches rank above prefix matches; 2-character queries lose substring matches (`brain.ts:708`) and find no plan; plan cells stay after every other hit, as today |
 | `searchFor`, `brain-api.ts:1512-1586` | The single search endpoint. | Text hits and index tags are new. A supercell prefix hit now ranks above a cell fragment hit; today all supercell hits come after all cell hits (`1574-1584`). Supercells also match on their whole path after `path:`, as the page's area search does (`build_brain_page.py:4524`). |
 | `filterFor` cells, `brain-api.ts:1438-1442`, `1478-1489` | `filterCells`, paging on `labels.ord`. | short pages (decision 7) |
 | `filterFor` `under=`, `1443-1476` | `cell_under`, read in ord order. | none |
@@ -631,6 +651,7 @@ CREATE TABLE datasets(ds INTEGER PRIMARY KEY AUTOINCREMENT,
   tables_json TEXT NOT NULL,           -- the sidecar's {table: {rows, digest, delete_bounds}}
   longest_name INTEGER NOT NULL,       -- longest label or aka, UTF-16 units (bridge)
   sup_names_from INTEGER NOT NULL,     -- first name_keys.seq that names a supercell
+  plan_names_from INTEGER NOT NULL,    -- first that names a plan cell (one past the last when none)
   names_mode TEXT,                     -- 'trigram' or 'parts', chosen by the importer
   state TEXT NOT NULL CHECK (state IN ('importing', 'ready', 'deleting')),
   imported_at TEXT);
@@ -785,7 +806,7 @@ Notes on the tables:
 - **Unicode.** `name_lc` is Python's `str.lower()`, so the digests hold only under one version
   of Python's Unicode database. `meta` records it, and step 4's verification checks it.
 - **Sidecar.** Its shape is `{"schema", "schema_version", "tables": {name: {"rows", "digest",
-  "delete_bounds"}}, "longest_name", "sup_names_from", "aliases_counts"}`.
+  "delete_bounds"}}, "longest_name", "sup_names_from", "plan_names_from", "aliases_counts"}`.
   - Every table is digested over every column of the local table.
   - `delete_bounds` lists the `seq` values at which the table's cumulative row bytes cross
     each multiple of 4 MB. `datasets.tables_json` carries them, so the pruner sizes every
@@ -902,10 +923,12 @@ way it opens `brain.sqlite3` (`authority_contracts.py:4916-4942`). Then it:
   `text_ids` and the explorer tables) by digest plus these invariants, so it doesn't carry a
   second copy of the builder's newest logic:
   - `name_keys`: every owner is a label id or a supercell path, `name_lc` is the lowercase of
-    `name`, `len16` is the length of `name_lc` in UTF-16 units, and every label, aka and
-    supercell label has its row;
-  - `hot_prefixes`: every listed seq is a `name_keys` row starting with the prefix, in seq
-    order, at most 100 per list, and every `live_sups` owner's subtree holds a cell;
+    `name`, `len16` is the length of `name_lc` in UTF-16 units, every label, aka and
+    supercell label has its row, and a row's `seq` is at or past `plan_names_from` exactly
+    when its owner's `labels.f` has bit 16;
+  - `hot_prefixes`: every listed seq is a `name_keys` row starting with the prefix and below
+    `plan_names_from`, in seq order, at most 100 per list, and every `live_sups` owner's
+    subtree holds a cell;
   - `cell_under`: every `anc` is a `/`-prefix of a folder that lists the cell, or of its `p`;
   - `fhist` and `kids`: a supercell's `fhist` counts sum to its `n_sub`, and every `kids`
     entry is one of its children, with that child's `n_sub` and `fhist`, at most 64 of them;

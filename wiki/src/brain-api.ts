@@ -63,6 +63,7 @@ import {
   type AtomHead,
   type CellHead,
   type Crumb,
+  type FilterPage,
   type Organ,
   type SupercellHead,
   type Synapse,
@@ -428,15 +429,30 @@ function isPlansPath(id: string): boolean {
   return id === "path:Plans" || id.startsWith("path:Plans/");
 }
 
-// `plan: true` marks a Tau Ceti roadmap (or a container of them) wherever one is
-// listed, so an agent can tell it from a library atom without a second call.
+// An atom id of the plans tree: a plan cell (`cell:` + a roadmap id) or a container.
+// A synapse partner or a resolved id carries no `f`, so the marker reads the id; on a
+// build the prefix and facet bit 16 (isPlanRow, which the ordering reads) name the same
+// cells (brain/test_plan_cells.py, brain/test_cell_shards.py).
+function isPlanId(id: string): boolean {
+  return id.startsWith("cell:tauceti:") || isPlansPath(id);
+}
+
+// `plan: true` marks a Tau Ceti roadmap, or a container of them, wherever this API
+// lists or answers with one, so an agent can tell it from a library atom without a
+// second call. Absent on everything else: a release without plans is unchanged.
+const planMark = (id: string): { plan?: true } => (isPlanId(id) ? { plan: true } : {});
+
+const PLAN_NOTE = "this is a Tau Ceti roadmap: it plans a formalization and is never one";
+const PLAN_FOLDER_NOTE = "this is a folder of Tau Ceti roadmaps, not a Mathlib folder: it holds plans, never a formalization";
+
+// A row of labels.json, so always a cell.
 function pickSuggestion(r: BrainLabelRow): Record<string, unknown> {
   return {
     id: r.id,
     label: r.label,
     ...(r.aka?.length ? { aka: r.aka } : {}),
     ...(r.p ? { supercell: r.p } : {}),
-    ...(isPlanRow(r) ? { plan: true } : {}),
+    ...planMark(r.id),
   };
 }
 
@@ -516,7 +532,7 @@ export async function cellFor(c: Ctx, release: BrainReleaseContext, keyRaw: stri
   const preview = [...atom.syn]
     .sort((a, b) => planRank(a) - planRank(b) || b.w - a.w) // library partners first (synCmp)
     .slice(0, SYN_PREVIEW)
-    .map((s) => ({ id: s.id, w: s.w, kinds: s.kinds }));
+    .map((s) => ({ id: s.id, w: s.w, kinds: s.kinds, ...planMark(s.id) }));
   return {
     status: 200,
     body: {
@@ -526,6 +542,7 @@ export async function cellFor(c: Ctx, release: BrainReleaseContext, keyRaw: stri
       id: atom.id,
       kind: atom.kind,
       label: atom.label,
+      ...planMark(atom.id),
       ...(atom.f !== undefined ? { f: atom.f } : {}),
       ...(atom.cell ? { cell: atom.cell } : {}),
       ...(atom.supercell ? { supercell: atom.supercell } : {}),
@@ -642,16 +659,13 @@ async function informalToFormal(c: Ctx, release: BrainReleaseContext, q: string,
     // (per-hit breadcrumb is reserved for the bridge, which spans atoms)
     ...(atom.breadcrumb ? { breadcrumb: atom.breadcrumb } : {}),
   };
-  if (isPlanRow(atom) || isPlansPath(atom.id)) {
+  if (isPlanId(atom.id)) {
     // reached only by the plan's own ids: a Tau Ceti roadmap (or a container of them) is
     // what a library plans to formalize, so it has no formal home of its own
     body.match = "none";
     body.hits = [];
     body.plan = true;
-    body.note =
-      atom.kind === "supercell"
-        ? "this is a folder of Tau Ceti roadmaps, not a Mathlib folder: it holds plans, never a formalization"
-        : "this is a Tau Ceti roadmap: it plans a formalization and is never one, so no Mathlib declaration is its organ";
+    body.note = atom.kind === "supercell" ? PLAN_FOLDER_NOTE : `${PLAN_NOTE}, so no Mathlib declaration is its organ`;
     if (atom.cell?.supercells?.length) body.containers = atom.cell.supercells;
   } else if (atom.kind === "supercell") {
     // rule 5: a field-of-study concept's formal home is a FOLDER, not a decl.
@@ -736,10 +750,13 @@ async function formalToInformal(c: Ctx, release: BrainReleaseContext, q: string,
     direction: "formal_to_informal",
     q,
     decl: name,
-    ...(atom ? { id: atom.id, kind: atom.kind, label: atom.label } : {}),
+    ...(atom ? { id: atom.id, kind: atom.kind, label: atom.label, ...planMark(atom.id) } : {}),
     hits,
   };
-  if (!hits.length) {
+  if (body.plan) {
+    // a plan's own id: no declaration, and no concept is its organ either
+    body.note = atom?.kind === "supercell" ? PLAN_FOLDER_NOTE : `${PLAN_NOTE}, so no concept is its organ`;
+  } else if (!hits.length) {
     body.note = atom
       ? "the decl's atom holds no concept organ — it is a formal-only cell (see organs on /api/brain/cell)"
       : "decl is not an organ of any atom — it may still exist in Mathlib (check decl_exists or /decl/<name>)";
@@ -971,6 +988,7 @@ export async function neighborhoodFor(
       id: s.id,
       w: s.w,
       kinds: s.kinds,
+      ...planMark(s.id),
       ...(src.tt !== undefined ? { traces_total: src.tt } : {}),
     };
     if (!wantTraces) return row;
@@ -1001,6 +1019,7 @@ export async function neighborhoodFor(
       id: atom.id,
       ...(atom.id !== id ? { resolved_from: resolved?.resolved_from, key: id } : {}),
       kind: atom.kind,
+      ...planMark(atom.id),
       ...(kinds ? { kinds: [...kinds] } : {}),
       ...(minW ? { min_w: minW } : {}),
       ...(minConf != null ? { min_conf: minConf, traces_conf_filtered: confFiltered } : {}),
@@ -1099,7 +1118,7 @@ export async function snippetsFor(c: Ctx, release: BrainReleaseContext, id: stri
       });
     }
   }
-  return { status: 200, body: { ok: true, id: atom.id, kind: atom.kind, rows } };
+  return { status: 200, body: { ok: true, id: atom.id, kind: atom.kind, ...planMark(atom.id), rows } };
 }
 
 // ---- filter: facet-bitmask enumeration ----------------------------------------
@@ -1181,10 +1200,10 @@ export async function filterFor(
   // prefix, a cell by its `p` or by membership of a subtree folder's `cells`
   // (see StaticStore.filterCells for why both).
   const store = storeFor(c, release);
-  const page = kind === "supercell"
+  const page: FilterPage<Record<string, unknown> | BrainLabelRow> = kind === "supercell"
     ? await store.filterSupercells(mask, prefix, cursor, limit)
     : await store.filterCells(mask, prefix, cursor, limit);
-  const hits: unknown[] = page.rows;
+  const hits: unknown[] = page.rows.map((r) => ({ ...r, ...planMark(String(r.id)) }));
   const nextCursor = page.next;
   return {
     status: 200,
@@ -1242,7 +1261,7 @@ export async function searchFor(c: Ctx, release: BrainReleaseContext, qRaw: stri
     label: h.label ?? null,
     ...(h.aka?.length ? { aka: h.aka } : {}),
     ...(h.n_cells ? { n_cells: h.n_cells } : {}),
-    ...(isPlansPath(h.id) ? { plan: true } : {}),
+    ...planMark(h.id),
     ...extra,
   });
 
@@ -1974,14 +1993,18 @@ export async function bridgeFor(c: Ctx, release: BrainReleaseContext, qRaw: stri
     seen.add(exact.id);
   }
   const store = storeFor(c, release);
+  // A plan's own id is an identifier, not a statement: the answer is the plan alone.
+  // The passes below would read the library names inside it ("module" in
+  // …#layer-2-module-categories) and their declarations would become its hits.
+  const ownPlan = exact !== null && isPlanId(exact.id);
   // labels CONTAINING the query (short concept queries)… A Tau Ceti plan cell found
-  // here waits until after the statement pass: no library label contains a query equal
-  // to a roadmap's title, so this pass would find the plan alone, it would lead, and the
-  // depends below, read from the first atom, would be its plan bonds (none).
-  // statementAtoms ranks its own plans last, so every library atom precedes every plan
-  // (SCHEMA "Plan cells").
+  // here waits until after the statement pass: for a query equal to a roadmap's title
+  // this pass often finds the plan alone (few library names contain a whole title), so
+  // it would lead, and the depends below, read from the first atom, would be its plan
+  // bonds (none). statementAtoms ranks its own plans last, so every library atom
+  // precedes every plan (SCHEMA "Plan cells").
   const plansFound: string[] = [];
-  for (const r of await store.searchCellNames(q, 5)) {
+  for (const r of ownPlan ? [] : await store.searchCellNames(q, 5)) {
     if (seen.has(r.id)) continue;
     if (isPlanRow(r)) {
       plansFound.push(r.id);
@@ -1991,7 +2014,7 @@ export async function bridgeFor(c: Ctx, release: BrainReleaseContext, qRaw: stri
     seen.add(r.id);
   }
   // …then atoms whose label appears IN the query (statement queries)
-  for (const s of await store.statementAtoms(q, 5)) {
+  for (const s of ownPlan ? [] : await store.statementAtoms(q, 5)) {
     if (!seen.has(s.id)) {
       considered.push({ id: s.id, resolved_from: "statement" });
       seen.add(s.id);
@@ -2003,17 +2026,27 @@ export async function bridgeFor(c: Ctx, release: BrainReleaseContext, qRaw: stri
       seen.add(id);
     }
   }
-  const noAtom = async (): Promise<ApiResult> => ({
-    status: 404,
-    body: {
-      ok: false,
-      error: "no atom matched q",
-      q,
-      match: "none",
-      suggestions: await suggestionsFor(c, release, q),
-      hint: "try /api/brain/search?q= for fuzzy lookup, then /api/brain/cell",
-    },
-  });
+  // `listed`: the plans the passes found. suggestionsFor alone would miss a plan whose
+  // title is INSIDE q ("Representation theory."), which only the statement pass finds.
+  const noAtom = async (listed: string[] = []): Promise<ApiResult> => {
+    const suggestions = await suggestionsFor(c, release, q);
+    const rows = listed.length ? await store.labelRows(listed) : new Map();
+    for (const id of listed) {
+      const head = rows.get(id);
+      if (head?.kind === "cell" && !suggestions.some((s) => s.id === id)) suggestions.push(pickSuggestion(head.row));
+    }
+    return {
+      status: 404,
+      body: {
+        ok: false,
+        error: "no atom matched q",
+        q,
+        match: "none",
+        suggestions,
+        hint: "try /api/brain/search?q= for fuzzy lookup, then /api/brain/cell",
+      },
+    };
+  };
   if (!considered.length) return await noAtom();
 
   const top = considered.slice(0, 3);
@@ -2022,14 +2055,14 @@ export async function bridgeFor(c: Ctx, release: BrainReleaseContext, qRaw: stri
   // roadmaps matched, and a roadmap is never the atom whose depends this returns. The
   // honest answer is the 404, whose suggestions list them. A plan's own id (the exact
   // lookup) still resolves to it.
-  if (!exact && isPlanRow(fetched[0])) return await noAtom();
+  if (!exact && isPlanId(top[0].id)) return await noAtom(considered.map((a) => a.id));
   const atomsOut = top.map((a, i) => ({
     id: a.id,
     kind: fetched[i]?.kind ?? null,
     label: fetched[i]?.label ?? null,
     resolved_from: a.resolved_from,
     ...(fetched[i]?.breadcrumb ? { breadcrumb: fetched[i]!.breadcrumb } : {}),
-    ...(isPlanRow(fetched[i]) || isPlansPath(a.id) ? { plan: true } : {}),
+    ...planMark(a.id),
   }));
 
   // 2. rank decl organs ACROSS the top atoms (exact first, then atom order, name)
@@ -2475,9 +2508,11 @@ every organ's label — so <code>q=Vector space</code> returns the <b>Module</b>
 resolves exactly (QID, decl name, slug, xref id) is promoted to the top hit.
 <code>type</code> ∈ <code>cell|supercell</code>. A Tau Ceti roadmap (facet bit 16) ranks after
 every library atom and folder; it, and a folder of roadmaps under <code>path:Plans</code>, says
-<code>plan: true</code> here, in <code>suggestions</code> and in the bridge's <code>atoms</code>.
-Transfer and the bridge answer with a roadmap only when <code>q</code> is one of its own ids;
-when only roadmaps match, they return the 404 with them in <code>suggestions</code>.</p>
+<code>plan: true</code> in every row that names it and every answer about it, on every route
+but the community overlay's <code>/api/brain/edges</code>.
+Transfer and the bridge answer with a roadmap only when <code>q</code> is one of its own ids
+(then with no hits); when only roadmaps match, they return the 404 with them in
+<code>suggestions</code>.</p>
 <pre><code>curl 'https://wikilean.jackmccarthy.org/api/brain/search?q=vector%20space'</code></pre>
 
 <h3>Related routes</h3>

@@ -318,8 +318,11 @@ export const PLAN_ROADMAP = "tauceti:TauCetiRoadmap/RepresentationTheory";
 export const PLAN_CELL = `cell:${PLAN_ROADMAP}`;
 export const PLAN_LAYER0 = `${PLAN_ROADMAP}#layer-0-group-algebras`;
 export const PLAN_LAYER1 = `${PLAN_ROADMAP}#layer-1-characters`;
+// a layer id with a library name in it ("module" is an aka of MODULE_CELL), as many
+// real layer ids have
+export const PLAN_LAYER2 = `${PLAN_ROADMAP}#layer-2-module-categories`;
 export const PLAN_PARTNER2 = "cell:tauceti:TauCetiRoadmap/Modules";
-const PLAN_TOPIC = "path:Plans/TauCeti/math.RT";
+export const PLAN_TOPIC = "path:Plans/TauCeti/math.RT";
 const PLAN_COMMIT = "8c63d8fb9364e26e9b7c6856166adc2fd44631ed";
 const planSource = (path: string, line?: number) => ({
   repo: "TauCetiProject/TauCetiRoadmap", commit: PLAN_COMMIT, path, ...(line ? { line } : {}),
@@ -343,6 +346,9 @@ function planCellSpec(): CellSpec {
         source: planSource(readme, 30),
         unqualified_names: [{ name: "Character.orthogonal", candidates: ["FDRep.char_orthonormal"],
                               candidates_total: 1, candidate_libraries: ["mathlib"] }] },
+      { kind: "plan", id: PLAN_LAYER2, label: "Layer 2: module categories", bond: "layer",
+        plan_kind: "layer", key: "Layer 2", state: "open", ordinal: 2,
+        source: planSource(readme, 44) },
     ],
     breadcrumb: [{ id: "path:Plans", label: "Plans" },
                  { id: "path:Plans/TauCeti", label: "Tau Ceti" },
@@ -352,8 +358,27 @@ function planCellSpec(): CellSpec {
         evidence: { role: "plan", resolution: "mathlib", occurrences: 1 } }] }],
   };
 }
+// a second roadmap (opts.secondPlanCell), sharded like PLAN_CELL; its title also
+// contains "characters", so one query can match two plans and no library atom
+export const PLAN_CELL_2 = "cell:tauceti:TauCetiRoadmap/CharacterTheory";
+const PLAN_ROADMAP_2 = "tauceti:TauCetiRoadmap/CharacterTheory";
+function planCell2Spec(): CellSpec {
+  return {
+    cell: { id: PLAN_CELL_2, anchor: PLAN_ROADMAP_2, label: "Characters of finite groups",
+            supercells: [PLAN_TOPIC], f: 1 << 16, xy: [42, -22] },
+    organs: [{ kind: "plan", id: PLAN_ROADMAP_2, label: "Characters of finite groups", bond: "exact",
+               plan_kind: "roadmap", origin: "active", topic: "math.RT",
+               source: planSource("TauCetiRoadmap/CharacterTheory/README.md") }],
+    breadcrumb: [{ id: "path:Plans", label: "Plans" },
+                 { id: "path:Plans/TauCeti", label: "Tau Ceti" },
+                 { id: PLAN_TOPIC, label: "math.RT" }],
+  };
+}
+const PLAN_LABEL_2 = { id: PLAN_CELL_2, label: "Characters of finite groups", f: 1 << 16,
+                       aka: ["Layer 0: class functions"], p: PLAN_TOPIC };
 const PLAN_LABEL = { id: PLAN_CELL, label: "Representation theory", f: 1 << 16,
-                     aka: ["Layer 0: group algebras", "Layer 1: characters"], p: PLAN_TOPIC };
+                     aka: ["Layer 0: group algebras", "Layer 1: characters",
+                           "Layer 2: module categories"], p: PLAN_TOPIC };
 const PLAN_SUPERCELLS = {
   "path:Plans": { label: "Plans", fa: 1 << 16, children: ["path:Plans/TauCeti"] },
   "path:Plans/TauCeti": { label: "Tau Ceti", fa: 1 << 16, parent: "path:Plans",
@@ -610,6 +635,10 @@ export interface BrainFixtureOpts {
   // add one Tau Ceti roadmap cell (PLAN_CELL) under path:Plans, as brain/build_cells.py
   // builds it (brain/SCHEMA.md "Plan cells"); off, the fixture is byte-identical
   planCell?: boolean;
+  // with planCell: a second sharded roadmap (PLAN_CELL_2) whose label also matches "characters"
+  secondPlanCell?: boolean;
+  // the TauCeti LIBRARY's own folder path:TauCeti, which the real tree has beside path:Plans
+  libraryTauCeti?: boolean;
   // null → 404 the whole suffix index (decl_exists must still answer; only the
   // namespace-resolution suggestions go away)
   suffixIndex?: null;
@@ -691,6 +720,7 @@ function buildFixtureRelease(opts: BrainFixtureOpts): FixtureRelease {
   const cells = fixtureCells();
   if (opts.planCell) {
     cells[PLAN_CELL] = planCellSpec();
+    if (opts.secondPlanCell) cells[PLAN_CELL_2] = planCell2Spec();
     // the mirror of the roadmap's bond (a synapse ships on both endpoints), heaviest
     // first as the shards order them: a plan-mentions weight counts mentions, so it
     // often outweighs every library partner
@@ -755,13 +785,17 @@ function buildFixtureRelease(opts: BrainFixtureOpts): FixtureRelease {
     ["cells/aliases.json", opts.planCell
       ? { ...(aliases ?? DEFAULT_ALIASES), organs: {
           ...((aliases ?? DEFAULT_ALIASES) as { organs: Record<string, string> }).organs,
-          [PLAN_ROADMAP]: PLAN_CELL, [PLAN_LAYER0]: PLAN_CELL, [PLAN_LAYER1]: PLAN_CELL } }
+          [PLAN_ROADMAP]: PLAN_CELL, [PLAN_LAYER0]: PLAN_CELL, [PLAN_LAYER1]: PLAN_CELL,
+          [PLAN_LAYER2]: PLAN_CELL } }
       : aliases ?? DEFAULT_ALIASES],
     ["cells/labels.json", [...(opts.prependLabels ?? []), ...LABELS,
+                           ...(opts.planCell && opts.secondPlanCell ? [PLAN_LABEL_2] : []),
                            ...(opts.planCell ? [PLAN_LABEL] : [])]],
     ["cells/supercells.json", opts.planCell
-      ? { ...SUPERCELLS, roots: [...SUPERCELLS.roots, "path:Plans"],
-          supercells: { ...SUPERCELLS.supercells, ...PLAN_SUPERCELLS } }
+      ? { ...SUPERCELLS,
+          roots: [...SUPERCELLS.roots, "path:Plans", ...(opts.libraryTauCeti ? ["path:TauCeti"] : [])],
+          supercells: { ...SUPERCELLS.supercells, ...PLAN_SUPERCELLS,
+            ...(opts.libraryTauCeti ? { "path:TauCeti": { label: "TauCeti" } } : {}) } }
       : SUPERCELLS],
     ["cells/explorer.json", {}],
     ["cells/frontier_graph.json", {}],

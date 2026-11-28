@@ -132,6 +132,15 @@ class PlanCells(unittest.TestCase):
                           if n.get("type") == "plan" and n.get("f", 0) & bc.F_ANY_XREF])
         self.assertEqual(cell["f"], bc.F_PLAN)
 
+    def test_the_id_prefix_and_the_facet_bit_name_the_same_cells(self) -> None:
+        # a synapse row carries no `f`, so the Worker and query.py mark a partner by its id
+        import query
+        by_bit = {cid for cid, c in self.cells.items() if c.get("f", 0) & bc.F_PLAN}
+        self.assertTrue(by_bit)
+        self.assertLess(len(by_bit), len(self.cells))
+        self.assertEqual(by_bit, {cid for cid in self.cells if cid.startswith("cell:tauceti:")})
+        self.assertEqual(by_bit, {cid for cid in self.cells if query.plan_mark(cid)})
+
     def test_every_plan_node_is_owned_by_exactly_its_roadmap_cell(self) -> None:
         for nid, node in self.nodes.items():
             if node.get("type") != "plan":
@@ -550,6 +559,9 @@ class Search(unittest.TestCase):
     """brain/query.py search: a plan ranks after every atom and supercell (SCHEMA "Plan cells")."""
 
     def run_search(self, text: str, labels: list[dict], supercells: dict) -> list[str]:
+        return [hit["id"] for hit in self.hits(text, labels, supercells)]
+
+    def hits(self, text: str, labels: list[dict], supercells: dict) -> list[dict]:
         import argparse
         import query
         with tempfile.TemporaryDirectory() as tmp:
@@ -563,7 +575,7 @@ class Search(unittest.TestCase):
                     query.cmd_search(argparse.Namespace(text=text, type=None, limit=10))
             finally:
                 query.SHARDS = saved
-        return [hit["id"] for hit in json.loads(out.getvalue())["hits"]]
+        return json.loads(out.getvalue())["hits"]
 
     def test_a_plan_titled_like_the_topic_ranks_last(self) -> None:
         # labels.json sorts the plan first, as a roadmap's layer titles make it in real data
@@ -576,6 +588,94 @@ class Search(unittest.TestCase):
         # a plan still answers a search nothing else matches
         self.assertEqual(self.run_search("artin reciprocity", labels, supercells),
                          [f"cell:{ALPHA}"])
+
+    def test_a_search_marks_a_plan_and_a_folder_of_plans_and_nothing_else(self) -> None:
+        # the annotation agents' brain_search returns these rows as they are
+        labels = [{"id": f"cell:{ALPHA}", "label": "Tau Ceti theory", "f": bc.F_PLAN},
+                  {"id": "cell:Q1", "label": "Tau Ceti (star)", "f": 0}]
+        supercells = {"path:Plans": {"label": "Tau Ceti plans"},
+                      "path:Plans/TauCeti": {"label": "Tau Ceti"},
+                      "path:TauCeti": {"label": "Tau Ceti library"},
+                      "path:PlansOfAnotherKind": {"label": "Tau Ceti, other"}}
+        hits = self.hits("tau ceti", labels, supercells)
+        self.assertEqual(len(hits), 6)
+        self.assertEqual({h["id"] for h in hits if h.get("plan") is True},
+                         {f"cell:{ALPHA}", "path:Plans", "path:Plans/TauCeti"})
+        self.assertEqual({h["id"] for h in hits if "plan" not in h},
+                         {"cell:Q1", "path:TauCeti", "path:PlansOfAnotherKind"})
+
+
+class Cards(unittest.TestCase):
+    """brain/query.py's cards and neighborhoods mark a plan as the API does."""
+
+    def run_cmd(self, fn: str, atom_id: str, entry: dict) -> dict:
+        import argparse
+        import query
+        saved, query.atom = query.atom, lambda key, args: (atom_id, entry)
+        out = StringIO()
+        try:
+            with redirect_stdout(out):
+                getattr(query, fn)(argparse.Namespace(key=atom_id, kinds=None, kind=None,
+                                                      full=False))
+        finally:
+            query.atom = saved
+        return json.loads(out.getvalue())
+
+    def test_a_plan_is_marked_as_the_atom_and_as_a_partner(self) -> None:
+        plan = f"cell:{ALPHA}"
+        syn = [{"id": "cell:Q1", "w": 3, "kinds": {"depends": 3}, "traces": []},
+               {"id": plan, "w": 2, "kinds": {"plan-mentions": 2}, "traces": []}]
+        library = self.run_cmd("cmd_neighborhood", "cell:Q2", {"syn": syn})
+        self.assertNotIn("plan", library)
+        self.assertEqual([s.get("plan") for s in library["synapses"]], [None, True])
+        commands = ("cmd_cell", "cmd_neighborhood", "cmd_organs", "cmd_path")
+        for fn in commands:
+            self.assertNotIn("plan", self.run_cmd(fn, "cell:Q2", {"syn": syn}), fn)
+        for atom_id in (plan, "path:Plans/TauCeti"):
+            for fn in commands:
+                self.assertIs(self.run_cmd(fn, atom_id, {"syn": []}).get("plan"), True, (fn, atom_id))
+
+    def test_the_full_neighborhood_and_a_folder_are_marked_too(self) -> None:
+        import argparse
+        import query
+        plan = f"cell:{ALPHA}"
+        rows = [{"src": "cell:Q1", "dst": "cell:Q2", "w": 3, "kinds": {"depends": 3}},
+                {"src": "cell:Q2", "dst": plan, "w": 2, "kinds": {"plan-mentions": 2}}]
+
+        class Store:
+            def iter_synapses(self, endpoint, kinds):
+                return iter(rows)
+
+            def metadata(self, table):
+                return {}
+
+        def run(fn, args, **patches) -> dict:
+            saved = {name: getattr(query, name) for name in patches}
+            out = StringIO()
+            try:
+                for name, value in patches.items():
+                    setattr(query, name, value)
+                with redirect_stdout(out):
+                    getattr(query, fn)(args)
+            finally:
+                for name, value in saved.items():
+                    setattr(query, name, value)
+            return json.loads(out.getvalue())
+
+        def full(atom_id: str) -> dict:
+            return run("cmd_neighborhood", argparse.Namespace(key=atom_id, kinds=None, full=True),
+                       atom=lambda key, args: (atom_id, {}), _store=lambda args: Store(),
+                       _metadata=lambda store, table: {})
+
+        library = full("cell:Q2")
+        self.assertNotIn("plan", library)
+        self.assertEqual({s["id"]: s.get("plan") for s in library["synapses"]},
+                         {"cell:Q1": None, plan: True})
+        self.assertIs(full(plan).get("plan"), True)
+        for path, want in (("path:Plans", True), ("path:Plans/TauCeti", True), ("path:TauCeti", None)):
+            got = run("cmd_supercell", argparse.Namespace(path=path),
+                      supercell_entry=lambda p: {"id": p})
+            self.assertEqual(got.get("plan"), want, path)
 
 
 if __name__ == "__main__":

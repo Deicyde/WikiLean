@@ -208,6 +208,13 @@ def atom(key: str, args=None) -> tuple[str, dict] | None:
     return (aid, e) if e is not None else None
 
 
+def plan_mark(aid: str) -> dict:
+    """`plan: true` for a Tau Ceti plan cell or a `path:Plans` container, as the API marks
+    one (brain/SCHEMA.md "Plan cells"); nothing for a library atom."""
+    plan = (aid.startswith(("cell:tauceti:", "path:Plans/")) or aid == "path:Plans")
+    return {"plan": True} if plan else {}
+
+
 def _fail(msg: str, **kw) -> int:
     print(json.dumps({"ok": False, "error": msg, **kw}))
     return 1
@@ -218,7 +225,8 @@ def cmd_cell(args) -> int:
     if got is None:
         return _fail("unresolvable key (no atom owns it)", key=args.key)
     aid, e = got
-    print(json.dumps({"ok": True, "key": args.key, "id": aid, **e}, ensure_ascii=False))
+    print(json.dumps({"ok": True, "key": args.key, "id": aid, **plan_mark(aid), **e},
+                     ensure_ascii=False))
     return 0
 
 
@@ -230,7 +238,7 @@ def cmd_organs(args) -> int:
     organs = e.get("organs", [])
     if args.kind:
         organs = [o for o in organs if o["kind"] == args.kind]
-    print(json.dumps({"ok": True, "key": args.key, "id": aid, "organs": organs,
+    print(json.dumps({"ok": True, "key": args.key, "id": aid, **plan_mark(aid), "organs": organs,
                       "counts": e.get("counts")}, ensure_ascii=False))
     return 0
 
@@ -248,7 +256,8 @@ def cmd_neighborhood(args) -> int:
         if kinds:  # filter the traces too — asking for `depends` must not dump `links`
             syn = [{**s, "traces": [t for t in s.get("traces", []) if t["kind"] in kinds]}
                    for s in syn]
-        print(json.dumps({"ok": True, "id": aid, "synapses": syn,
+        syn = [{**s, **plan_mark(s["id"])} for s in syn]
+        print(json.dumps({"ok": True, "id": aid, **plan_mark(aid), "synapses": syn,
                           "returned": len(syn),
                           "counts": e.get("counts"),
                           # the shard trims traces per synapse (`tt` = the true
@@ -277,16 +286,16 @@ def cmd_neighborhood(args) -> int:
         weight = s.get("w", s.get("weight"))
         if neighbor is None or weight is None or "kinds" not in s:
             raise ValueError("brain store returned a malformed synapse")
-        row = {"id": neighbor, "w": weight,
-               "kinds": s["kinds"], "traces": traces}
+        row = {"id": neighbor, "w": weight, "kinds": s["kinds"], **plan_mark(neighbor),
+               "traces": traces}
         if s.get("truncated"):
             row["truncated"] = s["truncated"]
         out.append(row)
     out.sort(key=lambda s: (-s["w"], s["id"]))
     if not out:
         return _fail("no synapses (or unknown atom)", id=aid)
-    print(json.dumps({"ok": True, "id": aid, "synapses": out, "returned": len(out),
-                      "full": True,
+    print(json.dumps({"ok": True, "id": aid, **plan_mark(aid), "synapses": out,
+                      "returned": len(out), "full": True,
                       "_prov_table": _metadata(store, "synapses").get("prov")},
                      ensure_ascii=False))
     return 0
@@ -297,7 +306,7 @@ def cmd_path(args) -> int:
     if got is None:
         return _fail("unresolvable key (no atom owns it)", key=args.key)
     aid, e = got
-    print(json.dumps({"ok": True, "id": aid, "breadcrumb": e.get("breadcrumb", []),
+    print(json.dumps({"ok": True, "id": aid, **plan_mark(aid), "breadcrumb": e.get("breadcrumb", []),
                       "supercells": e.get("cell", {}).get("supercells")},
                      ensure_ascii=False))
     return 0
@@ -308,7 +317,7 @@ def cmd_supercell(args) -> int:
     e = supercell_entry(path)
     if e is None:
         return _fail("unknown supercell", path=path)
-    print(json.dumps({"ok": True, **e}, ensure_ascii=False))
+    print(json.dumps({"ok": True, **plan_mark(path), **e}, ensure_ascii=False))
     return 0
 
 
@@ -336,13 +345,13 @@ def cmd_search(args) -> int:
             names = [r.get("label") or ""] + list(r.get("aka") or [])
             if r.get("f", 0) & (1 << 16):
                 if any(q in n.casefold() for n in names if n):
-                    plans.append(r)
+                    plans.append({**r, "plan": True})
                 continue
             add(r, names)
     if args.type == "supercell" or not args.type:
         f = _load("supercells.json") or {}
         for path, e in (f.get("supercells") or {}).items():
-            add({"id": path, "label": e.get("label"), "kind": "supercell"},
+            add({"id": path, "label": e.get("label"), "kind": "supercell", **plan_mark(path)},
                 [e.get("label") or ""] + [o.get("label") or "" for o in e.get("organs") or []])
     hits = (starts + contains + plans)[: args.limit]
     print(json.dumps({"ok": True, "query": args.text, "hits": hits}, ensure_ascii=False))

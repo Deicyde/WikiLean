@@ -5906,7 +5906,7 @@ function wireCommunity(apiId, panelId) {
       if (tin.value.trim() !== q) return;   // a newer keystroke won
       const seen = new Set(brainHits.map(h => (h.id || "").toUpperCase()));
       const merged = [
-        ...brainHits.map(h => ({id: h.id, label: h.label, type: h.type})),
+        ...brainHits.map(h => ({id: h.id, label: h.label, type: h.plan ? "Tau Ceti plan" : h.type})),
         ...wd.filter(w => !seen.has(w.id.toUpperCase())).map(w =>
           ({id: w.id, label: w.label,
             type: "Wikidata" + (w.desc ? " · " + (w.desc.length > 42 ? w.desc.slice(0, 40) + "…" : w.desc) : "")})),
