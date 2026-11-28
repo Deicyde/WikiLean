@@ -198,6 +198,9 @@ export const TOOLS: ToolDef[] = [
       "organ attachments (an exact formalizes fuses a concept and a decl into ONE cell), so " +
       "read them off an organ's `bond` via brain_cell; asking for them here matches nothing. " +
       "'co-page'/'co-statement' are the rule-4 shared-page / shared-arXiv-statement relations. " +
+      "'plan-depends'/'plan-mentions'/'plan-xref'/'plan-cites' are what a Tau Ceti roadmap " +
+      "states (a roadmap it depends on, a Lean name it uses, a Stacks tag or arXiv paper it " +
+      "cites): a plan, never a formalization. " +
       "traces=false gives a compact partner list. A supercell's traces are hydrated from the " +
       "partner cells' shards; a row that names `traces_unavailable` has evidence this endpoint " +
       "cannot reach (brain/query.py --full serves it) — it is NOT an unwitnessed bond. " +
@@ -244,7 +247,8 @@ export const TOOLS: ToolDef[] = [
       "4 formalized · 5 partial · 6 has WikiLean article · 7 has literature · " +
       "8 (unused on cells — an external page is an organ, never an atom) · 9 lmfdb · " +
       "10 nlab · 11 mathworld · 12 proofwiki · 13 stacks-tag · 14 oeis · " +
-      "15 has stored snippet. A cell's mask is the OR over its organs, so f=1 returns " +
+      "15 has stored snippet · 16 is a Tau Ceti plan (a roadmap cell; its layers are its " +
+      "organs). A cell's mask is the OR over its organs, so f=1 returns " +
       "every atom holding a gold-tagged declaration and f=17 (bits 0+4) every " +
       "formalized atom whose formalization carries a gold @[wikidata] tag. " +
       "Paginate with next_cursor.",

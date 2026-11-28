@@ -196,6 +196,8 @@ function supercellHead(path: string, e: SupercellEntry): SupercellHead {
 // DECLARED per row (`traces_unavailable`) and counted in `traces_hydrated` —
 // never silent.
 const TRACE_HYDRATION_MAX = 50;
+// facet bit 16: the cell is a Tau Ceti plan (brain/build_common.py F_PLAN)
+const PLAN_FACET_BIT = 1 << 16;
 
 // A statement query ("every finitely generated vector space has a basis")
 // matches no single label, so label search (labels CONTAINING the query) finds
@@ -373,13 +375,16 @@ export class StaticStore implements BrainStore {
     if (k.name === undefined) return out;
     const { keyLc, slugLc } = k.name;
 
-    // exact label / aka, case-insensitive, over the atom label index
+    // exact label / aka, case-insensitive, over the atom label index. A plan cell
+    // (facet bit 16, a Tau Ceti roadmap: brain/SCHEMA.md "Plan cells") answers a name
+    // only when no library atom or field concept does: roadmaps are titled like the
+    // topics they plan, and a plan must never stand in for the topic itself.
     const labels = await cellLabels(this.c, this.release);
-    const byLabel = labels.find(
-      (r) =>
-        (r.label || "").toLowerCase() === keyLc ||
-        (r.aka || []).some((a) => a.toLowerCase() === keyLc),
-    );
+    const named = (r: (typeof labels)[number]) =>
+      (r.label || "").toLowerCase() === keyLc ||
+      (r.aka || []).some((a) => a.toLowerCase() === keyLc);
+    const isPlan = (r: (typeof labels)[number]) => ((r.f ?? 0) & PLAN_FACET_BIT) !== 0;
+    const byLabel = labels.find((r) => named(r) && !isPlan(r));
     if (byLabel) return { ...out, name: byLabel.id };
 
     // supercell labels are not in labels.json (it indexes cells) — match a
@@ -403,6 +408,8 @@ export class StaticStore implements BrainStore {
         return { ...out, name: path };
       }
     }
+    const byPlan = labels.find((r) => named(r) && isPlan(r));
+    if (byPlan) return { ...out, name: byPlan.id };
     return out;
   }
 

@@ -147,7 +147,7 @@ def main() -> int:
     cells_meta, cell_rows = load_jsonl(CELLS)
     cells = {c["id"]: c for c in cell_rows}
     homeless = {cid for cid, c in cells.items()
-                if not any(o.get("kind") == "decl" for o in c["organs"])}
+                if not any(o.get("kind") in ("decl", "plan") for o in c["organs"])}
     print(f"{len(rows)} areas over {len(homeless)} homeless cells "
           f"(of {len(cells)})\n")
 

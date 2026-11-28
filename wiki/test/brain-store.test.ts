@@ -224,6 +224,35 @@ describe("the static store keeps the old reads", () => {
   });
 });
 
+// A Tau Ceti plan cell (facet bit 16) is titled like the topic it plans and carries
+// its layer titles as aka, so labels.json sorts it ahead of the atoms. It must still
+// never answer for the topic itself (brain/SCHEMA.md "Plan cells").
+describe("a plan cell never stands in for the topic it plans", () => {
+  const PLAN_ROW = {
+    id: "cell:tauceti:TauCetiRoadmap/VectorSpaces", label: "Vector space", f: 1 << 16,
+    aka: ["Layer 0: modules", "Layer 1: bases", "Layer 2: duals", "Vector space"],
+    p: "path:Plans/TauCeti/math.RA",
+  };
+
+  it("answers an exact name with the library atom, not the plan", async () => {
+    const h = setup();
+    installBrainFixture(h.env, { prependLabels: [PLAN_ROW] });
+    const { status, j } = await getJson(h.env, "/api/brain/transfer?q=Vector%20space&direction=informal_to_formal");
+    expect(status).toBe(200);
+    expect(j).toMatchObject({ ok: true, id: MODULE_CELL });
+  });
+
+  it("ranks the plan after every atom in a search", async () => {
+    const h = setup();
+    installBrainFixture(h.env, { prependLabels: [PLAN_ROW] });
+    const { status, j } = await getJson(h.env, "/api/brain/search?q=vector");
+    expect(status).toBe(200);
+    const ids: string[] = JSON.stringify(j).match(/cell:[^"]+/g) ?? [];
+    expect(ids).toContain(MODULE_CELL);
+    expect(ids.indexOf(MODULE_CELL)).toBeLessThan(ids.indexOf(PLAN_ROW.id));
+  });
+});
+
 // The store, not its callers, lowercases q: a store that hands the static
 // implementation an upper-cased q must still find the same atoms.
 describe("the store lowercases q", () => {

@@ -367,7 +367,11 @@ def build_frontier(
     suitability_overrides = load_overrides(suitability_overrides_path, known_qids)
     decl_cells = {cid for cid, c in cells.items()
                   if any(o.get("kind") == "decl" for o in c.get("organs", []))}
-    homeless = sorted(set(cells) - decl_cells)
+    # A plan cell (a Tau Ceti roadmap, SCHEMA "Plan cells") has no decl organ but is
+    # no homeless concept either: it has its own home under path:Plans.
+    plan_cells = {cid for cid, c in cells.items()
+                  if any(o.get("kind") == "plan" for o in c.get("organs", []))}
+    homeless = sorted(set(cells) - decl_cells - plan_cells)
     print(f"cells: {len(cells)} total, {len(decl_cells)} with a decl organ, "
           f"{len(homeless)} HOMELESS (the partition universe)")
 

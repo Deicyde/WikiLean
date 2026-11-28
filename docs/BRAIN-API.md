@@ -78,9 +78,10 @@ curl -s https://wikilean.jackmccarthy.org/mcp \
 | `lit:<arxiv>#<ref>` | statement organ | `lit:1707.04448#thm1.2` |
 | *(an article slug)* | article organ | `Abelian_group` |
 
-Synapse kinds — **exactly these eleven**, derived from every `kinds` key in
-`brain/data/synapses.jsonl` and exported once as `SYNAPSE_KINDS` in
-`wiki/src/brain-api.ts` so the code and this table cannot drift:
+Synapse kinds — **exactly these fifteen**: the eleven derived from every `kinds` key
+in `brain/data/synapses.jsonl`, and the four plan kinds a build with the Tau Ceti plans
+layer adds (`brain/SCHEMA.md` "Plan cells"). They are exported once as `SYNAPSE_KINDS`
+in `wiki/src/brain-api.ts`, so the code and this table cannot drift:
 
 | kind | what it is | bonds |
 |---|---|---|
@@ -95,6 +96,10 @@ Synapse kinds — **exactly these eleven**, derived from every `kinds` key in
 | `related` | a `formalizes` grade that never merges (rule 3) | 123 |
 | `special_case` | an attach grade that did NOT produce a merge (rule 2) | 60 |
 | `generalization` | an attach grade that did NOT produce a merge (rule 2) | 42 |
+| `plan-depends` | a Tau Ceti roadmap depends on another (a verified README line names it) | live builds with plans |
+| `plan-mentions` | a Tau Ceti roadmap or layer names a Lean declaration | live builds with plans |
+| `plan-xref` | a Tau Ceti roadmap or layer cites a Stacks tag that an atom owns | live builds with plans |
+| `plan-cites` | a Tau Ceti roadmap or layer cites an arXiv paper that an atom owns (rare: papers have no atom of their own) | live builds with plans |
 
 **`formalizes` and `matches` are NOT synapse kinds** — they are strong bonds that
 fuse organs INTO a cell (SCHEMA rules 1/4), so they are never a bond *between* atoms;
@@ -378,7 +383,8 @@ them would be worse than failing.
 Facet bits (`brain/SCHEMA.md`): 0 gold `@[wikidata]` tag · 1 `@[stacks]` ·
 2 `@[kerodon]` · 3 any xref · 4 formalized · 5 partial · 6 has WikiLean
 article · 7 has literature · ~~8 is ext~~ · 9 lmfdb · 10 nlab · 11 mathworld ·
-12 proofwiki · 13 stacks-tag · 14 oeis · 15 has stored snippet.
+12 proofwiki · 13 stacks-tag · 14 oeis · 15 has stored snippet · 16 is a Tau Ceti
+plan (a roadmap cell whose organs are its layers; `brain/SCHEMA.md` "Plan cells").
 
 **Bit 8 is never set on a cell** (verified on the shipped build: 0 of 8,914) —
 it meant "this node IS an external page", which no atom is; the builder masks

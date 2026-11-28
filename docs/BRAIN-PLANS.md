@@ -328,11 +328,10 @@ is authoritative; three things differ from the proposal:
   (`#view=roadmap&id=SchemeAndStackFoundations&layer=SchemeAndStackFoundations%3ASF.5`), which
   the export does not carry, so a link built from our ids would not resolve. It waits for the
   producer to export the atlas's ids.
-- **Plan cells come later.** `build_cells` makes cells from concepts and declarations only, so
-  plan nodes reach `nodes.jsonl`, `edges.jsonl` and the SQLite index but not the page, where
-  `path:Plans` is a root with no cells. Cells, synapses and the facet chip are a separate
-  change, as is the D1 side: the held list served or not, and a `plan_kind`/`state` column on
-  `labels`, decided with `migrations-brain/0002`.
+- **A roadmap is a cell, its layers are its organs** (v3 "Plan cells" in `brain/SCHEMA.md`),
+  not a supercell as sketched here: supercell ids are `path:` ids everywhere the Worker, the
+  page and `brain/query.py` resolve an atom. The D1 side stays open: the held list served or
+  not, and a `plan_kind`/`state` column on `labels`, decided with `migrations-brain/0002`.
 
 ### Running the producer in the nightly
 

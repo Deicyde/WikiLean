@@ -165,6 +165,46 @@ single-claimant Wikidata `xref` pages.
 `depends` · `mentions` · `links` · `relates` · `cites` · TheoremGraph informal
 dependency · multi-claimant page sharing.
 
+### Plan cells (Tau Ceti roadmaps)
+
+A plan is what a library PLANS to formalize, never what it contains, so no merge rule
+touches it (`plan_cells`, brain/build_cells.py). Built only when plan nodes exist
+(the "Plans layer" below); without them every output is byte for byte what it was.
+
+- **One cell per roadmap**, `cell:<roadmap id>`. Its organs, all of kind `plan`: the
+  roadmap node (the anchor, bond `exact`) and then its layers in roadmap order (bond
+  `layer`). A nested roadmap is a cell of its own, and its anchor organ carries
+  `parent`, the enclosing roadmap's id.
+- **Placement.** The cell's supercell is its nearest `path:` ancestor, the
+  `path:Plans/TauCeti/<topic>` container (supercell ids stay `path:` ids). A plan cell
+  is never homeless: the frontier partition leaves it out.
+- **The card rides on the organ**, in `cells.jsonl` itself: `plan_kind`, `key`,
+  `state`, `ordinal`, `origin`, `topic`, `source`, `status_source`, `planned_names`,
+  `unqualified_names`, `arxiv_ids`, `stacks_tags`, as the plan node gives them
+  (`PLAN_ORGAN_FIELDS`), so the shards and their verifier pass it through unchanged. A
+  layer id resolves to its roadmap's cell through `aliases.json`, and layer titles are
+  search aliases.
+- **Bonds are synapses of their own kinds**, so a plan never passes for a formalization
+  claim: `plan-depends` (one roadmap depends on another: a README line naming it,
+  verified at the pin; never the kernel-extracted `depends`), `plan-mentions` (a Lean
+  name the roadmap uses), `plan-xref` (a Stacks tag it cites) and `plan-cites` (an arXiv
+  paper it cites). A plan's `xref` never claims the page (rule 4 is the libraries'): it
+  bonds to the cell that owns it, or for an area page to the area that holds it, and
+  counts as `unowned_plan-xref` when none does. A cited paper owns no atom in v3, so most `cites` count as
+  `unowned_plan-cites`; the card lists every cited arXiv id and Stacks tag instead,
+  held ones included. Their provenance class is human: a line the roadmap states.
+- **Facets.** The cell's `f` is bit 16 alone. Its nodes' other bits are base-graph
+  facts about edges (3, a Stacks citation; 7, an arXiv one); on a cell they would claim
+  an external-page or arXiv-statement organ the plan cell does not hold. No
+  formalization bit either: a layer's `state` is the roadmap's own claim.
+- **Search.** A plan cell answers an exact name only when no library atom or field
+  concept does, and ranks after every atom in a search: roadmaps are titled like the
+  topics they plan. On the page it is violet, never the formal blue, and `path:Plans`
+  is never a library.
+- **Layout.** Outside the core sim, as module discs (layout, "Module bubbles").
+- A dependency between two layers of one roadmap is a bond inside one cell, so it is
+  counted (`intracell_plan-depends`) and shows on no card.
+
 ### Layout is BUILD-TIME, and repulsion must be short-range
 
 `brain/layout.py` runs the force sim once at build time and writes `xy`; the client
@@ -207,6 +247,9 @@ modules (the decl's deepest supercell) becomes a disc of radius k/2·√members,
 near as it can get to the core cells its members bond with, with no disc overlapping
 another or covering a core cell, and the members spiral inside it (`place_bubbles`).
 With all of TauCeti: 13k core cells, 4,116 discs, 300 s for the whole cells stage.
+Plan cells are bubble members too, one disc per `path:Plans/TauCeti/<topic>`, anchored
+near the cells their plans name, in a second pass after the libraries' discs with every
+placed cell fixed: no library cell, core or bubble, moves when plans are added.
 
 ### v3 acceptance datapoints (brain/test_cells.py)
 
@@ -214,7 +257,8 @@ C1. `cell:Q18848` contains organs Q18848, Q125977 **and** `decl:Mathlib:Module`
     (Jack's example: Module and Vector space are one atom).
 C2. Euclidean space is a **separate** cell from `cell:Q18848` (it has its own
     `exact` decl `EuclideanSpace`) — the anti-chaining guarantee.
-C3. No cell exceeds `CELL_MAX_ORGANS` (48) — a blob means the merge rule broke.
+C3. No cell exceeds `CELL_MAX_ORGANS` (48) — a blob means the merge rule broke. Plan
+    cells are exempt: they are built from a roadmap's own layers, never merged.
 C4. Every organ id resolves to exactly one cell via `aliases.json`.
 C5. A page claimed by >1 cell is an organ of a supercell, never of a cell.
 C6. Every synapse carries ≥1 trace, and no synapse duplicates a cell pair.
@@ -598,7 +642,7 @@ ext nodes are ids+titles+links only — display deep-links out. Minting policy: 
 full corpora stay in `catalog/data/external/`.
 
 **`plan` node payload**: `{"id","type":"plan","plan_kind":"roadmap"|"layer","label",
-"source","planned_names"?,"unqualified_names"?,"f"}`, plus `origin` and `topic` on a
+"source","planned_names"?,"unqualified_names"?,"arxiv_ids"?,"stacks_tags"?,"f"}`, plus `origin` and `topic` on a
 roadmap and `key`, `state`, `ordinal` and `status_source` on a layer, all as the export
 gives them. `source` and `status_source` are pointers `{repo, commit, path, line?}` into the
 pinned TauCetiRoadmap commit. A layer's `state` (`done`, `partial`, `untouched`,
@@ -919,12 +963,13 @@ also fails on a held edge that is also emitted or held twice, a held list whose 
 counts disagree with the nodes `_meta`, and a staged export that is not the one the
 build read.
 
-**Not yet** (later, separate changes): plan cells and their synapses on `/brain`
-(`build_cells` makes cells from concepts and decls only, so plan nodes reach the graph
-files and the SQLite index but no page; `path:Plans` shows as a root with no cells, like
-other cell-less roots); serving the held list or a `plan_kind`/`state` column on D1 (the
-`wikilean-brain` 0002 migration); a deep link into the Tau Ceti atlas, which needs the
-atlas's own roadmap and stage ids in the export.
+On `/brain` each roadmap is a cell (v3 "Plan cells" above). Plan nodes also carry
+`arxiv_ids` and `stacks_tags`: every arXiv id and Stacks tag the roadmap or layer cites,
+held or not, so the card can list them.
+
+**Not yet** (later, separate changes): serving the held list or a `plan_kind`/`state`
+column on D1 (the `wikilean-brain` 0002 migration); a deep link into the Tau Ceti atlas,
+which needs the atlas's own roadmap and stage ids in the export.
 
 ## Build pipeline (brain/*.py, all deterministic, no LLM on the build path)
 

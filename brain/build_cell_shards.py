@@ -395,7 +395,7 @@ def _validate_frontier_graph(
     homeless = sorted(
         cid
         for cid, cell in cells.items()
-        if not any(organ.get("kind") == "decl" for organ in cell["organs"])
+        if not any(organ.get("kind") in ("decl", "plan") for organ in cell["organs"])
     )
     if graph_cells != homeless:
         raise ValueError(
@@ -565,6 +565,7 @@ def organ_payload(organ: dict, nodes: dict[str, dict]) -> dict:
         for key in ("arxiv_id", "ref", "license_open"):
             if node.get(key) is not None:
                 out[key] = node[key]
+    # A plan organ already carries its card (build_cells.PLAN_ORGAN_FIELDS).
     return out
 
 
@@ -698,8 +699,10 @@ def load_frontier(
         print("  ! no brain/data/frontier.jsonl — frontier areas not emitted; "
               "run python3 brain/build_frontier.py first", file=sys.stderr)
         return [], stats
+    # a plan cell is no homeless concept: it is a plan, with its own home under
+    # path:Plans (SCHEMA "Plan cells")
     homeless = {cid for cid, c in cells.items()
-                if not any(o.get("kind") == "decl" for o in c["organs"])}
+                if not any(o.get("kind") in ("decl", "plan") for o in c["organs"])}
     stats["homeless"] = len(homeless)
     rows, claimed, area_ids = [], set(), set()
     if required:
@@ -1431,7 +1434,8 @@ def build_cell_shards(
             homeless_now = {
                 cid
                 for cid, cell in cells.items()
-                if not any(organ.get("kind") == "decl" for organ in cell["organs"])
+                if not any(organ.get("kind") in ("decl", "plan")
+                           for organ in cell["organs"])
             }
             try:
                 graph_document = json.loads(graph_blob)

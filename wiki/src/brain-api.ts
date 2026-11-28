@@ -728,9 +728,11 @@ async function formalToInformal(c: Ctx, release: BrainReleaseContext, q: string,
 // ---- neighborhood: an atom's synapses ----------------------------------------
 
 // THE synapse-kind set, derived from every `kinds` key in brain/data/synapses.jsonl
-// and re-verified against the shipped shards (both yield exactly these 11, ordered
-// by bond count). Agent-facing surfaces MUST render this list rather than restate
-// one, which is how the previous enum came to be wrong in both directions at once.
+// and re-verified against the shipped shards (both yield exactly the first 11,
+// ordered by bond count), plus the four plan kinds a build with the Tau Ceti plans
+// layer adds (brain/build_cells.py PLAN_SYNAPSE_KIND). Agent-facing surfaces MUST
+// render this list rather than restate one, which is how the previous enum came to
+// be wrong in both directions at once.
 //
 // `formalizes` and `matches` are deliberately ABSENT: the merge function CONSUMES
 // them as organ attachments (an `exact` formalizes fuses a concept and a decl into
@@ -751,6 +753,12 @@ export const SYNAPSE_KINDS = [
   "related",
   "special_case",
   "generalization",
+  // a Tau Ceti roadmap's bonds (brain/SCHEMA.md "Plan cells"): a plan is never a
+  // formalization claim, so its bonds never share a kind with the libraries'
+  "plan-depends",
+  "plan-mentions",
+  "plan-xref",
+  "plan-cites",
 ] as const;
 
 export const SYNAPSE_KINDS_CSV = SYNAPSE_KINDS.join(",");

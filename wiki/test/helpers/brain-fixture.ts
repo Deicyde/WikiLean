@@ -313,6 +313,54 @@ export const SUPERCELLS = {
   },
 };
 
+// ---- an opt-in Tau Ceti roadmap cell (opts.planCell) -------------------------
+export const PLAN_ROADMAP = "tauceti:TauCetiRoadmap/RepresentationTheory";
+export const PLAN_CELL = `cell:${PLAN_ROADMAP}`;
+export const PLAN_LAYER0 = `${PLAN_ROADMAP}#layer-0-group-algebras`;
+export const PLAN_LAYER1 = `${PLAN_ROADMAP}#layer-1-characters`;
+const PLAN_TOPIC = "path:Plans/TauCeti/math.RT";
+const PLAN_COMMIT = "8c63d8fb9364e26e9b7c6856166adc2fd44631ed";
+const planSource = (path: string, line?: number) => ({
+  repo: "TauCetiProject/TauCetiRoadmap", commit: PLAN_COMMIT, path, ...(line ? { line } : {}),
+});
+function planCellSpec(): CellSpec {
+  const readme = "TauCetiRoadmap/RepresentationTheory/README.md";
+  return {
+    cell: { id: PLAN_CELL, anchor: PLAN_ROADMAP, label: "Representation theory",
+            supercells: [PLAN_TOPIC], f: 1 << 16, xy: [40, -20] },
+    organs: [
+      { kind: "plan", id: PLAN_ROADMAP, label: "Representation theory", bond: "exact",
+        plan_kind: "roadmap", origin: "active", topic: "math.RT", source: planSource(readme),
+        arxiv_ids: ["2101.01234"], stacks_tags: ["0A1B"] },
+      { kind: "plan", id: PLAN_LAYER0, label: "Layer 0: group algebras", bond: "layer",
+        plan_kind: "layer", key: "Layer 0", state: "done", ordinal: 0,
+        source: planSource(readme, 12),
+        status_source: planSource("TauCetiRoadmap/RepresentationTheory/STATUS.md", 2),
+        planned_names: ["TauCeti.RepTheory.groupAlgebra_semisimple"] },
+      { kind: "plan", id: PLAN_LAYER1, label: "Layer 1: characters", bond: "layer",
+        plan_kind: "layer", key: "Layer 1", state: "partial", ordinal: 1,
+        source: planSource(readme, 30),
+        unqualified_names: [{ name: "Character.orthogonal", candidates: ["FDRep.char_orthonormal"],
+                              candidates_total: 1, candidate_libraries: ["mathlib"] }] },
+    ],
+    breadcrumb: [{ id: "path:Plans", label: "Plans" },
+                 { id: "path:Plans/TauCeti", label: "Tau Ceti" },
+                 { id: PLAN_TOPIC, label: "math.RT" }],
+    syn: [{ id: MODULE_CELL, w: 1, kinds: { "plan-mentions": 1 }, traces: [
+      { kind: "plan-mentions", src: PLAN_LAYER0, dst: MODULE_DECL, prov: 0,
+        evidence: { role: "plan", resolution: "mathlib", occurrences: 1 } }] }],
+  };
+}
+const PLAN_LABEL = { id: PLAN_CELL, label: "Representation theory", f: 1 << 16,
+                     aka: ["Layer 0: group algebras", "Layer 1: characters"], p: PLAN_TOPIC };
+const PLAN_SUPERCELLS = {
+  "path:Plans": { label: "Plans", fa: 1 << 16, children: ["path:Plans/TauCeti"] },
+  "path:Plans/TauCeti": { label: "Tau Ceti", fa: 1 << 16, parent: "path:Plans",
+                          children: [PLAN_TOPIC] },
+  [PLAN_TOPIC]: { label: "math.RT", fa: 1 << 16, parent: "path:Plans/TauCeti",
+                  cells: [PLAN_CELL] },
+};
+
 interface CellSpec {
   cell: Record<string, unknown>;
   organs: Array<Record<string, unknown>>;
@@ -555,6 +603,12 @@ const KEY_LEN = 6; // every fixture atom id is ≥6 chars, so fixed-length keys 
 export interface BrainFixtureOpts {
   // undefined → serve DEFAULT_ALIASES; null → 404 aliases.json (degradation path)
   aliases?: object | null;
+  // labels.json rows served BEFORE the fixture's own, where many aka sort a row
+  // (a Tau Ceti plan cell carries its layer titles as aka)
+  prependLabels?: object[];
+  // add one Tau Ceti roadmap cell (PLAN_CELL) under path:Plans, as brain/build_cells.py
+  // builds it (brain/SCHEMA.md "Plan cells"); off, the fixture is byte-identical
+  planCell?: boolean;
   // null → 404 the whole suffix index (decl_exists must still answer; only the
   // namespace-resolution suggestions go away)
   suffixIndex?: null;
@@ -634,6 +688,7 @@ function fixtureReleaseIdentity(manifest: Record<string, unknown>): string {
 
 function buildFixtureRelease(opts: BrainFixtureOpts): FixtureRelease {
   const cells = fixtureCells();
+  if (opts.planCell) cells[PLAN_CELL] = planCellSpec();
   const shards: Record<string, number> = {};
   const data: Record<string, Record<string, unknown>> = {};
   for (const [id, spec] of Object.entries(cells)) {
@@ -670,7 +725,7 @@ function buildFixtureRelease(opts: BrainFixtureOpts): FixtureRelease {
         { source: "mathlib_deps", method: "kernel extraction", pin: "2026-07-04" },
         { source: "theoremgraph", method: "dual-judge match", pin: "2026-07-04" },
       ],
-    roots: ["path:Mathlib"],
+    roots: opts.planCell ? ["path:Mathlib", "path:Plans"] : ["path:Mathlib"],
     _meta: {
       schema: "brain/SCHEMA.md#v3",
       generated_at: replay ? replay.generatedAt : "2026-07-15",
@@ -683,9 +738,17 @@ function buildFixtureRelease(opts: BrainFixtureOpts): FixtureRelease {
     ["sources.json", {}],
     ["xref_index.json", xrefIndex],
     ["cells/manifest.json", cellsManifest],
-    ["cells/aliases.json", aliases ?? DEFAULT_ALIASES],
-    ["cells/labels.json", LABELS],
-    ["cells/supercells.json", SUPERCELLS],
+    ["cells/aliases.json", opts.planCell
+      ? { ...(aliases ?? DEFAULT_ALIASES), organs: {
+          ...((aliases ?? DEFAULT_ALIASES) as { organs: Record<string, string> }).organs,
+          [PLAN_ROADMAP]: PLAN_CELL, [PLAN_LAYER0]: PLAN_CELL, [PLAN_LAYER1]: PLAN_CELL } }
+      : aliases ?? DEFAULT_ALIASES],
+    ["cells/labels.json", [...(opts.prependLabels ?? []), ...LABELS,
+                           ...(opts.planCell ? [PLAN_LABEL] : [])]],
+    ["cells/supercells.json", opts.planCell
+      ? { ...SUPERCELLS, roots: [...SUPERCELLS.roots, "path:Plans"],
+          supercells: { ...SUPERCELLS.supercells, ...PLAN_SUPERCELLS } }
+      : SUPERCELLS],
     ["cells/explorer.json", {}],
     ["cells/frontier_graph.json", {}],
   ]);

@@ -364,7 +364,8 @@ def main() -> int:
         p.set_defaults(fn=cmd_cell)
     p = sub.add_parser("organs"); p.add_argument("key")
     _add_backend_argument(p)
-    p.add_argument("--kind", choices=["concept", "decl", "page", "article", "statement"])
+    p.add_argument("--kind", choices=["concept", "decl", "page", "article", "statement",
+                                      "plan"])
     p.set_defaults(fn=cmd_organs)
     p = sub.add_parser("neighborhood"); p.add_argument("key")
     _add_backend_argument(p)

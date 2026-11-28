@@ -708,14 +708,23 @@ export function searchLabels(
 ): BrainLabelRow[] {
   const isQid = /^q[1-9][0-9]{0,11}$/.test(q);
   const starts: BrainLabelRow[] = [], contains: BrainLabelRow[] = [];
+  // A Tau Ceti plan cell (facet bit 16) ranks after every library atom: roadmaps are
+  // titled like the topics they plan and carry their layer titles as aka, so in file
+  // order (most aka first) they would crowd out the atoms themselves.
+  const plans: BrainLabelRow[] = [];
   for (const r of labels) {
     if (type && r.type !== type) continue;
     const names = [(r.label || "").toLowerCase(), ...(r.aka ?? []).map((a) => a.toLowerCase())];
-    if (names.some((n) => n.startsWith(q)) || (isQid && r.id.toLowerCase() === q)) starts.push(r);
+    const prefix = names.some((n) => n.startsWith(q)) || (isQid && r.id.toLowerCase() === q);
+    if (((r.f ?? 0) & (1 << 16)) !== 0) {
+      if (prefix || names.some((n) => n.includes(q))) plans.push(r);
+      continue;
+    }
+    if (prefix) starts.push(r);
     else if (names.some((n) => n.includes(q))) contains.push(r);
     if (starts.length >= limit) break;
   }
-  return [...starts, ...contains].slice(0, limit);
+  return [...starts, ...contains, ...plans].slice(0, limit);
 }
 
 // Strict node-existence oracle used by community edits. The caller supplies the
