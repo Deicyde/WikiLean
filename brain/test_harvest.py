@@ -585,6 +585,41 @@ class HarvestTests(unittest.TestCase):
         self.assertIsNone(graduated)
         self.assertEqual(reason, "src not a known node")
 
+    def test_a_plan_graduates_no_xref_and_no_formalizes(self) -> None:
+        import plans_layer
+        self.assertEqual(harvest.PLANS_ROOT, plans_layer.PLANS_ROOT)
+        self.assertEqual(harvest.PLAN_PREFIXES, (
+            plans_layer.PLAN_PREFIX, "cell:" + plans_layer.PLAN_PREFIX,
+            plans_layer.PLANS_ROOT + "/"))
+        base = json.loads(edge("aaaaaaaaaaaa")["payload"])
+        base["evidence"] = json.loads(base["evidence"])
+        pin = "sha256:" + "c" * 64
+        page, concept, decl = "xref:stacks:0A1B", "Q181296", "decl:Mathlib:CommGroup"
+        plans = ("tauceti:TauCetiRoadmap/Alg", "tauceti:TauCetiRoadmap/Alg#layer-0",
+                 "cell:tauceti:TauCetiRoadmap/Alg", "path:Plans", "path:Plans/TauCeti")
+        lookalikes = ("decl:TauCeti:Foo.bar", "path:PlansLib/Algebra")
+        universe = {concept, decl, *plans, *lookalikes}
+
+        def graduate(kind: str, src: str, dst: str):
+            return harvest.validate_edge(
+                {**base, "kind": kind, "src": src, "dst": dst}, universe, pin)
+        for plan in plans:
+            for kind, src, dst in (("xref", plan, page), ("formalizes", plan, decl),
+                                   ("formalizes", concept, plan)):
+                with self.subTest(kind=kind, src=src, dst=dst):
+                    self.assertEqual(graduate(kind, src, dst),
+                                     (None, "xref or formalizes on a plan"))
+            for kind in ("relates", "mentions"):        # a plan may carry these
+                self.assertIsNotNone(graduate(kind, plan, concept)[0], (kind, plan))
+        for src in (concept, *lookalikes):              # and everything else still may
+            self.assertIsNotNone(graduate("xref", src, page)[0], src)
+        # one bad row is dropped and counted; the good one beside it still graduates
+        kept, dropped = harvest.harvest(
+            [{**base, "kind": "xref", "src": plans[0], "dst": page},
+             {**base, "kind": "xref", "src": concept, "dst": page}], universe, pin)
+        self.assertEqual([e["src"] for e in kept], [concept])
+        self.assertEqual(dropped, {"xref or formalizes on a plan": 1})
+
     def test_static_node_metadata_position_and_duplicates_are_strict(self) -> None:
         real_ids = harvest.load_node_ids()
         self.assertIn("Q164", real_ids)

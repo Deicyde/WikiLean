@@ -514,7 +514,7 @@ export async function cellFor(c: Ctx, release: BrainReleaseContext, keyRaw: stri
     };
   }
   const preview = [...atom.syn]
-    .sort((a, b) => b.w - a.w)
+    .sort((a, b) => planRank(a) - planRank(b) || b.w - a.w) // library partners first (synCmp)
     .slice(0, SYN_PREVIEW)
     .map((s) => ({ id: s.id, w: s.w, kinds: s.kinds }));
   return {
@@ -798,15 +798,24 @@ const TRACES_ELSEWHERE = "brain/query.py --full serves the untruncated set";
 // for at most 50 rows). Whatever it cannot reach is DECLARED per row
 // (`traces_unavailable`) and counted in `traces_hydrated` — never silent.
 
-// Stable (-w, id) ordering + an OPAQUE cursor over it (BRIDGE item 5): a
+// Stable (plan, -w, id) ordering + an OPAQUE cursor over it (BRIDGE item 5): a
 // 60-minute agent walks a chain across turns without a truncation surprise. A
 // synapse comes AFTER the cursor when its weight is lower, or equal weight with a
 // later id. The cursor is the ONLY soft boundary; the shard cap stays a HARD one,
 // declared in `withheld_by_shard` — never silent.
-function synCmp(a: Synapse, b: Synapse): number {
-  return b.w - a.w || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+//
+// A synapse to a Tau Ceti roadmap carries plan-* kinds only (SCHEMA "Plan cells") and
+// ranks after every library partner, here and in a card's preview: a plan-mentions
+// weight counts a roadmap's mentions, which outweighs most library bonds. Without
+// plans the order, and every cursor, is what it was; a plan row's cursor adds `p: 1`.
+function planRank(s: Synapse): number {
+  const ks = Object.keys(s.kinds ?? {});
+  return ks.length > 0 && ks.every((k) => k.startsWith("plan-")) ? 1 : 0;
 }
-interface NeighborhoodCursor { w: number; id: string }
+function synCmp(a: Synapse, b: Synapse): number {
+  return planRank(a) - planRank(b) || b.w - a.w || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+interface NeighborhoodCursor { w: number; id: string; p?: number }
 type CursorDecode<T> = { value: T | null; releaseMismatch: boolean; queryMismatch: boolean };
 
 function encodeCursorJson(value: unknown): string {
@@ -823,20 +832,21 @@ function decodeCursorJson(raw: string): unknown {
 }
 
 function encodeCursor(release: BrainReleaseContext, query: string, s: Synapse): string {
-  return encodeCursorJson({ v: 2, r: release.releaseId, q: query, w: s.w, id: s.id });
+  return encodeCursorJson({ v: 2, r: release.releaseId, q: query, w: s.w, id: s.id, ...(planRank(s) ? { p: 1 } : {}) });
 }
 function afterCursor(s: Synapse, cur: NeighborhoodCursor): boolean {
-  return s.w < cur.w || (s.w === cur.w && s.id > cur.id);
+  const ps = planRank(s), pc = cur.p ?? 0;
+  return ps > pc || (ps === pc && (s.w < cur.w || (s.w === cur.w && s.id > cur.id)));
 }
 function decodeCursor(raw: unknown, release: BrainReleaseContext, query: string): CursorDecode<NeighborhoodCursor> {
   const empty = { value: null, releaseMismatch: false, queryMismatch: false };
   if (typeof raw !== "string" || !raw) return empty;
   try {
-    const o = decodeCursorJson(raw) as { v?: unknown; r?: unknown; q?: unknown; w?: unknown; id?: unknown };
+    const o = decodeCursorJson(raw) as { v?: unknown; r?: unknown; q?: unknown; w?: unknown; id?: unknown; p?: unknown };
     if (o && o.v === 2 && typeof o.r === "string" && typeof o.q === "string" && typeof o.w === "number" && typeof o.id === "string") {
       if (o.r !== release.releaseId) return { ...empty, releaseMismatch: true };
       return o.q === query
-        ? { value: { w: o.w, id: o.id }, releaseMismatch: false, queryMismatch: false }
+        ? { value: { w: o.w, id: o.id, ...(o.p === 1 ? { p: 1 } : {}) }, releaseMismatch: false, queryMismatch: false }
         : { ...empty, queryMismatch: true };
     }
     // Phase 1 compatibility: v1 tokens still identify a release, but do not

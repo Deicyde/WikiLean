@@ -177,7 +177,8 @@ touches it (`plan_cells`, brain/build_cells.py). Built only when plan nodes exis
   `parent`, the enclosing roadmap's id.
 - **Placement.** The cell's supercell is its nearest `path:` ancestor, the
   `path:Plans/TauCeti/<topic>` container (supercell ids stay `path:` ids). A plan cell
-  is never homeless: the frontier partition leaves it out.
+  is never homeless: the frontier partition leaves it out, and its synapses enter no
+  frontier input (the FRONTIER layer below).
 - **The card rides on the organ**, in `cells.jsonl` itself: `plan_kind`, `key`,
   `state`, `ordinal`, `origin`, `topic`, `source`, `status_source`, `planned_names`,
   `unqualified_names`, `arxiv_ids`, `stacks_tags`, as the plan node gives them
@@ -194,10 +195,10 @@ touches it (`plan_cells`, brain/build_cells.py). Built only when plan nodes exis
   counts as `unowned_plan-xref` when none does. A cited paper owns no atom in v3, so most `cites` count as
   `unowned_plan-cites`; the card lists every cited arXiv id and Stacks tag instead,
   held ones included. Their provenance class is human: a line the roadmap states.
-- **Facets.** The cell's `f` is bit 16 alone. Its nodes' other bits are base-graph
-  facts about edges (7, a citation of a Stacks tag or an arXiv paper); on a cell they
-  would claim an external-page or arXiv-statement organ the plan cell does not hold. No
-  formalization bit either: a layer's `state` is the roadmap's own claim.
+- **Facets.** The cell's `f` is bit 16 alone. Its nodes' one other bit is a base-graph
+  fact about edges (7, from a `cites` of a Stacks tag or an arXiv paper); on a cell, bit 7
+  would claim a literature organ the plan cell does not hold. No formalization bit
+  either: a layer's `state` is the roadmap's own claim.
 - **Search.** A plan cell never answers an exact name (it resolves by its own ids
   through `aliases.json`) and ranks after every atom and every supercell in a search:
   roadmaps are titled like the topics they plan. The transfer fallback never resolves to
@@ -209,6 +210,14 @@ touches it (`plan_cells`, brain/build_cells.py). Built only when plan nodes exis
   answer) it says `plan: true`, and a transfer to a `path:Plans` container answers
   `match: "none"`, never `field`. On the page it is violet, never the formal blue, and
   `path:Plans` is never a library.
+- **Order.** A synapse to a plan cell (`plan-*` kinds only) comes after every library
+  partner, whatever its weight, on a card and in `/api/brain/neighborhood`: a
+  `plan-mentions` weight counts mentions.
+- **Community edges.** No `xref` and no `formalizes` may have a plan (a plan cell, one of
+  its ids, or a `path:Plans` container) at either end: the Worker refuses them on both
+  write routes (`brain-edits.ts`), `harvest_community_edges.py` drops any stored one, and
+  `test_acceptance` P18 fails a build whose base-graph or graduated xref rows name a plan.
+  The other community kinds are allowed.
 - **Layout.** Outside the core sim, as module discs (layout, "Module bubbles").
 - A dependency between two layers of one roadmap is a bond inside one cell, so it is
   counted (`intracell_plan-depends`) and shows on no card.
@@ -347,6 +356,12 @@ Stateability survived the 2026-08-04 shell destruction because the areas view
 tints each frontier bubble by it (`site/build_brain_page.py`); it is orthogonal
 to the destroyed hop tiering. `top` = the area's ≤12 most-connected cells
 (score = total effective synapse weight, same ×3/×1 multipliers).
+
+A synapse with a plan cell at either end ("Plan cells") enters none of these inputs: not
+the vote, the relates round, `mean_stateability`, `top`, the proximity scores or the
+frontier graph. A roadmap is neither formalized nor homeless, so its bond says nothing
+about a homeless cell's formal proximity, and a build with plans gives every library
+cell the frontier it gives without them.
 
 **Formal proximity** (PROXIMITY CONTRACT — the granular replacement for the
 halo hop shells, which were DESTROYED 2026-08-04 on Jack's call: hop counts
@@ -918,8 +933,13 @@ and that rows are sorted by unique `id` and resolve to each other; any failure r
 build. No export, no plan nodes: the build says so and goes on. The nodes `_meta` records
 `plans: {state, logical_root, counts, held}`, and a release binds the export's bytes through
 `reducer-inputs-v1.json`. **Live builds only**: the replay inventories (v2, v3, v3-folded)
-do not declare the export, so a replay has no plan nodes and its bytes are unchanged; the
-next replay inventory adds it.
+do not declare the export, so a replay has no plan nodes and its bytes are unchanged. A
+replay carries plans only after four changes: `build_common.py`'s guard, which skips this
+layer whenever a replay's `source_set` is set (a pinned file, so a new git-harvest
+generation for Jack to accept, coordinated with any other change to it); `plans_layer.py`
+in the inventory's reducer scope (only v1 lists it); the export declared in that
+inventory; and a `tauceti_plans` family in provenance coverage, without which
+`private_replay_gate` refuses the release.
 
 **Nodes and containment.** One `plan` node per roadmap and per layer. Containers:
 `path:Plans` (the root; one child per planning source) → `path:Plans/TauCeti` →

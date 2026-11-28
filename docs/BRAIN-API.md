@@ -203,7 +203,7 @@ curl 'https://wikilean.jackmccarthy.org/api/brain/cell?key=Vector_space'   # →
   "organs_by_kind": { "concept": 1, "decl": 1, "page": 3, "article": 1 },
   "breadcrumb": [ { "id": "path:Mathlib", "label": "Mathlib" }, … ],
   "synapses_summary": { "depends": 12, "relates": 2, "mentions": 1 },
-  "synapses_preview": [ { "id": "cell:Q18848", "w": 15, "kinds": {…} } ],  // strongest 10, no traces
+  "synapses_preview": [ { "id": "cell:Q18848", "w": 15, "kinds": {…} } ],  // strongest 10, no traces; library partners before Tau Ceti roadmaps
   "counts": { "syn": 757, "organs": 16 },
   "truncated": { "syn": 557 }     // a COUNT of synapses the shard dropped, not a flag
 }
@@ -303,7 +303,9 @@ filters the traces too, so asking for `depends` never dumps `links`);
 `limit` ≤ 200 (default 50); `traces=0` omits traces for a compact partner list.
 
 Rows come in a **stable `(-w, id)` order** so a long-running agent can walk a
-chain across turns:
+chain across turns. A Tau Ceti roadmap partner (a synapse of `plan-*` kinds only) comes
+after every library partner, whatever its weight: a `plan-mentions` weight counts a
+roadmap's mentions, not a formal bond. Without plans the order is unchanged.
 
 - `cursor` — an **opaque, versioned, release-bound** token; pass the previous
   response's `next_cursor` back to resume. `next_cursor` is present only while

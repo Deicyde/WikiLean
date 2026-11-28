@@ -205,7 +205,8 @@ export const TOOLS: ToolDef[] = [
       "partner cells' shards; a row that names `traces_unavailable` has evidence this endpoint " +
       "cannot reach (brain/query.py --full serves it) — it is NOT an unwitnessed bond. " +
       "`withheld_by_shard` counts synapses the shard cap withheld, and `truncated` is true " +
-      "whenever any synapse is missing. Stable order (-w, id): walk long chains across turns " +
+      "whenever any synapse is missing. Stable order (-w, id), every Tau Ceti roadmap partner " +
+      "(plan-* kinds only) after every library partner: walk long chains across turns " +
       "with the opaque `cursor` (response returns `next_cursor` when more remain — the shard " +
       "cap is the only HARD stop and stays counted in withheld_by_shard). `min_w` floors " +
       "synapse weight. Accepts any organ id.",
@@ -645,7 +646,7 @@ theorems you found. Every response echoes <code>snapshot:{generated_at,pin}</cod
 <tr><td><code>brain_neighborhood</code></td><td>An atom's <b>synapses</b>: one row per partner
   with weight, a kinds histogram (<code>depends,links,relates,cites,&hellip;</code>) and every
   trace (each with its own direction, provenance and evidence). Stable <code>(-w, id)</code>
-  order with an opaque <code>cursor</code> + <code>min_w</code> to walk long chains across turns.</td></tr>
+  order, Tau Ceti roadmap partners after library partners, with an opaque <code>cursor</code> + <code>min_w</code> to walk long chains across turns.</td></tr>
 <tr><td><code>brain_snippets</code></td><td>Every stored content snippet on an atom:
   Wikidata description, article pointer, LMFDB/nLab/Stacks/ProofWiki/PlanetMath/OEIS text,
   Mathlib docstring + code (each with license); link-only rows for no-content sources.</td></tr>

@@ -48,6 +48,44 @@ class FrontierPageTest(unittest.TestCase):
             r'else\s+rows\.sort\(\(a, b\) => bySuitability\(a, b\) \|\|',
         )
 
+    def test_plan_chrome_and_the_plan_filter_need_a_release_with_plans(self):
+        # every piece of plan chrome starts hidden; ensureLabels shows it only for a
+        # release whose labels.json holds a plan cell (facet bit 16)
+        chrome = re.findall(r'<[a-z]+ class="[^"]*\bplan-ui\b[^"]*"([^>]*)>', self.html)
+        self.assertEqual(len(chrome), 4)
+        for attrs in chrome:
+            self.assertIn('style="display:none"', attrs)
+        self.assertIn("hasPlans = labels.some(r2 => ((r2.f || 0) & PLAN_BIT) !== 0);", self.html)
+        self.assertIn('el.style.display = hasPlans ? "" : "none"', self.html)
+        # an f=65536 link on a release without plans must not leave an empty map behind a
+        # hidden chip: both places that read the hash's mask drop the plan bit then
+        reads = [m.start() for m in re.finditer(r"filterMask = h\.f;", self.html)]
+        self.assertEqual(len(reads), 2)
+        for at in reads:
+            nxt = self.html[at:at + 400]
+            self.assertRegex(nxt, r"if \((labels && )?!hasPlans\) filterMask &= ~PLAN_BIT;")
+        self.assertIn("filterMask = h.f;\n  if (!hasPlans) filterMask &= ~PLAN_BIT;", self.html)
+        self.assertIn("filterMask = h.f;\n  // a plan-bit link", self.html)
+
+    def test_the_human_provenance_title_names_roadmaps_only_on_plan_bonds(self):
+        self.assertIn(
+            'human: "human-curated (Wikidata property/claim or a source attribute in Mathlib)"',
+            self.html)
+        self.assertIn('t.kind && t.kind.startsWith("plan-")\n      ? "human-curated (a line a '
+                      'Tau Ceti roadmap states', self.html)
+
+    def test_a_roadmap_form_offers_no_xref_and_no_formalizes(self):
+        # the API refuses both on a plan (wiki/src/brain-edits.ts), so the form hides them
+        self.assertIn("const planPanel = isPlanRow(labelById && labelById.get(panelId)) ||", self.html)
+        self.assertIn('/^path:Plans(\\/|$)/.test(panelId || "")', self.html)
+        self.assertIn('COMMUNITY_KINDS_UI.filter(([k]) => k !== "xref" && k !== "formalizes")', self.html)
+        self.assertIn('kindsUi.map(([k, l]) => `<option value="${k}">', self.html)
+        self.assertNotIn('COMMUNITY_KINDS_UI.map(([k, l]) => `<option', self.html)
+
+    def test_a_card_lists_every_roadmap_after_every_library_partner(self):
+        self.assertIn('ks.every(k => k.startsWith("plan-")) ? 1 : 0; };', self.html)
+        self.assertIn(".sort((a, b) => planSyn(a) - planSyn(b));", self.html)
+
     def test_assessment_is_visible_and_deprioritized_rows_are_not_filtered(self):
         self.assertIn(">assessment</span>", self.html)
         self.assertIn("candidates · ${reviewN.toLocaleString()} review needed", self.html)

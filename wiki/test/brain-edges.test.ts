@@ -20,6 +20,9 @@ import {
   MODULE_CELL,
   MODULE_Q,
   LINALG_SUPER,
+  PLAN_CELL,
+  PLAN_LAYER1,
+  PLAN_ROADMAP,
 } from "./helpers/brain-fixture.js";
 import type { Env } from "../src/env.js";
 
@@ -1038,5 +1041,77 @@ describe("DELETE /api/brain/edge/:id (soft-delete gravestone)", () => {
     const h = harness();
     const created = (await (await postEdge(h, REL, { user: "u-human" })).json()) as { id: string };
     expect((await post(h.env, `/api/brain/edge/${created.id}/delete`, {}, {})).status).toBe(401);
+  });
+});
+
+// A Tau Ceti roadmap (brain/SCHEMA.md "Plan cells") plans a formalization and is
+// never one: an accepted plan → xref:stacks:<tag> row would make it a "same object"
+// partner of every decl with that tag once harvested into xref_index.json.
+describe("a Tau Ceti roadmap is never the same object as anything, nor a formalization", () => {
+  // OTHER_PLAN: an organ of the plan cell with no tauceti: prefix (a future planning
+  // source), so only the owning cell's facet bit 16 can say it is a plan
+  const OTHER_PLAN = "plansource:Roadmap/Other";
+  function planHarness(): Harness {
+    const h = setup();
+    installBrainFixture(h.env, {
+      planCell: true,
+      aliases: { ...DEFAULT_ALIASES, organs: { ...DEFAULT_ALIASES.organs, [OTHER_PLAN]: PLAN_CELL } },
+    });
+    agreed(h);
+    return h;
+  }
+  const note = { evidence: { note: "n" } };
+
+  it("refuses xref and formalizes with a plan at either end, by any of its ids", async () => {
+    const h = planHarness();
+    for (const body of [
+      { src: PLAN_ROADMAP, dst: XREF_DST, kind: "xref" },
+      { src: PLAN_CELL, dst: XREF_DST, kind: "xref" }, // cell:<anchor> normalizes first
+      { src: PLAN_LAYER1, dst: DECL, kind: "formalizes" },
+      { src: CONCEPT, dst: PLAN_ROADMAP, kind: "formalizes" },
+      { src: OTHER_PLAN, dst: XREF_DST, kind: "xref" },
+      { src: CONCEPT, dst: OTHER_PLAN, kind: "formalizes" },
+      { src: "path:Plans/TauCeti/math.RT", dst: XREF_DST, kind: "xref" },
+    ]) {
+      const res = await postEdge(h, { ...body, ...note }, { user: "u-human" });
+      expect(res.status, JSON.stringify(body)).toBe(400);
+      expect(((await res.json()) as { error: string }).error).toMatch(/Tau Ceti roadmap is a plan/);
+    }
+    expect(edgeRows(h)).toHaveLength(0);
+  });
+
+  // the bulk route's `brain` column takes any Brain node id, so it must refuse too
+  it("refuses a bulk row that would xref a plan, and keeps the good rows", async () => {
+    const h = planHarness();
+    for (const brain of [PLAN_ROADMAP, PLAN_CELL, PLAN_LAYER1, OTHER_PLAN, "path:Plans/TauCeti/math.RT"]) {
+      const res = await postQuick(h, { databases: ["brain", "stacks"], items: [{ brain, stacks: "0A1B" }] }, { user: "u-human" });
+      const j = (await res.json()) as { rows: Array<{ ok: boolean; error?: string }> };
+      expect(j.rows[0].ok, brain).toBe(false);
+      expect(j.rows[0].error, brain).toMatch(/Tau Ceti roadmap is a plan/);
+    }
+    expect(edgeRows(h)).toHaveLength(0);
+    const mixed = await postQuick(h, { databases: ["brain", "stacks"], items: [
+      { brain: PLAN_ROADMAP, stacks: "0A1B" }, { brain: CONCEPT, stacks: "0A1B" }] }, { user: "u-human" });
+    const rows = ((await mixed.json()) as { rows: Array<{ ok: boolean }> }).rows;
+    expect(rows.map((r) => r.ok)).toEqual([false, true]);
+    expect(edgeRows(h).map((r) => [r.src, r.kind])).toEqual([[CONCEPT, "xref"]]);
+    // a plan beside another node is a `relates` pair, which a plan may carry
+    const pair = await postQuick(h, { databases: ["brain", "wikidata"], items: [
+      { brain: PLAN_ROADMAP, wikidata: CONCEPT }] }, { user: "u-human" });
+    expect(((await pair.json()) as { rows: Array<{ ok: boolean }> }).rows[0].ok).toBe(true);
+  });
+
+  it("still takes the other kinds on a plan, and xref and formalizes without one", async () => {
+    const h = planHarness();
+    for (const body of [
+      { src: PLAN_ROADMAP, dst: CONCEPT, kind: "relates" },
+      { src: OTHER_PLAN, dst: DECL, kind: "mentions" },
+      { src: CONCEPT, dst: XREF_DST, kind: "xref" },
+      { ...REL },
+    ]) {
+      const res = await postEdge(h, { ...body, ...note }, { user: "u-human" });
+      expect(res.status, JSON.stringify(body)).toBe(201);
+    }
+    expect(edgeRows(h)).toHaveLength(4);
   });
 });

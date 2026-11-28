@@ -4,7 +4,10 @@
 A small organ layer: the plan nodes and edges brain/plans_layer.py builds from the real
 producer's fixture export, beside one Mathlib declaration, the Stacks page it claims, and
 one arXiv paper. The cells, page attachment, synapses, card payloads and frontier partition
-are built from it by the real code paths.
+are built from it by the real code paths. The frontier is also built twice from one small
+library graph, with a plan bonding to a homeless cell and without any plan, and must come
+out the same; and test_acceptance's P18 (no xref names a plan) runs over a synthetic
+brain/data, since that gate is otherwise corpus-only.
 
 Run: python3 brain/test_plan_cells.py
 """
@@ -118,9 +121,15 @@ class PlanCells(unittest.TestCase):
         self.assertEqual([o["bond"] for o in layers], ["layer"] * 3)
         self.assertEqual([self.nodes[o["id"]]["ordinal"] for o in layers], [0, 1, 2])
         self.assertEqual(cell["supercells"], ["path:Plans/TauCeti/math.NT"])
-        # bit 16 alone: Alpha's nodes cite Stacks and arXiv (base-graph bits 3, 7), but
-        # the cell holds no page or statement organ, and a plan is no formalization
-        self.assertTrue(self.nodes[A_L0]["f"] & (bc.F_ANY_XREF | bc.F_LITERATURE))
+        # bit 16 alone: Alpha's nodes cite Stacks and arXiv, both as `cites` edges, so
+        # base-graph bit 7 and never bit 3 (a plan has no xref); the cell holds no page
+        # or statement organ either, and a plan is no formalization
+        layer_f = self.nodes[A_L0]["f"]
+        self.assertFalse(layer_f & bc.F_ANY_XREF, layer_f)
+        self.assertTrue(layer_f & bc.F_LITERATURE, layer_f)
+        self.assertTrue(layer_f & bc.F_PLAN, layer_f)
+        self.assertFalse([nid for nid, n in self.nodes.items()
+                          if n.get("type") == "plan" and n.get("f", 0) & bc.F_ANY_XREF])
         self.assertEqual(cell["f"], bc.F_PLAN)
 
     def test_every_plan_node_is_owned_by_exactly_its_roadmap_cell(self) -> None:
@@ -259,6 +268,282 @@ class Frontier(unittest.TestCase):
                     review_output=d / "frontier_review.jsonl", generated_at="t")
             graph = json.loads((d / "frontier_graph.json").read_text())
         self.assertEqual(graph["cells"], ["cell:Q1"])
+
+    # A plan bonding to a HOMELESS cell: concept Q claims Stacks page P, so P is Q's page
+    # organ (ring 1) and a layer citing P makes a plan-xref synapse cell:R <-> cell:Q.
+    # build_frontier skips every synapse with a plan endpoint, so each output must be
+    # what the same library graph with no plan node or edge at all gives.
+    HD, HD2 = "decl:Mathlib:Foo.bar", "decl:Mathlib:Foo.baz"
+    HQ, HQ2 = "Q100", "Q200"
+    HP, HP2 = "xref:stacks:0ZZZ", "xref:stacks:0YYY"
+    HR, HL = "tauceti:TauCetiRoadmap/Alg", "tauceti:TauCetiRoadmap/Alg#layer-0-a"
+
+    def homeless_layer(self, *, with_plans: bool, relates: bool):
+        topic = "path:Plans/TauCeti/math.AG"
+        nodes = [
+            {"id": "path:Mathlib", "type": "container", "label": "Mathlib"},
+            {"id": "path:Mathlib/Algebra", "type": "container", "label": "Algebra"},
+            {"id": self.HD, "type": "decl", "label": "Foo.bar"},
+            {"id": self.HD2, "type": "decl", "label": "Foo.baz"},
+            {"id": self.HQ, "type": "concept", "label": "Foo concept"},
+            {"id": self.HP, "type": "ext", "db": "stacks", "label": "Tag 0ZZZ"},
+            {"id": self.HP2, "type": "ext", "db": "stacks", "label": "Tag 0YYY"},
+        ]
+        e = bc._edge
+        edges = [
+            e("path:Mathlib", "path:Mathlib/Algebra", "contains", "theoremgraph", "tree",
+              "p", "high", {}),
+            e("path:Mathlib/Algebra", self.HD, "contains", "theoremgraph", "tree", "p",
+              "high", {}),
+            e("path:Mathlib/Algebra", self.HD2, "contains", "theoremgraph", "tree", "p",
+              "high", {}),
+            e(self.HD, self.HD2, "depends", "mathlib_deps", "kernel extraction", "p",
+              "high", {}),
+            e(self.HQ, self.HP, "xref", "wikidata", "Stacks tag", "p", "high", {}),
+            e(self.HD, self.HP2, "xref", "stacks", "@[stacks] attribute", "p", "high", {}),
+        ]
+        if relates:
+            # a library neighbour, so Q's stateability, top and formal weight are
+            # computed; and a second homeless concept, so the graph has an edge
+            nodes.append({"id": self.HQ2, "type": "concept", "label": "Second concept"})
+            edges += [
+                e(self.HQ, self.HD, "relates", "wikidata", "relates", "p", "medium", {}),
+                e(self.HQ2, self.HQ, "relates", "wikidata", "relates", "p", "medium", {}),
+            ]
+        if with_plans:
+            nodes += [
+                {"id": "path:Plans", "type": "container", "label": "Plans"},
+                {"id": "path:Plans/TauCeti", "type": "container", "label": "Tau Ceti"},
+                {"id": topic, "type": "container", "label": "math.AG"},
+                {"id": self.HR, "type": "plan", "plan_kind": "roadmap", "label": "Alg"},
+                {"id": self.HL, "type": "plan", "plan_kind": "layer", "label": "Layer 0",
+                 "ordinal": 0},
+            ]
+            edges += [
+                pl._edge("path:Plans", "path:Plans/TauCeti", "contains", "tree", "r", {}),
+                pl._edge("path:Plans/TauCeti", topic, "contains", "tree", "r", {}),
+                pl._edge(topic, self.HR, "contains", "tree", "r", {}),
+                pl._edge(self.HR, self.HL, "contains", "tree", "r", {}),
+                pl._edge(self.HL, self.HP, "cites", "pattern-scan", "r",
+                         {"system": "stacks"}),
+            ]
+        bc.apply_facets(nodes, edges, [])
+        bc.aggregate_facets(nodes, edges)
+        edges.sort(key=lambda x: (bc.KIND_ORDER.index(x["kind"]), x["src"], x["dst"]))
+        by_kind: dict[str, list] = defaultdict(list)
+        for edge in edges:
+            by_kind[edge["kind"]].append(edge)
+        return {n["id"]: n for n in nodes}, by_kind, edges
+
+    def frontier_of(self, *, with_plans: bool, relates: bool, plan_as_src: bool = False):
+        """(synapses, frontier _meta, frontier rows, frontier graph, review rows)."""
+        import build_frontier
+        nodes, by_kind, edges = self.homeless_layer(with_plans=with_plans, relates=relates)
+        cells, owner, synapses, _stats = run_cells(nodes, by_kind)
+        self.assertEqual(owner[self.HP], f"cell:{self.HQ}")     # P is Q's page organ
+        if plan_as_src:
+            synapses = [{**s, "src": s["dst"], "dst": s["src"]}
+                        if s["dst"] == f"cell:{self.HR}" else s for s in synapses]
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+
+            def dump(name: str, rows: list[dict]) -> Path:
+                path = d / name
+                with path.open("w", encoding="utf-8") as fh:
+                    fh.write(json.dumps({"_meta": {"generated_at": "t"}}) + "\n")
+                    for row in rows:
+                        fh.write(json.dumps(row) + "\n")
+                return path
+            overrides = d / "overrides.jsonl"
+            overrides.write_text("")
+            with redirect_stdout(StringIO()):
+                build_frontier.build_frontier(
+                    cells_path=dump("cells.jsonl", [cells[k] for k in sorted(cells)]),
+                    nodes_path=dump("nodes.jsonl", [nodes[k] for k in sorted(nodes)]),
+                    synapses_path=dump("synapses.jsonl", synapses),
+                    edges_path=dump("edges.jsonl", edges),
+                    suitability_overrides_path=overrides, secondary_only_path=None,
+                    frontier_output=d / "frontier.jsonl",
+                    graph_output=d / "frontier_graph.json",
+                    review_output=d / "frontier_review.jsonl", generated_at="t")
+            frontier = [json.loads(x) for x in
+                        (d / "frontier.jsonl").read_text().splitlines()]
+            graph = json.loads((d / "frontier_graph.json").read_text())
+            review = [json.loads(x) for x in
+                      (d / "frontier_review.jsonl").read_text().splitlines()]
+        meta = frontier[0]["_meta"]
+        # `inputs` counts every cell and synapse row read, plans' included: the one
+        # field that may differ between the two builds
+        meta.pop("inputs")
+        return synapses, meta, frontier[1:], graph, review
+
+    def assert_plan_changes_no_frontier_output(self, *, relates: bool
+                                               ) -> tuple[list[dict], dict]:
+        lib_syn, *without = self.frontier_of(with_plans=False, relates=relates)
+        # A synapse is undirected and stored with the smaller id as src, so beside a
+        # `cell:Q…` the plan cell is always dst; as src it must be skipped all the same.
+        for plan_as_src in (False, True):
+            plan_syn, *with_plans = self.frontier_of(with_plans=True, relates=relates,
+                                                     plan_as_src=plan_as_src)
+            # the fixture does what it says: a plan-xref synapse joins the plan cell to
+            # Q, and it is the only synapse the plans add
+            ends = (f"cell:{self.HQ}", f"cell:{self.HR}")
+            bond = [s["kinds"] for s in plan_syn
+                    if (s["src"], s["dst"]) == (ends[::-1] if plan_as_src else ends)]
+            self.assertEqual(bond, [{"plan-xref": 1}])
+            self.assertEqual(len(plan_syn), len(lib_syn) + 1)
+            for name, got, want in zip(("frontier _meta", "frontier rows", "frontier graph",
+                                        "frontier review"), with_plans, without):
+                self.assertEqual(got, want, f"{name}, plan as src: {plan_as_src}")
+        _meta, rows, graph, _review = without
+        return rows, graph
+
+    def test_a_plan_bond_to_a_homeless_cell_changes_no_frontier_output(self) -> None:
+        (row,), graph = self.assert_plan_changes_no_frontier_output(relates=True)
+        q, q2 = f"cell:{self.HQ}", f"cell:{self.HQ2}"
+        self.assertEqual((row["cells"], graph["cells"]), ([q, q2], [q, q2]))
+        # every compared figure is really computed. Q has two library neighbours, one of
+        # them a decl cell, so ring-1 stateability 1/2 (a plan counted makes it 1/3), and
+        # its top score is its two relates bonds (a plan counted makes it 3)
+        self.assertEqual(row["mean_stateability"], 0.5)
+        self.assertEqual([(t["cell"], t["score"]) for t in row["top"]], [(q, 2), (q2, 1)])
+        self.assertEqual(graph["formal"], {q: {"Mathlib": 1}})
+        self.assertEqual(graph["edges"], [[0, 1, 1]])
+
+    def test_a_homeless_cell_bonded_only_to_a_plan_stays_isolated(self) -> None:
+        (row,), graph = self.assert_plan_changes_no_frontier_output(relates=False)
+        self.assertEqual(graph["cells"], [f"cell:{self.HQ}"])
+        # no library neighbour: no stateability (an isolated ring-1 cell), score 0
+        self.assertIsNone(row["mean_stateability"])
+        self.assertEqual(row["top"][0]["score"], 0)
+        self.assertEqual(row["prox"]["s"], [0])
+
+
+class AcceptanceP18(unittest.TestCase):
+    """brain/test_acceptance.py P18, no xref names a plan. test_acceptance is a corpus-only
+    gate (it reads the gitignored brain/data of a build), so its main() runs here over a
+    small synthetic brain/data and only the P18 line of its report is read."""
+
+    D, P, Q = "decl:Mathlib:Foo.bar", "xref:stacks:0ZZZ", "Q100"
+    R, L = "tauceti:TauCetiRoadmap/Alg", "tauceti:TauCetiRoadmap/Alg#layer-0-a"
+
+    def p18(self, extra_edges: tuple[dict, ...] = (), *,
+            extra_nodes: tuple[dict, ...] = (), community: list[dict] | None = None,
+            xref_index: dict | None = None) -> tuple[str, list[str]]:
+        import re
+        from unittest import mock
+        import test_acceptance as ta
+        nodes = [{"id": "path:Mathlib", "type": "container", "label": "Mathlib"},
+                 {"id": self.D, "type": "decl", "label": "Foo.bar"},
+                 {"id": self.P, "type": "ext", "db": "stacks", "label": "Tag 0ZZZ"},
+                 {"id": self.Q, "type": "concept", "label": "Foo concept"},
+                 {"id": self.R, "type": "plan", "plan_kind": "roadmap", "label": "Alg"},
+                 {"id": self.L, "type": "plan", "plan_kind": "layer", "label": "L0"},
+                 *extra_nodes]
+        edges = [bc._edge("path:Mathlib", self.D, "contains", "theoremgraph", "t", "p",
+                          "high", {}),
+                 bc._edge(self.Q, self.P, "xref", "wikidata", "Stacks tag", "p", "high", {}),
+                 bc._edge(self.D, self.P, "xref", "stacks", "@[stacks]", "p", "high", {}),
+                 pl._edge(self.R, self.L, "contains", "tree", "r", {}),
+                 pl._edge(self.L, self.P, "cites", "pattern-scan", "r", {"system": "stacks"}),
+                 *extra_edges]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = root / "brain" / "data"
+            data.mkdir(parents=True)
+
+            def dump(path: Path, rows) -> Path:
+                path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+                return path
+            meta = [{"_meta": {"generated_at": "t"}}]
+            registry = root / "catalog" / "data" / "source_registry.json"
+            registry.parent.mkdir(parents=True)
+            registry.write_text(json.dumps({
+                "spine": {"key": "wikidata", "name": "Wikidata"},
+                "edge_sources": {k: {"name": k} for k in ("theoremgraph", "stacks")},
+                "frontier_sources": {"tauceti_plans": {"name": "Tau Ceti plans"}},
+                "crossref_sources": {"stacks": {"name": "Stacks"}}}))
+            index = root / "site" / "assets" / "brain" / "xref_index.json"
+            if xref_index is not None:
+                index.parent.mkdir(parents=True)
+                index.write_text(json.dumps(xref_index))
+            if community is not None:
+                dump(data / "community_edges.jsonl", community)
+            paths = {"ROOT": root, "DATA": data, "REGISTRY": registry,
+                     "NODES": dump(data / "nodes.jsonl", meta + nodes),
+                     "EDGES": dump(data / "edges.jsonl", meta + edges),
+                     "EDGES_LINKS": data / "edges_links.jsonl",
+                     "EXTERNAL": root / "catalog" / "data" / "external",
+                     "TAGS": root / "catalog" / "data" / "mathlib_tag_xrefs.jsonl",
+                     "COMMUNITY_EDGES": data / "community_edges.jsonl",
+                     "XREF_INDEX": index}
+            out = StringIO()
+            with mock.patch.multiple(ta, **paths), redirect_stdout(out):
+                ta.main()
+        lines = out.getvalue().splitlines()
+        at = next(i for i, line in enumerate(lines) if re.match(r"\[[A-Z ]+\] P18 ", line))
+        details = []
+        for line in lines[at + 1:]:
+            if not line.startswith("        - "):
+                break
+            details.append(line[len("        - "):])
+        return lines[at][1:lines[at].index("]")], details
+
+    def test_a_plan_citing_a_stacks_tag_passes(self) -> None:
+        self.assertEqual(self.p18(community=[]), ("PASS", []))
+        # library ids that only look like a plan's: Tau Ceti's declarations, and a
+        # library folder whose name starts with "Plans"
+        lookalikes = tuple(bc._edge(src, self.P, "xref", "stacks", "m", "p", "high", {})
+                           for src in ("decl:TauCeti:Foo.bar", "path:PlansLib/Algebra"))
+        self.assertEqual(self.p18(lookalikes), ("PASS", []))
+
+    def test_any_xref_naming_a_plan_fails(self) -> None:
+        cases = {
+            # the pre-eee5b874 shape: a layer's Stacks citation as an xref
+            "a plan's xref": [pl._edge(self.L, self.P, "xref", "pattern-scan", "r",
+                                       {"system": "stacks"})],
+            "a plan's provenance alone": [pl._edge(self.Q, self.P, "xref", "m", "r", {})],
+            "a tauceti: id that is no node": [
+                bc._edge(self.D, "tauceti:TauCetiRoadmap/Gone", "xref", "stacks", "m",
+                         "p", "high", {})],
+            "a plan cell": [bc._edge(self.D, f"cell:{self.R}", "xref", "stacks", "m", "p",
+                                     "high", {})],
+            "the plans root": [bc._edge("path:Plans", self.P, "xref", "stacks", "m", "p",
+                                        "high", {})],
+            "a plans container": [bc._edge("path:Plans/TauCeti", self.P, "xref", "stacks",
+                                           "m", "p", "high", {})],
+        }
+        for name, extra in cases.items():
+            with self.subTest(name):
+                tag, details = self.p18(tuple(extra))
+                self.assertEqual(tag, "FAIL")
+                self.assertIn("1 base-graph xref rows name a plan", details[0])
+        with self.subTest("a type-plan node under another prefix"):
+            tag, details = self.p18(
+                (bc._edge(self.D, "plan:Other", "xref", "stacks", "m", "p", "high", {}),),
+                extra_nodes=({"id": "plan:Other", "type": "plan", "label": "Other"},))
+            self.assertEqual(tag, "FAIL")
+            self.assertIn("plan:Other", details[0])
+        with self.subTest("a graduated community xref"):
+            tag, details = self.p18(community=[
+                {"src": self.Q, "dst": self.P, "kind": "xref"},
+                {"src": f"cell:{self.R}", "dst": self.P, "kind": "xref"}])
+            self.assertEqual(tag, "FAIL")
+            self.assertEqual(len(details), 1)
+            self.assertIn("1 community xref rows (community_edges.jsonl) name a plan",
+                          details[0])
+
+    def test_the_index_on_disk_is_reported_not_gated(self) -> None:
+        # build_shards writes xref_index.json after this gate: the one on disk is the
+        # previous build's, and a red gate would stop the build that replaces it
+        for index, named in (({self.P: [self.Q, self.D, self.L]}, self.L),
+                             ({f"cell:{self.R}": [self.Q]}, f"cell:{self.R}")):
+            tag, details = self.p18(xref_index=index)
+            self.assertEqual(tag, "PASS")
+            self.assertEqual(len(details), 1)
+            self.assertTrue(details[0].startswith("NOTE:"), details)
+            self.assertIn(f"names 1 plan ids, e.g. ['{named}']", details[0])
+        self.assertEqual(self.p18(xref_index={self.P: [self.Q, self.D]}), ("PASS", []))
 
 
 class Search(unittest.TestCase):

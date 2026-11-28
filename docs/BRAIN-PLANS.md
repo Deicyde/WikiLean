@@ -322,8 +322,11 @@ producer weekly and stages its export (`site/ops/brain_producers.py`, below). Th
 is authoritative; three things differ from the proposal:
 
 - **Live builds only.** Only the nightly's `reducer-inputs-v1.json` declares the export. The
-  replay inventories do not, so a replay has no plan nodes and replays byte for byte; the next
-  replay inventory (the D1 one, [`BRAIN-D1.md`](BRAIN-D1.md)) adds it.
+  replay inventories do not, so a replay has no plan nodes and replays byte for byte. A replay
+  carries plans only after four changes (`brain/SCHEMA.md`, "Plans layer"): the replay guard
+  in the pinned `build_common.py` (a new git-harvest generation for Jack to accept),
+  `plans_layer.py` in the inventory's reducer scope, the export declared, and a
+  `tauceti_plans` provenance-coverage family, without which `private_replay_gate` refuses.
 - **No `atlas_url`.** The atlas's deep links name its own roadmap and stage ids
   (`#view=roadmap&id=SchemeAndStackFoundations&layer=SchemeAndStackFoundations%3ASF.5`), which
   the export does not carry, so a link built from our ids would not resolve. It waits for the

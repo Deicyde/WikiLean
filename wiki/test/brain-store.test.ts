@@ -19,12 +19,15 @@ import { setup, get, post, blockNetwork, type Harness } from "./helpers/harness.
 import {
   installBrainFixture,
   ABELIAN,
+  ABELIAN_CELL,
   COMM_DECL,
+  EMPTY_CELL,
   LINALG_SUPER,
   MODULE_CELL,
   MODULE_Q,
   PLAN_CELL,
   PLAN_LAYER1,
+  PLAN_PARTNER2,
 } from "./helpers/brain-fixture.js";
 
 blockNetwork();
@@ -341,6 +344,36 @@ describe("a plan cell never stands in for the topic it plans", () => {
     const library = await getJson(h.env, "/api/brain/search?q=vector");
     expect(JSON.stringify(library.j)).toContain(MODULE_CELL);
     expect(JSON.stringify(library.j)).not.toContain('"plan"');
+  });
+
+  it("seats every library partner before a heavier roadmap on a card and in a neighborhood", async () => {
+    const card = async (planCell: boolean) => {
+      const h = setup();
+      installBrainFixture(h.env, { planCell });
+      return getJson(h.env, `/api/brain/cell?key=${enc(MODULE_CELL)}`);
+    };
+    const ids = (rows: unknown) => (rows as Array<{ id: string }>).map((r) => r.id);
+    const library = [ABELIAN_CELL, LINALG_SUPER, EMPTY_CELL]; // w 15, 9, 2
+    expect(ids((await card(false)).j.synapses_preview)).toEqual(library);
+    // the roadmaps' w 20 and 18 outweigh them all, and still come last
+    const roadmaps = [PLAN_CELL, PLAN_PARTNER2];
+    expect(ids((await card(true)).j.synapses_preview)).toEqual([...library, ...roadmaps]);
+
+    const h = setup();
+    installBrainFixture(h.env, { planCell: true });
+    const url = `/api/brain/neighborhood?id=${enc(MODULE_CELL)}&traces=0`;
+    expect(ids((await getJson(h.env, url)).j.synapses)).toEqual([...library, ...roadmaps]);
+    // the cursor walks that order: a library row's cursor reaches the first roadmap,
+    // and a roadmap row's cursor (p: 1) the next one
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 6; page++) {
+      const { j } = await getJson(h.env, `${url}&limit=1${cursor ? `&cursor=${enc(cursor)}` : ""}`);
+      seen.push(...ids(j.synapses));
+      cursor = j.next_cursor as string | undefined;
+      if (!cursor) break;
+    }
+    expect(seen).toEqual([...library, ...roadmaps]);
   });
 
   it("ranks a plan after every supercell in a search", async () => {

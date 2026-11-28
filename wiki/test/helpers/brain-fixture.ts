@@ -318,6 +318,7 @@ export const PLAN_ROADMAP = "tauceti:TauCetiRoadmap/RepresentationTheory";
 export const PLAN_CELL = `cell:${PLAN_ROADMAP}`;
 export const PLAN_LAYER0 = `${PLAN_ROADMAP}#layer-0-group-algebras`;
 export const PLAN_LAYER1 = `${PLAN_ROADMAP}#layer-1-characters`;
+export const PLAN_PARTNER2 = "cell:tauceti:TauCetiRoadmap/Modules";
 const PLAN_TOPIC = "path:Plans/TauCeti/math.RT";
 const PLAN_COMMIT = "8c63d8fb9364e26e9b7c6856166adc2fd44631ed";
 const planSource = (path: string, line?: number) => ({
@@ -346,7 +347,7 @@ function planCellSpec(): CellSpec {
     breadcrumb: [{ id: "path:Plans", label: "Plans" },
                  { id: "path:Plans/TauCeti", label: "Tau Ceti" },
                  { id: PLAN_TOPIC, label: "math.RT" }],
-    syn: [{ id: MODULE_CELL, w: 1, kinds: { "plan-mentions": 1 }, traces: [
+    syn: [{ id: MODULE_CELL, w: 20, kinds: { "plan-mentions": 20 }, traces: [
       { kind: "plan-mentions", src: PLAN_LAYER0, dst: MODULE_DECL, prov: 0,
         evidence: { role: "plan", resolution: "mathlib", occurrences: 1 } }] }],
   };
@@ -688,7 +689,20 @@ function fixtureReleaseIdentity(manifest: Record<string, unknown>): string {
 
 function buildFixtureRelease(opts: BrainFixtureOpts): FixtureRelease {
   const cells = fixtureCells();
-  if (opts.planCell) cells[PLAN_CELL] = planCellSpec();
+  if (opts.planCell) {
+    cells[PLAN_CELL] = planCellSpec();
+    // the mirror of the roadmap's bond (a synapse ships on both endpoints), heaviest
+    // first as the shards order them: a plan-mentions weight counts mentions, so it
+    // often outweighs every library partner
+    // A second, lighter roadmap partner (PLAN_PARTNER2, whose own cell this fixture
+    // does not ship) lets a neighborhood cursor run from one roadmap row to the next.
+    const mod = cells[MODULE_CELL];
+    mod.syn = [{ id: PLAN_CELL, w: 20, kinds: { "plan-mentions": 20 }, traces: [
+      { kind: "plan-mentions", src: PLAN_LAYER0, dst: MODULE_DECL, prov: 0,
+        evidence: { role: "plan", resolution: "mathlib", occurrences: 1 } }] },
+      { id: PLAN_PARTNER2, w: 18, kinds: { "plan-mentions": 18 } }, ...(mod.syn ?? [])];
+    mod.synTotal = (mod.synTotal ?? mod.syn.length - 2) + 2;
+  }
   const shards: Record<string, number> = {};
   const data: Record<string, Record<string, unknown>> = {};
   for (const [id, spec] of Object.entries(cells)) {

@@ -700,6 +700,7 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g,
   c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
 const PLAN_BIT = 1 << 16;   // facet bit 16 = the cell is a Tau Ceti plan (SCHEMA "Plan cells")
+let hasPlans = false;      // does this release's labels.json hold a plan cell? (ensureLabels)
 const isCellId = id => typeof id === "string" && id.startsWith("cell:");
 const isPathId = id => typeof id === "string" && id.startsWith("path:");
 
@@ -708,7 +709,7 @@ async function ensureLabels() {
     labels = await releaseJson("cells/labels.json");
     labelById = new Map(labels.map(r2 => [r2.id, r2]));
     // the plan chrome (chip, layer toggle, legend) only for a release that has plans
-    const hasPlans = labels.some(r2 => ((r2.f || 0) & PLAN_BIT) !== 0);
+    hasPlans = labels.some(r2 => ((r2.f || 0) & PLAN_BIT) !== 0);
     document.querySelectorAll(".plan-ui").forEach(el => { el.style.display = hasPlans ? "" : "none"; });
   }
   return labels;
@@ -889,7 +890,7 @@ function provClass(kind, prov, ev) {
   return "ai";
 }
 const PROV_TITLE = {
-  human: "human-curated (Wikidata property/claim, a source attribute in Mathlib, or a line a Tau Ceti roadmap states)",
+  human: "human-curated (Wikidata property/claim or a source attribute in Mathlib)",
   machine: "machine-verified (Lean kernel / mechanically-extracted page links)",
   ai: "AI-generated (agent-proposed or LLM-judged), verified by oracle + skeptic",
 };
@@ -3731,10 +3732,15 @@ async function renderCellPanel(id, e) {
     html += `</section>`;
   }
 
-  // synapses, heaviest first (the shard ships them sorted)
+  // synapses, heaviest first (the shard ships them sorted), every Tau Ceti roadmap after
+  // every library partner, as /api/brain/neighborhood orders them (a stable sort, so a
+  // release without plans lists them exactly as before)
   const kinds = activeKinds(), provs = activeProv();
+  const planSyn = s => { const ks = Object.keys(s.kinds || {});
+                         return ks.length > 0 && ks.every(k => k.startsWith("plan-")) ? 1 : 0; };
   const syn = (e.syn || []).filter(s =>
-    synVisible({kinds: s.kinds, traces: s.traces}, kinds, provs));
+    synVisible({kinds: s.kinds, traces: s.traces}, kinds, provs))
+    .sort((a, b) => planSyn(a) - planSyn(b));
   if (syn.length) {
     const trunc = (e.truncated && e.truncated.syn) || 0;
     html += `<section class="kind"><h3>Synapses <span class="cnt">(${syn.length}${
@@ -3920,7 +3926,9 @@ function traceRowHtml(t, provTable) {
     <span class="nav" data-nav="${esc(t.dst)}" data-lbl="${esc(t.dst)}"
       style="color:#1a4b8f;cursor:pointer">${esc(t.dst)}</span>
     <span class="mk">${esc(st.label)}</span>
-    <span class="prov ${pc}" title="${esc(PROV_TITLE[pc])}">${pc}</span></div>
+    <span class="prov ${pc}" title="${esc(t.kind && t.kind.startsWith("plan-")
+      ? "human-curated (a line a Tau Ceti roadmap states, verified at a pinned commit)"
+      : PROV_TITLE[pc])}">${pc}</span></div>
     <div class="drawer" style="display:block">${
       evidenceProse(t.kind, t.evidence, prov, t.dst, ctx)}</div></div>`;
 }
@@ -5612,6 +5620,8 @@ function gotoFrontierView(id) {
 window.addEventListener("hashchange", async () => {
   const h = parseHash();
   filterMask = h.f;
+  // a plan-bit link on a release without plans would match no cell, behind a hidden chip
+  if (labels && !hasPlans) filterMask &= ~PLAN_BIT;
   syncChips();
   // a &libs= in an incoming hash wins (a shared link renders what it says);
   // an absent param keeps the session's current library set
@@ -5821,10 +5831,17 @@ async function renderCommunity(apiId, panelId) {
       object. Add a cross-database link above to discover more.</p></div>`;
   }
   if (currentUser) {
-    // ADD AN EDGE (a connection between this atom and another)
+    // ADD AN EDGE (a connection between this atom and another). A Tau Ceti roadmap is
+    // never the same object as anything, nor a formalization: the API refuses both
+    // kinds on one (brain-edits.ts), so its form does not offer them.
+    const planPanel = isPlanRow(labelById && labelById.get(panelId)) ||
+      /^path:Plans(\/|$)/.test(panelId || "");
+    const kindsUi = planPanel
+      ? COMMUNITY_KINDS_UI.filter(([k]) => k !== "xref" && k !== "formalizes")
+      : COMMUNITY_KINDS_UI;
     html += `<details class="caddform"><summary>＋ Add a connection (edge)</summary><div class="cform">
       <label>Type<select id="cf-kind">${
-        COMMUNITY_KINDS_UI.map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join("")}</select></label>
+        kindsUi.map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join("")}</select></label>
       <div id="cf-target-node"><label>Connect to
         <input id="cf-target" type="text" autocomplete="off" placeholder="search a concept / decl / area (across all of Wikidata)…"></label>
         <div id="cf-hits" class="cf-hits"></div><input type="hidden" id="cf-target-id"></div>
@@ -5997,6 +6014,7 @@ function wireCommunity(apiId, panelId) {
   await ensureTree();
   const h = parseHash();
   filterMask = h.f;
+  if (!hasPlans) filterMask &= ~PLAN_BIT;   // as in hashchange: no plans, no plan filter
   syncChips();
   initLibs(h.libs);   // the hash wins over localStorage; default = every library on
   if (h.view === "explorer") {
