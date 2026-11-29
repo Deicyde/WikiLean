@@ -216,24 +216,18 @@ def plan_mark(aid: object) -> dict:
     return {"plan": True} if plan else {}
 
 
-def _plan_after_id(row: dict) -> dict:
-    """`row` with `plan: true` right after its `id`, so a window that cuts a row's
-    traces (site/search_tools.py's 6,000 characters) keeps the marker."""
-    out: dict = {}
-    for k, v in row.items():
-        if k != "plan":
-            out[k] = v
-        if k == "id":
-            out["plan"] = True
-    return out if "plan" in out else {**out, "plan": True}
+def _plan_first(row: dict) -> dict:
+    """`row` with `plan: true` as its first key, so a window that cuts the text anywhere
+    (site/search_tools.py's 6,000 characters) never shows a roadmap's id without it."""
+    return {"plan": True, **{k: v for k, v in row.items() if k != "plan"}}
 
 
 def marked(row: object) -> object:
-    """A synapse row, marked when its partner is a plan (by the id: a partner row carries
-    no `f`). A library row, or anything that is no row, comes back as it was."""
+    """A synapse row, marked first when its partner is a plan (by the id: a partner row
+    carries no `f`). A library row, or anything that is no row, comes back as it was."""
     if not isinstance(row, dict) or not plan_mark(row.get("id")):
         return row
-    return _plan_after_id(row)
+    return _plan_first(row)
 
 
 def partners(rows: object) -> object:
@@ -284,8 +278,11 @@ def cmd_neighborhood(args) -> int:
     aid, e = got
 
     if not args.full:
-        syn = [s for s in e.get("syn", [])
-               if not kinds or (set(s.get("kinds", {})) & kinds)]
+        # a `syn` that is no list (malformed shard data) lists no synapses, rather than
+        # each of its characters or keys as one
+        raw = e.get("syn", [])
+        syn = [s for s in (raw if isinstance(raw, list) else [])
+               if not kinds or (isinstance(s, dict) and set(s.get("kinds", {})) & kinds)]
         if kinds:  # filter the traces too — asking for `depends` must not dump `links`
             syn = [{**s, "traces": [t for t in s.get("traces", []) if t["kind"] in kinds]}
                    for s in syn]
@@ -319,7 +316,7 @@ def cmd_neighborhood(args) -> int:
         weight = s.get("w", s.get("weight"))
         if neighbor is None or weight is None or "kinds" not in s:
             raise ValueError("brain store returned a malformed synapse")
-        row = {"id": neighbor, **plan_mark(neighbor), "w": weight, "kinds": s["kinds"],
+        row = {**plan_mark(neighbor), "id": neighbor, "w": weight, "kinds": s["kinds"],
                "traces": traces}
         if s.get("truncated"):
             row["truncated"] = s["truncated"]
@@ -380,13 +377,13 @@ def cmd_search(args) -> int:
             # the bit or the id, as the Worker reads a labels row (brain.ts isPlanRow)
             if r.get("f", 0) & (1 << 16) or plan_mark(r.get("id")):
                 if any(q in n.casefold() for n in names if n):
-                    plans.append(_plan_after_id(r))
+                    plans.append(_plan_first(r))
                 continue
             add(r, names)
     if args.type == "supercell" or not args.type:
         f = _load("supercells.json") or {}
         for path, e in (f.get("supercells") or {}).items():
-            add({"id": path, **plan_mark(path), "label": e.get("label"), "kind": "supercell"},
+            add({**plan_mark(path), "id": path, "label": e.get("label"), "kind": "supercell"},
                 [e.get("label") or ""] + [o.get("label") or "" for o in e.get("organs") or []])
     hits = (starts + contains + plans)[: args.limit]
     print(json.dumps({"ok": True, "query": args.text, "hits": hits}, ensure_ascii=False))

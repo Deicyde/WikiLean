@@ -108,10 +108,176 @@ console.log(JSON.stringify({
   ego: await ego(syn),
   small: {card: drawn(api.__card(entry(small), 4).html), ego: await ego(small)},
   isPlanRow: [{id: "cell:plansource:X", f: 1 << 16}, {id: "cell:tauceti:X", f: 0},
-              {id: "cell:Q1", f: 1}, {id: undefined}].map(api.isPlanRow),
+              {id: "cell:Q1", f: 1}, {id: undefined},
+              {id: "cell:decl:TauCeti:TauCeti.AddCircle.toCircle", f: 1},
+              {id: "cell:Q9#tauceti:x", f: 0}, {id: "cell:taucetiLib", f: 0}].map(api.isPlanRow),
   isPlanId: ["cell:tauceti:X", "path:Plans", "path:Plans/T", "cell:taucetiLib", "path:PlansLib",
              "cell:Q9#tauceti:x"].map(api.isPlanId),
 }));
+"""
+
+
+# Node harness for test_the_edge_form_offers_no_roadmap_for_a_refused_kind: the page's own
+# renderCommunity and wireCommunity (with searchWikidata and submitCommunityEdge), cut out of
+# the generated brain.html and driven with events over a stub DOM and a fake fetch (adapted
+# from the lead's review harness for #231). Nothing leaves the process.
+_PAGE_FORM_HARNESS = r"""
+import fs from "node:fs";
+import vm from "node:vm";
+const html = fs.readFileSync(@@PAGE@@, "utf8");
+const D3 = '<script src="https://cdn.jsdelivr.net/npm/d3@7"></script>';
+const s0 = html.indexOf("<script>", html.indexOf(D3)) + "<script>".length;
+const JS = html.slice(s0, html.indexOf("</script>", s0));
+function onlyOnce(hay, needle) {
+  const i = hay.indexOf(needle);
+  if (i < 0 || hay.indexOf(needle, i + 1) >= 0) throw new Error("not once: " + needle);
+  return i;
+}
+function fn(start) {
+  const at = onlyOnce(JS, start);
+  for (let i = JS.indexOf("{", at), depth = 0; i < JS.length; i++) {
+    if (JS[i] === "{") depth++;
+    else if (JS[i] === "}" && --depth === 0) return JS.slice(at, i + 1);
+  }
+  throw new Error("unbalanced " + start);
+}
+const stmt = start => { const at = onlyOnce(JS, start); return JS.slice(at, JS.indexOf(";\n", at) + 1); };
+const upTo = (start, end) => { const at = onlyOnce(JS, start); return JS.slice(at, JS.indexOf(end, at) + end.length); };
+const line = start => { const at = onlyOnce(JS, start); return JS.slice(at, JS.indexOf("\n", at)); };
+const parts = [stmt("const esc = s =>"), line("const PLAN_BIT = 1 << 16;"), stmt("const isPlanId = id =>"),
+  stmt("const isPlanRow = r =>"), stmt("const PLAN_REFUSED_KINDS = "),
+  upTo("const COMMUNITY_KINDS_UI = [", "];\n"), upTo("const XREF_DB_OPTIONS = [", "];\n"),
+  fn("async function searchWikidata(q) {"), fn("async function submitCommunityEdge(payload) {"),
+  fn("function communityTargetHtml(other, nodeLabels) {"), fn("async function renderCommunity(apiId, panelId) {"),
+  fn("function wireCommunity(apiId, panelId) {"),
+  "globalThis.__api = {renderCommunity, PLAN_REFUSED_KINDS};"];
+const unesc = s => s.replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, "<")
+  .replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+function makeEl(id) {
+  const el = {
+    id, value: "", textContent: "", disabled: false, checked: false, style: {}, dataset: {},
+    _ls: {}, _html: "", _hits: [],
+    addEventListener(t, f) { (this._ls[t] ||= []).push(f); },
+    fire(t, ev = {}) { return Promise.all((this._ls[t] || []).map(f => f(ev))); },
+    querySelectorAll(sel) { return sel === ".cf-hit" ? this._hits : []; },
+  };
+  Object.defineProperty(el, "innerHTML", {
+    get() { return this._html; },
+    set(v) {
+      this._html = v;
+      if (this.id === "community-slot") buildForm(v);
+      this._hits = [...String(v).matchAll(/<div class="cf-hit"((?: data-[a-z]+="[^"]*")*)>/g)].map(m => {
+        const ds = {};
+        for (const a of m[1].matchAll(/ data-([a-z]+)="([^"]*)"/g)) ds[a[1]] = unesc(a[2]);
+        const hit = makeEl("hit");
+        hit.dataset = ds;
+        return hit;
+      });
+    },
+  });
+  return el;
+}
+let doc = {};
+function buildForm(h) {
+  doc = {"community-slot": doc["community-slot"]};
+  for (const m of h.matchAll(/id="([a-z0-9-]+)"/g)) doc[m[1]] = doc[m[1]] || makeEl(m[1]);
+  const sel = /<select id="cf-kind">([\s\S]*?)<\/select>/.exec(h);
+  if (sel && doc["cf-kind"]) {
+    doc["cf-kind"]._options = [...sel[1].matchAll(/<option value="([^"]+)">/g)].map(m => m[1]);
+    doc["cf-kind"].value = doc["cf-kind"]._options[0];
+  }
+  const db = /<select id="cf-db">([\s\S]*?)<\/select>/.exec(h);
+  if (db && doc["cf-db"]) doc["cf-db"].value = /<option value="([^"]+)">/.exec(db[1])[1];
+}
+const BRAIN_HITS = [   // as the Worker answers /api/brain/search: plan hits say plan: true
+  {id: "cell:Q18848", label: "Vector space", supercell: "path:Mathlib/LinearAlgebra"},
+  {id: "path:Mathlib/LinearAlgebra", kind: "supercell", label: "Linear algebra"},
+  {id: "cell:tauceti:TauCetiRoadmap/LinearAlgebra", label: "Vector spaces roadmap", plan: true},
+  {id: "path:Plans/TauCeti/math.RA", kind: "supercell", label: "math.RA", plan: true},
+];
+const WD_HITS = [{id: "Q125977", label: "vector space", description: "basic algebraic structure"}];
+let posts = [], timers = [];
+const fakeFetch = async (url, opts = {}) => {
+  url = String(url);
+  if (url.startsWith("/api/brain/search?"))
+    return {ok: true, status: 200, json: async () => ({ok: true, hits: BRAIN_HITS.map(h => ({...h}))})};
+  if (url.startsWith("https://www.wikidata.org/"))
+    return {ok: true, status: 200, json: async () => ({search: WD_HITS.map(h => ({...h}))})};
+  if (url === "/api/brain/edge" && opts.method === "POST") {
+    posts.push(JSON.parse(opts.body));
+    return {ok: true, status: 200, json: async () => ({ok: true})};
+  }
+  throw new Error("unexpected fetch " + url);
+};
+const ctx = {
+  console, fetch: fakeFetch, encodeURIComponent, JSON, Promise, String, Number, Set, Map,
+  setTimeout: f => { timers.push(f); return timers.length; }, clearTimeout: () => {},
+  $: sel => sel.startsWith("#") ? (doc[sel.slice(1)] || null) : null,
+  currentUser: {name: "tester"}, lastPanelId: null, labelById: null,
+  XREF_NAME: {}, enrichEvidence() {}, navigate() {}, confirm: () => true,
+  deleteCommunityEdge: async () => {},
+  fetchCommunityEdges: async () => ({edges: [], shared: [], nodeLabels: {}, self: null}),
+};
+vm.createContext(ctx);
+vm.runInContext(parts.join("\n"), ctx);
+const api = ctx.__api;
+async function flush() {
+  for (let k = 0; k < 5; k++) {
+    const t = timers; timers = [];
+    for (const f of t) await f();
+    await new Promise(r => setImmediate(r));
+  }
+}
+async function form(panelId, labelsRow) {
+  posts = []; timers = [];
+  ctx.lastPanelId = panelId;
+  ctx.labelById = new Map(labelsRow ? [[panelId, labelsRow]] : []);
+  doc = {"community-slot": makeEl("community-slot")};
+  await api.renderCommunity("apiid:" + panelId, panelId);
+  return doc["cf-kind"] ? doc["cf-kind"]._options : null;
+}
+const shown = () => doc["cf-hits"]._hits.map(h => h.dataset.id);
+async function setKind(k) { doc["cf-kind"].value = k; await doc["cf-kind"].fire("change"); }
+async function type(q) { doc["cf-target"].value = q; await doc["cf-target"].fire("input"); await flush(); }
+async function pick(id) {
+  const h = doc["cf-hits"]._hits.find(x => x.dataset.id === id);
+  if (h) await h.fire("click");
+  return !!h;
+}
+async function submit() {
+  posts = []; doc["cf-msg"].textContent = ""; await doc["cf-submit"].fire("click"); await flush();
+  return {msg: doc["cf-msg"].textContent, posts: posts.map(p => [p.kind, p.dst])};
+}
+const ROAD = "cell:tauceti:TauCetiRoadmap/LinearAlgebra", FOLD = "path:Plans/TauCeti/math.RA";
+const LIB = ["cell:Q18848", {id: "cell:Q18848", label: "Vector space", f: 33944, p: "path:Mathlib/LinearAlgebra"}];
+const R = {kinds: {}, hits: {}, stale: {}};
+for (const [name, pid, row] of [
+  ["library cell", ...LIB], ["roadmap", ROAD, {id: ROAD, label: "r", f: 65536}],
+  ["roadmap by its id alone", ROAD, {id: ROAD, label: "r"}], ["roadmap without a labels row", ROAD, null],
+  ["plan by its bit alone", "cell:plansource:X", {id: "cell:plansource:X", label: "r", f: 65536}],
+  ["path:Plans folder", "path:Plans/TauCeti", null], ["path:Plans root", "path:Plans", null],
+  ["library folder path:PlansX", "path:PlansX", null]]) R.kinds[name] = await form(pid, row);
+for (const k of ["formalizes", "relates", "xref", "mentions", "matches", "cites"]) {
+  await form(...LIB); await setKind(k); await type("vector"); R.hits[k] = shown();
+}
+for (const [target, k] of [[ROAD, "matches"], [ROAD, "formalizes"], [FOLD, "matches"], [FOLD, "formalizes"],
+                           [ROAD, "relates"], [ROAD, "cites"]]) {
+  await form(...LIB); await setKind("relates"); await type("vector");
+  const picked = await pick(target);
+  await setKind(k);
+  R.stale[`${target} -> ${k}`] = {picked, ...(await submit())};
+}
+// a library hit, then a Wikidata hit, picked after a roadmap is sent under matches
+await form(...LIB); await setKind("relates"); await type("vector"); await pick(ROAD);
+await type("vector"); await pick("cell:Q18848"); await setKind("matches");
+R.library_after_roadmap = await submit();
+await form(...LIB); await setKind("relates"); await type("vector"); await pick(ROAD);
+await type("vector"); await pick("Q125977"); await setKind("formalizes");
+R.wikidata_after_roadmap = await submit();
+// hits shown under relates, the kind then changed to matches: a roadmap picked from them
+await form(...LIB); await setKind("relates"); await type("vector"); await setKind("matches");
+R.shown_then_changed = {picked: await pick(ROAD), ...(await submit())};
+console.log(JSON.stringify(R));
 """
 
 
@@ -139,12 +305,12 @@ class FrontierPageTest(unittest.TestCase):
 
     def test_plan_chrome_and_the_plan_filter_need_a_release_with_plans(self):
         # every piece of plan chrome starts hidden; ensureLabels shows it only for a
-        # release whose labels.json holds a plan cell (facet bit 16)
+        # release whose labels.json holds a plan cell (by the bit or the id, isPlanRow)
         chrome = re.findall(r'<[a-z]+ class="[^"]*\bplan-ui\b[^"]*"([^>]*)>', self.html)
         self.assertEqual(len(chrome), 4)
         for attrs in chrome:
             self.assertIn('style="display:none"', attrs)
-        self.assertIn("hasPlans = labels.some(r2 => ((r2.f || 0) & PLAN_BIT) !== 0);", self.html)
+        self.assertIn("hasPlans = labels.some(r2 => isPlanRow(r2));", self.html)
         self.assertIn('el.style.display = hasPlans ? "" : "none"', self.html)
         # an f=65536 link on a release without plans must not leave an empty map behind a
         # hidden chip: both places that read the hash's mask drop the plan bit then
@@ -167,8 +333,8 @@ class FrontierPageTest(unittest.TestCase):
         # the API refuses xref, matches and formalizes on a plan (wiki/src/brain-edits.ts),
         # so a roadmap's form hides them (brain/test_harvest.py keeps the lists equal)
         self.assertIn('const PLAN_REFUSED_KINDS = ["xref", "matches", "formalizes"];', self.html)
-        self.assertIn("const planPanel = isPlanRow(labelById && labelById.get(panelId)) ||", self.html)
-        self.assertIn('/^path:Plans(\\/|$)/.test(panelId || "")', self.html)
+        self.assertIn("const planPanel = isPlanRow(labelById && labelById.get(panelId)) || isPlanId(panelId);",
+                      self.html)
         self.assertIn("COMMUNITY_KINDS_UI.filter(([k]) => !PLAN_REFUSED_KINDS.includes(k))", self.html)
         self.assertIn('kindsUi.map(([k, l]) => `<option value="${k}">', self.html)
         self.assertNotIn('COMMUNITY_KINDS_UI.map(([k, l]) => `<option', self.html)
@@ -182,6 +348,44 @@ class FrontierPageTest(unittest.TestCase):
         self.assertIn("tid.value = el.dataset.id; tid.dataset.plan = el.dataset.plan;", self.html)
         self.assertIn('tid.value = ""; tid.dataset.plan = "";', self.html)
         self.assertIn("if (tid.dataset.plan && PLAN_REFUSED_KINDS.includes(kind)) {", self.html)
+
+    def test_the_edge_form_offers_no_roadmap_for_a_refused_kind(self):
+        harness = _PAGE_FORM_HARNESS.replace("@@PAGE@@", json.dumps(str(PAGE)))
+        with tempfile.NamedTemporaryFile("w", suffix=".mjs", delete=False) as fh:
+            fh.write(harness)
+            script_path = Path(fh.name)
+        self.addCleanup(script_path.unlink, missing_ok=True)
+        result = subprocess.run(["node", str(script_path)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        got = json.loads(result.stdout)
+        every = ["formalizes", "relates", "xref", "mentions", "matches", "cites"]
+        allowed = ["relates", "mentions", "cites"]
+        # a roadmap or a path:Plans container, by its bit or its id, offers only these
+        self.assertEqual(got["kinds"], {
+            "library cell": every, "roadmap": allowed, "roadmap by its id alone": allowed,
+            "roadmap without a labels row": allowed,
+            "plan by its bit alone": allowed, "path:Plans folder": allowed,
+            "path:Plans root": allowed, "library folder path:PlansX": every})
+        road = ["cell:tauceti:TauCetiRoadmap/LinearAlgebra", "path:Plans/TauCeti/math.RA"]
+        library = ["cell:Q18848", "path:Mathlib/LinearAlgebra"]
+        # the picker lists no roadmap under matches or formalizes (xref takes no search)
+        for kind in ("matches", "formalizes"):
+            self.assertEqual(got["hits"][kind], library + ["Q125977"], kind)
+        for kind in allowed:
+            self.assertEqual(got["hits"][kind], library + road + ["Q125977"], kind)
+        # a roadmap picked under relates, the kind then changed to a refused one, is
+        # stopped before the request and says why; under an allowed kind it is sent
+        stop = {"msg": "a Tau Ceti roadmap takes relates, mentions or cites", "posts": []}
+        for target in road:
+            for kind in ("matches", "formalizes"):
+                self.assertEqual(got["stale"][f"{target} -> {kind}"], {"picked": True, **stop})
+        self.assertEqual(got["stale"][f"{road[0]} -> relates"]["posts"], [["relates", road[0]]])
+        self.assertEqual(got["stale"][f"{road[0]} -> cites"]["posts"], [["cites", road[0]]])
+        # a later library or Wikidata pick clears the roadmap flag and is sent
+        self.assertEqual(got["library_after_roadmap"]["posts"], [["matches", "cell:Q18848"]])
+        self.assertEqual(got["wikidata_after_roadmap"]["posts"], [["formalizes", "Q125977"]])
+        # hits shown before the kind changed are not refiltered, but the guard stops one
+        self.assertEqual(got["shown_then_changed"], {"picked": True, **stop})
 
     def test_the_three_views_seat_and_list_library_partners_before_roadmaps(self):
         # renderCellEgo runs whole, and the card's and the folder's synapse sections run
@@ -208,7 +412,8 @@ class FrontierPageTest(unittest.TestCase):
         self.assertEqual(got["small"], {"card": ["cell:Q1", "cell:Q2", "cell:tauceti:R/A", "path:Plans/T"],
                                         "ego": ["cell:Q1", "cell:Q2", "cell:tauceti:R/A", "path:Plans/T"]})
         # a labels row is a plan by its bit or its id, as the Worker reads one
-        self.assertEqual(got["isPlanRow"], [True, True, False, False])
+        # a TauCeti library decl cell and ids that only contain "tauceti" are no plan
+        self.assertEqual(got["isPlanRow"], [True, True, False, False, False, False, False])
         self.assertEqual(got["isPlanId"], [True, True, True, False, False, False])
 
     def test_a_card_lists_every_roadmap_after_every_library_partner(self):

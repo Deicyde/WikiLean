@@ -1048,14 +1048,17 @@ describe("DELETE /api/brain/edge/:id (soft-delete gravestone)", () => {
 // never one: an accepted plan → xref:stacks:<tag> row would make it a "same object"
 // partner of every decl with that tag once harvested into xref_index.json.
 describe("a Tau Ceti roadmap is never the same object as anything, nor a formalization", () => {
-  // OTHER_PLAN: an organ of the plan cell with no tauceti: prefix (a future planning
-  // source), so only the owning cell's facet bit 16 can say it is a plan
+  // OTHER_PLAN: the organ of a plan cell with no tauceti: prefix on either id (a future
+  // planning source), so only the owning cell's facet bit 16 can say it is a plan; the
+  // PLAN_* ids are refused by their cell:tauceti: owner's id (isPlanEndpoint reads it first)
   const OTHER_PLAN = "plansource:Roadmap/Other";
+  const OTHER_PLAN_CELL = `cell:${OTHER_PLAN}`;
   function planHarness(): Harness {
     const h = setup();
     installBrainFixture(h.env, {
       planCell: true,
-      aliases: { ...DEFAULT_ALIASES, organs: { ...DEFAULT_ALIASES.organs, [OTHER_PLAN]: PLAN_CELL } },
+      prependLabels: [{ id: OTHER_PLAN_CELL, label: "Other roadmap", f: 1 << 16 }],
+      aliases: { ...DEFAULT_ALIASES, organs: { ...DEFAULT_ALIASES.organs, [OTHER_PLAN]: OTHER_PLAN_CELL } },
     });
     agreed(h);
     return h;

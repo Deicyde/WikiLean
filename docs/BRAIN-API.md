@@ -203,7 +203,7 @@ curl 'https://wikilean.jackmccarthy.org/api/brain/cell?key=Vector_space'   # →
   "organs_by_kind": { "concept": 1, "decl": 1, "page": 3, "article": 1 },
   "breadcrumb": [ { "id": "path:Mathlib", "label": "Mathlib" }, … ],
   "synapses_summary": { "depends": 12, "relates": 2, "mentions": 1 },
-  "synapses_preview": [ { "id": "cell:Q18848", "w": 15, "kinds": {…} } ],  // strongest 10, no traces; library partners before Tau Ceti roadmaps
+  "synapses_preview": [ { "id": "cell:Q18848", "w": 15, "kinds": {…} } ],  // the first 10, no traces: library partners heaviest first, then Tau Ceti roadmaps
   "counts": { "syn": 757, "organs": 16 },
   "truncated": { "syn": 557 }     // a COUNT of synapses the shard dropped, not a flag
 }

@@ -21,6 +21,13 @@ from typing import Any
 SCHEMA_VERSION = 2
 # facet bit 16: the cell is a Tau Ceti plan (brain/build_common.py F_PLAN)
 PLAN_FACET_BIT = 1 << 16
+
+
+def is_plan_cell(cell_id: object, f: object) -> bool:
+    """A Tau Ceti plan cell by facet bit 16 or by its `cell:tauceti:` id, either one, as
+    the Worker reads a labels row (wiki/src/brain.ts isPlanRow; brain/SCHEMA.md "Bit or id")."""
+    return ((isinstance(f, int) and bool(f & PLAN_FACET_BIT))
+            or (isinstance(cell_id, str) and cell_id.startswith("cell:tauceti:")))
 APPLICATION_ID = 0x574C424E  # "WLBN"
 DEFAULT_SQLITE_NAME = "brain.sqlite3"
 DEFAULT_ARTIFACT_FILES = {
@@ -1129,9 +1136,9 @@ class JsonlStore:
             if kind == "decl" and decl_bare == bare:
                 return owner
         for cell in cells:
-            # a Tau Ceti plan cell (facet bit 16) never answers a name: it is titled
+            # a Tau Ceti plan cell (the bit or the id) never answers a name: it is titled
             # like the topic it plans (brain/SCHEMA.md "Plan cells")
-            if cell.get("label") == key and not (cell.get("f", 0) & PLAN_FACET_BIT):
+            if cell.get("label") == key and not is_plan_cell(cell.get("id"), cell.get("f", 0)):
                 return cell["id"]
         return None
 
@@ -1408,11 +1415,11 @@ class SQLiteStore:
         ).fetchone()
         if row:
             return row[0]
-        # a Tau Ceti plan cell (facet bit 16) never answers a name (as above)
+        # a Tau Ceti plan cell (the bit or the id) never answers a name (as above)
         for cell_id, payload in self.connection.execute(
             "SELECT id, payload_json FROM cells WHERE label = ? ORDER BY ordinal", (key,)
         ):
-            if not (json.loads(payload).get("f", 0) & PLAN_FACET_BIT):
+            if not is_plan_cell(cell_id, json.loads(payload).get("f", 0)):
                 return cell_id
         return None
 

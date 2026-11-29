@@ -9,7 +9,7 @@ import { _resetBrainAssetMemo, BrainReleaseUnavailableError } from "../src/brain
 import { _resetXrefCaches, _setBrainStoreForTests, type AtomHead, type CellEntry } from "../src/brain-store.js";
 import { StaticStore } from "../src/brain-store-static.js";
 import {
-  installBrainFixture, type BrainFixtureOpts, ABELIAN_CELL, MODULE_CELL, PLAN_CELL, PLAN_ROADMAP, PLAN_TOPIC,
+  installBrainFixture, type BrainFixtureOpts, ABELIAN_CELL, DEFAULT_ALIASES, MODULE_CELL, PLAN_CELL, PLAN_ROADMAP, PLAN_TOPIC,
 } from "./helpers/brain-fixture.js";
 
 blockNetwork();
@@ -52,6 +52,28 @@ const QID = "Q5530428";
 const WD = { [QID]: { labels: { en: { value: "GNS construction" } }, descriptions: { en: { value: "a construction" } } } };
 
 describe("a refused edge on a roadmap", () => {
+  it("is refused on the path:Plans root itself", async () => {
+    const h = planHarness();
+    expect((await postEdge(h, { src: "path:Plans", dst: XREF_DST, kind: "xref", ...note })).status).toBe(400);
+    expect(edgeRows(h)).toHaveLength(0);
+  });
+  it("is no refusal for a library cell whose id only resembles a roadmap's", async () => {
+    for (const id of ["cell:taucetiLib", "cell:Q9#tauceti:x"]) {
+      const organ = id.slice("cell:".length);
+      const h = planHarness({ prependLabels: [{ id, label: "Zorblax", f: 0 }],
+        aliases: { ...DEFAULT_ALIASES, organs: { ...DEFAULT_ALIASES.organs, [organ]: id } } });
+      class Custom extends StaticStore {
+        async cellPage(want: string): Promise<CellEntry | null> {
+          if (want === id) return { cell: { id, anchor: "Q1", label: "Zorblax" }, organs: [], syn: [], counts: { syn: 0, organs: 0 } };
+          return super.cellPage(want);
+        }
+      }
+      _setBrainStoreForTests((c, release) => new Custom(c, release));
+      const res = await postEdge(h, { src: id, dst: XREF_DST, kind: "xref", ...note });
+      expect([id, res.status, String(((await res.json()) as Row).error ?? "")]).toEqual([id, 201, ""]);
+      _setBrainStoreForTests(null);
+    }
+  });
   it("names the refused side and its id", async () => {
     const h = planHarness();
     const a = (await (await postEdge(h, { src: CONCEPT, dst: PLAN_ROADMAP, kind: "formalizes", ...note })).json()) as Row;
@@ -287,7 +309,8 @@ describe("partner order", () => {
     expect(await walk(h, "/api/brain/neighborhood?id=cell:Fake&traces=0&kinds=plan-xref,links")).toEqual(["cell:Q1", "cell:tauceti:P", "cell:tauceti:R"]);
   });
   it("answers a library folder whose syn row has no string id, rather than a 500", async () => {
-    const h = folderWith([{ w: 2, kinds: { links: 2 } }, { id: "cell:Q1", w: 1, kinds: { links: 1 } }] as unknown as Syn[]);
+    const h = folderWith([{ w: 2, kinds: { links: 2 } }, { id: 7, w: 3, kinds: { links: 3 } }, { id: null, w: 2, kinds: { links: 2 } },
+      { id: "cell:Q1", w: 1, kinds: { links: 1 } }] as unknown as Syn[]);
     for (const path of ["neighborhood?id=path:Fake", "neighborhood?id=path:Fake&traces=0", "cell?key=path:Fake"]) {
       expect((await get(h.env, `/api/brain/${path}`)).status, path).toBe(200);
     }
@@ -339,6 +362,66 @@ describe("the bridge", () => {
     expect(String(j.note)).toContain("Tau Ceti roadmap");
     expect((j.atoms as Row[])[0]).toMatchObject({ id: OTHER, plan: true });
     expect(j.depends).toEqual({ partners: [], returned: 0, total: 0, withheld_by_shard: 0, truncated: false });
+  });
+  it("reads a roadmap named by an organ id from its atom, bit included", async () => {
+    // the exact lookup resolves an organ id without its atom; the bridge reads that atom
+    // first (it is the first one read anyway) and so knows a plan by its bit
+    const OTHER = "cell:plansource:Roadmap/Other";
+    class Other extends StaticStore {
+      async cellPage(id: string): Promise<CellEntry | null> {
+        if (id === OTHER) {
+          return { cell: { id: OTHER, anchor: "plansource:Roadmap/Other", label: "Other roadmap", f: 1 << 16 },
+                   organs: [], syn: [], counts: { syn: 0, organs: 0 } } as unknown as CellEntry;
+        }
+        return super.cellPage(id);
+      }
+    }
+    const h = planHarness({ aliases: { ...DEFAULT_ALIASES, organs: { ...DEFAULT_ALIASES.organs, "plansource:Roadmap/Other": OTHER } } });
+    _setBrainStoreForTests((c, release) => new Other(c, release));
+    const res = await get(h.env, `/api/brain/bridge?q=${enc("plansource:Roadmap/Other")}`);
+    const j = (await res.json()) as Row;
+    expect(res.status).toBe(200);
+    expect(j).toMatchObject({ plan: true, match: "none", hits: [] });
+    expect((j.atoms as Row[])[0]).toMatchObject({ id: OTHER, resolved_from: "organ", plan: true });
+  });
+  it("answers a plan cell holding organs with the plan alone, in both directions", async () => {
+    // a cell with bit 16 that holds Module's organs: its own id names no formalization
+    class BitModule extends StaticStore {
+      async cellPage(id: string): Promise<CellEntry | null> {
+        const e = await super.cellPage(id);
+        return id === MODULE_CELL && e ? { ...e, cell: { ...e.cell, f: (e.cell.f ?? 0) | (1 << 16) } } : e;
+      }
+    }
+    const h = planHarness();
+    _setBrainStoreForTests((c, release) => new BitModule(c, release));
+    const b = (await (await get(h.env, `/api/brain/bridge?q=${enc(MODULE_CELL)}`)).json()) as Row;
+    expect(b).toMatchObject({ plan: true, match: "none", hits: [] });
+    expect((b.nearest as Row[])[0]).toMatchObject({ id: MODULE_CELL, plan: true });
+    expect(String(b.note)).toContain("Tau Ceti roadmap");
+    const t = (await (await get(h.env, "/api/brain/transfer?q=Module&direction=formal_to_informal")).json()) as Row;
+    expect(t).toMatchObject({ id: MODULE_CELL, plan: true, hits: [] });
+    // without the bit, the same calls find Module's formalization and its concepts
+    _setBrainStoreForTests(null);
+    const lib = (await (await get(h.env, `/api/brain/bridge?q=${enc(MODULE_CELL)}`)).json()) as Row;
+    expect((lib.hits as Row[]).length).toBeGreaterThan(0);
+    const back = (await (await get(h.env, "/api/brain/transfer?q=Module&direction=formal_to_informal")).json()) as Row;
+    expect((back.hits as Row[]).length).toBeGreaterThan(0);
+  });
+  it("reads the exact candidate's atom once, whatever key named it", async () => {
+    const reads: string[] = [];
+    class Count extends StaticStore {
+      async cellPage(id: string): Promise<CellEntry | null> {
+        reads.push(id);
+        return super.cellPage(id);
+      }
+    }
+    for (const q of [MODULE_CELL, "Q125977", "Vector space"]) {
+      reads.length = 0;
+      const h = planHarness();
+      _setBrainStoreForTests((c, release) => new Count(c, release));
+      expect((await get(h.env, `/api/brain/bridge?q=${enc(q)}`)).status, q).toBe(200);
+      expect(reads.filter((id) => id === MODULE_CELL), q).toHaveLength(1);
+    }
   });
   it("gets a boolean plan on every statement-pass row", async () => {
     const seen: unknown[] = [];

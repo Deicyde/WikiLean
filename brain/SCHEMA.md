@@ -230,16 +230,18 @@ touches it (`plan_cells`, brain/build_cells.py). Built only when plan nodes exis
   and the answer it sits in carries the marker), and in a trace or a stored community
   row the plan node's own id, `tauceti:…`, since the overlay stores an endpoint without
   its `cell:` envelope (`brain-edits.ts` `normalizeEndpointId`).
-- **Bit or id.** A build gives facet bit 16 and the `cell:tauceti:` id to the same cells,
-  which `test_cell_shards` checks. Where a row's `f` is at hand, either one makes it a
-  plan, so a row with one and not the other fails closed: the Worker's labels and filter
-  rows, every atom it fetches (the bridge's exact lookup of a `cell:` or `path:` id
-  included) and its community-edge check; `brain/query.py`'s search; the page's
-  `isPlanRow`. Everything else reads the id alone: a synapse partner (it carries no
-  `f`), a bare id, the bridge's exact lookup of an organ id or a name (which fetches no
-  atom), `brain/query.py`'s cards and neighborhoods, and the harvest (it has no labels,
-  so a stored row naming a plan with the bit and another prefix would graduate; the
-  Worker refuses one when it is written).
+- **Bit or id.** A build gives facet bit 16 and the `cell:tauceti:` id to the same cells:
+  `test_cell_shards` fails a build where they disagree, and `brain-nightly.sh` then
+  publishes nothing, so every case below is about data no release carries. Where a row's
+  `f` is at hand, either one makes it a plan, so a row with one and not the other fails
+  closed: the Worker's labels and filter rows, every atom it fetches (the bridge's exact
+  candidate included, whatever key named it) and its community-edge check;
+  `brain/query.py`'s search and `store.py`'s name resolution; the page's `isPlanRow` and
+  its plan chrome (`hasPlans`). The id alone is read where no `f` is: a synapse partner,
+  a bare id, `brain/query.py`'s cards and neighborhoods, and the harvest (it has no
+  labels, so a stored row naming a plan with the bit and another prefix would graduate;
+  the Worker refuses one when it is written). The bit alone is read by the facet filter
+  (`f=65536` on the page and `/api/brain/filter`), which selects by facet bits.
 - **Order.** A synapse whose partner is a plan cell or a `path:Plans` container, read by
   the partner's id, comes after every library partner, whatever its weight: a card's
   `synapses_preview`, `/api/brain/neighborhood` and its cursor, `brain/query.py`'s cards,
@@ -252,13 +254,14 @@ touches it (`plan_cells`, brain/build_cells.py). Built only when plan nodes exis
   no `formalizes` may have a plan (a plan cell, one of its ids, or a `path:Plans`
   container) at either end: the Worker refuses them on both write routes
   (`brain-edits.ts`; the page's form does not offer them on a plan), and
-  `harvest_community_edges.py` drops any stored one. `relates`, `mentions` and `cites`
+  `harvest_community_edges.py` drops any stored one it knows by id. `relates`, `mentions` and `cites`
   are allowed. `test_acceptance` P18 fails a build whose base-graph or graduated xref
   rows name a plan. It checks xref rows alone because no other graduated row can carry a
   plan into a build output. `build_shards.py` folds only xref rows (into
-  `xref_index.json`). The other reader of `community_edges.jsonl` is
-  `bot/brain_queue.py`, whose tag queue `build_cells.py` folds into cells, and its
-  `parse_pair` admits only a QID ↔ `decl:Mathlib:` pair, which never names a plan.
+  `xref_index.json`). The other fold is `bot/brain_queue.py`'s: `build_cells.py` folds
+  its tag queue into cells, and its `parse_pair` admits only a QID ↔ `decl:Mathlib:`
+  pair, which never names a plan. (The release tools and `authority_contracts.py` read
+  the file too, to package and check it.)
 - **Layout.** Outside the core sim, as module discs (layout, "Module bubbles").
 - A dependency between two layers of one roadmap is a bond inside one cell, so it is
   counted (`intracell_plan-depends`) and shows on no card.

@@ -493,6 +493,10 @@ class AcceptanceP18(unittest.TestCase):
             with mock.patch.multiple(ta, **paths), redirect_stdout(out):
                 self.rc = ta.main()
         lines = out.getvalue().splitlines()
+        # the summary line: passed, counted and hard failures, as main() derives its exit
+        summary = next(re.match(r"(\d+)/(\d+) passed \((\d+) hard failures", line)
+                       for line in lines if re.match(r"\d+/\d+ passed \(", line))
+        self.summary = tuple(int(g) for g in summary.groups())
         at = next(i for i, line in enumerate(lines) if re.match(r"\[[A-Z ]+\] P18 ", line))
         details = []
         for line in lines[at + 1:]:
@@ -596,9 +600,15 @@ class AcceptanceP18(unittest.TestCase):
         self.assertIn('ROOT / "brain" / "data" / "community_edges.jsonl"',
                       Path(build_shards.__file__).read_text(encoding="utf-8"))
 
-    def test_a_red_p18_is_a_nonzero_exit(self) -> None:
+    def test_a_red_p18_is_a_hard_failure_and_a_nonzero_exit(self) -> None:
+        # the synthetic build fails other checks too (it is no full build), so the exit
+        # code alone can't show P18's part: a red P18 passes one fewer and fails one more
+        # hard, on the same build otherwise
+        self.assertEqual(self.p18()[0], "PASS")
+        passed, counted, hard = self.summary
         self.assertEqual(self.p18(community=[{"src": self.R, "dst": self.P, "kind": "xref"}])[0],
                          "FAIL")
+        self.assertEqual(self.summary, (passed - 1, counted, hard + 1))
         self.assertNotEqual(self.rc, 0)
 
     def test_an_unreadable_index_is_a_note(self) -> None:
@@ -655,10 +665,10 @@ class Search(unittest.TestCase):
                          {f"cell:{ALPHA}", "path:Plans", "path:Plans/TauCeti"})
         self.assertEqual({h["id"] for h in hits if "plan" not in h},
                          {"cell:Q1", "path:TauCeti", "path:PlansOfAnotherKind"})
-        # the marker is the second key, right after the id, wherever a row carries it
+        # the marker is the first key, before the id, wherever a row carries it
         for h in hits:
             if "plan" in h:
-                self.assertEqual(list(h)[:2], ["id", "plan"], h["id"])
+                self.assertEqual(list(h)[:2], ["plan", "id"], h["id"])
 
     def test_a_labels_row_is_a_plan_by_its_bit_or_its_id(self) -> None:
         # as the Worker reads one (brain.ts isPlanRow): a row with one and not the other
@@ -671,7 +681,18 @@ class Search(unittest.TestCase):
         self.assertEqual([(h["id"], h.get("plan")) for h in hits],
                          [("cell:Q1", None), ("cell:plansource:Roadmap/Other", True),
                           ("cell:tauceti:TauCetiRoadmap/NoBit", True)])
-        self.assertEqual([list(h)[:2] for h in hits[1:]], [["id", "plan"]] * 2)
+        self.assertEqual([list(h)[:2] for h in hits[1:]], [["plan", "id"]] * 2)
+
+    # From the lead's review of 5b8d1b97 (their KQ5 and KQ6 for search).
+    def test_search_marks_no_library_id_that_only_resembles_a_roadmaps(self) -> None:
+        labels = [{"id": "cell:taucetiLib", "label": "Zorblax", "f": 0},
+                  {"id": "cell:Q9#tauceti:x", "label": "Zorblax two", "f": 0}]
+        self.assertEqual([(h["id"], "plan" in h) for h in self.hits("zorblax", labels, {})],
+                         [("cell:taucetiLib", False), ("cell:Q9#tauceti:x", False)])
+
+    def test_a_plan_row_without_an_id_is_still_marked(self) -> None:
+        self.assertEqual(self.hits("zorblax", [{"label": "Zorblax roadmap", "f": bc.F_PLAN}], {}),
+                         [{"plan": True, "label": "Zorblax roadmap", "f": bc.F_PLAN}])
 
 
 class Cards(unittest.TestCase):
@@ -837,9 +858,9 @@ class Cards(unittest.TestCase):
         self.assertEqual(query.plan_mark(7), {})
         self.assertEqual(query.partners([{"w": 1}]), [{"w": 1}])
 
-    def test_the_marker_follows_the_id_so_a_cut_window_keeps_it(self) -> None:
+    def test_the_marker_leads_a_roadmap_row_so_no_cut_shows_its_id_alone(self) -> None:
         # site/search_tools.py cuts an answer at 6,000 characters; a roadmap row whose
-        # traces run past it must still say plan: true right after its id
+        # traces run past it must say plan: true before its id
         import argparse
         plan = f"cell:{ALPHA}"
         traces = [{"kind": "plan-mentions", "src": plan, "dst": "cell:Q2",
@@ -854,10 +875,17 @@ class Cards(unittest.TestCase):
                   "syn")]
         for got, key in cards:
             row = got[key][1]
-            self.assertEqual(list(row), ["id", "plan", "w", "kinds", "traces"], key)
+            self.assertEqual(list(row), ["plan", "id", "w", "kinds", "traces"], key)
             text = json.dumps(got, ensure_ascii=False)
             self.assertLess(text.index('"plan": true'), 6000, key)
             self.assertEqual(list(got[key][0]), ["id", "w", "kinds", "traces"], key)
+            # at every cut, a window that shows the roadmap's whole id shows the marker
+            # in that row too (the lead's KQ6)
+            id_at = text.index(json.dumps(plan))
+            row_at = text.rindex("{", 0, id_at)
+            bad = [cut for cut in range(id_at + len(json.dumps(plan)), len(text) + 1)
+                   if '"plan": true' not in text[row_at:cut]]
+            self.assertEqual(bad, [], key)
 
         class Store:
             def iter_synapses(self, endpoint, kinds):
@@ -866,7 +894,7 @@ class Cards(unittest.TestCase):
         full = query_run("cmd_neighborhood", argparse.Namespace(key="cell:Q2", kinds=None, full=True),
                          atom=lambda key, args: ("cell:Q2", {}), _store=lambda args: Store(),
                          _metadata=lambda store, table: {})
-        self.assertEqual(list(full["synapses"][0]), ["id", "plan", "w", "kinds", "traces"])
+        self.assertEqual(list(full["synapses"][0]), ["plan", "id", "w", "kinds", "traces"])
 
     # From the lead's review of b4fe2c9d (KQ1-KQ4).
     def test_a_card_keeps_shard_order_within_its_library_partners(self) -> None:
@@ -911,7 +939,21 @@ class Cards(unittest.TestCase):
         self.assertIsNone(folder["syn"])
         plan = f"cell:{ALPHA}"
         self.assertEqual(query.partners([{"id": plan}, 1, "x", None, {"id": "cell:Q1"}]),
-                         [1, "x", None, {"id": "cell:Q1"}, {"id": plan, "plan": True}])
+                         [1, "x", None, {"id": "cell:Q1"}, {"plan": True, "id": plan}])
+        # a neighborhood lists no synapse from a `syn` that is no list (the lead's KQ5),
+        # rather than each character or key of it
+        for bad in ("not a list", {"id": "cell:Q1"}, None):
+            got = self.run_cmd("cmd_neighborhood", "cell:Q2", {"syn": bad})
+            self.assertEqual((got["ok"], got["synapses"], got["returned"]), (True, [], 0), bad)
+        mixed = self.run_cmd("cmd_neighborhood", "cell:Q2", {"syn": [1, {"id": plan, "w": 1}]})
+        self.assertEqual(mixed["synapses"], [1, {"plan": True, "id": plan, "w": 1}])
+        # with a kinds filter, an item that is no row matches no kind
+        import argparse
+        got = query_run("cmd_neighborhood",
+                        argparse.Namespace(key="cell:Q2", kinds="plan-mentions", full=False),
+                        atom=lambda key, args: ("cell:Q2", {"syn": [1, "x", {
+                            "id": plan, "w": 1, "kinds": {"plan-mentions": 1}, "traces": []}]}))
+        self.assertEqual([r["id"] for r in got["synapses"]], [plan])
 
     def test_a_roadmap_with_no_synapses_says_so_marked(self) -> None:
         got = self._full([])

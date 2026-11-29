@@ -588,19 +588,44 @@ class HarvestTests(unittest.TestCase):
     def test_the_refused_kinds_are_the_same_in_the_harvest_the_worker_and_the_page(self) -> None:
         # three copies of one rule: the write routes refuse, the page's form hides, and the
         # harvest drops the same kinds on a plan
+        # The two copies outside Python are read as values: each declaration's array must
+        # parse as a JSON list of strings, so a spread, a quote style or a name this test
+        # cannot read fails here instead of passing. Each surface's behaviour tests
+        # (brain-edges, brain-plans-review, test_frontier_page) check every kind on it.
         import re
         root = Path(harvest.__file__).resolve().parent.parent
         worker = (root / "wiki" / "src" / "brain-edits.ts").read_text(encoding="utf-8")
         page = (root / "site" / "build_brain_page.py").read_text(encoding="utf-8")
         found = {
-            "worker": re.findall(r"const PLAN_REFUSED_KINDS = new Set\(\[([^\]]*)\]\)", worker),
-            "page": re.findall(r"const PLAN_REFUSED_KINDS = \[([^\]]*)\];", page),
+            "worker": re.findall(r"const PLAN_REFUSED_KINDS(?:\s*:[^=]+)?\s*=\s*new Set(?:<[^>]*>)?"
+                                 r"\(\s*(\[.*?\])\s*\)", worker, re.S),
+            "page": re.findall(r"const PLAN_REFUSED_KINDS\s*=\s*(\[.*?\])\s*;", page, re.S),
         }
         for where, lists in found.items():
             self.assertEqual(len(lists), 1, where)
-            self.assertEqual(frozenset(re.findall(r'"([^"]+)"', lists[0])),
-                             harvest.PLAN_REFUSED_KINDS, where)
+            kinds = json.loads(lists[0])
+            self.assertTrue(all(isinstance(k, str) for k in kinds), where)
+            self.assertEqual(len(kinds), len(set(kinds)), where)
+            self.assertEqual(frozenset(kinds), harvest.PLAN_REFUSED_KINDS, where)
         self.assertEqual(harvest.PLAN_REFUSED_KINDS, frozenset({"xref", "matches", "formalizes"}))
+
+    def test_a_malformed_deleted_or_unknown_plan_row_keeps_its_own_reason(self) -> None:
+        # from the lead's review of bee20698 (K41-K43): the plan check runs after a row's
+        # own checks, and reads a dst that is no string as no plan rather than raising
+        base = json.loads(edge("aaaaaaaaaaaa")["payload"])
+        base["evidence"] = {"note": "n"}
+        pin = "sha256:" + "c" * 64
+        plan, page = "tauceti:TauCetiRoadmap/Alg", "xref:stacks:0ZZZ"
+        universe = {plan, "Q181296"}
+
+        def graduate(**kw):
+            return harvest.validate_edge({**base, **kw}, universe, pin)
+        self.assertEqual(graduate(kind="xref", src="Q181296", dst=None),
+                         (None, "xref dst malformed"))
+        self.assertEqual(graduate(kind="xref", src=plan, dst=page, status="deleted"),
+                         (None, "deleted"))
+        self.assertEqual(graduate(kind="xref", src="tauceti:Gone", dst=page),
+                         (None, "src not a known node"))
 
     def test_a_plan_graduates_no_xref_matches_or_formalizes(self) -> None:
         import plans_layer

@@ -91,7 +91,9 @@ const INSTRUCTIONS =
   "the plan node itself, tauceti:…). Roadmaps come after every library atom in search, " +
   "suggestions, the bridge and an atom's partners; brain_filter lists in index order. " +
   "When only roadmaps match q, brain_bridge and brain_transfer return an isError 404 whose " +
-  "`suggestions` list them. Asked for by its own id, a roadmap has no hits and answers " +
+  "`suggestions` list them for a q of two or more characters (the bridge also lists a " +
+  "roadmap whose title is inside q; transfer only those whose names contain q). Asked for " +
+  "by its own id, a roadmap has no hits and answers " +
   "with plan: true and a note (brain_bridge and informal_to_formal also say match:'none'). " +
   "SNAPSHOT ECHO: every response carries release_id plus snapshot:{generated_at,pin}. " +
   "release_id identifies the whole release. generated_at and pin are opaque provenance " +
@@ -127,7 +129,8 @@ export const TOOLS: ToolDef[] = [
       "than a forced weak grounding (which is what creates hallucinated citations); when the " +
       "best hit is a generalization/special_case not an exact formalization, a `note` says so. " +
       "A Tau Ceti roadmap (plan: true) is never a hit: when only roadmaps match, the call is " +
-      "an isError 404 whose `suggestions` list them. `depends.withheld_by_shard` counts every " +
+      "an isError 404 whose `suggestions` list them (none for a q under two characters). " +
+      "`depends.withheld_by_shard` counts every " +
       "synapse of the first atom its shard withheld, of any kind (some may be depends); on a " +
       "roadmap's own id it is 0, since a roadmap has no depends bonds. " +
       "Ends with `next_tools`. THEN: brain_cell for the full atom, decl_exists to re-verify " +
@@ -193,7 +196,8 @@ export const TOOLS: ToolDef[] = [
       "that is its formal home) — honest, not a miss. Empty results carry near-miss suggestions, " +
       "except a roadmap's own id, which answers with its note. " +
       "A Tau Ceti roadmap (plan: true) is never the free-text answer: when only roadmaps match, " +
-      "the call is an isError 404 whose `suggestions` list them.",
+      "the call is an isError 404 whose `suggestions` list the roadmaps whose names contain q " +
+      "(none for a q under two characters).",
     inputSchema: obj(
       {
         q: { type: "string", description: "concept text/QID/slug (informal_to_formal) or decl name (formal_to_informal)" },

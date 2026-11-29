@@ -204,13 +204,15 @@ All new architecture work is tracked in `docs/ROADMAP.md`.
 ### Graduation reaches one kind of edge
 
 Phase 4 is scoped to `xref`, so most graduated rows never reach a cell. The
-harvester keeps every live row of every kind, and what reads
-`community_edges.jsonl` afterwards decides the rest:
+harvester keeps every live row of every kind, except an `xref`, `matches` or
+`formalizes` row that names a Tau Ceti roadmap, which it drops (`brain/SCHEMA.md` "Plan
+cells", "Community edges"), and what reads `community_edges.jsonl` afterwards decides the
+rest:
 
 | Edge kind | What a build stage does with the graduated row |
 |---|---|
 | `xref` | `brain/build_shards.py:176-190` is the only reducer fold: it appends `src` under `dst` in `xref_index.json`, an output of the `top-level-shards` stage, which the shared-page inference reads. The `cells` stage depends only on `base-graph` (`brain/authority/reducer-inputs-v3.json`), so no cell changes. |
-| `formalizes` between a QID and `decl:Mathlib:…`, either direction | Outside the reducer: `bot/brain_queue.py:106` keeps `formalizes` rows and `parse_pair` (`:82-90`) accepts only `decl:Mathlib:` endpoints. It writes `bot/state/brain_queue.json`, which `brain/build_cells.py:356` reads as tag-queue items and `:448-459` turns into `formalizes` fusions. The workflow step is `.github/workflows/wikidata-poll.yml:125`. |
+| `formalizes` between a QID and `decl:Mathlib:…`, either direction | Outside the reducer: `bot/brain_queue.py:106` keeps `formalizes` rows and `parse_pair` (`:82-90`) accepts only `decl:Mathlib:` endpoints. It writes `bot/state/brain_queue.json`, which `brain/build_cells.py:379` reads as tag-queue items and `:471-482` turns into `formalizes` fusions. The workflow step is `.github/workflows/wikidata-poll.yml:125`. |
 | `formalizes` to any other library, `relates`, `mentions`, `matches`, `cites` | Nothing reads them. They sit in `community_edges.jsonl`, and in the live D1 overlay `GET /api/brain/edges` serves, until the `docs/ROADMAP.md` Phase 3 promotion (P3A–P3D) exists. A reviewed concept→declaration link for a non-Mathlib library can instead be exported into the curated join inputs `brain/build_common.py` already accepts (for TauCeti, `catalog/data/tauceti_links.jsonl`, read at `:2893-2914`), which is a separate decision, not graduation. |
 
 The contributor-facing version of this table is in `docs/AGENT-CONTRIBUTIONS.md`

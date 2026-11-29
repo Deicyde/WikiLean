@@ -512,8 +512,8 @@ function synapsesSummary(atom: Atom): Record<string, number> {
 
 // The atom card: the cell/supercell head, every organ WITH its embedded payload
 // (Lean code, Wikidata description, licensed DB snippets, article annotation
-// counts), the containment breadcrumb, and a synapse summary + strongest
-// partners. Traces are deliberately NOT here — /api/brain/neighborhood serves
+// counts), the containment breadcrumb, and a synapse summary + the first
+// partners (synCmp order). Traces are deliberately NOT here — /api/brain/neighborhood serves
 // them, so the card stays an identity answer rather than a graph dump.
 export async function cellFor(c: Ctx, release: BrainReleaseContext, keyRaw: string): Promise<ApiResult> {
   const key = (keyRaw || "").trim();
@@ -766,7 +766,9 @@ async function formalToInformal(c: Ctx, release: BrainReleaseContext, q: string,
     hits,
   };
   if (body.plan) {
-    // a plan's own id: no declaration, and no concept is its organ either
+    // a plan's own id: no declaration, and no concept is its organ either (a plan cell
+    // that holds a concept organ still answers with none)
+    body.hits = [];
     body.note = atom?.kind === "supercell" ? PLAN_FOLDER_NOTE : `${PLAN_NOTE}, so no concept is its organ`;
   } else if (!hits.length) {
     body.note = atom
@@ -1999,13 +2001,16 @@ export async function bridgeFor(c: Ctx, release: BrainReleaseContext, qRaw: stri
 
   // 1. candidate atoms — an exact id/label first (identity), then label+aka search
   // `plan`: the candidate is a Tau Ceti roadmap, read from its labels row where a pass
-  // has one (isPlanRow: the bit or the id), and for the exact lookup from the atom it
-  // fetched (an atom-id key) or else from the id
+  // has one (isPlanRow: the bit or the id), and for the exact lookup from its atom
   const considered: Array<{ id: string; resolved_from: string; plan: boolean }> = [];
   const seen = new Set<string>();
   const exact = await resolveAtomKey(c, release, q);
+  // The exact candidate is always the first atom read below (top[0]), so it is read now,
+  // once, and judged by its bit or its id whatever key named it: an organ id or a name of
+  // a plan answers as the plan.
+  const exactAtom = exact ? (exact.atom ?? (await atomFor(c, release, exact.id))) : null;
   if (exact) {
-    const plan = exact.atom ? isPlanAtom(exact.atom) : isPlanId(exact.id);
+    const plan = exactAtom ? isPlanAtom(exactAtom) : isPlanId(exact.id);
     considered.push({ id: exact.id, resolved_from: exact.resolved_from, plan });
     seen.add(exact.id);
   }
@@ -2074,7 +2079,7 @@ export async function bridgeFor(c: Ctx, release: BrainReleaseContext, qRaw: stri
   // honest answer is the 404, whose suggestions list them, and it reads no shard. A
   // plan's own id (the exact lookup) still resolves to it.
   if (!exact && top[0].plan) return await noAtom(considered.map((a) => a.id));
-  const fetched = await Promise.all(top.map((a) => atomFor(c, release, a.id)));
+  const fetched = await Promise.all(top.map((a, i) => (i === 0 && exact ? exactAtom : atomFor(c, release, a.id))));
   const atomsOut = top.map((a, i) => ({
     id: a.id,
     kind: fetched[i]?.kind ?? null,
@@ -2183,8 +2188,12 @@ export async function bridgeFor(c: Ctx, release: BrainReleaseContext, qRaw: stri
     if (match !== "exact") body.note = noteForBond(bestBond, String(hits[0].decl), String(hits[0].cell_label ?? ""));
   }
   if (ownPlan) {
-    // asked for by its own id: the answer is the plan, which no declaration formalizes
+    // asked for by its own id: the answer is the plan, which no declaration formalizes,
+    // even a plan cell that holds a decl organ (bit 16 under another prefix)
     body.plan = true;
+    body.match = "none";
+    body.hits = [];
+    body.nearest ??= atomsOut.slice(0, 3).map((a) => ({ ...a, why: "no Mathlib declaration is an organ of this candidate atom" }));
     body.note = primary?.kind === "supercell" ? PLAN_FOLDER_NOTE : `${PLAN_NOTE}, so no Mathlib declaration is its organ`;
   }
   return { status: 200, body };
@@ -2443,7 +2452,8 @@ as a build time or a Mathlib revision.</p>
 <p>Resolve <em>any</em> organ id — QID, <code>decl:Lib:Name</code>, bare decl name, article slug,
 <code>xref:db:id</code>, <code>lit:…</code>, an exact label or <code>aka</code>, or an atom id — to the
 owning atom's card: the cell head, <b>every organ with its embedded payload</b>, the containment
-breadcrumb, a synapse summary and the strongest partners. One request renders the whole card.
+breadcrumb, a synapse summary and the first partners (library partners heaviest first, then any
+Tau Ceti roadmap). One request renders the whole card.
 <code>/api/brain/unit?key=</code> is an alias (the v2 unit card <em>became</em> the cell card).</p>
 <pre><code>curl 'https://wikilean.jackmccarthy.org/api/brain/cell?key=CommGroup'
 curl 'https://wikilean.jackmccarthy.org/api/brain/cell?key=Vector_space'   # → cell:Q18848</code></pre>
@@ -2454,7 +2464,8 @@ slug → the atom's ranked Mathlib <code>decl</code> organs with modules, docs U
 <code>bond</code>. <code>direction=formal_to_informal</code>: a decl name → the same atom's
 <code>concept</code> organs, article URLs and snippet sources. A field-of-study concept answers
 with its <b>supercell</b> (folder), which is the honest formal home. Empty results include
-near-miss suggestions.</p>
+near-miss suggestions, except a Tau Ceti roadmap's own id, which answers with
+<code>plan: true</code> and a note.</p>
 <pre><code>curl 'https://wikilean.jackmccarthy.org/api/brain/transfer?q=abelian%20group&amp;direction=informal_to_formal'
 curl 'https://wikilean.jackmccarthy.org/api/brain/transfer?q=Module&amp;direction=formal_to_informal'</code></pre>
 
@@ -2544,13 +2555,15 @@ by its id, <code>cell:tauceti:…</code>, <code>path:Plans</code> or <code>path:
 endpoints without the <code>cell:</code> envelope).
 Transfer and the bridge answer with a roadmap only when <code>q</code> is one of its own ids
 (then with no hits); when only roadmaps match, they return the 404 with them in
-<code>suggestions</code>.</p>
+<code>suggestions</code> for a <code>q</code> of two or more characters (the bridge also lists a
+roadmap whose title is inside <code>q</code>; transfer only those whose names contain it).</p>
 <pre><code>curl 'https://wikilean.jackmccarthy.org/api/brain/search?q=vector%20space'</code></pre>
 
 <h3>Related routes</h3>
-<p><code>GET /api/brain/edges?id=</code> (live community overlay, uncached; a community edge
-of kind <code>xref</code>, <code>matches</code> or <code>formalizes</code> is refused on a Tau Ceti
-roadmap) ·
+<p><code>GET /api/brain/edges?id=</code> (live community overlay, uncached) · the write routes
+<code>POST /api/brain/edge</code> and <code>POST /api/brain/quickstatements</code> refuse an edge of
+kind <code>xref</code>, <code>matches</code> or <code>formalizes</code> with a Tau Ceti roadmap or a
+<code>path:Plans</code> container at either end ·
 <code>GET /decl/&lt;name&gt;</code> (decl → docs redirect; JSON with <code>Accept: application/json</code>).</p>
 
 <h2>Provenance &amp; licensing</h2>

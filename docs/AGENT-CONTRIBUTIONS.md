@@ -322,9 +322,11 @@ still empty on `main`.
 | `formalizes` to any other library (`decl:TauCeti:…`), and every `relates`, `mentions`, `matches` and `cites` | Nothing reads them. The harvest keeps the rows in `community_edges.jsonl`, no build stage consumes them, and they stay visible only in the live overlay — not in the cell, its organs or its synapses — until the `docs/ROADMAP.md` Phase 3 promotion exists. |
 
 A Tau Ceti roadmap (an id `tauceti:…` or `cell:tauceti:…`, or a `path:Plans` container)
-takes no `xref`, `matches` or `formalizes` edge at either end: both write routes refuse one
-with a 400 naming the side (a quickstatements row with one fails whole), whoever posts it,
-and the harvest drops any stored before that check. `relates`, `mentions` and `cites` may
+takes no `xref`, `matches` or `formalizes` edge at either end, whoever posts it.
+`POST /api/brain/edge` refuses one with a 400 naming the side. A quickstatements row with one
+fails whole and writes none of its edges; it is listed `ok: false` with that error, and the
+submit answers 200 if another row was accepted (400 if none was). The harvest drops any
+such row stored before that check, knowing a plan by its id. `relates`, `mentions` and `cites` may
 name one (`brain/SCHEMA.md` "Plan cells", "Community edges").
 
 The build-side version of this table, with the line references, is in

@@ -858,16 +858,20 @@ class HybridStoreTest(unittest.TestCase):
 
     def test_a_plan_cell_never_answers_a_name_in_either_backend(self) -> None:
         # A Tau Ceti roadmap is titled like the topic it plans (SCHEMA "Plan cells"): the
-        # label fallback skips facet bit 16, even with the plan ahead of the atom in file order.
+        # label fallback skips a plan cell, known by facet bit 16 or by its cell:tauceti:
+        # id, either one, even with the plan ahead of the atom in file order.
         cells_path = self.data_dir / "cells.jsonl"
         metadata, cells = self.store_module.read_jsonl(cells_path)
-        plans = [{"id": f"cell:tauceti:{name}", "anchor": f"tauceti:{name}", "label": label,
-                  "f": self.store_module.PLAN_FACET_BIT,
-                  "organs": [{"kind": "plan", "id": f"tauceti:{name}", "bond": "exact",
+        bit = self.store_module.PLAN_FACET_BIT
+        plans = [{"id": f"cell:{anchor}", "anchor": anchor, "label": label, "f": f,
+                  "organs": [{"kind": "plan", "id": anchor, "bond": "exact",
                               "prov": 0}], "supercells": ["path:Plans/TauCeti/math.NT"]}
-                 for name, label in (("Alpha", "Alpha"), ("Only", "Only a roadmap"))]
-        metadata["counts"] = {**metadata["counts"], "cells": len(cells) + 2,
-                              "organs": metadata["counts"]["organs"] + 2}
+                 for anchor, label, f in (("tauceti:Alpha", "Alpha", bit),
+                                          ("tauceti:Only", "Only a roadmap", bit),
+                                          ("tauceti:NoBit", "A roadmap without the bit", 0),
+                                          ("plansource:BitOnly", "A roadmap by its bit", bit))]
+        metadata["counts"] = {**metadata["counts"], "cells": len(cells) + len(plans),
+                              "organs": metadata["counts"]["organs"] + len(plans)}
         write_jsonl(cells_path, metadata, plans + cells)
         self.build()
         jsonl = self.open("jsonl")
@@ -875,7 +879,8 @@ class HybridStoreTest(unittest.TestCase):
         try:
             for store in (jsonl, sqlite):
                 self.assertEqual(store.resolve_owner("Alpha"), "cell:Q1")
-                self.assertIsNone(store.resolve_owner("Only a roadmap"))
+                for label in ("Only a roadmap", "A roadmap without the bit", "A roadmap by its bit"):
+                    self.assertIsNone(store.resolve_owner(label), label)
                 # an id still resolves to the plan's own cell
                 self.assertEqual(store.resolve_owner("tauceti:Alpha"), "cell:tauceti:Alpha")
         finally:

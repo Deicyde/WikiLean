@@ -91,10 +91,11 @@ arXiv statement) · `invocation` and `related` (a formalizes grade that never me
 `plan-depends`, `plan-mentions`, `plan-xref` and `plan-cites` (what a Tau Ceti roadmap
 states: a roadmap it depends on, a Lean name it uses, a Stacks tag or arXiv paper it
 cites — a plan, never a formalization claim; plan cells carry facet bit 16, every row
-or answer naming one says `plan: true` (in `query.py`, right after the `id`; a breadcrumb entry, a bare
-id or a trace endpoint does not: a roadmap's id starts `cell:tauceti:`, its plan nodes'
-`tauceti:`), and roadmap partners list after every library partner, so never cite a
-roadmap as where a concept is formalized).
+or answer naming one says `plan: true` (in `query.py`, as the row's first key; a breadcrumb
+entry, a bare id, a trace endpoint, and a roadmap card's organ rows and nested `cell` head
+do not: a roadmap's id starts `cell:tauceti:`, a folder of roadmaps is `path:Plans` or
+`path:Plans/…`, and its plan nodes' ids start `tauceti:`), and roadmap partners list after
+every library partner, so never cite a roadmap as where a concept is formalized).
 
 **`formalizes` and `matches` are NOT synapse kinds.** They are strong bonds that fuse
 organs INTO one cell, so they never join two atoms — read them off an organ's `bond`

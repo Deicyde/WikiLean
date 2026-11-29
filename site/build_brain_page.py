@@ -709,7 +709,7 @@ async function ensureLabels() {
     labels = await releaseJson("cells/labels.json");
     labelById = new Map(labels.map(r2 => [r2.id, r2]));
     // the plan chrome (chip, layer toggle, legend) only for a release that has plans
-    hasPlans = labels.some(r2 => ((r2.f || 0) & PLAN_BIT) !== 0);
+    hasPlans = labels.some(r2 => isPlanRow(r2));   // the bit or the id, as every view reads a row
     document.querySelectorAll(".plan-ui").forEach(el => { el.style.display = hasPlans ? "" : "none"; });
   }
   return labels;
@@ -5848,8 +5848,8 @@ async function renderCommunity(apiId, panelId) {
     // ADD AN EDGE (a connection between this atom and another). A roadmap's form
     // offers none of PLAN_REFUSED_KINDS, and a library panel's target search lists no
     // roadmap for one of them (wireCommunity).
-    const planPanel = isPlanRow(labelById && labelById.get(panelId)) ||
-      /^path:Plans(\/|$)/.test(panelId || "");
+    // the labels row's bit or id, or the panel's own id when the row is missing
+    const planPanel = isPlanRow(labelById && labelById.get(panelId)) || isPlanId(panelId);
     const kindsUi = planPanel
       ? COMMUNITY_KINDS_UI.filter(([k]) => !PLAN_REFUSED_KINDS.includes(k))
       : COMMUNITY_KINDS_UI;
