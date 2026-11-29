@@ -600,6 +600,17 @@ class AcceptanceP18(unittest.TestCase):
         self.assertIn('ROOT / "brain" / "data" / "community_edges.jsonl"',
                       Path(build_shards.__file__).read_text(encoding="utf-8"))
 
+    def test_a_red_p18_alone_fails_the_exit(self) -> None:
+        # main()'s own report over checks where only P18 differs (the lead's KT1): the
+        # synthetic build below fails other checks, so its exit code can't show this
+        import test_acceptance as ta
+        ok = [("P1", "d", True, []), ("P16", "d", "skip", []), ("P18", "d", True, [])]
+        red = ok[:2] + [("P18", "d", False, ["an xref names a plan"])]
+        with redirect_stdout(StringIO()):
+            self.assertEqual(ta.report(ok), 0)
+            self.assertEqual(ta.report(red), 1)
+            self.assertEqual(ta.report([("P3", "d", False, [])] + ok), 1)
+
     def test_a_red_p18_is_a_hard_failure_and_a_nonzero_exit(self) -> None:
         # the synthetic build fails other checks too (it is no full build), so the exit
         # code alone can't show P18's part: a red P18 passes one fewer and fails one more

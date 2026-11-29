@@ -290,9 +290,10 @@ below). A decl whose atom holds no concept organ is a *formal-only cell*
 caps at 50.
 
 A Tau Ceti roadmap (a plan cell: facet bit 16, or a `cell:tauceti:` id) is never the
-free-text answer: the fallback skips it, so a q that only roadmaps match returns 404 with
-them in `suggestions`, as `/api/brain/bridge` does (a q under two characters lists none, as
-suggestions never do). Asked for by its own id (the roadmap's or one of its layers'), a
+free-text answer: the `informal_to_formal` fallback skips it, so a q that only roadmaps
+match returns 404 with them in `suggestions`, as `/api/brain/bridge` does (a q under two
+UTF-16 units lists none, as suggestions never do). `formal_to_informal` answers 200, and its
+near-miss suggestions (by the name's last segment) may include roadmaps, marked. Asked for by its own id (the roadmap's or one of its layers'), a
 roadmap answers with `hits: []`, `plan: true` and a note saying it plans a formalization,
 and so does a `path:Plans` container, which is never a `field`. `informal_to_formal` and
 the bridge also say `match: "none"` (the bridge's `depends` is then empty and

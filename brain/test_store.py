@@ -856,6 +856,17 @@ class HybridStoreTest(unittest.TestCase):
             close_store(jsonl)
             close_store(sqlite)
 
+    def test_a_plan_cell_is_read_by_its_prefix_or_an_int_bit(self) -> None:
+        # the lead's KS1: no lookalike id, and no bit unless `f` is an int
+        is_plan = self.store_module.is_plan_cell
+        bit = self.store_module.PLAN_FACET_BIT
+        self.assertTrue(is_plan("cell:tauceti:X", 0))
+        self.assertTrue(is_plan("cell:plansource:X", bit))
+        for cell_id, f in (("cell:taucetiLib", 0), ("cell:Q9#tauceti:x", 0), ("cell:Q1", 1),
+                           ("cell:Q1", None), ("cell:Q1", "65536"), ("cell:Q1", 65536.0),
+                           (None, 0), (7, 0)):
+            self.assertFalse(is_plan(cell_id, f), (cell_id, f))
+
     def test_a_plan_cell_never_answers_a_name_in_either_backend(self) -> None:
         # A Tau Ceti roadmap is titled like the topic it plans (SCHEMA "Plan cells"): the
         # label fallback skips a plan cell, known by facet bit 16 or by its cell:tauceti:

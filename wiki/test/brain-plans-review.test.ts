@@ -407,6 +407,15 @@ describe("the bridge", () => {
     const back = (await (await get(h.env, "/api/brain/transfer?q=Module&direction=formal_to_informal")).json()) as Row;
     expect((back.hits as Row[]).length).toBeGreaterThan(0);
   });
+  it("judges an organ id of a roadmap whose shard is missing by its cell:tauceti: id", async () => {
+    // the lead's KB1: with no atom to read, the exact candidate falls back to its id
+    const organ = "tauceti:TauCetiRoadmap/Missing";
+    const h = planHarness({ aliases: { ...DEFAULT_ALIASES, organs: { ...DEFAULT_ALIASES.organs, [organ]: `cell:${organ}` } } });
+    const res = await get(h.env, `/api/brain/bridge?q=${enc(organ)}`);
+    const j = (await res.json()) as Row;
+    expect([res.status, j.plan, j.match, j.hits]).toEqual([200, true, "none", []]);
+    expect((j.atoms as Row[])[0]).toMatchObject({ id: `cell:${organ}`, resolved_from: "organ", plan: true });
+  });
   it("reads the exact candidate's atom once, whatever key named it", async () => {
     const reads: string[] = [];
     class Count extends StaticStore {
@@ -438,5 +447,32 @@ describe("the bridge", () => {
     expect(seen.length).toBeGreaterThan(1);
     expect(seen.map((r) => typeof (r as Row).plan)).toEqual(seen.map(() => "boolean"));
     expect(seen.filter((r) => (r as Row).plan === true).map((r) => (r as Row).id)).toContain(PLAN_CELL);
+  });
+});
+
+// The lead's KT1 and KT2: the agent-facing sentences this PR's reviews asked for.
+describe("the agent-facing text about roadmaps", () => {
+  it("states the 404's floor and what each direction lists, in the MCP text", async () => {
+    const h = planHarness();
+    const res = await post(h.env, "/mcp", { jsonrpc: "2.0", id: 1, method: "tools/list" });
+    const tools = ((await res.json()) as { result: { tools: Array<{ name: string; description: string }> } }).result.tools;
+    const d = (n: string) => tools.find((t) => t.name === n)!.description;
+    expect(d("brain_bridge")).toContain("none for a q under two UTF-16 units");
+    expect(d("brain_transfer")).toContain("roadmaps whose names contain q (none for a q under two UTF-16 units)");
+    expect(d("brain_transfer")).toContain("formal_to_informal answers 200");
+    expect(d("brain_transfer")).toContain("except the own id of a roadmap or a path:Plans folder");
+    const init = await post(h.env, "/mcp", { jsonrpc: "2.0", id: 2, method: "initialize",
+      params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "t", version: "0" } } });
+    const instructions = String(((await init.json()) as { result: { instructions?: string } }).result.instructions ?? "");
+    expect(instructions).toContain("for a q of two or more UTF-16 units");
+    expect(instructions).toContain("a roadmap whose title or a layer title is inside q");
+  });
+  it("states the partner order, the own-id exception, the floor and the write routes on /brain/api", async () => {
+    const h = planHarness();
+    const html = await (await get(h.env, "/brain/api")).text();
+    expect(html).toContain("first partners (library partners heaviest first, then any\nTau Ceti roadmap)");
+    expect(html).toContain("except the own id of a Tau Ceti roadmap or a <code>path:Plans</code>");
+    expect(html).toContain("of two or more UTF-16\nunits");
+    expect(html).toContain("container at either end");
   });
 });

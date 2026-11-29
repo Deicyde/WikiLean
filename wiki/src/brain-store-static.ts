@@ -381,7 +381,8 @@ export class StaticStore implements BrainStore {
     const { keyLc, slugLc } = k.name;
 
     // exact label / aka, case-insensitive, over the atom label index. A plan cell
-    // (facet bit 16, a Tau Ceti roadmap: brain/SCHEMA.md "Plan cells") never answers a
+    // (isPlanRow: facet bit 16 or a cell:tauceti: id, a Tau Ceti roadmap: brain/SCHEMA.md
+    // "Plan cells") never answers a
     // name: roadmaps are titled like the topics they plan, and a plan must never stand in
     // for the topic. It resolves by its own ids (aliases.json) and is found by search.
     const labels = await cellLabels(this.c, this.release);

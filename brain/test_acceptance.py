@@ -762,6 +762,12 @@ def main() -> int:
     # ---- report ---------------------------------------------------------------
     print(f"BRAIN acceptance — {n_nodes:,} nodes, {n_edges:,} edges "
           f"({len(valid_sources)} registry source keys)\n")
+    return report(checks)
+
+
+def report(checks: list) -> int:
+    """Print each (id, description, ok, details) check and the summary; the exit code: 0
+    only when every check that ran passed (a skip is neither)."""
     n_pass = n_hard = n_pending = n_skip = 0
     for cid, desc, ok, details in checks:
         if ok == "skip":

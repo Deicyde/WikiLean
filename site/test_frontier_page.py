@@ -281,6 +281,60 @@ console.log(JSON.stringify(R));
 """
 
 
+# Node harness for test_the_plan_chrome_shows_for_a_plan_by_its_bit_or_its_id: the page's own
+# ensureLabels with its plan check, releaseJson stubbed to serve a labels.json (adapted from
+# the lead's review harness for #231).
+_HAS_PLANS_HARNESS = r"""
+import fs from "node:fs";
+import vm from "node:vm";
+const html = fs.readFileSync(@@PAGE@@, "utf8");
+const D3 = '<script src="https://cdn.jsdelivr.net/npm/d3@7"></script>';
+const s0 = html.indexOf("<script>", html.indexOf(D3)) + "<script>".length;
+const JS = html.slice(s0, html.indexOf("</script>", s0));
+function onlyOnce(needle) {
+  const i = JS.indexOf(needle);
+  if (i < 0 || JS.indexOf(needle, i + 1) >= 0) throw new Error("not once: " + needle);
+  return i;
+}
+const line = s => { const at = onlyOnce(s); return JS.slice(at, JS.indexOf("\n", at)); };
+const stmt = s => { const at = onlyOnce(s); return JS.slice(at, JS.indexOf(";\n", at) + 1); };
+function fn(start) {
+  const at = onlyOnce(start);
+  for (let i = JS.indexOf("{", at), depth = 0; i < JS.length; i++) {
+    if (JS[i] === "{") depth++;
+    else if (JS[i] === "}" && --depth === 0) return JS.slice(at, i + 1);
+  }
+  throw new Error("unbalanced " + start);
+}
+const code = [
+  "let labels = null, labelById = null;",
+  line("const PLAN_BIT = 1 << 16;"), line("let hasPlans = "),
+  fn("async function ensureLabels() {"),
+  stmt("const isPlanId = id =>"), stmt("const isPlanRow = r =>"),
+  "globalThis.__run = async rows => { labels = null; labelById = null; globalThis.__rows = rows;" +
+  " for (const e of globalThis.__ui) e.style.display = 'none'; await ensureLabels();" +
+  " return {hasPlans, display: globalThis.__ui.map(e => e.style.display)}; };",
+].join("\n");
+const ui = [0, 1, 2, 3].map(() => ({style: {display: "none"}}));
+const ctx = {__ui: ui, Map, releaseJson: async () => JSON.parse(JSON.stringify(ctx.__rows)),
+  document: {querySelectorAll: sel => (sel === ".plan-ui" ? ui : [])}};
+vm.createContext(ctx);
+vm.runInContext(code, ctx);
+const sets = {
+  bit_only: [{id: "cell:Q1", f: 1}, {id: "cell:plansource:X", f: 65536}],
+  id_only: [{id: "cell:Q1", f: 1}, {id: "cell:tauceti:X"}],
+  id_only_f0: [{id: "cell:Q1", f: 1}, {id: "cell:tauceti:X", f: 0}],
+  both: [{id: "cell:tauceti:X", f: 65536}],
+  none: [{id: "cell:Q1", f: 1}, {id: "cell:decl:TauCeti:TauCeti.AddCircle.toCircle", f: 1},
+         {id: "cell:taucetiLib", f: 0}, {id: "cell:Q9#tauceti:x"}],
+  empty: [],
+};
+const out = {};
+for (const [k, rows] of Object.entries(sets)) out[k] = await ctx.__run(rows);
+console.log(JSON.stringify(out));
+"""
+
+
 class FrontierPageTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -321,6 +375,20 @@ class FrontierPageTest(unittest.TestCase):
             self.assertRegex(nxt, r"if \((labels && )?!hasPlans\) filterMask &= ~PLAN_BIT;")
         self.assertIn("filterMask = h.f;\n  if (!hasPlans) filterMask &= ~PLAN_BIT;", self.html)
         self.assertIn("filterMask = h.f;\n  // a plan-bit link", self.html)
+
+    def test_the_plan_chrome_shows_for_a_plan_by_its_bit_or_its_id(self):
+        harness = _HAS_PLANS_HARNESS.replace("@@PAGE@@", json.dumps(str(PAGE)))
+        with tempfile.NamedTemporaryFile("w", suffix=".mjs", delete=False) as fh:
+            fh.write(harness)
+            script_path = Path(fh.name)
+        self.addCleanup(script_path.unlink, missing_ok=True)
+        result = subprocess.run(["node", str(script_path)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        shown = {"hasPlans": True, "display": [""] * 4}
+        hidden = {"hasPlans": False, "display": ["none"] * 4}
+        self.assertEqual(json.loads(result.stdout), {
+            "bit_only": shown, "id_only": shown, "id_only_f0": shown, "both": shown,
+            "none": hidden, "empty": hidden})
 
     def test_the_human_provenance_title_names_roadmaps_only_on_plan_bonds(self):
         self.assertIn(

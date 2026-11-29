@@ -442,11 +442,11 @@ function isPlanId(id: unknown): boolean {
 // lists or answers with one, so an agent can tell it from a library atom without a
 // second call. Absent on everything else: a release without plans is unchanged.
 const planMark = (id: unknown): { plan?: true } => (isPlanId(id) ? { plan: true } : {});
-// Where `f` is at hand too (a labels or filter row, a fetched cell atom, the atom the
-// bridge's exact lookup fetched for a cell: key), facet bit 16 or the id (isPlanRow,
-// isPlanId): either one makes it a plan, so a row that carries one and not the other
-// fails closed. A synapse partner, a bare id, and an exact lookup that resolved an
-// organ or a name without fetching its atom carry no `f` and are read by the id alone.
+// Where `f` is at hand too (a labels or filter row, a fetched cell atom, including the
+// bridge's exact candidate, whose atom it always reads first), facet bit 16 or the id
+// (isPlanRow, isPlanId): either one makes it a plan, so a row that carries one and not
+// the other fails closed. A synapse partner and a bare id carry no `f` and are read by
+// the id alone, as is an exact candidate whose atom is missing.
 const isPlanAtom = (r: { f?: number; id?: unknown }): boolean => isPlanRow(r) || isPlanId(r.id);
 const rowMark = (r: { f?: number; id?: unknown }): { plan?: true } => (isPlanAtom(r) ? { plan: true } : {});
 
@@ -464,7 +464,7 @@ function pickSuggestion(r: BrainLabelRow): Record<string, unknown> {
   };
 }
 
-// Suggestions need two characters (the store lowercases q itself); one letter is
+// Suggestions need two UTF-16 units (the store lowercases q itself); one letter is
 // inside most labels.
 const suggestible = (q: string): boolean => q.toLowerCase().length >= 2;
 
@@ -2464,8 +2464,8 @@ slug → the atom's ranked Mathlib <code>decl</code> organs with modules, docs U
 <code>bond</code>. <code>direction=formal_to_informal</code>: a decl name → the same atom's
 <code>concept</code> organs, article URLs and snippet sources. A field-of-study concept answers
 with its <b>supercell</b> (folder), which is the honest formal home. Empty results include
-near-miss suggestions, except a Tau Ceti roadmap's own id, which answers with
-<code>plan: true</code> and a note.</p>
+near-miss suggestions, except the own id of a Tau Ceti roadmap or a <code>path:Plans</code>
+folder, which answers with <code>plan: true</code> and a note.</p>
 <pre><code>curl 'https://wikilean.jackmccarthy.org/api/brain/transfer?q=abelian%20group&amp;direction=informal_to_formal'
 curl 'https://wikilean.jackmccarthy.org/api/brain/transfer?q=Module&amp;direction=formal_to_informal'</code></pre>
 
@@ -2554,9 +2554,11 @@ by its id, <code>cell:tauceti:…</code>, <code>path:Plans</code> or <code>path:
 <code>/api/brain/edges</code> row the plan node's own id, <code>tauceti:…</code> (the overlay stores
 endpoints without the <code>cell:</code> envelope).
 Transfer and the bridge answer with a roadmap only when <code>q</code> is one of its own ids
-(then with no hits); when only roadmaps match, they return the 404 with them in
-<code>suggestions</code> for a <code>q</code> of two or more characters (the bridge also lists a
-roadmap whose title is inside <code>q</code>; transfer only those whose names contain it).</p>
+(then with no hits); when only roadmaps match, the bridge and <code>informal_to_formal</code>
+return the 404 with them in <code>suggestions</code> for a <code>q</code> of two or more UTF-16
+units (the bridge also lists a roadmap whose title or a layer title is inside <code>q</code>;
+transfer only those whose names contain it). <code>formal_to_informal</code> answers 200, and its
+near-miss suggestions may include roadmaps.</p>
 <pre><code>curl 'https://wikilean.jackmccarthy.org/api/brain/search?q=vector%20space'</code></pre>
 
 <h3>Related routes</h3>

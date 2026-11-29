@@ -236,7 +236,11 @@ search, bridge, filter, level, explorer: below
 Round trips per route:
 - a card by atom id: 1; by organ key: 2;
 - search: 2; filter: 1; neighborhood: 2;
-- bridge: 2 or 3, and at most 6 when the statement pass needs all of its chunks;
+- bridge: 2 or 3, and at most 6 when the statement pass needs all of its chunks. Since PR
+  #231 the bridge reads the exact candidate's atom before its passes, and that atom decides
+  whether they run (a plan's own id skips them). So `bridgeCandidates` either runs the passes
+  in the batch with `keyHits` and drops them for a plan's own id, or the bridge takes one more
+  round trip;
 - quickstatements: 1 before its first write;
 - every page endpoint: 1 or 2.
 
@@ -763,7 +767,8 @@ CREATE TABLE name_keys(ds INTEGER NOT NULL, seq INTEGER NOT NULL, name_lc TEXT N
   UNIQUE(ds, seq), UNIQUE(ds, name_lc, kind, owner));
 -- Step 3b, wiki/migrations-brain/0002_name_keys_exact.sql (from #165; section 8). The exact
 -- tier and exactName name it with INDEXED BY, so on a database without it those statements
--- don't prepare and the D1 store answers 503, instead of sorting every row that shares a name.
+-- don't prepare and the D1 store answers 503, instead of a plan that, without statistics,
+-- walks the dataset's (ds, seq) key (235,436 VM steps on an exact-tier miss; PR #231's review).
 -- With it, an exactName miss takes 35 + 51 SQLite VM steps (its two parts) and an exact-tier
 -- miss 34 (measured in PR #231's review of 5b8d1b97, on its build). The one index 3b adds,
 -- applied only while no dataset is present (Schema rule).
@@ -1464,9 +1469,11 @@ After step 4, step 6 and the cutover (with 6c) are merged:
     send and fails on a full `SCAN` of a shared table (`json_each`, CTEs and FTS MATCH are
     allowed). It also flags every `USE TEMP B-TREE` whose input has no bound (a LIMIT under
     it, a capped `json_each` list or a builder ceiling the test names);
-  - the index names: every statement that names an index (`INDEXED BY name_keys_exact`,
-    `INDEXED BY sqlite_autoindex_name_keys_2`) prepares on the fixture database built from
-    the version's migrations, and runs after `ANALYZE` with the same plan. SQLite numbers a
+  - the index plans, as #165's `NAME_KEYS` pins do: for each name statement (the exact
+    tier, both parts of `exactName`, the bridge chunk), `EXPLAIN QUERY PLAN` on the fixture
+    database built from the version's migrations shows the index it must use and the probe
+    it searches on, both with no statistics and with hand-written `sqlite_stat1` rows. So a
+    statement rewritten into a form that names no index (the `IN` chunk) fails it. SQLite numbers a
     UNIQUE constraint's index by its position in the table (`name_keys`' second UNIQUE is
     `sqlite_autoindex_name_keys_2`), so the test also lists `pragma_index_list('name_keys')`
     and fails if a reordered `CREATE TABLE` renames it;

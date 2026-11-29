@@ -42,7 +42,10 @@
 //   bridgeCandidates(q, lookup, nameLimit, stmtLimit)
 //     -> { keyHits, names, statement }
 // with resolveAtomKey's explicit-atom-id branch folded in as an existence
-// check. Each one's static implementation runs today's loads in today's order,
+// check. bridgeFor reads the exact candidate's atom between keyHits and the passes
+// (it decides whether they run: a plan's own id skips them), so bridgeCandidates runs
+// the passes in the same batch and drops them for a plan's own id, or the bridge takes
+// one more trip. Each one's static implementation runs today's loads in today's order,
 // which the fetch-count tests pin. storeFor hands out one store per request and
 // release, so a D1Store can keep one readiness result, and rows it already
 // read, for the rest of the request.

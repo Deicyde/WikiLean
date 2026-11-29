@@ -207,7 +207,7 @@ touches it (`plan_cells`, brain/build_cells.py). Built only when plan nodes exis
   roadmaps are titled like the topics they plan. The transfer fallback never resolves to
   one, and the bridge ranks it after every library atom (both its search and statement
   passes); when only plans match, both answer the 404, whose suggestions list every plan
-  those passes found (none for a q under two characters, where suggestions list nothing),
+  those passes found (none for a q under two UTF-16 units, where suggestions list nothing),
   and the bridge reads no shard to say so. So a plan is the atom a transfer or the bridge
   answers with only when q is one of its own ids (the cell's, the roadmap's, a layer's, a
   `path:Plans` container's). The answer is then that plan alone, with `plan: true`, a note
@@ -237,8 +237,9 @@ touches it (`plan_cells`, brain/build_cells.py). Built only when plan nodes exis
   closed: the Worker's labels and filter rows, every atom it fetches (the bridge's exact
   candidate included, whatever key named it) and its community-edge check;
   `brain/query.py`'s search and `store.py`'s name resolution; the page's `isPlanRow` and
-  its plan chrome (`hasPlans`). The id alone is read where no `f` is: a synapse partner,
-  a bare id, `brain/query.py`'s cards and neighborhoods, and the harvest (it has no
+  its plan chrome (`hasPlans`). The id alone is read by a synapse partner and a bare id
+  (no `f` is at hand), by `brain/query.py`'s cards and neighborhoods (a card's nested
+  `cell` head carries `f`, but they mark by the atom's id), and by the harvest (it has no
   labels, so a stored row naming a plan with the bit and another prefix would graduate;
   the Worker refuses one when it is written). The bit alone is read by the facet filter
   (`f=65536` on the page and `/api/brain/filter`), which selects by facet bits.

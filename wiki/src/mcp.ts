@@ -90,9 +90,11 @@ const INSTRUCTIONS =
   "there a plan is its id (cell:tauceti:…, path:Plans or path:Plans/…; a trace or community edge names " +
   "the plan node itself, tauceti:…). Roadmaps come after every library atom in search, " +
   "suggestions, the bridge and an atom's partners; brain_filter lists in index order. " +
-  "When only roadmaps match q, brain_bridge and brain_transfer return an isError 404 whose " +
-  "`suggestions` list them for a q of two or more characters (the bridge also lists a " +
-  "roadmap whose title is inside q; transfer only those whose names contain q). Asked for " +
+  "When only roadmaps match q, brain_bridge and brain_transfer informal_to_formal return an " +
+  "isError 404 whose `suggestions` list them for a q of two or more UTF-16 units (the bridge " +
+  "also lists a roadmap whose title or a layer title is inside q; transfer only those whose " +
+  "names contain q); formal_to_informal answers 200, and its near-miss suggestions may " +
+  "include roadmaps. Asked for " +
   "by its own id, a roadmap has no hits and answers " +
   "with plan: true and a note (brain_bridge and informal_to_formal also say match:'none'). " +
   "SNAPSHOT ECHO: every response carries release_id plus snapshot:{generated_at,pin}. " +
@@ -129,7 +131,7 @@ export const TOOLS: ToolDef[] = [
       "than a forced weak grounding (which is what creates hallucinated citations); when the " +
       "best hit is a generalization/special_case not an exact formalization, a `note` says so. " +
       "A Tau Ceti roadmap (plan: true) is never a hit: when only roadmaps match, the call is " +
-      "an isError 404 whose `suggestions` list them (none for a q under two characters). " +
+      "an isError 404 whose `suggestions` list them (none for a q under two UTF-16 units). " +
       "`depends.withheld_by_shard` counts every " +
       "synapse of the first atom its shard withheld, of any kind (some may be depends); on a " +
       "roadmap's own id it is 0, since a roadmap has no depends bonds. " +
@@ -194,10 +196,11 @@ export const TOOLS: ToolDef[] = [
       "→ the same atom's concept organs (multi-to-multi: Module answers with BOTH module and " +
       "vector space). A field-of-study concept answers with its supercell (the Mathlib FOLDER " +
       "that is its formal home) — honest, not a miss. Empty results carry near-miss suggestions, " +
-      "except a roadmap's own id, which answers with its note. " +
-      "A Tau Ceti roadmap (plan: true) is never the free-text answer: when only roadmaps match, " +
-      "the call is an isError 404 whose `suggestions` list the roadmaps whose names contain q " +
-      "(none for a q under two characters).",
+      "except the own id of a roadmap or a path:Plans folder, which answers with its note. " +
+      "A Tau Ceti roadmap (plan: true) is never the free-text answer: informal_to_formal, when " +
+      "only roadmaps match, is an isError 404 whose `suggestions` list the roadmaps whose names " +
+      "contain q (none for a q under two UTF-16 units); formal_to_informal answers 200, and its " +
+      "near-miss suggestions (by the name's last segment) may include roadmaps.",
     inputSchema: obj(
       {
         q: { type: "string", description: "concept text/QID/slug (informal_to_formal) or decl name (formal_to_informal)" },
@@ -651,8 +654,8 @@ theorems you found. Every response echoes <code>snapshot:{generated_at,pin}</cod
   atom's formalization). <code>formal_to_informal</code>: a Lean decl name &rarr; the same
   atom's concept organs, with article URLs and snippet sources. A field-of-study concept
   answers with its <em>supercell</em> — the Mathlib folder that is its formal home. Empty
-  results carry near-miss suggestions, except a Tau Ceti roadmap's own id, which answers
-  with <code>plan: true</code> and a note.</td></tr>
+  results carry near-miss suggestions, except the own id of a Tau Ceti roadmap or a
+  <code>path:Plans</code> folder, which answers with <code>plan: true</code> and a note.</td></tr>
 <tr><td><code>brain_cell</code></td><td>Resolve ANY handle on a mathematical object —
   QID, decl name, article slug, <code>xref:&lt;db&gt;:&lt;id&gt;</code>, <code>lit:…</code>, exact
   label, or an atom id — to the owning atom's card: every organ with its embedded content
