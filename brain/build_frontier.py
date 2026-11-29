@@ -367,7 +367,11 @@ def build_frontier(
     suitability_overrides = load_overrides(suitability_overrides_path, known_qids)
     decl_cells = {cid for cid, c in cells.items()
                   if any(o.get("kind") == "decl" for o in c.get("organs", []))}
-    homeless = sorted(set(cells) - decl_cells)
+    # A plan cell (a Tau Ceti roadmap, SCHEMA "Plan cells") has no decl organ but is
+    # no homeless concept either: it has its own home under path:Plans.
+    plan_cells = {cid for cid, c in cells.items()
+                  if any(o.get("kind") == "plan" for o in c.get("organs", []))}
+    homeless = sorted(set(cells) - decl_cells - plan_cells)
     print(f"cells: {len(cells)} total, {len(decl_cells)} with a decl organ, "
           f"{len(homeless)} HOMELESS (the partition universe)")
 
@@ -393,6 +397,10 @@ def build_frontier(
     raw_frontier_syn: list[tuple[str, str, int]] = []
     for row in iter_jsonl(synapses_path):
         n_syn += 1
+        # A plan's bond is no evidence about a homeless concept's formal proximity:
+        # a roadmap is neither formalized nor homeless (SCHEMA "Plan cells").
+        if row["src"] in plan_cells or row["dst"] in plan_cells:
+            continue
         kinds = row.get("kinds", {})
         eff = sum(cnt * KIND_MULT.get(k, 1) for k, cnt in kinds.items())
         nbrs[row["src"]].append((row["dst"], kinds, eff))

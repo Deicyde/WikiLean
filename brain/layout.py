@@ -29,7 +29,10 @@ density. Isolated cells never enter the sim at all — see place_isolated().
 The sim cannot hold all of TauCeti. With its 311k lone-decl cells in, attraction to
 the Mathlib hubs piled them together and the grid's candidate pairs grew from 28M to
 872M over the first 50 steps. So only the CORE is simulated: every cell except the
-lone decl cells (`cell:decl:<Lib>:<name>`) of a library outside SIMULATED_DECL_LIBS.
+lone decl cells (`cell:decl:<Lib>:<name>`) of a library outside SIMULATED_DECL_LIBS,
+and every Tau Ceti plan cell (a roadmap; its module is its `path:Plans/TauCeti/<topic>`).
+Plan cells are placed in a second bubble pass, after the libraries' discs, with every
+placed cell fixed, so a build with plans moves no library cell, core or bubble.
 The core goes through the path above with those cells and their synapses removed,
 so its positions are exactly the layout of the core alone.
 
@@ -252,6 +255,17 @@ def _bubble_library(cid: str) -> str | None:
     return None
 
 
+def _is_plan_cell(cell: dict) -> bool:
+    """A Tau Ceti roadmap cell (brain/SCHEMA.md "Plan cells"): every organ a plan.
+
+    Plan cells never enter the core sim. Like an outside library's lone decls they are
+    placed as one disc per module (their `path:Plans/TauCeti/<topic>` container), near
+    the core cells they bond with, so the core lays out byte for byte as without them.
+    """
+    organs = cell.get("organs") or ()
+    return bool(organs) and all(o.get("kind") == "plan" for o in organs)
+
+
 def _unit(v: np.ndarray) -> np.ndarray:
     """Row-wise unit vectors; the origin has no direction, so it gets +x."""
     length = np.hypot(v[:, 0], v[:, 1])
@@ -330,7 +344,7 @@ def place_bubbles(cells: dict[str, dict], bubbled: list[str], synapses: list[dic
     groups: dict[str, list[str]] = defaultdict(list)
     module_of: dict[str, str] = {}
     for cid in sorted(bubbled):
-        sups = cells[cid].get("supercells") or [f"path:{_bubble_library(cid)}"]
+        sups = cells[cid].get("supercells") or [f"path:{_bubble_library(cid) or 'Plans'}"]
         module_of[cid] = min(sups, key=lambda s: (-s.count("/"), s))  # the deepest
         groups[module_of[cid]].append(cid)
     modules = sorted(groups)
@@ -400,18 +414,29 @@ def layout_cells(cells: dict[str, dict], synapses: list[dict], *,
     # only a lone decl: a decl cell that also holds a statement or concept stays simulated
     bubbled = [c for c in ids
                if _bubble_library(c) is not None and len(cells[c].get("organs") or ()) <= 1]
-    if not bubbled:
+    # Plan cells come in a pass of their own, after the libraries' discs, with every
+    # placed cell held fixed: a build with plans moves no library cell, core or bubble.
+    planned = [c for c in ids if _is_plan_cell(cells[c])]
+    if not bubbled and not planned:
         rounded = _layout_core(cells, ids, synapses, iterations)
     else:
-        members = set(bubbled)
+        members = set(bubbled) | set(planned)
         core = [c for c in ids if c not in members]
         core_syn = [s for s in synapses if s["src"] not in members and s["dst"] not in members]
         rounded = _layout_core(cells, core, core_syn, iterations)
-        pos_by_id = {cid: (round(x, 1), round(y, 1)) for cid, (x, y) in rounded.items()}
-        place_bubbles(cells, bubbled, synapses, pos_by_id)
-        for cid in bubbled:
-            rounded[cid] = (round(pos_by_id[cid][0], 1), round(pos_by_id[cid][1], 1))
-        _resolve_collisions(rounded, fixed=set(core))
+        if bubbled:
+            pos_by_id = {cid: (round(x, 1), round(y, 1)) for cid, (x, y) in rounded.items()}
+            place_bubbles(cells, bubbled, synapses, pos_by_id)
+            for cid in bubbled:
+                rounded[cid] = (round(pos_by_id[cid][0], 1), round(pos_by_id[cid][1], 1))
+            _resolve_collisions(rounded, fixed=set(core))
+        if planned:
+            placed = set(rounded)
+            pos_by_id = {cid: (round(x, 1), round(y, 1)) for cid, (x, y) in rounded.items()}
+            place_bubbles(cells, planned, synapses, pos_by_id)
+            for cid in planned:
+                rounded[cid] = (round(pos_by_id[cid][0], 1), round(pos_by_id[cid][1], 1))
+            _resolve_collisions(rounded, fixed=placed)
     for cid in ids:
         cells[cid]["xy"] = [round(rounded[cid][0], 1), round(rounded[cid][1], 1)]
 

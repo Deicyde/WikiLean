@@ -19,10 +19,15 @@ import { setup, get, post, blockNetwork, type Harness } from "./helpers/harness.
 import {
   installBrainFixture,
   ABELIAN,
+  ABELIAN_CELL,
   COMM_DECL,
+  EMPTY_CELL,
   LINALG_SUPER,
   MODULE_CELL,
   MODULE_Q,
+  PLAN_CELL,
+  PLAN_LAYER1,
+  PLAN_PARTNER2,
 } from "./helpers/brain-fixture.js";
 
 blockNetwork();
@@ -221,6 +226,202 @@ describe("the static store keeps the old reads", () => {
     const { status, j } = await getJson(h.env, "/api/brain/transfer?q=Vector%20spa&direction=informal_to_formal");
     expect(status).toBe(200);
     expect(j).toMatchObject({ ok: true, resolved_from: "search", id: MODULE_CELL });
+  });
+});
+
+// A Tau Ceti plan cell (facet bit 16) is titled like the topic it plans and carries
+// its layer titles as aka, so labels.json sorts it ahead of the atoms. It must still
+// never answer for the topic itself (brain/SCHEMA.md "Plan cells").
+describe("a plan cell never stands in for the topic it plans", () => {
+  const PLAN_ROW = {
+    id: "cell:tauceti:TauCetiRoadmap/VectorSpaces", label: "Vector space", f: 1 << 16,
+    aka: ["Layer 0: modules", "Layer 1: bases", "Layer 2: duals", "Vector space"],
+    p: "path:Plans/TauCeti/math.RA",
+  };
+
+  it("answers an exact name with the library atom, not the plan", async () => {
+    const h = setup();
+    installBrainFixture(h.env, { prependLabels: [PLAN_ROW] });
+    const { status, j } = await getJson(h.env, "/api/brain/transfer?q=Vector%20space&direction=informal_to_formal");
+    expect(status).toBe(200);
+    expect(j).toMatchObject({ ok: true, id: MODULE_CELL });
+  });
+
+  it("never lets the plan lead the bridge's statement pass, whatever its match length", async () => {
+    // "finitely generated vector space" (the plan) outmatches "vector space" (Module)
+    const h = setup();
+    installBrainFixture(h.env, { prependLabels: [{ ...PLAN_ROW,
+      aka: [...PLAN_ROW.aka, "finitely generated vector space"] }] });
+    const { status, j } = await getJson(h.env,
+      `/api/brain/bridge?q=${enc("every finitely generated vector space has a basis")}`);
+    expect(status).toBe(200);
+    expect((j.atoms as Array<{ id: string }>)[0].id).toBe(MODULE_CELL);
+  });
+
+  it("never lets the plan lead the bridge's search pass, for a query equal to its title", async () => {
+    // only the plan's label CONTAINS the query, so the search pass finds the plan alone;
+    // the statement pass finds Module, which must lead and give the depends
+    const q = "every finitely generated vector space has a basis";
+    const bridge = async (prependLabels: object[]) => {
+      const h = setup();
+      installBrainFixture(h.env, { prependLabels });
+      return getJson(h.env, `/api/brain/bridge?q=${enc(q)}`);
+    };
+    const without = await bridge([]);
+    const withPlan = await bridge([{ ...PLAN_ROW, label: q }]);
+    expect(withPlan.status).toBe(200);
+    const atoms = withPlan.j.atoms as Array<{ id: string; resolved_from: string }>;
+    expect(atoms[0]).toMatchObject({ id: MODULE_CELL, resolved_from: "statement" });
+    expect(atoms.map((a) => a.id)).toContain(PLAN_ROW.id);
+    expect(withPlan.j.depends).toEqual(without.j.depends);
+    expect((withPlan.j.depends as { total: number }).total).toBeGreaterThan(0);
+  });
+
+  it("lists a plan the bridge's search pass alone finds after the library atom", async () => {
+    // q is a substring of the plan's title but does not contain it, so only the search
+    // pass finds the plan and only the statement pass ("vector space") finds Module
+    const h = setup();
+    installBrainFixture(h.env, { prependLabels: [{ ...PLAN_ROW,
+      label: "every finitely generated vector space has a basis", aka: ["Layer 0: modules"] }] });
+    const { status, j } = await getJson(h.env, `/api/brain/bridge?q=${enc("finitely generated vector space")}`);
+    expect(status).toBe(200);
+    const atoms = (j.atoms as Array<{ id: string; resolved_from: string }>)
+      .map(({ id, resolved_from }) => ({ id, resolved_from }));
+    expect(atoms).toEqual([
+      { id: MODULE_CELL, resolved_from: "statement" },
+      { id: PLAN_ROW.id, resolved_from: "search" },
+    ]);
+  });
+
+  // "characters" is in a layer title of the fixture's roadmap and in no library name
+  it("answers the transfer fallback with a 404 when only a plan matches", async () => {
+    const h = setup();
+    installBrainFixture(h.env, { planCell: true });
+    const { status, j } = await getJson(h.env, "/api/brain/transfer?q=characters&direction=informal_to_formal");
+    expect(status).toBe(404);
+    expect(j).toMatchObject({ ok: false, error: "no atom matched q" });
+    expect(j.suggestions).toEqual([expect.objectContaining({ id: PLAN_CELL, plan: true })]);
+  });
+
+  it("answers the bridge with a 404 when only a plan matches", async () => {
+    const h = setup();
+    installBrainFixture(h.env, { planCell: true });
+    const { status, j } = await getJson(h.env, "/api/brain/bridge?q=characters");
+    expect(status).toBe(404);
+    expect(j).toMatchObject({ ok: false, match: "none" });
+    expect(j.suggestions).toEqual([expect.objectContaining({ id: PLAN_CELL, plan: true })]);
+  });
+
+  it("still resolves a plan by its own id, marked and with no formalization", async () => {
+    const h = setup();
+    installBrainFixture(h.env, { planCell: true });
+    const transfer = await getJson(h.env, `/api/brain/transfer?q=${enc(PLAN_CELL)}&direction=informal_to_formal`);
+    expect(transfer.status).toBe(200);
+    expect(transfer.j).toMatchObject({ ok: true, id: PLAN_CELL, match: "none", plan: true, hits: [] });
+    const bridge = await getJson(h.env, `/api/brain/bridge?q=${enc(PLAN_CELL)}`);
+    expect(bridge.status).toBe(200);
+    expect((bridge.j.atoms as object[])[0]).toMatchObject({ id: PLAN_CELL, plan: true });
+    expect(bridge.j).toMatchObject({ match: "none", depends: { total: 0 } });
+  });
+
+  it("never calls a folder of roadmaps a field", async () => {
+    const h = setup();
+    installBrainFixture(h.env, { planCell: true });
+    const { status, j } = await getJson(h.env,
+      `/api/brain/transfer?q=${enc("path:Plans/TauCeti/math.RT")}&direction=informal_to_formal`);
+    expect(status).toBe(200);
+    expect(j).toMatchObject({ ok: true, kind: "supercell", match: "none", plan: true, hits: [] });
+    expect(j).not.toHaveProperty("container");
+  });
+
+  it("marks a plan and a folder of roadmaps plan: true in a search, and nothing else", async () => {
+    const h = setup();
+    installBrainFixture(h.env, { planCell: true });
+    const plans = await getJson(h.env, "/api/brain/search?q=characters");
+    expect(plans.j.hits).toEqual([expect.objectContaining({ id: PLAN_CELL, plan: true })]);
+    const folder = await getJson(h.env, `/api/brain/search?q=${enc("tau ceti")}`);
+    expect(folder.j.hits).toContainEqual(expect.objectContaining({ id: "path:Plans/TauCeti", plan: true }));
+    const library = await getJson(h.env, "/api/brain/search?q=vector");
+    expect(JSON.stringify(library.j)).toContain(MODULE_CELL);
+    expect(JSON.stringify(library.j)).not.toContain('"plan"');
+  });
+
+  it("seats every library partner before a heavier roadmap on a card and in a neighborhood", async () => {
+    const card = async (planCell: boolean) => {
+      const h = setup();
+      installBrainFixture(h.env, { planCell });
+      return getJson(h.env, `/api/brain/cell?key=${enc(MODULE_CELL)}`);
+    };
+    const ids = (rows: unknown) => (rows as Array<{ id: string }>).map((r) => r.id);
+    const library = [ABELIAN_CELL, LINALG_SUPER, EMPTY_CELL]; // w 15, 9, 2
+    expect(ids((await card(false)).j.synapses_preview)).toEqual(library);
+    // the roadmaps' w 20 and 18 outweigh them all, and still come last
+    const roadmaps = [PLAN_CELL, PLAN_PARTNER2];
+    expect(ids((await card(true)).j.synapses_preview)).toEqual([...library, ...roadmaps]);
+
+    const h = setup();
+    installBrainFixture(h.env, { planCell: true });
+    const url = `/api/brain/neighborhood?id=${enc(MODULE_CELL)}&traces=0`;
+    expect(ids((await getJson(h.env, url)).j.synapses)).toEqual([...library, ...roadmaps]);
+    // the cursor walks that order: a library row's cursor reaches the first roadmap,
+    // and a roadmap row's cursor (p: 1) the next one
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 6; page++) {
+      const { j } = await getJson(h.env, `${url}&limit=1${cursor ? `&cursor=${enc(cursor)}` : ""}`);
+      seen.push(...ids(j.synapses));
+      cursor = j.next_cursor as string | undefined;
+      if (!cursor) break;
+    }
+    expect(seen).toEqual([...library, ...roadmaps]);
+  });
+
+  it("seats a roadmap's library partner before a heavier roadmap partner on its own card", async () => {
+    // every bond on a roadmap's card is plan-*, so the order reads the partner's id
+    const ids = (rows: unknown) => (rows as Array<{ id: string }>).map((r) => r.id);
+    const marks = (rows: unknown) => (rows as Array<{ id: string; plan?: true }>).map((r) => r.plan ?? null);
+    const h = setup();
+    installBrainFixture(h.env, { planCell: true, roadmapPartner: true });
+    const card = (await getJson(h.env, `/api/brain/cell?key=${enc(PLAN_CELL)}`)).j;
+    expect(ids(card.synapses_preview)).toEqual([MODULE_CELL, PLAN_PARTNER2]); // w 20, then w 30
+    expect(marks(card.synapses_preview)).toEqual([null, true]);
+    const url = `/api/brain/neighborhood?id=${enc(PLAN_CELL)}&traces=0`;
+    expect(ids((await getJson(h.env, url)).j.synapses)).toEqual([MODULE_CELL, PLAN_PARTNER2]);
+    const first = (await getJson(h.env, `${url}&limit=1`)).j;
+    expect(ids(first.synapses)).toEqual([MODULE_CELL]);
+    const next = (await getJson(h.env, `${url}&limit=1&cursor=${enc(String(first.next_cursor))}`)).j;
+    expect(ids(next.synapses)).toEqual([PLAN_PARTNER2]);
+    expect(next.next_cursor ?? null).toBeNull();
+  });
+
+  it("ranks a plan after every supercell in a search", async () => {
+    const h = setup();
+    installBrainFixture(h.env, { prependLabels: [{ ...PLAN_ROW, label: "LinearAlgebra roadmap",
+      aka: ["LinearAlgebra"] }] });
+    const { status, j } = await getJson(h.env, "/api/brain/search?q=linearalgebra&limit=20");
+    expect(status).toBe(200);
+    const ids: string[] = JSON.stringify(j).match(/(cell|path):[^"]+/g) ?? [];
+    expect(ids.indexOf(LINALG_SUPER)).toBeGreaterThanOrEqual(0);
+    expect(ids.indexOf(LINALG_SUPER)).toBeLessThan(ids.indexOf(PLAN_ROW.id));
+  });
+
+  it("resolves a layer id to its roadmap's cell, organs and all", async () => {
+    const h = setup();
+    installBrainFixture(h.env, { planCell: true });
+    const { status, j } = await getJson(h.env, `/api/brain/cell?key=${enc(PLAN_LAYER1)}`);
+    expect(status).toBe(200);
+    expect(JSON.stringify(j)).toContain(PLAN_CELL);
+    expect(JSON.stringify(j)).toContain('"state":"partial"');
+  });
+
+  it("ranks the plan after every atom in a search", async () => {
+    const h = setup();
+    installBrainFixture(h.env, { prependLabels: [PLAN_ROW] });
+    const { status, j } = await getJson(h.env, "/api/brain/search?q=vector");
+    expect(status).toBe(200);
+    const ids: string[] = JSON.stringify(j).match(/cell:[^"]+/g) ?? [];
+    expect(ids).toContain(MODULE_CELL);
+    expect(ids.indexOf(MODULE_CELL)).toBeLessThan(ids.indexOf(PLAN_ROW.id));
   });
 });
 

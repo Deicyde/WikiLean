@@ -395,7 +395,7 @@ def _validate_frontier_graph(
     homeless = sorted(
         cid
         for cid, cell in cells.items()
-        if not any(organ.get("kind") == "decl" for organ in cell["organs"])
+        if not any(organ.get("kind") in ("decl", "plan") for organ in cell["organs"])
     )
     if graph_cells != homeless:
         raise ValueError(
@@ -565,6 +565,7 @@ def organ_payload(organ: dict, nodes: dict[str, dict]) -> dict:
         for key in ("arxiv_id", "ref", "license_open"):
             if node.get(key) is not None:
                 out[key] = node[key]
+    # A plan organ already carries its card (build_cells.PLAN_ORGAN_FIELDS).
     return out
 
 
@@ -698,8 +699,10 @@ def load_frontier(
         print("  ! no brain/data/frontier.jsonl — frontier areas not emitted; "
               "run python3 brain/build_frontier.py first", file=sys.stderr)
         return [], stats
+    # a plan cell is no homeless concept: it is a plan, with its own home under
+    # path:Plans (SCHEMA "Plan cells")
     homeless = {cid for cid, c in cells.items()
-                if not any(o.get("kind") == "decl" for o in c["organs"])}
+                if not any(o.get("kind") in ("decl", "plan") for o in c["organs"])}
     stats["homeless"] = len(homeless)
     rows, claimed, area_ids = [], set(), set()
     if required:
@@ -1019,8 +1022,9 @@ def build_cell_shards(
     # slots over the names people actually search: measured, `Module.Dual`,
     # `Surjective function` and `extDeriv` were all UNFINDABLE, because the client's
     # search index is built ONLY from this file. A paper title is not a name for the
-    # atom, so statement organs yield first and every searchable label is kept
-    # (max 12 on live data, under AKA_CAP). Whatever a cap drops is COUNTED below
+    # atom, so statement organs yield first. AKA_CAP still drops what passes it: with
+    # the Tau Ceti export 42c2a7d1 (465 roadmaps), 111 labels, 102 of them the layer
+    # titles of 12 roadmaps, which search then finds nowhere. Whatever a cap drops is COUNTED below
     # and declared in manifest.caps — never silently (SCHEMA).
     labels = []
     aka_dropped = 0
@@ -1431,7 +1435,8 @@ def build_cell_shards(
             homeless_now = {
                 cid
                 for cid, cell in cells.items()
-                if not any(organ.get("kind") == "decl" for organ in cell["organs"])
+                if not any(organ.get("kind") in ("decl", "plan")
+                           for organ in cell["organs"])
             }
             try:
                 graph_document = json.loads(graph_blob)

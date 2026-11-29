@@ -31,7 +31,9 @@ invocation edge against its harvest snippet (full-FQ-name word-boundary match
 — a bare suffix like 'Basis' inside 'h.Basis'/'Module.Basis' must never have
 minted an edge, and 'decl:Mathlib:Basis' never appears as a target unless the
 snippet contained the standalone full string); P16 requires TauCeti invocation
-edges to exist when the tauceti harvest does.
+edges to exist when the tauceti harvest does. P18: no xref row names a plan (a
+plan CITES a Stacks tag), neither in the base graph nor in the graduated community
+edges, the two inputs build_shards folds into xref_index.json.
 
     python3 brain/test_acceptance.py
 """
@@ -46,7 +48,7 @@ from itertools import chain
 from pathlib import Path
 
 from ingest.common import ExternalPairError, validate_external_directory
-from plans_layer import SOURCE as PLANS_SOURCE, check_plans
+from plans_layer import PLAN_PREFIX, PLANS_ROOT, SOURCE as PLANS_SOURCE, check_plans
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -58,6 +60,11 @@ REGISTRY = ROOT / "catalog" / "data" / "source_registry.json"
 EXTERNAL = Path(os.environ.get("BRAIN_EXTERNAL_DIR",
                                str(ROOT / "catalog" / "data" / "external")))
 TAGS = ROOT / "catalog" / "data" / "mathlib_tag_xrefs.jsonl"
+# build_shards.py's other xref input (graduated community edges; absent ⇒ empty) and its
+# output, which the nightly builds only AFTER this gate (site/ops/brain-nightly.sh)
+COMMUNITY_EDGES = DATA / "community_edges.jsonl"
+XREF_INDEX = ROOT / "site" / "assets" / "brain" / "xref_index.json"
+PLAN_CELL_PREFIX = "cell:" + PLAN_PREFIX
 
 MAX_EXAMPLES = 5  # cap per-failure example spam
 
@@ -132,6 +139,35 @@ def iter_jsonl(path: Path, require_key: str):
                 yield rec
 
 
+def is_plan_id(node_id: object, plan_ids: set[str]) -> bool:
+    """A plan node (type "plan"), any `tauceti:` id, a plan cell (`cell:tauceti:`), or a
+    `path:Plans` container."""
+    return isinstance(node_id, str) and (
+        node_id in plan_ids or node_id.startswith(PLAN_PREFIX)
+        or node_id.startswith(PLAN_CELL_PREFIX)
+        or node_id == PLANS_ROOT or node_id.startswith(PLANS_ROOT + "/"))
+
+
+def is_plan_xref(rec: dict, plan_ids: set[str]) -> bool:
+    """An xref row with a plan endpoint or a plan's provenance (P18)."""
+    prov = rec.get("provenance")
+    return rec.get("kind") == "xref" and (
+        is_plan_id(rec.get("src"), plan_ids) or is_plan_id(rec.get("dst"), plan_ids)
+        or (isinstance(prov, dict) and prov.get("source") == PLANS_SOURCE))
+
+
+def plan_ids_in_xref_index(path: Path, plan_ids: set[str]) -> list[str]:
+    """Every plan id xref_index.json names, as a page key or as a node under one."""
+    index = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(index, dict):
+        raise ValueError("not a page -> [node ids] object")
+    named: set[str] = set()
+    for page, ids in index.items():
+        named.update(i for i in [page, *(ids if isinstance(ids, list) else [])]
+                     if is_plan_id(i, plan_ids))
+    return sorted(named)
+
+
 def main() -> int:
     missing = [p for p in (NODES, EDGES, REGISTRY) if not p.exists()]
     if missing:
@@ -170,6 +206,7 @@ def main() -> int:
     n_tc_decl_nodes = 0                # decl:TauCeti:* nodes (P13)
     n_fc_decl_nodes = 0                # decl:FormalConjectures:* nodes (P14)
     n_plan_nodes = 0                   # plan nodes (P17)
+    plan_ids: set[str] = set()         # their ids (P18)
     for rec in iter_jsonl(NODES, "id"):
         n_nodes += 1
         nid = rec["id"]
@@ -206,6 +243,7 @@ def main() -> int:
             lit_paper_ids.add(nid)
         elif t == "plan":
             n_plan_nodes += 1
+            plan_ids.add(nid)
 
     # ---- edges pass: invariants + targeted captures, one streaming pass ------
     n_edges = 0
@@ -233,6 +271,8 @@ def main() -> int:
     n_inv_shape_bad = 0
     inv_edges: list[tuple[str, str, str]] = []  # (src, dst, evidence.name)
     plan_edge_keys: set[tuple[str, str, str]] = set()  # (kind, src, dst), P17
+    plan_xref: list[str] = []          # xref rows naming a plan (P18)
+    n_plan_xref = 0
 
     edge_streams = [iter_jsonl(EDGES, "src")]
     if EDGES_LINKS.exists():
@@ -253,6 +293,10 @@ def main() -> int:
             unknown_sources[prov["source"]] += 1
         if isinstance(prov, dict) and prov.get("source") == PLANS_SOURCE:
             plan_edge_keys.add((kind, src, dst))
+        if kind == "xref" and is_plan_xref(rec, plan_ids):
+            n_plan_xref += 1
+            if len(plan_xref) < MAX_EXAMPLES:
+                plan_xref.append(f"{src} -xref-> {dst}")
 
         if kind == "formalizes":
             if not (dst.startswith("decl:") or dst.startswith("path:")) \
@@ -674,9 +718,56 @@ def main() -> int:
         p17_ok, p17_details,
     ))
 
+    # ---- no xref names a plan (SCHEMA "Plans layer") ---------------------------
+    # A plan CITES a Stacks tag, never xrefs it: build_shards folds every xref row of
+    # edges.jsonl and of community_edges.jsonl into xref_index.json, whose readers take a
+    # shared page as "these are one object". Both inputs gate here. The index itself is
+    # built after this gate (brain-nightly.sh), so the one on disk is the previous
+    # build's: it is reported, never gated (the clean inputs above fix the next one, and
+    # a red gate would keep build_shards from ever replacing it).
+    community_plan_xref: list[str] = []
+    n_community_plan_xref = 0
+    if COMMUNITY_EDGES.exists():
+        for rec in iter_jsonl(COMMUNITY_EDGES, "src"):
+            if is_plan_xref(rec, plan_ids):
+                n_community_plan_xref += 1
+                if len(community_plan_xref) < MAX_EXAMPLES:
+                    community_plan_xref.append(f"{rec['src']} -xref-> {rec.get('dst')}")
+    p18_details = (
+        ([f"{n_plan_xref} base-graph xref rows name a plan, e.g. {plan_xref}"]
+         if n_plan_xref else [])
+        + ([f"{n_community_plan_xref} community xref rows "
+            f"({COMMUNITY_EDGES.name}) name a plan, e.g. {community_plan_xref}"]
+           if n_community_plan_xref else []))
+    if XREF_INDEX.exists():
+        try:
+            indexed = plan_ids_in_xref_index(XREF_INDEX, plan_ids)
+        except (OSError, ValueError) as exc:
+            indexed = []
+            p18_details.append(f"NOTE: the {XREF_INDEX.name} on disk is unreadable "
+                               f"({exc}); not checked")
+        if indexed:
+            p18_details.append(
+                f"NOTE: the {XREF_INDEX.name} on disk names {len(indexed)} plan ids, "
+                f"e.g. {indexed[:MAX_EXAMPLES]}; the nightly runs brain/build_shards.py "
+                f"after this gate, so it may be the previous build's (rebuild it)")
+    checks.append((
+        "P18", "no xref names a plan: no base-graph or community xref row has a plan "
+               "endpoint (type plan, tauceti:*, cell:tauceti:*, path:Plans*) or a "
+               "plan's provenance, "
+               "so xref_index.json can name none",
+        not n_plan_xref and not n_community_plan_xref, p18_details,
+    ))
+
     # ---- report ---------------------------------------------------------------
     print(f"BRAIN acceptance — {n_nodes:,} nodes, {n_edges:,} edges "
           f"({len(valid_sources)} registry source keys)\n")
+    return report(checks)
+
+
+def report(checks: list) -> int:
+    """Print each (id, description, ok, details) check and the summary; the exit code: 0
+    only when every check that ran passed (a skip is neither)."""
     n_pass = n_hard = n_pending = n_skip = 0
     for cid, desc, ok, details in checks:
         if ok == "skip":
