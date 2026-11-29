@@ -27,6 +27,94 @@ import stage_io  # noqa: E402
 from test_build_context import _document  # noqa: E402
 
 
+# Node harness for test_the_three_views_seat_and_list_library_partners_before_roadmaps:
+# the page's own code, cut out of the generated brain.html and run against stubs.
+_PAGE_VIEWS_HARNESS = r"""
+import fs from "node:fs";
+import vm from "node:vm";
+const html = fs.readFileSync(@@PAGE@@, "utf8");
+const D3 = '<script src="https://cdn.jsdelivr.net/npm/d3@7"></script>';
+const s0 = html.indexOf("<script>", html.indexOf(D3)) + "<script>".length;
+const JS = html.slice(s0, html.indexOf("</script>", s0));
+function onlyOnce(hay, needle) {
+  const i = hay.indexOf(needle);
+  if (i < 0 || hay.indexOf(needle, i + 1) >= 0) throw new Error("not once: " + needle);
+  return i;
+}
+const line = start => { const at = onlyOnce(JS, start); return JS.slice(at, JS.indexOf("\n", at)); };
+const statement = start => { const at = onlyOnce(JS, start); return JS.slice(at, JS.indexOf(";\n", at) + 1); };
+function fn(start) {
+  const at = onlyOnce(JS, start);
+  for (let i = JS.indexOf("{", at), depth = 0; i < JS.length; i++) {
+    if (JS[i] === "{") depth++;
+    else if (JS[i] === "}" && --depth === 0) return JS.slice(at, i + 1);
+  }
+  throw new Error("unbalanced " + start);
+}
+function block(fnText, from, to) {
+  const a = fnText.indexOf(from), b = fnText.indexOf(to, a);
+  if (a < 0 || b < 0) throw new Error("block " + from);
+  return fnText.slice(a, b);
+}
+const card = block(fn("async function renderCellPanel(id, e) {"),
+  "  // synapses, heaviest first", "  html += `<div id=\"community-slot\"></div>`;");
+const sp = fn("async function renderSupercellPanel(p) {");
+const folder = block(sp, "  const kinds = activeKinds(), provs = activeProv();\n  const syn = (sc.syn",
+  "  html += `<div id=\"community-slot\"></div>`;");
+const parts = [
+  line("const PLAN_BIT = 1 << 16;"), statement("const isPlanId = id =>"),
+  statement("const libraryFirst = (a, b) =>"), statement("const isPlanRow = r =>"),
+  fn("function provClass(kind, prov, ev) {"), fn("function synVisible(e, kinds, provs) {"),
+  line("const EGO_CAP = "), fn("async function renderCellEgo(seq, entry, anim) {"),
+  fn("function dominantKind(kinds) {"), line("const SYN_COLOR = "),
+  JS.slice(onlyOnce(JS, "const EDGE_STYLE = {"), JS.indexOf("};\n", onlyOnce(JS, "const EDGE_STYLE = {")) + 2),
+  'const esc = s => String(s ?? "");\nconst synLabel = id => "@@" + id + "@@";',
+  `function __card(e, nSyn) {\n  let html = "";\n${card}  return {syn, html};\n}`,
+  `function __folder(sc) {\n  let html = "";\n${folder}  return {syn, html};\n}`,
+  "globalThis.__api = {renderCellEgo, __card, __folder, isPlanRow, isPlanId};",
+];
+const stub = {selectAll: () => ({remove() {}})};
+const ctx = {
+  console, manifest: {prov: [], _meta: {caps: {synapses_per_cell: 400}}},
+  activeKinds: () => new Set(["relates", "depends", "plan-mentions", "plan-xref"]),
+  activeProv: () => new Set(), stageEl: {clientWidth: 0, clientHeight: 0},
+  cellItem: id => ({id, type: "cell"}), gEdges: stub, gOverlay: stub, gBubbles: stub,
+  drawNodes() {}, drawLabels() {}, renderEdges() {}, drawSelRing() {}, renderCrumb() {},
+  updateFilterStat() {}, updateHiddenChip() {}, fadeIn() {}, renderPanel() {},
+  statusEl: {textContent: ""}, layout: null, edgeStore: [], selectedId: null,
+};
+vm.createContext(ctx);
+vm.runInContext(parts.join("\n"), ctx);
+const api = ctx.__api;
+const drawn = html => [...html.matchAll(/data-(?:sc)?syn="\d+">[\s\S]*?<span>@@([\s\S]*?)@@<\/span>/g)].map(m => m[1]);
+const ids = rows => rows.map(s => s.id);
+// shard order: two heavy roadmaps first, then 70 library partners whose weights RISE
+const syn = [{id: "cell:tauceti:R/A", w: 900, kinds: {"plan-mentions": 900}},
+             {id: "path:Plans/T", w: 800, kinds: {"plan-xref": 800}},
+             ...Array.from({length: 70}, (_, i) => ({id: `cell:Q${i}`, w: i + 1, kinds: {relates: i + 1}}))];
+const entry = rows => ({cell: {id: "cell:Q999", label: "x"}, syn: rows.map(s => ({...s})), counts: {syn: rows.length}});
+async function ego(rows) {
+  ctx.layout = null;
+  await api.renderCellEgo(0, entry(rows), false);
+  return ctx.layout.leaves.slice(1).map(l => l.data.id);
+}
+const c = api.__card(entry(syn), syn.length), f = api.__folder({syn: syn.map(s => ({...s}))});
+const small = [{id: "cell:tauceti:R/A", w: 9, kinds: {"plan-mentions": 9}},
+               {id: "cell:Q1", w: 1, kinds: {relates: 1}},
+               {id: "path:Plans/T", w: 8, kinds: {"plan-xref": 8}},
+               {id: "cell:Q2", w: 5, kinds: {depends: 5}}];
+console.log(JSON.stringify({
+  card: drawn(c.html), folder: drawn(f.html), card_all: ids(c.syn), folder_all: ids(f.syn),
+  ego: await ego(syn),
+  small: {card: drawn(api.__card(entry(small), 4).html), ego: await ego(small)},
+  isPlanRow: [{id: "cell:plansource:X", f: 1 << 16}, {id: "cell:tauceti:X", f: 0},
+              {id: "cell:Q1", f: 1}, {id: undefined}].map(api.isPlanRow),
+  isPlanId: ["cell:tauceti:X", "path:Plans", "path:Plans/T", "cell:taucetiLib", "path:PlansLib",
+             "cell:Q9#tauceti:x"].map(api.isPlanId),
+}));
+"""
+
+
 class FrontierPageTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -75,17 +163,53 @@ class FrontierPageTest(unittest.TestCase):
         self.assertIn('t.kind && t.kind.startsWith("plan-")\n      ? "human-curated (a line a '
                       'Tau Ceti roadmap states', self.html)
 
-    def test_a_roadmap_form_offers_no_xref_and_no_formalizes(self):
-        # the API refuses both on a plan (wiki/src/brain-edits.ts), so the form hides them
+    def test_a_roadmap_form_offers_none_of_the_kinds_the_api_refuses_on_one(self):
+        # the API refuses xref, matches and formalizes on a plan (wiki/src/brain-edits.ts),
+        # so a roadmap's form hides them (brain/test_harvest.py keeps the lists equal)
+        self.assertIn('const PLAN_REFUSED_KINDS = ["xref", "matches", "formalizes"];', self.html)
         self.assertIn("const planPanel = isPlanRow(labelById && labelById.get(panelId)) ||", self.html)
         self.assertIn('/^path:Plans(\\/|$)/.test(panelId || "")', self.html)
-        self.assertIn('COMMUNITY_KINDS_UI.filter(([k]) => !["xref", "matches", "formalizes"].includes(k))',
-                      self.html)
+        self.assertIn("COMMUNITY_KINDS_UI.filter(([k]) => !PLAN_REFUSED_KINDS.includes(k))", self.html)
         self.assertIn('kindsUi.map(([k, l]) => `<option value="${k}">', self.html)
         self.assertNotIn('COMMUNITY_KINDS_UI.map(([k, l]) => `<option', self.html)
 
-    def test_the_connection_picker_names_a_roadmap_as_one(self):
-        self.assertIn('type: h.plan ? "Tau Ceti plan" : h.type}))', self.html)
+    def test_the_connection_picker_names_a_roadmap_and_offers_none_for_a_refused_kind(self):
+        self.assertIn('type: h.plan ? "Tau Ceti plan" : h.type})),', self.html)
+        # a library panel's target search drops roadmaps for matches or formalizes, and a
+        # roadmap picked before the type changed is refused before the request
+        self.assertIn("if (PLAN_REFUSED_KINDS.includes(kindSel.value)) brainHits = brainHits.filter(h => !h.plan);",
+                      self.html)
+        self.assertIn("tid.value = el.dataset.id; tid.dataset.plan = el.dataset.plan;", self.html)
+        self.assertIn('tid.value = ""; tid.dataset.plan = "";', self.html)
+        self.assertIn("if (tid.dataset.plan && PLAN_REFUSED_KINDS.includes(kind)) {", self.html)
+
+    def test_the_three_views_seat_and_list_library_partners_before_roadmaps(self):
+        # renderCellEgo runs whole, and the card's and the folder's synapse sections run
+        # verbatim, cut out of the generated page; the rows they draw are read back. The
+        # shard order below is NOT by weight, so a view that re-sorts by weight, or cuts
+        # before it sorts, draws something else.
+        harness = _PAGE_VIEWS_HARNESS.replace("@@PAGE@@", json.dumps(str(PAGE)))
+        with tempfile.NamedTemporaryFile("w", suffix=".mjs", delete=False) as fh:
+            fh.write(harness)
+            script_path = Path(fh.name)
+        self.addCleanup(script_path.unlink, missing_ok=True)
+        result = subprocess.run(["node", str(script_path)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        got = json.loads(result.stdout)
+        lib = [f"cell:Q{i}" for i in range(70)]
+        # the card and the folder list every library partner in shard order, then the
+        # roadmaps in shard order; the card draws its first 40, the folder its first 30
+        self.assertEqual(got["card"], lib[:40])
+        self.assertEqual(got["folder"], lib[:30])
+        self.assertEqual(got["card_all"], lib + ["cell:tauceti:R/A", "path:Plans/T"])
+        self.assertEqual(got["folder_all"], lib + ["cell:tauceti:R/A", "path:Plans/T"])
+        # the ego view seats the first 60 of that order: no roadmap
+        self.assertEqual(got["ego"], lib[:60])
+        self.assertEqual(got["small"], {"card": ["cell:Q1", "cell:Q2", "cell:tauceti:R/A", "path:Plans/T"],
+                                        "ego": ["cell:Q1", "cell:Q2", "cell:tauceti:R/A", "path:Plans/T"]})
+        # a labels row is a plan by its bit or its id, as the Worker reads one
+        self.assertEqual(got["isPlanRow"], [True, True, False, False])
+        self.assertEqual(got["isPlanId"], [True, True, True, False, False, False])
 
     def test_a_card_lists_every_roadmap_after_every_library_partner(self):
         # the order is the partner's id, as the API's planRank reads it: a roadmap card's

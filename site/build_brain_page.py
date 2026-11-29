@@ -1082,10 +1082,6 @@ const SHADE = "#22304d";              // supercell fill — the canvas is always
 const CELL_FORMAL = "#3b82f6";        // the atom has a decl organ (a formal home)
 const CELL_INFORMAL = "#8c959f";      // atom with no attached declaration organ
 const CELL_PLAN = "#c084fc";          // a Tau Ceti roadmap: a plan, never a formalization
-// "has a formal home": a labels row with a containment path (`p`) — except a plan
-// cell, whose path:Plans home is no formalization. Every surface asks THIS.
-const isPlanRow = r => !!r && (((r.f || 0) & PLAN_BIT) !== 0);
-const formalHome = r => !!(r && r.p) && !isPlanRow(r);
 // A synapse partner carries no `f`, so a roadmap partner is told by its id, as
 // /api/brain/neighborhood's planRank tells it: every view lists (and seats) library
 // partners before roadmaps, the shard's weight order kept within each (brain/SCHEMA.md
@@ -1093,6 +1089,12 @@ const formalHome = r => !!(r && r.p) && !isPlanRow(r);
 const isPlanId = id => typeof id === "string" &&
   (id.startsWith("cell:tauceti:") || id === "path:Plans" || id.startsWith("path:Plans/"));
 const libraryFirst = (a, b) => (isPlanId(a.id) ? 1 : 0) - (isPlanId(b.id) ? 1 : 0);
+// A labels row is a plan by facet bit 16 or by its id, as the Worker reads one
+// (brain.ts isPlanRow), so a row with one and not the other is still drawn as a plan.
+const isPlanRow = r => !!r && ((((r.f || 0) & PLAN_BIT) !== 0) || isPlanId(r.id));
+// "has a formal home": a labels row with a containment path (`p`) — except a plan
+// cell, whose path:Plans home is no formalization. Every surface asks THIS.
+const formalHome = r => !!(r && r.p) && !isPlanRow(r);
 const GOLD = "#eab308";               // a hand-written @[wikidata] tag rides in this atom
 function fillFor(item) {
   // a frontier area's tint IS its mean stateability, on the SAME grey→blue
@@ -1694,8 +1696,10 @@ function fadeLabelsIn() {
 }
 
 // ---- ego view: one atom and its synapses ------------------------------------
-// The cell sits centered and its heaviest synapses fan around it on rings,
-// ranked by weight. Deterministic placement, NOT a simulation — SCHEMA "Layout
+// The cell sits centered and its synapses fan around it on rings: library partners
+// first, heaviest first within each group, roadmaps after them (libraryFirst), and
+// the first EGO_CAP of that order are seated. Deterministic placement, NOT a
+// simulation — SCHEMA "Layout
 // is BUILD-TIME: the client renders and never simulates". Labels come from
 // labels.json, so the whole view costs the one shard fetch already made.
 const EGO_CAP = 60;
@@ -1715,8 +1719,8 @@ async function renderCellEgo(seq, entry, anim) {
                          f: entry.cell.f || 0, p: (entry.cell.supercells || [])[0] || null},
                   x: cx, y: cy, r: 22};
   const leaves = [center];
-  // concentric rings, capacity growing with circumference: heaviest synapses
-  // land closest, and no two neighbours share a point
+  // concentric rings, capacity growing with circumference: the order above fills
+  // them from the inside out, and no two neighbours share a point
   let i = 0, ring = 0;
   while (i < shown.length) {
     const rr = 105 + ring * 78;
@@ -5697,6 +5701,10 @@ if (typeof ResizeObserver !== "undefined") {
 // of those — so a cell asks about its anchor and any target navigates back
 // through aliases.json. All fetches degrade silently when the API is absent
 // (e.g. the static preview), so the page still works read-only.
+// A Tau Ceti roadmap is never the same object as anything (xref, matches) nor a
+// formalization (formalizes): the API refuses these on a plan (brain-edits.ts
+// PLAN_REFUSED_KINDS, which brain/test_harvest.py keeps equal to this list).
+const PLAN_REFUSED_KINDS = ["xref", "matches", "formalizes"];
 const COMMUNITY_KINDS_UI = [
   ["formalizes", "formalizes (concept ↔ Lean decl)"],
   ["relates", "relates (concept ↔ concept)"],
@@ -5837,13 +5845,13 @@ async function renderCommunity(apiId, panelId) {
       object. Add a cross-database link above to discover more.</p></div>`;
   }
   if (currentUser) {
-    // ADD AN EDGE (a connection between this atom and another). A Tau Ceti roadmap is
-    // never the same object as anything (xref, matches), nor a formalization: the API
-    // refuses the three kinds on one (brain-edits.ts), so its form does not offer them.
+    // ADD AN EDGE (a connection between this atom and another). A roadmap's form
+    // offers none of PLAN_REFUSED_KINDS, and a library panel's target search lists no
+    // roadmap for one of them (wireCommunity).
     const planPanel = isPlanRow(labelById && labelById.get(panelId)) ||
       /^path:Plans(\/|$)/.test(panelId || "");
     const kindsUi = planPanel
-      ? COMMUNITY_KINDS_UI.filter(([k]) => !["xref", "matches", "formalizes"].includes(k))
+      ? COMMUNITY_KINDS_UI.filter(([k]) => !PLAN_REFUSED_KINDS.includes(k))
       : COMMUNITY_KINDS_UI;
     html += `<details class="caddform"><summary>＋ Add a connection (edge)</summary><div class="cform">
       <label>Type<select id="cf-kind">${
@@ -5900,7 +5908,7 @@ function wireCommunity(apiId, panelId) {
   let searchT2;
   if (tin) tin.addEventListener("input", () => {
     clearTimeout(searchT2);
-    tid.value = "";
+    tid.value = ""; tid.dataset.plan = "";
     const q = tin.value.trim();
     if (q.length < 2) { hits.innerHTML = ""; return; }
     searchT2 = setTimeout(async () => {
@@ -5910,18 +5918,22 @@ function wireCommunity(apiId, panelId) {
       catch (e) { /* no API */ }
       const wd = await searchWikidata(q);
       if (tin.value.trim() !== q) return;   // a newer keystroke won
+      // a roadmap is no target for a kind the API refuses on one
+      if (PLAN_REFUSED_KINDS.includes(kindSel.value)) brainHits = brainHits.filter(h => !h.plan);
       const seen = new Set(brainHits.map(h => (h.id || "").toUpperCase()));
       const merged = [
-        ...brainHits.map(h => ({id: h.id, label: h.label, type: h.plan ? "Tau Ceti plan" : h.type})),
+        ...brainHits.map(h => ({id: h.id, label: h.label, plan: !!h.plan,
+                                type: h.plan ? "Tau Ceti plan" : h.type})),
         ...wd.filter(w => !seen.has(w.id.toUpperCase())).map(w =>
           ({id: w.id, label: w.label,
             type: "Wikidata" + (w.desc ? " · " + (w.desc.length > 42 ? w.desc.slice(0, 40) + "…" : w.desc) : "")})),
       ];
       hits.innerHTML = merged.slice(0, 10).map(h =>
-        `<div class="cf-hit" data-id="${esc(h.id)}" data-label="${esc(h.label)}">${
-          esc(h.label)}<span class="t">${esc(h.type)}</span></div>`).join("");
+        `<div class="cf-hit" data-id="${esc(h.id)}" data-label="${esc(h.label)}" data-plan="${
+          h.plan ? "1" : ""}">${esc(h.label)}<span class="t">${esc(h.type)}</span></div>`).join("");
       hits.querySelectorAll(".cf-hit").forEach(el => el.addEventListener("click", () => {
-        tid.value = el.dataset.id; tin.value = el.dataset.label; hits.innerHTML = "";
+        tid.value = el.dataset.id; tid.dataset.plan = el.dataset.plan;
+        tin.value = el.dataset.label; hits.innerHTML = "";
       }));
     }, 220);
   });
@@ -5936,6 +5948,10 @@ function wireCommunity(apiId, panelId) {
     } else {
       dst = tid.value;
       if (!dst) { msg.textContent = "pick a target from the search results"; return; }
+      // a roadmap picked before the type changed to one it refuses
+      if (tid.dataset.plan && PLAN_REFUSED_KINDS.includes(kind)) {
+        msg.textContent = "a Tau Ceti roadmap takes relates, mentions or cites"; return;
+      }
     }
     const payload = {src: apiId, dst, kind, evidence: {note}};
     const cc0Box = $("#cf-cc0-box");

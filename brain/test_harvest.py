@@ -585,7 +585,24 @@ class HarvestTests(unittest.TestCase):
         self.assertIsNone(graduated)
         self.assertEqual(reason, "src not a known node")
 
-    def test_a_plan_graduates_no_xref_and_no_formalizes(self) -> None:
+    def test_the_refused_kinds_are_the_same_in_the_harvest_the_worker_and_the_page(self) -> None:
+        # three copies of one rule: the write routes refuse, the page's form hides, and the
+        # harvest drops the same kinds on a plan
+        import re
+        root = Path(harvest.__file__).resolve().parent.parent
+        worker = (root / "wiki" / "src" / "brain-edits.ts").read_text(encoding="utf-8")
+        page = (root / "site" / "build_brain_page.py").read_text(encoding="utf-8")
+        found = {
+            "worker": re.findall(r"const PLAN_REFUSED_KINDS = new Set\(\[([^\]]*)\]\)", worker),
+            "page": re.findall(r"const PLAN_REFUSED_KINDS = \[([^\]]*)\];", page),
+        }
+        for where, lists in found.items():
+            self.assertEqual(len(lists), 1, where)
+            self.assertEqual(frozenset(re.findall(r'"([^"]+)"', lists[0])),
+                             harvest.PLAN_REFUSED_KINDS, where)
+        self.assertEqual(harvest.PLAN_REFUSED_KINDS, frozenset({"xref", "matches", "formalizes"}))
+
+    def test_a_plan_graduates_no_xref_matches_or_formalizes(self) -> None:
         import plans_layer
         self.assertEqual(harvest.PLANS_ROOT, plans_layer.PLANS_ROOT)
         self.assertEqual(harvest.PLAN_PREFIXES, (

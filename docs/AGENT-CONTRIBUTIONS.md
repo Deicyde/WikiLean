@@ -321,6 +321,12 @@ still empty on `main`.
 | `formalizes` between a QID and a `decl:Mathlib:…` node (either direction) | `bot/brain_queue.py` keeps it and writes a tag-queue item; `brain/build_cells.py` reads that queue and fuses the pair into the cell. This is the one route from a posted edge into a cell, and it skips QIDs already tagged or seen. |
 | `formalizes` to any other library (`decl:TauCeti:…`), and every `relates`, `mentions`, `matches` and `cites` | Nothing reads them. The harvest keeps the rows in `community_edges.jsonl`, no build stage consumes them, and they stay visible only in the live overlay — not in the cell, its organs or its synapses — until the `docs/ROADMAP.md` Phase 3 promotion exists. |
 
+A Tau Ceti roadmap (an id `tauceti:…` or `cell:tauceti:…`, or a `path:Plans` container)
+takes no `xref`, `matches` or `formalizes` edge at either end: both write routes refuse one
+with a 400 naming the side (a quickstatements row with one fails whole), whoever posts it,
+and the harvest drops any stored before that check. `relates`, `mentions` and `cites` may
+name one (`brain/SCHEMA.md` "Plan cells", "Community edges").
+
 The build-side version of this table, with the line references, is in
 `docs/BRAIN-EDITS-ROADMAP.md` under phase 4.
 

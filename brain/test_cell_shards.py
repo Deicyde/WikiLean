@@ -542,8 +542,10 @@ def main() -> int:
               for r in labels),
           "searching 'Vector space' would not surface the Module atom")
 
-    # A synapse row carries no `f`, so the Worker, query.py and the harvest know a plan
-    # by its id; search and the page know it by facet bit 16 (SCHEMA "Plan cells").
+    # A synapse row carries no `f`, so the Worker, query.py and the harvest know a
+    # roadmap partner by its id; where a labels row is at hand, the Worker, query.py's
+    # search and the page take the bit or the id (SCHEMA "Plan cells"). The two must
+    # name the same cells, or one surface would call a cell a plan and another not.
     by_bit = {r["id"] for r in labels if r.get("f", 0) & (1 << 16)}
     by_id = {r["id"] for r in labels if r["id"].startswith("cell:tauceti:")}
     check(f"labels.json: facet bit 16 and the cell:tauceti: prefix name the same {len(by_id)} cells",

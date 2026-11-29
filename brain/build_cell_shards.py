@@ -1023,8 +1023,8 @@ def build_cell_shards(
     # `Surjective function` and `extDeriv` were all UNFINDABLE, because the client's
     # search index is built ONLY from this file. A paper title is not a name for the
     # atom, so statement organs yield first. AKA_CAP still drops what passes it: with
-    # the 2026-11-28 Tau Ceti export, 111 labels, 102 of them the layer titles of 12
-    # roadmaps, which search then finds nowhere. Whatever a cap drops is COUNTED below
+    # the Tau Ceti export 42c2a7d1 (465 roadmaps), 111 labels, 102 of them the layer
+    # titles of 12 roadmaps, which search then finds nowhere. Whatever a cap drops is COUNTED below
     # and declared in manifest.caps — never silently (SCHEMA).
     labels = []
     aka_dropped = 0

@@ -284,25 +284,30 @@ curl 'https://wikilean.jackmccarthy.org/api/brain/transfer?q=Module&direction=fo
 
 Empty results in either direction return 200 with `hits: []`, a `note`, and
 near-miss `suggestions` — read them before concluding something is
-unformalized. A decl whose atom holds no concept organ is a *formal-only cell*
+unformalized (a Tau Ceti roadmap's own id is the exception: its answer is its note,
+below). A decl whose atom holds no concept organ is a *formal-only cell*
 (5,082 of these ship), which the `note` says explicitly. `limit` defaults to 10,
 caps at 50.
 
-A Tau Ceti roadmap (a plan cell, facet bit 16) is never the free-text answer: the
-fallback skips it, so a q that only roadmaps match returns 404 with them in
-`suggestions`, as `/api/brain/bridge` does (a q under two characters lists none, as
+A Tau Ceti roadmap (a plan cell: facet bit 16, or a `cell:tauceti:` id) is never the
+free-text answer: the fallback skips it, so a q that only roadmaps match returns 404 with
+them in `suggestions`, as `/api/brain/bridge` does (a q under two characters lists none, as
 suggestions never do). Asked for by its own id (the roadmap's or one of its layers'), a
-roadmap answers `match: "none"`, `hits: []`, `plan: true` and a note saying it plans a
-formalization, here and on the bridge (whose `depends` is then empty and untruncated), and
-so does a `path:Plans` container, which is never a `field`. Every row object that lists
-either, and every answer about one, carries `plan: true`: search and filter hits,
+roadmap answers with `hits: []`, `plan: true` and a note saying it plans a formalization,
+and so does a `path:Plans` container, which is never a `field`. `informal_to_formal` and
+the bridge also say `match: "none"` (the bridge's `depends` is then empty and
+untruncated); `formal_to_informal` has no `match` key in any answer. Every row object that
+lists either, and every answer about one, carries `plan: true`: search and filter hits,
 `suggestions`, the bridge's `atoms` and `nearest`, both directions here, a card and its
 `synapses_preview`, a neighborhood and its rows, and snippets. A breadcrumb's
-`{id, label}` entries, a bare id (`containers`, a folder's cells and children) and
-`/api/brain/edges` rows do not: know a plan there by its id, `cell:tauceti:…` or
-`path:Plans…` (a breadcrumb is all `path:Plans` containers or none, and the answer it sits
-in is marked). Where a row also carries `f`, bit
-16 marks a plan too, either one enough (`brain/SCHEMA.md` "Plan cells", "The marker").
+`{id, label}` entries, a bare id (`containers`, a folder's cells and children), a roadmap
+card's nested `cell` head and organ rows, a trace's endpoints and `/api/brain/edges` rows
+do not. Know a plan there by its id: `cell:tauceti:…`, `path:Plans` or `path:Plans/…` (a
+breadcrumb is all `path:Plans` containers or none, and the answer it sits in is marked),
+and in a trace or an `/api/brain/edges` row the plan node's own id, `tauceti:…` (the
+overlay stores an endpoint without its `cell:` envelope). Where a row carries `f` (a
+labels or filter row, a fetched atom), bit 16 marks a plan too, either one enough
+(`brain/SCHEMA.md` "Plan cells", "The marker", "Bit or id").
 
 ### `GET /api/brain/neighborhood?id=&kinds=&limit=&traces=&min_w=&cursor=&min_conf=`
 
@@ -312,7 +317,7 @@ filters the traces too, so asking for `depends` never dumps `links`);
 `limit` ≤ 200 (default 50); `traces=0` omits traces for a compact partner list.
 
 Rows come in a **stable `(-w, id)` order** so a long-running agent can walk a
-chain across turns. A Tau Ceti roadmap partner (a `cell:tauceti:…` or `path:Plans…` id,
+chain across turns. A Tau Ceti roadmap partner (a `cell:tauceti:…`, `path:Plans` or `path:Plans/…` id,
 whose row says `plan: true`) comes after every library partner, whatever its weight: a
 `plan-mentions` weight counts a roadmap's mentions, not a formal bond. The partner's id
 decides, not the bond's kinds, so on a roadmap's own card, where every bond is `plan-*`,
@@ -612,8 +617,10 @@ snapshots comes later.
   `actor_type`; an agent token from `/agents` always writes `ai` and deletes
   only AI-made rows (docs/AGENT-CONTRIBUTIONS.md). An `xref`, `matches` or
   `formalizes` edge with a Tau Ceti roadmap or a `path:Plans` container at either end
-  is refused with a 400 naming the side (a quickstatements row with one fails whole):
-  a roadmap is never the same object as anything, nor a formalization. `relates`,
+  is refused with a 400 naming the side. A quickstatements row with one fails whole and
+  writes none of its edges; it is listed `ok: false` with that error, and the submit
+  answers 200 if another row was accepted (400 if none was). A roadmap is never the same
+  object as anything, nor a formalization. `relates`,
   `mentions` and `cites` may name one (`brain/SCHEMA.md` "Plan cells", "Community
   edges").
 - `GET /decl/<name>` — durable decl resolver; 302 → mathlib4_docs, or JSON

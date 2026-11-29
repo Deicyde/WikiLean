@@ -336,9 +336,9 @@ is authoritative; three things differ from the proposal:
   producer to export the atlas's ids.
 - **A roadmap is a cell, its layers are its organs** (v3 "Plan cells" in `brain/SCHEMA.md`),
   not a supercell as sketched here: supercell ids are `path:` ids everywhere the Worker, the
-  page and `brain/query.py` resolve an atom. On D1 a plan's names sort after every library
-  name ([`BRAIN-D1.md`](BRAIN-D1.md), step 3b). Still open there: the held list served or not,
-  and a `plan_kind`/`state` column on `labels`.
+  page and `brain/query.py` resolve an atom. On D1, once step 3b lands, a plan's names will
+  sort after every library name ([`BRAIN-D1.md`](BRAIN-D1.md), step 3b). Still open there: the
+  held list served or not, and a `plan_kind`/`state` column on `labels`.
 
 ### Running the producer in the nightly
 

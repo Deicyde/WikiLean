@@ -430,9 +430,9 @@ function isPlansPath(id: string): boolean {
 }
 
 // An atom id of the plans tree: a plan cell (`cell:` + a roadmap id) or a container.
-// A synapse partner, a bare id and a resolved id carry no `f`, so they are read by the id
-// (partner order, planRank, included); on a build the prefix and facet bit 16 name the
-// same cells (brain/test_plan_cells.py, brain/test_cell_shards.py). A row whose id is no
+// A synapse partner and a bare id carry no `f`, so they are read by the id (partner
+// order, planRank, included); on a build the prefix and facet bit 16 name the same
+// cells (brain/test_plan_cells.py, brain/test_cell_shards.py). A row whose id is no
 // string (malformed data) is no plan, rather than a 500.
 function isPlanId(id: unknown): boolean {
   return typeof id === "string" && (id.startsWith("cell:tauceti:") || isPlansPath(id));
@@ -442,10 +442,11 @@ function isPlanId(id: unknown): boolean {
 // lists or answers with one, so an agent can tell it from a library atom without a
 // second call. Absent on everything else: a release without plans is unchanged.
 const planMark = (id: unknown): { plan?: true } => (isPlanId(id) ? { plan: true } : {});
-// Where `f` is at hand too (a labels or filter row, a fetched cell atom), facet bit 16 or
-// the id (isPlanRow, isPlanId): either one makes it a plan, so a row that carries one
-// and not the other fails closed. A bare id, a synapse partner and the bridge's exact
-// lookup carry no `f` and are read by the id alone.
+// Where `f` is at hand too (a labels or filter row, a fetched cell atom, the atom the
+// bridge's exact lookup fetched for a cell: key), facet bit 16 or the id (isPlanRow,
+// isPlanId): either one makes it a plan, so a row that carries one and not the other
+// fails closed. A synapse partner, a bare id, and an exact lookup that resolved an
+// organ or a name without fetching its atom carry no `f` and are read by the id alone.
 const isPlanAtom = (r: { f?: number; id?: unknown }): boolean => isPlanRow(r) || isPlanId(r.id);
 const rowMark = (r: { f?: number; id?: unknown }): { plan?: true } => (isPlanAtom(r) ? { plan: true } : {});
 
@@ -475,7 +476,7 @@ async function suggestionsFor(c: Ctx, release: BrainReleaseContext, text: string
 
 // ---- the atom card (v3's addressable unit, served) ----------------------------
 
-const SYN_PREVIEW = 10; // strongest partners inlined on the card; full list via /neighborhood
+const SYN_PREVIEW = 10; // first partners inlined on the card (synCmp order); full list via /neighborhood
 
 // Decl organs rank `exact` bonds first, then any other graded bond, then an
 // ungraded one (the anchor decl of a lone-particle cell carries no bond at all),
@@ -1009,7 +1010,7 @@ export async function neighborhoodFor(
     } else if (atom.kind === "supercell") {
       // NEVER `traces: []` here — the bond IS witnessed, we just cannot reach
       // the witness from a Worker. Say which, and where it does live.
-      row.traces_unavailable = s.id.startsWith("path:")
+      row.traces_unavailable = typeof s.id === "string" && s.id.startsWith("path:")
         ? `supercell↔supercell synapses ship traceless on both endpoints — ${TRACES_ELSEWHERE}`
         : `partner cell's own synapse list is shard-capped past this supercell — ${TRACES_ELSEWHERE}`;
     } else {
@@ -1998,12 +1999,14 @@ export async function bridgeFor(c: Ctx, release: BrainReleaseContext, qRaw: stri
 
   // 1. candidate atoms — an exact id/label first (identity), then label+aka search
   // `plan`: the candidate is a Tau Ceti roadmap, read from its labels row where a pass
-  // has one (isPlanRow: the bit or the id) and from the id for the exact lookup
+  // has one (isPlanRow: the bit or the id), and for the exact lookup from the atom it
+  // fetched (an atom-id key) or else from the id
   const considered: Array<{ id: string; resolved_from: string; plan: boolean }> = [];
   const seen = new Set<string>();
   const exact = await resolveAtomKey(c, release, q);
   if (exact) {
-    considered.push({ id: exact.id, resolved_from: exact.resolved_from, plan: isPlanId(exact.id) });
+    const plan = exact.atom ? isPlanAtom(exact.atom) : isPlanId(exact.id);
+    considered.push({ id: exact.id, resolved_from: exact.resolved_from, plan });
     seen.add(exact.id);
   }
   const store = storeFor(c, release);
@@ -2030,7 +2033,7 @@ export async function bridgeFor(c: Ctx, release: BrainReleaseContext, qRaw: stri
   // …then atoms whose label appears IN the query (statement queries)
   for (const s of ownPlan ? [] : await store.statementAtoms(q, 5)) {
     if (!seen.has(s.id)) {
-      considered.push({ id: s.id, resolved_from: "statement", plan: s.plan === true });
+      considered.push({ id: s.id, resolved_from: "statement", plan: s.plan });
       seen.add(s.id);
     }
   }
@@ -2528,21 +2531,26 @@ curl 'https://wikilean.jackmccarthy.org/api/brain/filter?f=1&amp;under=path:Math
 <p>Label search over the atom index. Matches an atom's own label AND its <code>aka</code> list —
 every organ's label — so <code>q=Vector space</code> returns the <b>Module</b> atom. A key that
 resolves exactly (QID, decl name, slug, xref id) is promoted to the top hit.
-<code>type</code> ∈ <code>cell|supercell</code>. A Tau Ceti roadmap (facet bit 16) ranks after
-every library atom and folder; it, and a folder of roadmaps under <code>path:Plans</code>, says
-<code>plan: true</code> in every answer about it and in every row object that lists it: search and
-filter hits, <code>suggestions</code>, the bridge's <code>atoms</code> and <code>nearest</code>, a
-card's <code>synapses_preview</code> and a neighborhood's rows. A breadcrumb's entries, a bare
-id (<code>containers</code>, a folder's cells and children) and the community overlay's
-<code>/api/brain/edges</code> rows carry no marker: know a plan there by its id,
-<code>cell:tauceti:…</code> or <code>path:Plans…</code>.
+<code>type</code> ∈ <code>cell|supercell</code>. A Tau Ceti roadmap (facet bit 16, or a
+<code>cell:tauceti:</code> id) ranks after every library atom and folder; it, and a folder of
+roadmaps under <code>path:Plans</code>, says <code>plan: true</code> in every answer about it and in
+every row object that lists it: search and filter hits, <code>suggestions</code>, the bridge's
+<code>atoms</code> and <code>nearest</code>, a card's <code>synapses_preview</code> and a
+neighborhood's rows. A breadcrumb's entries, a bare id (<code>containers</code>, a folder's cells
+and children), a roadmap card's nested <code>cell</code> head and organ rows, a trace's endpoints
+and the community overlay's <code>/api/brain/edges</code> rows carry no marker: know a plan there
+by its id, <code>cell:tauceti:…</code>, <code>path:Plans</code> or <code>path:Plans/…</code>, or in a trace or an
+<code>/api/brain/edges</code> row the plan node's own id, <code>tauceti:…</code> (the overlay stores
+endpoints without the <code>cell:</code> envelope).
 Transfer and the bridge answer with a roadmap only when <code>q</code> is one of its own ids
 (then with no hits); when only roadmaps match, they return the 404 with them in
 <code>suggestions</code>.</p>
 <pre><code>curl 'https://wikilean.jackmccarthy.org/api/brain/search?q=vector%20space'</code></pre>
 
 <h3>Related routes</h3>
-<p><code>GET /api/brain/edges?id=</code> (live community overlay, uncached) ·
+<p><code>GET /api/brain/edges?id=</code> (live community overlay, uncached; a community edge
+of kind <code>xref</code>, <code>matches</code> or <code>formalizes</code> is refused on a Tau Ceti
+roadmap) ·
 <code>GET /decl/&lt;name&gt;</code> (decl → docs redirect; JSON with <code>Accept: application/json</code>).</p>
 
 <h2>Provenance &amp; licensing</h2>

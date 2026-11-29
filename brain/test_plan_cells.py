@@ -438,7 +438,8 @@ class AcceptanceP18(unittest.TestCase):
 
     def p18(self, extra_edges: tuple[dict, ...] = (), *,
             extra_nodes: tuple[dict, ...] = (), community: list[dict] | None = None,
-            xref_index: dict | None = None) -> tuple[str, list[str]]:
+            xref_index: object = None, xref_text: str | None = None,
+            links: list[dict] | None = None) -> tuple[str, list[str]]:
         import re
         from unittest import mock
         import test_acceptance as ta
@@ -473,11 +474,13 @@ class AcceptanceP18(unittest.TestCase):
                 "frontier_sources": {"tauceti_plans": {"name": "Tau Ceti plans"}},
                 "crossref_sources": {"stacks": {"name": "Stacks"}}}))
             index = root / "site" / "assets" / "brain" / "xref_index.json"
-            if xref_index is not None:
+            if xref_index is not None or xref_text is not None:
                 index.parent.mkdir(parents=True)
-                index.write_text(json.dumps(xref_index))
+                index.write_text(xref_text if xref_text is not None else json.dumps(xref_index))
             if community is not None:
                 dump(data / "community_edges.jsonl", community)
+            if links is not None:
+                dump(data / "edges_links.jsonl", links)
             paths = {"ROOT": root, "DATA": data, "REGISTRY": registry,
                      "NODES": dump(data / "nodes.jsonl", meta + nodes),
                      "EDGES": dump(data / "edges.jsonl", meta + edges),
@@ -488,7 +491,7 @@ class AcceptanceP18(unittest.TestCase):
                      "XREF_INDEX": index}
             out = StringIO()
             with mock.patch.multiple(ta, **paths), redirect_stdout(out):
-                ta.main()
+                self.rc = ta.main()
         lines = out.getvalue().splitlines()
         at = next(i for i, line in enumerate(lines) if re.match(r"\[[A-Z ]+\] P18 ", line))
         details = []
@@ -554,6 +557,55 @@ class AcceptanceP18(unittest.TestCase):
             self.assertIn(f"names 1 plan ids, e.g. ['{named}']", details[0])
         self.assertEqual(self.p18(xref_index={self.P: [self.Q, self.D]}), ("PASS", []))
 
+    # From the lead's review of bee20698 (K30-K37), adapted to the helper above.
+    def test_a_graduated_relates_mentions_cites_or_matches_on_a_plan_passes(self) -> None:
+        # P18 is xref-only; the harvest drops matches on a plan before it gets here
+        for kind in ("relates", "mentions", "cites", "matches"):
+            self.assertEqual(self.p18(community=[{"src": self.R, "dst": self.Q, "kind": kind}]),
+                             ("PASS", []), kind)
+
+    def test_every_offending_row_is_counted(self) -> None:
+        two = [{"src": self.R, "dst": self.P, "kind": "xref"},
+               {"src": self.L, "dst": self.P, "kind": "xref"}]
+        _tag, details = self.p18(community=two)
+        self.assertIn("2 community xref rows", details[0])
+        _tag, details = self.p18(tuple(bc._edge(s, self.P, "xref", "stacks", "m", "p", "high", {})
+                                       for s in (self.R, self.L)))
+        self.assertIn("2 base-graph xref rows", details[0])
+
+    def test_an_index_of_another_shape_is_a_note_not_a_failure(self) -> None:
+        for index in (["tauceti:x"], {self.P: "Q1"}, {self.P: None}):
+            self.assertEqual(self.p18(xref_index=index)[0], "PASS", index)
+
+    def test_a_community_xref_naming_a_plan_by_dst_or_provenance_fails(self) -> None:
+        for row in ({"src": self.Q, "dst": self.R, "kind": "xref"},
+                    {"src": self.Q, "dst": self.P, "kind": "xref",
+                     "provenance": {"source": pl.SOURCE}}):
+            self.assertEqual(self.p18(community=[row])[0], "FAIL", row)
+
+    def test_the_links_rows_are_scanned_too(self) -> None:
+        bad = [bc._edge(self.R, self.P, "xref", "stacks", "m", "p", "high", {})]
+        self.assertEqual(self.p18(links=bad)[0], "FAIL")
+
+    def test_p18_reads_the_files_the_build_writes_and_folds(self) -> None:
+        import build_shards
+        import harvest_community_edges as harvest
+        import test_acceptance as ta
+        self.assertEqual(ta.COMMUNITY_EDGES, harvest.OUT)
+        self.assertEqual(ta.XREF_INDEX, ta.ROOT / "site" / "assets" / "brain" / "xref_index.json")
+        self.assertIn('ROOT / "brain" / "data" / "community_edges.jsonl"',
+                      Path(build_shards.__file__).read_text(encoding="utf-8"))
+
+    def test_a_red_p18_is_a_nonzero_exit(self) -> None:
+        self.assertEqual(self.p18(community=[{"src": self.R, "dst": self.P, "kind": "xref"}])[0],
+                         "FAIL")
+        self.assertNotEqual(self.rc, 0)
+
+    def test_an_unreadable_index_is_a_note(self) -> None:
+        tag, details = self.p18(xref_text="{not json")
+        self.assertEqual(tag, "PASS")
+        self.assertTrue(any("unreadable" in d for d in details), details)
+
 
 class Search(unittest.TestCase):
     """brain/query.py search: a plan ranks after every atom and supercell (SCHEMA "Plan cells")."""
@@ -603,6 +655,23 @@ class Search(unittest.TestCase):
                          {f"cell:{ALPHA}", "path:Plans", "path:Plans/TauCeti"})
         self.assertEqual({h["id"] for h in hits if "plan" not in h},
                          {"cell:Q1", "path:TauCeti", "path:PlansOfAnotherKind"})
+        # the marker is the second key, right after the id, wherever a row carries it
+        for h in hits:
+            if "plan" in h:
+                self.assertEqual(list(h)[:2], ["id", "plan"], h["id"])
+
+    def test_a_labels_row_is_a_plan_by_its_bit_or_its_id(self) -> None:
+        # as the Worker reads one (brain.ts isPlanRow): a row with one and not the other
+        # ranks last and is marked, rather than passing for a library cell
+        labels = [{"id": "cell:plansource:Roadmap/Other", "label": "Zorblax roadmap",
+                   "f": bc.F_PLAN},
+                  {"id": "cell:tauceti:TauCetiRoadmap/NoBit", "label": "Zorblax plan", "f": 0},
+                  {"id": "cell:Q1", "label": "Zorblax theorem", "f": 0}]
+        hits = self.hits("zorblax", labels, {})
+        self.assertEqual([(h["id"], h.get("plan")) for h in hits],
+                         [("cell:Q1", None), ("cell:plansource:Roadmap/Other", True),
+                          ("cell:tauceti:TauCetiRoadmap/NoBit", True)])
+        self.assertEqual([list(h)[:2] for h in hits[1:]], [["id", "plan"]] * 2)
 
 
 class Cards(unittest.TestCase):
@@ -767,6 +836,98 @@ class Cards(unittest.TestCase):
         self.assertEqual(query.plan_mark(None), {})
         self.assertEqual(query.plan_mark(7), {})
         self.assertEqual(query.partners([{"w": 1}]), [{"w": 1}])
+
+    def test_the_marker_follows_the_id_so_a_cut_window_keeps_it(self) -> None:
+        # site/search_tools.py cuts an answer at 6,000 characters; a roadmap row whose
+        # traces run past it must still say plan: true right after its id
+        import argparse
+        plan = f"cell:{ALPHA}"
+        traces = [{"kind": "plan-mentions", "src": plan, "dst": "cell:Q2",
+                   "evidence": {"text": "x" * 400}}] * 20
+        syn = [{"id": "cell:Q1", "w": 3, "kinds": {"depends": 3}, "traces": []},
+               {"id": plan, "w": 2, "kinds": {"plan-mentions": 2}, "traces": traces}]
+        cards = [(self.run_cmd("cmd_cell", "cell:Q2", {"syn": [dict(r) for r in syn]}), "syn"),
+                 (self.run_cmd("cmd_neighborhood", "cell:Q2", {"syn": [dict(r) for r in syn]}),
+                  "synapses"),
+                 (query_run("cmd_supercell", argparse.Namespace(path="path:Mathlib/X"),
+                            supercell_entry=lambda p: {"id": p, "syn": [dict(r) for r in syn]}),
+                  "syn")]
+        for got, key in cards:
+            row = got[key][1]
+            self.assertEqual(list(row), ["id", "plan", "w", "kinds", "traces"], key)
+            text = json.dumps(got, ensure_ascii=False)
+            self.assertLess(text.index('"plan": true'), 6000, key)
+            self.assertEqual(list(got[key][0]), ["id", "w", "kinds", "traces"], key)
+
+        class Store:
+            def iter_synapses(self, endpoint, kinds):
+                return iter([{"src": "cell:Q2", "dst": plan, "w": 2,
+                              "kinds": {"plan-mentions": 2}, "traces": traces}])
+        full = query_run("cmd_neighborhood", argparse.Namespace(key="cell:Q2", kinds=None, full=True),
+                         atom=lambda key, args: ("cell:Q2", {}), _store=lambda args: Store(),
+                         _metadata=lambda store, table: {})
+        self.assertEqual(list(full["synapses"][0]), ["id", "plan", "w", "kinds", "traces"])
+
+    # From the lead's review of b4fe2c9d (KQ1-KQ4).
+    def test_a_card_keeps_shard_order_within_its_library_partners(self) -> None:
+        syn = [{"id": "cell:Q9", "w": 5, "kinds": {"depends": 5}},
+               {"id": "cell:Q1", "w": 1, "kinds": {"relates": 1}}]
+        got = self.run_cmd("cmd_cell", "cell:Q2", {"syn": [dict(s) for s in syn]})
+        self.assertEqual(got["syn"], syn)
+
+    def test_a_folder_without_syn_prints_no_syn(self) -> None:
+        import argparse
+        got = query_run("cmd_supercell", argparse.Namespace(path="path:Mathlib/X"),
+                        supercell_entry=lambda p: {"id": p, "cells": ["cell:Q1"]})
+        self.assertEqual(list(got), ["ok", "id", "cells"])
+
+    def _full(self, rows: list[dict]) -> dict:
+        import argparse
+
+        class Store:
+            def iter_synapses(self, endpoint, kinds):
+                return iter(rows)
+        return query_run("cmd_neighborhood", argparse.Namespace(key="cell:Q2", kinds=None, full=True),
+                         atom=lambda key, args: ("cell:Q2", {}), _store=lambda args: Store(),
+                         _metadata=lambda store, table: {})
+
+    def test_full_lists_library_partners_by_weight_then_by_id(self) -> None:
+        plan = f"cell:{ALPHA}"
+        got = self._full([{"src": "cell:Q2", "dst": "cell:Q1", "w": 1, "kinds": {"relates": 1}},
+                          {"src": "cell:Q2", "dst": "cell:Q4", "w": 3, "kinds": {"depends": 3}},
+                          {"src": "cell:Q2", "dst": plan, "w": 9, "kinds": {"plan-mentions": 9}}])
+        self.assertEqual([r["id"] for r in got["synapses"]], ["cell:Q4", "cell:Q1", plan])
+        got = self._full([{"src": "cell:Q2", "dst": "cell:Q4", "w": 2, "kinds": {"relates": 2}},
+                          {"src": "cell:Q2", "dst": "cell:Q1", "w": 2, "kinds": {"relates": 2}}])
+        self.assertEqual([r["id"] for r in got["synapses"]], ["cell:Q1", "cell:Q4"])
+
+    def test_a_syn_that_is_no_list_or_holds_no_rows_prints_as_it_did(self) -> None:
+        # what b4fe2c9d's predecessor printed for malformed shard data, not an exception
+        import argparse
+        import query
+        self.assertEqual(self.run_cmd("cmd_cell", "cell:Q2", {"syn": None})["syn"], None)
+        folder = query_run("cmd_supercell", argparse.Namespace(path="path:Mathlib/X"),
+                           supercell_entry=lambda p: {"id": p, "syn": None})
+        self.assertIsNone(folder["syn"])
+        plan = f"cell:{ALPHA}"
+        self.assertEqual(query.partners([{"id": plan}, 1, "x", None, {"id": "cell:Q1"}]),
+                         [1, "x", None, {"id": "cell:Q1"}, {"id": plan, "plan": True}])
+
+    def test_a_roadmap_with_no_synapses_says_so_marked(self) -> None:
+        got = self._full([])
+        self.assertEqual(got, {"ok": False, "error": "no synapses (or unknown atom)",
+                               "id": "cell:Q2"})
+        import argparse
+
+        class Store:
+            def iter_synapses(self, endpoint, kinds):
+                return iter([])
+        plan = f"cell:{ALPHA}"
+        got = query_run("cmd_neighborhood", argparse.Namespace(key=plan, kinds=None, full=True),
+                        atom=lambda key, args: (plan, {}), _store=lambda args: Store(),
+                        _metadata=lambda store, table: {})
+        self.assertEqual(got, {"ok": False, "error": "no synapses (or unknown atom)",
+                               "id": plan, "plan": True})
 
 
 def query_run(fn: str, args, **patches) -> dict:

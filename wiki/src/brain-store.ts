@@ -232,8 +232,9 @@ export interface BrainStore {
    *  promotes, dedupes and caps. `q` is lowercased by the store (toLowerCase).
    *  Static: searchLabels over the cells, then supercells whose label or organ
    *  label starts with q, then those containing it, then the Tau Ceti plan cells
-   *  (facet bit 16), which rank after every cell and every supercell in every
-   *  store (brain/SCHEMA.md "Plan cells"); it loads labels.json and
+   *  (facet bit 16 or a cell:tauceti: id: brain.ts isPlanRow), which rank after
+   *  every cell and every supercell in every store (brain/SCHEMA.md "Plan
+   *  cells"); it loads labels.json and
    *  then supercells.json whatever the kind. D1: exact, prefix and fragment
    *  tiers, cells and supercells interleaved per tier; 3b widens the result
    *  with each hit's tier and the text hits, together with the route that
@@ -242,7 +243,7 @@ export interface BrainStore {
 
   /** Cell name hits only, at most `limit`, for suggestions, the transfer
    *  fallback and bridge candidates. `q` is lowercased by the store. Plan cells
-   *  (facet bit 16) rank after every library cell, whatever their tier: the
+   *  (isPlanRow) rank after every library cell, whatever their tier: the
    *  transfer fallback and the bridge rely on it. Static: searchLabels over
    *  labels.json only.     [5]  D1: search, cells only */
   searchCellNames(q: string, limit: number): Promise<BrainLabelRow[]>;
@@ -250,11 +251,13 @@ export interface BrainStore {
   /** Atoms whose label or aka (4 or more UTF-16 units, lowercased) appears
    *  word-bounded in q (lowercased by the store), each with its longest such
    *  name's length, sorted by (plan, -len, id), at most `limit`: every plan
-   *  cell (facet bit 16) after every library atom, whatever its length, as the
-   *  bridge relies on. 3b adds a
+   *  cell (isPlanRow) after every library atom, whatever its length, as the
+   *  bridge relies on. Every row says `plan`, a boolean (true on a plan cell):
+   *  the bridge gates on it, so a store must not leave it out or answer 0/1.
+   *  3b adds a
    *  `truncated` flag (the bounded D1 pass stopped early) together with the
    *  bridge field that reports it.               [5]  D1: bridge candidates */
-  statementAtoms(q: string, limit: number): Promise<Array<{ id: string; len: number; plan?: true }>>;
+  statementAtoms(q: string, limit: number): Promise<Array<{ id: string; len: number; plan: boolean }>>;
 
   /** Heads for ids: a cell gets its raw labels.json row, a supercell its head.
    *  An unknown id is absent. A cell row is exactly the labels.json row (see
@@ -274,7 +277,8 @@ export interface BrainStore {
    *  never returns a short page; D1 may (decision 7). The rows go straight into
    *  the response body, so they are labels.json rows exactly as the builder
    *  writes them: keys id, label, then f, aka and p when present, in that order,
-   *  absent fields omitted, nothing else (no `libs`).
+   *  absent fields omitted, nothing else (no `libs`). The route, not the store,
+   *  adds `plan: true` to a plan cell's row.
    *                                  [10,000 rows examined]  D1: filterCells */
   filterCells(mask: number, under: string, from: number, limit: number): Promise<FilterPage<BrainLabelRow>>;
 

@@ -216,11 +216,35 @@ def plan_mark(aid: object) -> dict:
     return {"plan": True} if plan else {}
 
 
-def partners(rows: list[dict]) -> list[dict]:
-    """A card's synapse rows as the API lists them: each marked by plan_mark, library
-    partners before roadmaps (SCHEMA "Order"), shard order (heaviest first) kept within
-    each group. A release without plans prints the rows it printed before."""
-    return sorted(({**s, **plan_mark(s.get("id"))} for s in rows), key=lambda s: "plan" in s)
+def _plan_after_id(row: dict) -> dict:
+    """`row` with `plan: true` right after its `id`, so a window that cuts a row's
+    traces (site/search_tools.py's 6,000 characters) keeps the marker."""
+    out: dict = {}
+    for k, v in row.items():
+        if k != "plan":
+            out[k] = v
+        if k == "id":
+            out["plan"] = True
+    return out if "plan" in out else {**out, "plan": True}
+
+
+def marked(row: object) -> object:
+    """A synapse row, marked when its partner is a plan (by the id: a partner row carries
+    no `f`). A library row, or anything that is no row, comes back as it was."""
+    if not isinstance(row, dict) or not plan_mark(row.get("id")):
+        return row
+    return _plan_after_id(row)
+
+
+def partners(rows: object) -> object:
+    """A card's synapse rows as the API lists them: each marked, library partners before
+    roadmaps (SCHEMA "Order"), shard order (heaviest first) kept within each group. A
+    release without plans prints the rows it printed before, and so does a `syn` that is
+    no list (null, say)."""
+    if not isinstance(rows, list):
+        return rows
+    return sorted((marked(s) for s in rows),
+                  key=lambda s: isinstance(s, dict) and s.get("plan") is True)
 
 
 def _fail(msg: str, **kw) -> int:
@@ -295,14 +319,14 @@ def cmd_neighborhood(args) -> int:
         weight = s.get("w", s.get("weight"))
         if neighbor is None or weight is None or "kinds" not in s:
             raise ValueError("brain store returned a malformed synapse")
-        row = {"id": neighbor, "w": weight, "kinds": s["kinds"], **plan_mark(neighbor),
+        row = {"id": neighbor, **plan_mark(neighbor), "w": weight, "kinds": s["kinds"],
                "traces": traces}
         if s.get("truncated"):
             row["truncated"] = s["truncated"]
         out.append(row)
     out.sort(key=lambda s: ("plan" in s, -s["w"], s["id"]))  # library partners first
     if not out:
-        return _fail("no synapses (or unknown atom)", id=aid)
+        return _fail("no synapses (or unknown atom)", id=aid, **plan_mark(aid))
     print(json.dumps({"ok": True, "id": aid, **plan_mark(aid), "synapses": out,
                       "returned": len(out), "full": True,
                       "_prov_table": _metadata(store, "synapses").get("prov")},
@@ -353,15 +377,16 @@ def cmd_search(args) -> int:
     if args.type != "supercell":
         for r in _load("labels.json") or []:
             names = [r.get("label") or ""] + list(r.get("aka") or [])
-            if r.get("f", 0) & (1 << 16):
+            # the bit or the id, as the Worker reads a labels row (brain.ts isPlanRow)
+            if r.get("f", 0) & (1 << 16) or plan_mark(r.get("id")):
                 if any(q in n.casefold() for n in names if n):
-                    plans.append({**r, "plan": True})
+                    plans.append(_plan_after_id(r))
                 continue
             add(r, names)
     if args.type == "supercell" or not args.type:
         f = _load("supercells.json") or {}
         for path, e in (f.get("supercells") or {}).items():
-            add({"id": path, "label": e.get("label"), "kind": "supercell", **plan_mark(path)},
+            add({"id": path, **plan_mark(path), "label": e.get("label"), "kind": "supercell"},
                 [e.get("label") or ""] + [o.get("label") or "" for o in e.get("organs") or []])
     hits = (starts + contains + plans)[: args.limit]
     print(json.dumps({"ok": True, "query": args.text, "hits": hits}, ensure_ascii=False))

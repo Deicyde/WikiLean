@@ -206,10 +206,11 @@ async function resolveNodeEndpoint(
 // A Tau Ceti roadmap (brain/SCHEMA.md "Plan cells") is what a library PLANS to
 // formalize: never the same object as anything (`xref`, which the harvest turns into
 // xref_index.json's "same object" pairs; `matches`, a literature statement that IS a
-// Lean theorem) and never a formalization (`formalizes`). An
-// endpoint is a plan when the cell that owns it carries facet bit 16 (every plan node id,
-// `tauceti:…`, resolves to its roadmap's cell; one the release lacks was refused above)
-// or when it is a path:Plans container.
+// Lean theorem) and never a formalization (`formalizes`). An endpoint is a plan when it
+// is a path:Plans container, or when the cell that owns it has a cell:tauceti: id or
+// carries facet bit 16 (isPlanRow; every plan node id, `tauceti:…`, resolves to its
+// roadmap's cell, and one the release lacks was refused above). The id is read first, so
+// a roadmap whose labels row is missing is still refused.
 const PLAN_REFUSED_KINDS = new Set(["xref", "matches", "formalizes"]);
 async function isPlanEndpoint(
   c: Context<{ Bindings: Env }>,
@@ -219,6 +220,7 @@ async function isPlanEndpoint(
   const owner = await atomIdForOrgan(c, release, id);
   if (!owner) return false;
   if (owner === "path:Plans" || owner.startsWith("path:Plans/")) return true;
+  if (owner.startsWith("cell:tauceti:")) return true;
   if (!owner.startsWith("cell:")) return false;
   const head = (await storeFor(c, release).labelRows([owner])).get(owner);
   return head?.kind === "cell" && isPlanRow(head.row);
