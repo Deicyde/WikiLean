@@ -241,7 +241,7 @@ config *and* `--enable-locate` on the command line. docs/START-CONTRIBUTING.md
 asks you to **open an issue before you start**, and that still holds.
 
 What it drives, in order, all `run_package.py --claims` from your
-`locate_checkout` against `locate_workdir` (`wikilean work --unit locate
+`locate_checkout` (`wikilean work --unit locate
 --enable-locate --dry-run` prints the exact commands):
 
 1. `--stage claim`, then the same with `--execute`: a package is claimed and
@@ -264,10 +264,13 @@ anything, so the pipeline's model calls never see it. Every step runs without
 `ANTHROPIC_API_KEY` or `ANTHROPIC_BASE_URL` unless `locate_keep_anthropic_env`
 says otherwise.
 
-A step that fails leaves the claim held. The unit records which steps of which
-claim are done in `<locate_workdir>/wikilean-locate.json`, and the next round
-starts again at the step that failed, so a failure after the paid run does not
-pay for it twice. The most common one is the release: the intake has not
+Each claim gets a directory of its own, `<locate_workdir>/claims/<UTC time>/`,
+holding its package, its run, its sealed set (`set/`) and its intake receipts;
+the unit deletes none of them, so clear old ones out yourself once their claims
+are released. A step that fails leaves the claim held. The unit records the
+current claim's directory and which of its steps are done in
+`<locate_workdir>/wikilean-locate.json`, and the next round starts again at the
+step that failed, so a failure after the paid run does not pay for it twice. The most common one is the release: the intake has not
 decided on the set within the minute the results step waits, and a later round
 releases the claim once it has. A claim that ended (its lease ran out, or the
 coordinator withdrew the package) is not resumed; the next round claims afresh.

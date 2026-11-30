@@ -114,7 +114,7 @@ class LocateGateTest(LocateCase):
 
     def test_the_token_is_never_an_argument_of_any_step(self):
         seal = locate.seal_values({"run_id": "loc-7"}, "a" * 40)
-        for step in locate.steps(self.ready_config(), seal):
+        for step in locate.steps(self.ready_config(), "/tmp/wd/claims/x", seal):
             self.assertNotIn(TOKEN, " ".join(step.argv))
             self.assertFalse(any(part.startswith("wla_") for part in step.argv))
 
@@ -163,16 +163,19 @@ class FakeRunPackage:
 
     COMMIT = "c" * 40
 
-    def __init__(self, workdir: Path, *, free: bool = True, fail: str | None = None):
-        self.workdir, self.free, self.fail = workdir, free, fail
+    def __init__(self, *, free: bool = True, fail: str | None = None):
+        self.free, self.fail = free, fail
         self.calls: list[str] = []
         self.environments: list[dict] = []
+        self.workdirs: list[Path] = []
 
     def __call__(self, argv, env=None, cwd=None, capture_output=False, text=False):
         if argv[0] == "git":
             return mock.Mock(returncode=0, stdout=self.COMMIT + "\n")
         assert "--claims" in argv, argv
         stage = argv[argv.index("--stage") + 1]
+        self.workdir = Path(argv[argv.index("--workdir") + 1])
+        self.workdirs.append(self.workdir)
         key = stage + ("" if "--execute" in argv else "-preview")
         key = {"index": "index", "seal": "seal", "release": "release"}.get(stage, key)
         self.calls.append(key)
@@ -205,12 +208,15 @@ class LocateRoundTest(LocateCase):
         self.config = self.ready_config()
         self.workdir = Path(self.config.locate_workdir)
 
+    def progress(self) -> dict:
+        return json.loads((self.workdir / locate.PROGRESS_JSON).read_text(encoding="utf-8"))
+
     def round(self, fake: FakeRunPackage):
         with mock.patch.object(locate.subprocess, "run", side_effect=fake):
             return locate.run_locate(self.config, Options(enable_locate=True), log=lambda *_: None)
 
     def test_a_round_claims_runs_seals_submits_and_releases(self):
-        fake = FakeRunPackage(self.workdir)
+        fake = FakeRunPackage()
         outcome = self.round(fake)
         self.assertEqual(outcome.code, EX_OK, outcome.summary)
         self.assertTrue(outcome.wrote)
@@ -219,44 +225,74 @@ class LocateRoundTest(LocateCase):
             self.assertEqual(environment[secrets.ENV_TOKEN], TOKEN)
 
     def test_nothing_free_is_no_work_not_a_failure(self):
-        fake = FakeRunPackage(self.workdir, free=False)
+        fake = FakeRunPackage(free=False)
         outcome = self.round(fake)
         self.assertEqual(outcome.code, EX_NOTHING)
         self.assertEqual(fake.calls, ["claim-preview", "claim"])
 
     def test_a_failure_after_the_paid_run_resumes_without_paying_again(self):
-        first = FakeRunPackage(self.workdir, fail="results")
+        first = FakeRunPackage(fail="results")
         outcome = self.round(first)
         self.assertEqual(outcome.code, EX_FAILED)
         self.assertIn("still held", outcome.summary)
-        sealed = json.loads((self.workdir / locate.PROGRESS_JSON).read_text(encoding="utf-8"))["seal"]
-        second = FakeRunPackage(self.workdir)
+        sealed = self.progress()["seal"]
+        second = FakeRunPackage()
         self.assertEqual(self.round(second).code, EX_OK)
         self.assertEqual(second.calls, ["results", "release"])
         # the seal's values are chosen once per claim
-        self.assertEqual(json.loads((self.workdir / locate.PROGRESS_JSON).read_text(
-            encoding="utf-8"))["seal"], sealed)
+        self.assertEqual(self.progress()["seal"], sealed)
+        self.assertEqual(set(second.workdirs), set(first.workdirs))
 
     def test_a_release_intake_has_not_decided_on_is_tried_again_alone(self):
-        self.assertEqual(self.round(FakeRunPackage(self.workdir, fail="release")).code, EX_FAILED)
-        again = FakeRunPackage(self.workdir)
+        self.assertEqual(self.round(FakeRunPackage(fail="release")).code, EX_FAILED)
+        again = FakeRunPackage()
         self.assertEqual(self.round(again).code, EX_OK)
         self.assertEqual(again.calls, ["release"])
 
-    def test_the_next_round_after_a_release_claims_a_new_package(self):
-        self.assertEqual(self.round(FakeRunPackage(self.workdir)).code, EX_OK)
-        nxt = FakeRunPackage(self.workdir)
+    def test_the_next_round_after_a_release_claims_a_new_package_in_a_new_directory(self):
+        # a work directory that ran one package refuses the next (work.materialise)
+        first = FakeRunPackage()
+        self.assertEqual(self.round(first).code, EX_OK)
+        nxt = FakeRunPackage()
         self.assertEqual(self.round(nxt).code, EX_OK)
         self.assertEqual(nxt.calls, self.ALL)
+        self.assertEqual(len(set(first.workdirs)), 1)
+        self.assertEqual(len(set(nxt.workdirs)), 1)
+        self.assertNotEqual(first.workdirs[0], nxt.workdirs[0])
+        for directory in (first.workdirs[0], nxt.workdirs[0]):
+            self.assertEqual(directory.parent, self.workdir / locate.CLAIMS_DIR)
+
+    def test_a_round_that_claimed_nothing_keeps_its_directory_for_the_next(self):
+        # run_package.py retries a claim whose answer was lost with the request key it
+        # left in that directory, so the next round must claim from the same one
+        idle = FakeRunPackage(free=False)
+        self.assertEqual(self.round(idle).code, EX_NOTHING)
+        busy = FakeRunPackage()
+        self.assertEqual(self.round(busy).code, EX_OK)
+        self.assertEqual(set(busy.workdirs), set(idle.workdirs))
+
+    def test_a_progress_file_pointing_elsewhere_is_not_followed(self):
+        elsewhere = self.directory / "elsewhere"
+        elsewhere.mkdir()
+        self.workdir.mkdir(parents=True, exist_ok=True)
+        (self.workdir / locate.PROGRESS_JSON).write_text(json.dumps(
+            {"schema": locate.PROGRESS_SCHEMA, "workdir": str(elsewhere), "claim_id": None,
+             "done": []}), encoding="utf-8")
+        fake = FakeRunPackage()
+        self.assertEqual(self.round(fake).code, EX_OK)
+        self.assertEqual(fake.workdirs[0].parent, self.workdir / locate.CLAIMS_DIR)
 
     def test_a_claim_that_ended_starts_over_with_a_new_one(self):
-        self.round(FakeRunPackage(self.workdir, fail="run"))
-        claim = json.loads((self.workdir / locate.CLAIM_JSON).read_text(encoding="utf-8"))
+        failed = FakeRunPackage(fail="run")
+        self.round(failed)
+        path = failed.workdirs[0] / locate.CLAIM_JSON
+        claim = json.loads(path.read_text(encoding="utf-8"))
         claim["state"] = "ended"
-        (self.workdir / locate.CLAIM_JSON).write_text(json.dumps(claim), encoding="utf-8")
-        fresh = FakeRunPackage(self.workdir)
+        path.write_text(json.dumps(claim), encoding="utf-8")
+        fresh = FakeRunPackage()
         self.assertEqual(self.round(fresh).code, EX_OK)
         self.assertEqual(fresh.calls, self.ALL)
+        self.assertNotEqual(fresh.workdirs[0], failed.workdirs[0])
 
 
 class ReadOnlyCommandTest(unittest.TestCase):

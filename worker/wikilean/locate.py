@@ -20,8 +20,10 @@ Three consequences are worth stating plainly:
   it out of its own environment before it starts anything, so the pipeline's model
   calls never inherit it; the model child of the other units (model.py) never sees
   it either.
-* A step that fails leaves the claim held, and the next round starts again at that
-  step (``PROGRESS_JSON``): a failure after the paid run never pays for it twice.
+* Each claim gets a directory of its own under ``<locate_workdir>/claims/``: a work
+  directory that ran one package refuses the next. A step that fails leaves the claim
+  held, and the next round starts again at that step (``PROGRESS_JSON``), so a failure
+  after the paid run never pays for it twice.
 
 :func:`preconditions` names everything that has to be in place, and
 ``wikilean doctor`` prints it.
@@ -46,10 +48,11 @@ CLAIMS = "scripts/pipeline/contribute/claims.py"
 # run_package.py's record of the claim a work directory holds (claims.py CLAIM_JSON, CLAIM_SCHEMA).
 CLAIM_JSON = "claim.json"
 CLAIM_SCHEMA = "wikilean.contribute.claim/2"
-# This unit's own record: which steps of which claim are done, and the seal's values.
+# This unit's own record, in locate_workdir: the current claim's directory, which of its
+# steps are done, and the seal's values.
 PROGRESS_JSON = "wikilean-locate.json"
 PROGRESS_SCHEMA = "wikilean.worker.locate/1"
-SETS_DIR = "sets"
+CLAIMS_DIR = "claims"
 # How long `--stage results` waits for intake to decide before it links the receipt.
 INTAKE_WAIT = "60"
 
@@ -94,22 +97,22 @@ def preconditions(config: Config) -> list[Missing]:
     return missing
 
 
-def _paths(config: Config) -> tuple[str, str]:
+def _paths(config: Config) -> tuple[str, Path]:
     return (str(Path(config.locate_checkout).expanduser()),
-            str(Path(config.locate_workdir).expanduser()))
+            Path(config.locate_workdir).expanduser())
 
 
-def steps(config: Config, seal: dict | None = None) -> list[Step]:
-    """The exact commands, in order, that one locate unit runs.
+def steps(config: Config, workdir: str | None = None, seal: dict | None = None) -> list[Step]:
+    """The exact commands, in order, that one locate unit runs in a claim's ``workdir``.
 
     ``seal`` holds the values the unit gives ``--stage seal`` once a package is claimed
-    (:func:`seal_values`); without it the commands carry placeholders, which is what
+    (:func:`seal_values`); without them the commands carry placeholders, which is what
     ``--dry-run`` prints. Kept pure, so a test can read the sequence without a checkout.
     """
-    checkout, workdir = _paths(config)
+    checkout, top = _paths(config)
+    workdir = workdir or f"{top / CLAIMS_DIR}/<UTC time>"
     seal = seal or {"set_id": "<run id>.<created>", "created": "<created>",
                     "producer_commit": "<the checkout's HEAD>"}
-    record_set = f"{workdir}/{SETS_DIR}/{seal['set_id']}"
     package = ["python3", f"{checkout}/{RUN_PACKAGE}", "--claims", "--workdir", workdir,
                "--base-url", config.base_url]
     return [
@@ -123,12 +126,10 @@ def steps(config: Config, seal: dict | None = None) -> list[Step]:
         Step("run", "the paid model run", [*package, "--stage", "run", "--execute"]),
         Step("seal", "seal the result locally and check it offline",
              [*package, "--stage", "seal", "--set-id", seal["set_id"], "--created", seal["created"],
-              "--producer-commit", seal["producer_commit"], "--set-out", record_set]),
-        Step("results-preview", "submit the sealed set (preview)",
-             [*package, "--stage", "results", "--record-set", record_set]),
+              "--producer-commit", seal["producer_commit"]]),
+        Step("results-preview", "submit the sealed set (preview)", [*package, "--stage", "results"]),
         Step("results", "submit the sealed set and link it to the claim",
-             [*package, "--stage", "results", "--record-set", record_set, "--execute",
-              "--wait", INTAKE_WAIT]),
+             [*package, "--stage", "results", "--execute", "--wait", INTAKE_WAIT]),
         Step("release", "release the claim as done, once intake accepts the set",
              [*package, "--stage", "release", "--reason", "done", "--execute"]),
     ]
@@ -180,17 +181,32 @@ def live_claim(workdir: Path) -> dict | None:
     return None
 
 
-def progress_of(workdir: Path, claim: dict | None) -> dict | None:
-    """This unit's progress on ``claim``, or None when it has none for that claim."""
-    record = _read(workdir / PROGRESS_JSON)
-    if claim and record and record.get("schema") == PROGRESS_SCHEMA \
-            and record.get("claim_id") == claim["claim_id"] and isinstance(record.get("done"), list):
-        return record
-    return None
+def progress_of(top: Path) -> tuple[dict | None, Path | None]:
+    """This unit's progress record and the claim directory it names, when both are sound."""
+    record = _read(top / PROGRESS_JSON)
+    if not (record and record.get("schema") == PROGRESS_SCHEMA
+            and isinstance(record.get("done"), list) and isinstance(record.get("workdir"), str)):
+        return None, None
+    current = Path(record["workdir"])
+    # its own file, but a claim directory is always one of ours
+    if current.parent != top / CLAIMS_DIR:
+        return None, None
+    return record, current
 
 
-def save_progress(workdir: Path, record: dict) -> None:
-    path = workdir / PROGRESS_JSON
+def new_claim_dir(top: Path) -> Path:
+    base = top / CLAIMS_DIR / _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    candidate, number = base, 1
+    while candidate.exists():
+        number += 1
+        candidate = base.with_name(f"{base.name}-{number}")
+    candidate.mkdir(parents=True)
+    return candidate
+
+
+def save_progress(top: Path, record: dict) -> None:
+    top.mkdir(parents=True, exist_ok=True)
+    path = top / PROGRESS_JSON
     scratch = path.with_name(f".{PROGRESS_JSON}.part")
     scratch.write_text(json.dumps(record, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     os.replace(scratch, path)
@@ -229,8 +245,7 @@ def run_locate(config: Config, options, *, log=print):
                       missing=[gap.what for gap in gaps])
         return Outcome(EX_FAILED, unit="locate", summary=f"{len(gaps)} prerequisite(s) missing")
 
-    checkout, workdir_text = _paths(config)
-    workdir = Path(workdir_text)
+    checkout, top = _paths(config)
     if options.dry_run:
         plan = steps(config)
         log("\n--- would run --------------------------------------------------")
@@ -257,14 +272,25 @@ def run_locate(config: Config, options, *, log=print):
                 if claim else "")
         return Outcome(EX_FAILED, unit="locate", summary=f"{step.name} exited {code}{held}")
 
-    claim = live_claim(workdir)
-    progress = progress_of(workdir, claim)
-    if progress is None:
-        for step in steps(config)[:len(CLAIM_KEYS)]:
+    progress, current = progress_of(top)
+    claim = live_claim(current) if current else None
+    if progress and claim and progress.get("claim_id") == claim["claim_id"] and progress.get("seal"):
+        log(f"  resuming claim {claim['claim_id']} on {claim['run_id']} after {progress['done'][-1]}")
+    else:
+        # A directory whose claim is live, or that has not got one yet (an answer to the
+        # claim may have been lost, and run_package.py retries it with the same key), is
+        # carried on with; one whose claim has ended gives way to a new directory.
+        if not (progress and current and current.is_dir()
+                and (claim or progress.get("claim_id") is None)):
+            current = new_claim_dir(top)
+        progress = {"schema": PROGRESS_SCHEMA, "workdir": str(current), "claim_id": None,
+                    "done": []}
+        save_progress(top, progress)
+        for step in steps(config, str(current))[:len(CLAIM_KEYS)]:
             code = run(step)
             if code != 0:
-                return failed(step, code, live_claim(workdir))
-        claim = live_claim(workdir)
+                return failed(step, code, live_claim(current))
+        claim = live_claim(current)
         if claim is None:
             journal.write("round", ok=True, unit="locate", result="no package free")
             return Outcome(EX_NOTHING, unit="locate", summary="no package is free to claim")
@@ -273,22 +299,18 @@ def run_locate(config: Config, options, *, log=print):
             journal.write("round", ok=False, unit="locate", stage="producer-commit")
             return Outcome(EX_FAILED, unit="locate",
                            summary=f"{checkout} has no commit to record as the set's producer")
-        progress = {"schema": PROGRESS_SCHEMA, "claim_id": claim["claim_id"],
-                    "run_id": claim["run_id"], "seal": seal_values(claim, commit),
-                    "done": list(CLAIM_KEYS)}
-        save_progress(workdir, progress)
-    else:
-        log(f"  resuming claim {claim['claim_id']} on {claim['run_id']} after "
-            f"{progress['done'][-1] if progress['done'] else 'nothing'}")
+        progress.update(claim_id=claim["claim_id"], run_id=claim["run_id"],
+                        seal=seal_values(claim, commit), done=list(CLAIM_KEYS))
+        save_progress(top, progress)
 
-    for step in steps(config, progress["seal"]):
+    for step in steps(config, str(current), progress["seal"]):
         if step.key in progress["done"]:
             continue
         code = run(step)
         if code != 0:
             return failed(step, code, claim)
         progress["done"].append(step.key)
-        save_progress(workdir, progress)
+        save_progress(top, progress)
     journal.write("round", ok=True, unit="locate", sent=True, result="released",
                   claim=claim["claim_id"], set_id=progress["seal"]["set_id"])
     return Outcome(EX_OK, unit="locate", wrote=True,
