@@ -546,11 +546,20 @@ def run_claims(args, stages: tuple[str, ...], machine: str) -> int:
                                                         workdir=workdir, record=mine,
                                                         execute=args.execute)
             claims_mod.checked_root(workdir, target, manifest)
-            run_stage(repo=workdir, workdir=workdir, package=package,
-                      worker_command=args.worker_command or "", execute=args.execute,
-                      model=args.model, reviewer=not args.no_reviewer,
-                      max_attempts=args.max_attempts, max_cost=args.max_cost,
-                      after_task=after_task)
+            done = run_stage(repo=workdir, workdir=workdir, package=package,
+                             worker_command=args.worker_command or "", execute=args.execute,
+                             model=args.model, reviewer=not args.no_reviewer,
+                             max_attempts=args.max_attempts, max_cost=args.max_cost,
+                             after_task=after_task)
+            # git mode's run stops and says so; here a stopped run is a failure, so that
+            # nothing driving these stages takes it for a run and goes on to seal it
+            unready = [task for task, got in (done.get("prompts") or {}).items()
+                       if not got.get("ok")]
+            if done.get("missing_inputs") or done.get("refused") or unready:
+                raise RunProblem("the run stopped before any task ran (said above): fill "
+                                 "what is missing and run again, or release the claim "
+                                 "with --stage release --reason sources_mismatch when an "
+                                 "input does not render to its pins")
         elif stage == "seal":
             pins = package_mod.read(package_mod.package_dir(workdir, package)).get("seal") or {}
             campaign = args.campaign or pins.get("campaign")

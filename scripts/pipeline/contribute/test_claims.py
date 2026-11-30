@@ -429,6 +429,18 @@ class IndexTests(ClaimsCase):
         self.assertNotIn("refused  :", out)
         self.assertEqual(work_mod.missing_inputs(root, shipped={self.sid}), [])
 
+    def test_a_run_that_stops_for_a_missing_input_fails(self):
+        self.main("--stage", "claim", "--execute")
+        for argv in (("--stage", "run"),
+                     ("--stage", "run", "--execute", "--worker-command", "true",
+                      "--no-reviewer")):
+            with patch.object(work_mod.task_mod, "run_task",
+                              side_effect=AssertionError("ran a task")):
+                code, out, err = self.main(*argv)
+            self.assertEqual(code, 2, out)
+            self.assertIn("missing  :", out)
+            self.assertIn("stopped before any task ran", err)
+
     def test_a_bundle_whose_index_is_not_the_pinned_one_is_refused(self):
         self.main("--stage", "claim", "--execute")
         root = work_mod.materialise(package_mod.package_dir(self.workdir, "loc-7"),
