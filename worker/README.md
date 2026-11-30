@@ -267,13 +267,22 @@ says otherwise.
 Each claim gets a directory of its own, `<locate_workdir>/claims/<UTC time>/`,
 holding its package, its run, its sealed set (`set/`) and its intake receipts;
 the unit deletes none of them, so clear old ones out yourself once their claims
-are released. A step that fails leaves the claim held. The unit records the
-current claim's directory and which of its steps are done in
+are released. A step that fails leaves the claim held. The unit records the current claim's
+directory and which of its steps are done in
 `<locate_workdir>/wikilean-locate.json`, and the next round starts again at the
-step that failed, so a failure after the paid run does not pay for it twice. The most common one is the release: the intake has not
-decided on the set within the minute the results step waits, and a later round
-releases the claim once it has. A claim that ended (its lease ran out, or the
-coordinator withdrew the package) is not resumed; the next round claims afresh.
+step that failed, so a failure after the paid run does not pay for it twice. A
+failure during the paid run does: its tasks run again from the first. A resumed
+round first renews the claim (`--stage claim --execute`), so a claim that has
+ended (its lease ran out, or the coordinator withdrew the package) is not
+resumed, and the round claims afresh. A step that fails
+three rounds in a row (twelve for the release, which refuses until the intake
+has decided on the set) gives the claim up: it is released as `gave_up`, so it
+stops holding one of your two live claims, and the next round claims another
+package.
+
+Before it claims anything, the unit asks the checkout whether `python3` is an
+interpreter `--stage results` accepts (CPython 3.12.13 or a later 3.12), so it
+does not pay for a run whose set it could not send.
 
 **Not finished, and needed before it runs end to end:**
 

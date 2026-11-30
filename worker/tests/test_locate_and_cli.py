@@ -163,8 +163,9 @@ class FakeRunPackage:
 
     COMMIT = "c" * 40
 
-    def __init__(self, *, free: bool = True, fail: str | None = None):
-        self.free, self.fail = free, fail
+    def __init__(self, *, free: bool = True, fail: str | None = None, ended: bool = False,
+                 interpreter: str = ""):
+        self.free, self.fail, self.ended, self.interpreter = free, fail, ended, interpreter
         self.calls: list[str] = []
         self.environments: list[dict] = []
         self.workdirs: list[Path] = []
@@ -172,26 +173,38 @@ class FakeRunPackage:
     def __call__(self, argv, env=None, cwd=None, capture_output=False, text=False):
         if argv[0] == "git":
             return mock.Mock(returncode=0, stdout=self.COMMIT + "\n")
+        if argv[1] == "-I":
+            self.calls.append("interpreter")
+            return mock.Mock(returncode=0, stdout=self.interpreter + "\n", stderr="")
         assert "--claims" in argv, argv
         stage = argv[argv.index("--stage") + 1]
         self.workdir = Path(argv[argv.index("--workdir") + 1])
         self.workdirs.append(self.workdir)
+        claim = locate._read(self.workdir / locate.CLAIM_JSON)
+        held = bool(claim and claim.get("state") == "live")
         key = stage + ("" if "--execute" in argv else "-preview")
         key = {"index": "index", "seal": "seal", "release": "release"}.get(stage, key)
+        if key == "claim" and held and self.calls == ["interpreter"]:
+            key = "renew"       # a round that opens with claim --execute resumes a held claim
+        if key == "release" and "gave_up" in argv:
+            key = "give-up"
         self.calls.append(key)
         self.environments.append(env)
+        if key == "renew" and self.ended:
+            claim["state"] = "ended"
+            (self.workdir / locate.CLAIM_JSON).write_text(json.dumps(claim), encoding="utf-8")
+            return mock.Mock(returncode=2)
         if key == self.fail:
             return mock.Mock(returncode=1)
         if key == "claim" and self.free:
             self.workdir.mkdir(parents=True, exist_ok=True)
-            claim = locate._read(self.workdir / locate.CLAIM_JSON)
-            if not (claim and claim.get("state") == "live"):
+            if not held:
                 (self.workdir / locate.CLAIM_JSON).write_text(json.dumps(
                     {"schema": locate.CLAIM_SCHEMA, "claim_id": f"clm-{len(self.calls)}",
                      "run_id": "loc-7", "state": "live"}), encoding="utf-8")
-        if key == "release":
+        if key in ("release", "give-up"):
             claim = json.loads((self.workdir / locate.CLAIM_JSON).read_text(encoding="utf-8"))
-            claim["state"] = "completed"
+            claim["state"] = "completed" if key == "release" else "released"
             (self.workdir / locate.CLAIM_JSON).write_text(json.dumps(claim), encoding="utf-8")
         return mock.Mock(returncode=0)
 
@@ -199,7 +212,7 @@ class FakeRunPackage:
 class LocateRoundTest(LocateCase):
     """A real (not dry) locate round, with run_package.py replaced by FakeRunPackage."""
 
-    ALL = ["claim-preview", "claim", "index", "run-preview", "run", "seal",
+    ALL = ["interpreter", "claim-preview", "claim", "index", "run-preview", "run", "seal",
            "results-preview", "results", "release"]
 
     def setUp(self):
@@ -228,7 +241,7 @@ class LocateRoundTest(LocateCase):
         fake = FakeRunPackage(free=False)
         outcome = self.round(fake)
         self.assertEqual(outcome.code, EX_NOTHING)
-        self.assertEqual(fake.calls, ["claim-preview", "claim"])
+        self.assertEqual(fake.calls, ["interpreter", "claim-preview", "claim"])
 
     def test_a_failure_after_the_paid_run_resumes_without_paying_again(self):
         first = FakeRunPackage(fail="results")
@@ -238,7 +251,8 @@ class LocateRoundTest(LocateCase):
         sealed = self.progress()["seal"]
         second = FakeRunPackage()
         self.assertEqual(self.round(second).code, EX_OK)
-        self.assertEqual(second.calls, ["results", "release"])
+        # the service is asked about the claim first, then only what is left runs
+        self.assertEqual(second.calls, ["interpreter", "renew", "results", "release"])
         # the seal's values are chosen once per claim
         self.assertEqual(self.progress()["seal"], sealed)
         self.assertEqual(set(second.workdirs), set(first.workdirs))
@@ -247,7 +261,7 @@ class LocateRoundTest(LocateCase):
         self.assertEqual(self.round(FakeRunPackage(fail="release")).code, EX_FAILED)
         again = FakeRunPackage()
         self.assertEqual(self.round(again).code, EX_OK)
-        self.assertEqual(again.calls, ["release"])
+        self.assertEqual(again.calls, ["interpreter", "renew", "release"])
 
     def test_the_next_round_after_a_release_claims_a_new_package_in_a_new_directory(self):
         # a work directory that ran one package refuses the next (work.materialise)
@@ -282,17 +296,44 @@ class LocateRoundTest(LocateCase):
         self.assertEqual(self.round(fake).code, EX_OK)
         self.assertEqual(fake.workdirs[0].parent, self.workdir / locate.CLAIMS_DIR)
 
-    def test_a_claim_that_ended_starts_over_with_a_new_one(self):
-        failed = FakeRunPackage(fail="run")
+    def test_a_claim_the_service_says_has_ended_starts_over_with_a_new_one(self):
+        failed = FakeRunPackage(fail="seal")
         self.round(failed)
-        path = failed.workdirs[0] / locate.CLAIM_JSON
-        claim = json.loads(path.read_text(encoding="utf-8"))
-        claim["state"] = "ended"
-        path.write_text(json.dumps(claim), encoding="utf-8")
-        fresh = FakeRunPackage()
+        fresh = FakeRunPackage(ended=True)
         self.assertEqual(self.round(fresh).code, EX_OK)
-        self.assertEqual(fresh.calls, self.ALL)
-        self.assertNotEqual(fresh.workdirs[0], failed.workdirs[0])
+        self.assertEqual(fresh.calls, ["interpreter", "renew"] + self.ALL[1:])
+        self.assertNotEqual(fresh.workdirs[-1], failed.workdirs[0])
+
+    def test_a_step_that_keeps_failing_gives_the_claim_up(self):
+        for number in range(1, locate.GIVE_UP_AFTER):
+            outcome = self.round(FakeRunPackage(fail="seal"))
+            self.assertIn(f"({number} of {locate.GIVE_UP_AFTER})", outcome.summary)
+        last = FakeRunPackage(fail="seal")
+        outcome = self.round(last)
+        self.assertEqual(outcome.code, EX_FAILED)
+        self.assertIn("released as gave_up", outcome.summary)
+        self.assertEqual(last.calls[-2:], ["seal", "give-up"])
+        nxt = FakeRunPackage()
+        self.assertEqual(self.round(nxt).code, EX_OK)
+        self.assertEqual(nxt.calls, self.ALL)
+        self.assertNotEqual(nxt.workdirs[0], last.workdirs[0])
+
+    def test_a_failing_claim_step_counts_too(self):
+        # a package whose gate code this checkout cannot vouch for fails the claim step
+        # every round, renewing the claim each time, until it is given up
+        self.round(FakeRunPackage(fail="index"))
+        for _ in range(locate.GIVE_UP_AFTER):
+            last = FakeRunPackage(fail="renew")
+            outcome = self.round(last)
+        self.assertIn("released as gave_up", outcome.summary)
+        self.assertEqual(last.calls, ["interpreter", "renew", "give-up"])
+
+    def test_an_interpreter_results_would_refuse_claims_nothing(self):
+        fake = FakeRunPackage(interpreter="build_store needs CPython 3.12.13 or a later 3.12")
+        outcome = self.round(fake)
+        self.assertEqual(outcome.code, EX_FAILED)
+        self.assertIn("nothing was claimed", outcome.summary)
+        self.assertEqual(fake.calls, ["interpreter"])
 
 
 class ReadOnlyCommandTest(unittest.TestCase):

@@ -22,8 +22,9 @@ Three consequences are worth stating plainly:
   it either.
 * Each claim gets a directory of its own under ``<locate_workdir>/claims/``: a work
   directory that ran one package refuses the next. A step that fails leaves the claim
-  held, and the next round starts again at that step (``PROGRESS_JSON``), so a failure
-  after the paid run never pays for it twice.
+  held, and the next round renews the claim and starts again at that step
+  (``PROGRESS_JSON``), so a failure after the paid run never pays for it twice. A step
+  that keeps failing gives the claim up (``GIVE_UP_AFTER``).
 
 :func:`preconditions` names everything that has to be in place, and
 ``wikilean doctor`` prints it.
@@ -55,6 +56,14 @@ PROGRESS_SCHEMA = "wikilean.worker.locate/1"
 CLAIMS_DIR = "claims"
 # How long `--stage results` waits for intake to decide before it links the receipt.
 INTAKE_WAIT = "60"
+# Rounds in a row one step of a claim may fail before the claim is released as gave_up,
+# so a step that cannot succeed does not hold one of its owner's two live claims until
+# its lease runs out. The release waits on the intake's decision, which takes longer.
+GIVE_UP_AFTER = 3
+RELEASE_GIVE_UP_AFTER = 12
+# The interpreter --stage results needs, asked of the checkout's own rule.
+INTERPRETER_CHECK = ("import sys; sys.path.insert(0, sys.argv[1]); import build_store; "
+                     "print(build_store.interpreter_problem() or '')")
 
 # Unset for every step unless the contributor opts in: see child_environment.
 ANTHROPIC_ENV_KEYS: tuple[str, ...] = ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL")
@@ -102,6 +111,25 @@ def _paths(config: Config) -> tuple[str, Path]:
             Path(config.locate_workdir).expanduser())
 
 
+def _package(config: Config, workdir: str) -> list[str]:
+    checkout, _top = _paths(config)
+    return ["python3", f"{checkout}/{RUN_PACKAGE}", "--claims", "--workdir", workdir,
+            "--base-url", config.base_url]
+
+
+def renew_step(config: Config, workdir: str) -> Step:
+    """Run first on a resumed claim: the service's word on it, and its package checked again."""
+    return Step("renew", "renew the claim and check its package again",
+                [*_package(config, workdir), "--stage", "claim", "--execute"])
+
+
+def give_up_step(config: Config, workdir: str, failed: Step, count: int) -> Step:
+    return Step("give-up", f"release the claim: {failed.name} failed {count} rounds in a row",
+                [*_package(config, workdir), "--stage", "release", "--reason", "gave_up",
+                 "--note", f"wikilean CLI: {failed.key} failed {count} rounds in a row",
+                 "--execute"])
+
+
 def steps(config: Config, workdir: str | None = None, seal: dict | None = None) -> list[Step]:
     """The exact commands, in order, that one locate unit runs in a claim's ``workdir``.
 
@@ -109,12 +137,11 @@ def steps(config: Config, workdir: str | None = None, seal: dict | None = None) 
     (:func:`seal_values`); without them the commands carry placeholders, which is what
     ``--dry-run`` prints. Kept pure, so a test can read the sequence without a checkout.
     """
-    checkout, top = _paths(config)
+    _checkout, top = _paths(config)
     workdir = workdir or f"{top / CLAIMS_DIR}/<UTC time>"
     seal = seal or {"set_id": "<run id>.<created>", "created": "<created>",
                     "producer_commit": "<the checkout's HEAD>"}
-    package = ["python3", f"{checkout}/{RUN_PACKAGE}", "--claims", "--workdir", workdir,
-               "--base-url", config.base_url]
+    package = _package(config, workdir)
     return [
         Step("claim-preview", "see which package would be claimed (preview)",
              [*package, "--stage", "claim"]),
@@ -220,6 +247,16 @@ def seal_values(claim: dict, producer_commit: str, moment: _dt.datetime | None =
             "producer_commit": producer_commit}
 
 
+def interpreter_problem(checkout: str) -> str | None:
+    """Why `python3` cannot send a sealed set (--stage results refuses it), or None."""
+    done = subprocess.run(["python3", "-I", "-c", INTERPRETER_CHECK,
+                           str(Path(checkout) / "scripts" / "articles")],
+                          capture_output=True, text=True)
+    if done.returncode != 0:
+        return f"python3 could not run the checkout's interpreter check: {done.stderr.strip()[-300:]}"
+    return done.stdout.strip() or None
+
+
 def head_commit(checkout: str) -> str | None:
     done = subprocess.run(["git", "-C", checkout, "rev-parse", "HEAD"],
                           capture_output=True, text=True)
@@ -265,31 +302,73 @@ def run_locate(config: Config, options, *, log=print):
         journal.write("locate-step", step=step.key, argv=step.argv)
         return subprocess.run(step.argv, env=environment, cwd=checkout).returncode
 
-    def failed(step: Step, code: int, claim: dict | None):
+    def failed(step: Step, code: int, claim: dict | None, progress: dict | None = None):
         journal.write("round", ok=False, unit="locate", stage=step.key, exit=code,
                       claim=(claim or {}).get("claim_id"))
-        held = (f"; claim {claim['claim_id']} is still held, and the next round starts again here"
-                if claim else "")
-        return Outcome(EX_FAILED, unit="locate", summary=f"{step.name} exited {code}{held}")
+        if not claim:
+            return Outcome(EX_FAILED, unit="locate", summary=f"{step.name} exited {code}")
+        failures = progress.setdefault("failures", {}) if progress is not None else {}
+        failures[step.key] = count = failures.get(step.key, 0) + 1
+        if progress is not None:
+            save_progress(top, progress)
+        limit = RELEASE_GIVE_UP_AFTER if step.key == "release" else GIVE_UP_AFTER
+        if count < limit:
+            return Outcome(EX_FAILED, unit="locate",
+                           summary=f"{step.name} exited {code} ({count} of {limit}); claim "
+                                   f"{claim['claim_id']} is still held, and the next round "
+                                   "starts again here")
+        give_up = give_up_step(config, str(current), step, count)
+        released = run(give_up)
+        journal.write("round", ok=False, unit="locate", stage="give-up", exit=released,
+                      claim=claim["claim_id"], failed=step.key, failures=count)
+        if released == 0:
+            return Outcome(EX_FAILED, unit="locate",
+                           summary=f"{step.name} failed {count} rounds in a row, so claim "
+                                   f"{claim['claim_id']} was released as gave_up; the next "
+                                   "round claims another package")
+        return Outcome(EX_FAILED, unit="locate",
+                       summary=f"{step.name} failed {count} rounds in a row, and releasing claim "
+                               f"{claim['claim_id']} failed too (exit {released})")
+
+    problem = interpreter_problem(checkout)
+    if problem:
+        journal.write("round", ok=False, unit="locate", stage="interpreter", error=problem)
+        return Outcome(EX_FAILED, unit="locate",
+                       summary=f"python3 cannot send a sealed set, so nothing was claimed: {problem}")
 
     progress, current = progress_of(top)
     claim = live_claim(current) if current else None
+    resumed = False
     if progress and claim and progress.get("claim_id") == claim["claim_id"] and progress.get("seal"):
-        log(f"  resuming claim {claim['claim_id']} on {claim['run_id']} after {progress['done'][-1]}")
-    else:
+        # a step that only reads local files never hears that the claim has ended, so
+        # the service is asked first
+        renew = renew_step(config, str(current))
+        code = run(renew)
+        if live_claim(current) is None:
+            log(f"  claim {claim['claim_id']} has ended; claiming another package")
+            progress, claim = None, None
+        elif code != 0:
+            return failed(renew, code, claim, progress)
+        else:
+            resumed = True
+            log(f"  resuming claim {claim['claim_id']} on {claim['run_id']} after "
+                f"{progress['done'][-1]}")
+    if not resumed:
         # A directory whose claim is live, or that has not got one yet (an answer to the
         # claim may have been lost, and run_package.py retries it with the same key), is
         # carried on with; one whose claim has ended gives way to a new directory.
-        if not (progress and current and current.is_dir()
-                and (claim or progress.get("claim_id") is None)):
+        reuse = bool(progress and current and current.is_dir()
+                     and (claim or progress.get("claim_id") is None))
+        failures = dict(progress.get("failures") or {}) if reuse else {}
+        if not reuse:
             current = new_claim_dir(top)
         progress = {"schema": PROGRESS_SCHEMA, "workdir": str(current), "claim_id": None,
-                    "done": []}
+                    "done": [], "failures": failures}
         save_progress(top, progress)
         for step in steps(config, str(current))[:len(CLAIM_KEYS)]:
             code = run(step)
             if code != 0:
-                return failed(step, code, live_claim(current))
+                return failed(step, code, live_claim(current), progress)
         claim = live_claim(current)
         if claim is None:
             journal.write("round", ok=True, unit="locate", result="no package free")
@@ -300,7 +379,7 @@ def run_locate(config: Config, options, *, log=print):
             return Outcome(EX_FAILED, unit="locate",
                            summary=f"{checkout} has no commit to record as the set's producer")
         progress.update(claim_id=claim["claim_id"], run_id=claim["run_id"],
-                        seal=seal_values(claim, commit), done=list(CLAIM_KEYS))
+                        seal=seal_values(claim, commit), done=list(CLAIM_KEYS), failures={})
         save_progress(top, progress)
 
     for step in steps(config, str(current), progress["seal"]):
@@ -308,7 +387,7 @@ def run_locate(config: Config, options, *, log=print):
             continue
         code = run(step)
         if code != 0:
-            return failed(step, code, claim)
+            return failed(step, code, claim, progress)
         progress["done"].append(step.key)
         save_progress(top, progress)
     journal.write("round", ok=True, unit="locate", sent=True, result="released",
