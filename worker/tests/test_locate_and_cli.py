@@ -23,7 +23,7 @@ from wikilean.work import EX_FAILED, EX_NOTHING, EX_OK, Options
 TOKEN = "wla_" + "E" * 43
 
 
-class LocateGateTest(unittest.TestCase):
+class LocateCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -41,15 +41,15 @@ class LocateGateTest(unittest.TestCase):
     def ready_config(self) -> Config:
         """A config in which every precondition but the token is satisfied."""
         checkout = self.directory / "WikiLean"
-        for script in (locate.RUN_PACKAGE, locate.SUBMIT):
+        for script in (locate.RUN_PACKAGE, locate.CLAIMS):
             path = checkout / script
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("# stand-in\n", encoding="utf-8")
-        repo = self.directory / "work-repo"
-        repo.mkdir(exist_ok=True)
         return Config(locate_enabled=True, locate_checkout=str(checkout),
-                      locate_repo=str(repo), locate_workdir=str(self.directory / "wd"))
+                      locate_workdir=str(self.directory / "wd"))
 
+
+class LocateGateTest(LocateCase):
     def test_the_config_flag_alone_does_not_start_it(self):
         outcome = locate.run_locate(self.ready_config(), Options(enable_locate=False), log=lambda *_: None)
         self.assertEqual(outcome.code, EX_NOTHING)
@@ -66,7 +66,7 @@ class LocateGateTest(unittest.TestCase):
         config = Config(locate_enabled=True)
         gaps = locate.preconditions(config)
         self.assertTrue(any("checkout" in gap.what for gap in gaps))
-        self.assertTrue(any("work repository" in gap.what for gap in gaps))
+        self.assertTrue(any("work directory" in gap.what for gap in gaps))
         self.assertTrue(any("agent token" in gap.what for gap in gaps))
         outcome = locate.run_locate(config, Options(enable_locate=True), log=lambda *_: None)
         self.assertEqual(outcome.code, EX_FAILED)
@@ -74,6 +74,12 @@ class LocateGateTest(unittest.TestCase):
     def test_a_ready_configuration_reports_only_the_missing_token(self):
         gaps = locate.preconditions(self.ready_config())
         self.assertEqual([gap.what for gap in gaps], ["an agent token"])
+
+    def test_a_checkout_from_before_claims_mode_is_named(self):
+        config = self.ready_config()
+        (Path(config.locate_checkout) / locate.CLAIMS).unlink()
+        self.assertEqual([gap.what for gap in locate.preconditions(config)],
+                         [locate.CLAIMS, "an agent token"])
 
     def test_the_dry_run_prints_the_sequence_and_runs_nothing(self):
         secrets.store_token(TOKEN, prefer="file")
@@ -83,36 +89,39 @@ class LocateGateTest(unittest.TestCase):
                                         log=printed.append)
         self.assertEqual(outcome.code, EX_OK)
         text = "\n".join(printed)
-        self.assertIn("run_package.py", text)
-        self.assertIn("--stage claim", text.replace("--stage claim --execute", "--stage claim"))
-        self.assertIn("submit.py", text)
+        self.assertIn("run_package.py --claims", text)
+        for stage in ("claim", "index", "run", "seal", "results", "release"):
+            self.assertIn(f"--stage {stage}", text)
+        self.assertNotIn("--repo", text)
         self.assertNotIn(TOKEN, text)
+        self.assertFalse((Path(self.ready_config().locate_workdir) / locate.PROGRESS_JSON).exists())
 
     def test_the_free_stages_come_before_the_paid_one(self):
-        names = [name for name, _ in locate.steps(self.ready_config())]
-        argvs = [" ".join(argv) for _, argv in locate.steps(self.ready_config())]
-        paid = next(i for i, argv in enumerate(argvs) if "--stage run --execute" in argv)
+        argvs = [" ".join(step.argv) for step in locate.steps(self.ready_config())]
+        claimed = next(i for i, argv in enumerate(argvs) if "--stage claim --execute" in argv)
         preview = next(i for i, argv in enumerate(argvs) if argv.endswith("--stage run"))
-        self.assertLess(preview, paid, names)
-        submitted = next(i for i, argv in enumerate(argvs) if "submit.py" in argv and "--execute" in argv)
-        self.assertLess(paid, submitted)
+        paid = next(i for i, argv in enumerate(argvs) if "--stage run --execute" in argv)
+        sealed = next(i for i, argv in enumerate(argvs) if "--stage seal" in argv)
+        submitted = next(i for i, argv in enumerate(argvs) if "--stage results" in argv and "--execute" in argv)
+        released = next(i for i, argv in enumerate(argvs) if "--stage release" in argv)
+        self.assertEqual([claimed, preview, paid, sealed, submitted, released],
+                         sorted([claimed, preview, paid, sealed, submitted, released]))
+        self.assertTrue(argvs[released].endswith("--reason done --execute"))
 
-    def test_only_the_submission_steps_are_given_the_token(self):
-        for name, _argv in locate.steps(self.ready_config()):
-            environment = locate.child_environment(name, TOKEN)
-            if "submit" in name:
-                self.assertEqual(environment[secrets.ENV_TOKEN], TOKEN)
-            else:
-                self.assertNotIn(secrets.ENV_TOKEN, environment)
+    def test_every_step_is_given_the_token_in_its_environment(self):
+        environment = locate.child_environment(TOKEN)
+        self.assertEqual(environment[secrets.ENV_TOKEN], TOKEN)
 
     def test_the_token_is_never_an_argument_of_any_step(self):
-        for _name, argv in locate.steps(self.ready_config()):
-            self.assertNotIn(TOKEN, " ".join(argv))
-            self.assertFalse(any(part.startswith("wla_") for part in argv))
+        seal = locate.seal_values({"run_id": "loc-7"}, "a" * 40)
+        for step in locate.steps(self.ready_config(), seal):
+            self.assertNotIn(TOKEN, " ".join(step.argv))
+            self.assertFalse(any(part.startswith("wla_") for part in step.argv))
 
-    def test_an_inherited_token_is_stripped_from_the_unpaid_steps(self):
-        with mock.patch.dict(os.environ, {secrets.ENV_TOKEN: TOKEN}):
-            self.assertNotIn(secrets.ENV_TOKEN, locate.child_environment("the paid model run", None))
+    def test_an_inherited_token_is_replaced_by_the_stored_one(self):
+        with mock.patch.dict(os.environ, {secrets.ENV_TOKEN: "wla_" + "Z" * 43}):
+            self.assertNotIn(secrets.ENV_TOKEN, locate.child_environment(None))
+            self.assertEqual(locate.child_environment(TOKEN)[secrets.ENV_TOKEN], TOKEN)
 
     def test_no_step_is_handed_an_anthropic_key(self):
         """CLAUDE.md's "Max-auth gotcha": with ANTHROPIC_API_KEY set, a
@@ -122,21 +131,132 @@ class LocateGateTest(unittest.TestCase):
         ambient = {"ANTHROPIC_API_KEY": "sk-should-not-travel",
                    "ANTHROPIC_BASE_URL": "https://elsewhere.invalid"}
         with mock.patch.dict(os.environ, ambient):
-            for name, _argv in locate.steps(self.ready_config()):
-                environment = locate.child_environment(name, TOKEN)
-                for variable in locate.ANTHROPIC_ENV_KEYS:
-                    self.assertNotIn(variable, environment, name)
+            environment = locate.child_environment(TOKEN)
+        for variable in locate.ANTHROPIC_ENV_KEYS:
+            self.assertNotIn(variable, environment)
 
     def test_a_contributor_who_pays_by_api_key_can_keep_it(self):
         ambient = {"ANTHROPIC_API_KEY": "sk-mine", "ANTHROPIC_BASE_URL": "https://mine.invalid"}
         with mock.patch.dict(os.environ, ambient):
-            environment = locate.child_environment("the paid model run", None, keep_anthropic_env=True)
+            environment = locate.child_environment(None, keep_anthropic_env=True)
         self.assertEqual(environment["ANTHROPIC_API_KEY"], "sk-mine")
         self.assertEqual(environment["ANTHROPIC_BASE_URL"], "https://mine.invalid")
 
     def test_the_opt_in_is_a_config_field_and_is_off_by_default(self):
         self.assertFalse(Config().locate_keep_anthropic_env)
         self.assertTrue(Config(locate_keep_anthropic_env=True).locate_keep_anthropic_env)
+
+    def test_the_set_id_and_creation_time_are_what_the_seal_accepts(self):
+        import datetime
+        import re
+        moment = datetime.datetime(2026, 11, 30, 19, 5, 7, tzinfo=datetime.timezone.utc)
+        seal = locate.seal_values({"run_id": "loc-" + "x" * 60}, "b" * 40, moment)
+        # build_store.py TOKEN_RE, and seal's ISO 8601 UTC ending in Z
+        self.assertRegex(seal["set_id"], r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}\Z")
+        self.assertTrue(seal["set_id"].endswith(".20261130T190507Z"))
+        self.assertEqual(seal["created"], "2026-11-30T19:05:07Z")
+        self.assertTrue(re.fullmatch(r"[0-9a-f]{40}", seal["producer_commit"]))
+
+
+class FakeRunPackage:
+    """run_package.py --claims as the unit sees it: exit codes and the claim it records."""
+
+    COMMIT = "c" * 40
+
+    def __init__(self, workdir: Path, *, free: bool = True, fail: str | None = None):
+        self.workdir, self.free, self.fail = workdir, free, fail
+        self.calls: list[str] = []
+        self.environments: list[dict] = []
+
+    def __call__(self, argv, env=None, cwd=None, capture_output=False, text=False):
+        if argv[0] == "git":
+            return mock.Mock(returncode=0, stdout=self.COMMIT + "\n")
+        assert "--claims" in argv, argv
+        stage = argv[argv.index("--stage") + 1]
+        key = stage + ("" if "--execute" in argv else "-preview")
+        key = {"index": "index", "seal": "seal", "release": "release"}.get(stage, key)
+        self.calls.append(key)
+        self.environments.append(env)
+        if key == self.fail:
+            return mock.Mock(returncode=1)
+        if key == "claim" and self.free:
+            self.workdir.mkdir(parents=True, exist_ok=True)
+            claim = locate._read(self.workdir / locate.CLAIM_JSON)
+            if not (claim and claim.get("state") == "live"):
+                (self.workdir / locate.CLAIM_JSON).write_text(json.dumps(
+                    {"schema": locate.CLAIM_SCHEMA, "claim_id": f"clm-{len(self.calls)}",
+                     "run_id": "loc-7", "state": "live"}), encoding="utf-8")
+        if key == "release":
+            claim = json.loads((self.workdir / locate.CLAIM_JSON).read_text(encoding="utf-8"))
+            claim["state"] = "completed"
+            (self.workdir / locate.CLAIM_JSON).write_text(json.dumps(claim), encoding="utf-8")
+        return mock.Mock(returncode=0)
+
+
+class LocateRoundTest(LocateCase):
+    """A real (not dry) locate round, with run_package.py replaced by FakeRunPackage."""
+
+    ALL = ["claim-preview", "claim", "index", "run-preview", "run", "seal",
+           "results-preview", "results", "release"]
+
+    def setUp(self):
+        super().setUp()
+        secrets.store_token(TOKEN, prefer="file")
+        self.config = self.ready_config()
+        self.workdir = Path(self.config.locate_workdir)
+
+    def round(self, fake: FakeRunPackage):
+        with mock.patch.object(locate.subprocess, "run", side_effect=fake):
+            return locate.run_locate(self.config, Options(enable_locate=True), log=lambda *_: None)
+
+    def test_a_round_claims_runs_seals_submits_and_releases(self):
+        fake = FakeRunPackage(self.workdir)
+        outcome = self.round(fake)
+        self.assertEqual(outcome.code, EX_OK, outcome.summary)
+        self.assertTrue(outcome.wrote)
+        self.assertEqual(fake.calls, self.ALL)
+        for environment in fake.environments:
+            self.assertEqual(environment[secrets.ENV_TOKEN], TOKEN)
+
+    def test_nothing_free_is_no_work_not_a_failure(self):
+        fake = FakeRunPackage(self.workdir, free=False)
+        outcome = self.round(fake)
+        self.assertEqual(outcome.code, EX_NOTHING)
+        self.assertEqual(fake.calls, ["claim-preview", "claim"])
+
+    def test_a_failure_after_the_paid_run_resumes_without_paying_again(self):
+        first = FakeRunPackage(self.workdir, fail="results")
+        outcome = self.round(first)
+        self.assertEqual(outcome.code, EX_FAILED)
+        self.assertIn("still held", outcome.summary)
+        sealed = json.loads((self.workdir / locate.PROGRESS_JSON).read_text(encoding="utf-8"))["seal"]
+        second = FakeRunPackage(self.workdir)
+        self.assertEqual(self.round(second).code, EX_OK)
+        self.assertEqual(second.calls, ["results", "release"])
+        # the seal's values are chosen once per claim
+        self.assertEqual(json.loads((self.workdir / locate.PROGRESS_JSON).read_text(
+            encoding="utf-8"))["seal"], sealed)
+
+    def test_a_release_intake_has_not_decided_on_is_tried_again_alone(self):
+        self.assertEqual(self.round(FakeRunPackage(self.workdir, fail="release")).code, EX_FAILED)
+        again = FakeRunPackage(self.workdir)
+        self.assertEqual(self.round(again).code, EX_OK)
+        self.assertEqual(again.calls, ["release"])
+
+    def test_the_next_round_after_a_release_claims_a_new_package(self):
+        self.assertEqual(self.round(FakeRunPackage(self.workdir)).code, EX_OK)
+        nxt = FakeRunPackage(self.workdir)
+        self.assertEqual(self.round(nxt).code, EX_OK)
+        self.assertEqual(nxt.calls, self.ALL)
+
+    def test_a_claim_that_ended_starts_over_with_a_new_one(self):
+        self.round(FakeRunPackage(self.workdir, fail="run"))
+        claim = json.loads((self.workdir / locate.CLAIM_JSON).read_text(encoding="utf-8"))
+        claim["state"] = "ended"
+        (self.workdir / locate.CLAIM_JSON).write_text(json.dumps(claim), encoding="utf-8")
+        fresh = FakeRunPackage(self.workdir)
+        self.assertEqual(self.round(fresh).code, EX_OK)
+        self.assertEqual(fresh.calls, self.ALL)
 
 
 class ReadOnlyCommandTest(unittest.TestCase):

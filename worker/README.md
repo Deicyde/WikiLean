@@ -215,7 +215,6 @@ It is local. Nothing uploads it. Tokens are redacted on the way in.
   "skip_pageids": [],
   "locate_enabled": false,
   "locate_checkout": "",
-  "locate_repo": "",
   "locate_workdir": "",
   "locate_keep_anthropic_env": false
 }
@@ -233,37 +232,51 @@ if you really are paying by API key.
 
 ## The locate unit, and what is still missing
 
-`locate` runs the whole pipeline on one article — every passage cut out, every
-candidate retrieved, every match judged, a second pass that tries to refute the
-first — and submits the sealed result through the intake. It is **off unless
-you turn it on twice**: `"locate_enabled": true` in the config *and*
-`--enable-locate` on the command line. docs/START-CONTRIBUTING.md asks you to
-**open an issue before you start**, and that still holds.
+`locate` claims one work package from WikiLean's claims API and runs the whole
+pipeline on it — every passage cut out, every candidate retrieved, every match
+judged, a second pass that tries to refute the first — then submits the sealed
+result through the intake and releases the claim. It needs no work repository.
+It is **off unless you turn it on twice**: `"locate_enabled": true` in the
+config *and* `--enable-locate` on the command line. docs/START-CONTRIBUTING.md
+asks you to **open an issue before you start**, and that still holds.
 
-What it drives, in order (`wikilean work --unit locate --enable-locate
---dry-run` prints the exact commands):
+What it drives, in order, all `run_package.py --claims` from your
+`locate_checkout` against `locate_workdir` (`wikilean work --unit locate
+--enable-locate --dry-run` prints the exact commands):
 
-1. `run_package.py --stage claim`, then the same with `--execute`
-2. `run_package.py --stage run` — free: stages every task and checks the prompts
-3. `run_package.py --stage run --execute` — **the paid model run**; no watchdog
-   runs on your machine
-4. `run_package.py --stage seal` — free, local, and checked offline
-5. `submit.py --record-set <workdir>/set`, then the same with `--execute`
+1. `--stage claim`, then the same with `--execute`: a package is claimed and
+   downloaded, and its gate code checked against `origin/main`
+2. `--stage index --execute` — its declaration index and search corpus
+3. `--stage run` — free: stages every task and checks the prompts
+4. `--stage run --execute` — **the paid model run**; no watchdog runs on your
+   machine
+5. `--stage seal` — free, local, and checked offline. The unit gives it the set
+   id (`<run id>.<UTC time>`), the creation time and your checkout's `HEAD` as
+   the producer commit; the package names the campaign
+6. `--stage results`, then the same with `--execute`: the sealed set goes to the
+   intake and its receipt is linked to the claim
+7. `--stage release --reason done --execute`, which refuses until the intake has
+   accepted the set
 
-Only the submission steps are given your agent token, in the environment, never
-on a command line. Every step runs without `ANTHROPIC_API_KEY` or
-`ANTHROPIC_BASE_URL` unless `locate_keep_anthropic_env` says otherwise.
+Every step is given your agent token in its environment, never on a command
+line, and `run_package.py` takes it out of its own environment before it starts
+anything, so the pipeline's model calls never see it. Every step runs without
+`ANTHROPIC_API_KEY` or `ANTHROPIC_BASE_URL` unless `locate_keep_anthropic_env`
+says otherwise.
+
+A step that fails leaves the claim held. The unit records which steps of which
+claim are done in `<locate_workdir>/wikilean-locate.json`, and the next round
+starts again at the step that failed, so a failure after the paid run does not
+pay for it twice. The most common one is the release: the intake has not
+decided on the set within the minute the results step waits, and a later round
+releases the claim once it has. A claim that ended (its lease ran out, or the
+coordinator withdrew the package) is not resumed; the next round claims afresh.
 
 **Not finished, and needed before it runs end to end:**
 
-- **The seal arguments.** `--stage seal` also takes `--set-id`, `--campaign`,
-  `--producer-commit`, `--created` and `--challenge-run`. Those identify the
-  claimed package, and this CLI does not yet read them back out of the work
-  directory the claim wrote.
-- **A work repository.** Claims still travel through a work repo clone you have
-  to be given; there is no claims API yet.
-- **The declaration index and search corpus** — about 0.5 GB per universe,
-  behind signed bucket access that is not issued yet.
+- **The service.** The claims API and the index downloads are both shut until
+  the operator opens them (the `claims` and `index_downloads` levers), and the
+  packages and index bundles they serve have to be published first.
 - **The source layers**, refetched locally at their pinned revisions, unless the
   package ships their fetched bytes (`publish_package.py --sources-dir`).
 - **macOS.** The pinned client boundary has native evidence on Apple silicon

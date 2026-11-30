@@ -1,30 +1,35 @@
-"""The locate unit: the whole contributor pipeline on one article, then intake.
+"""The locate unit: the whole contributor pipeline on one claimed package, then intake.
 
 This unit is **off unless the contributor turns it on twice** — ``locate_enabled``
 in the config file and ``--enable-locate`` on the command line — because
-docs/START-CONTRIBUTING.md path 3 says to open an issue before running it, and
-its prerequisites are not all open yet. Nothing here is a reimplementation: the
-unit drives the scripts the repository already ships,
+docs/START-CONTRIBUTING.md path 3 says to open an issue before running it. Nothing
+here is a reimplementation: the unit drives the script the repository already ships,
 
-    scripts/pipeline/contribute/run_package.py   claim → run → seal
-    scripts/articles/submit.py                   the sealed set to /api/submissions
+    scripts/pipeline/contribute/run_package.py --claims
+        claim → index → run → seal → results → release
 
-from a WikiLean checkout the contributor names. Two consequences are worth
-stating plainly:
+from a WikiLean checkout the contributor names, against WikiLean's claims API
+(docs/AGENT-CONTRIBUTIONS.md, "Claiming a work package"), with no work repository.
+Three consequences are worth stating plainly:
 
-* The paid model stages belong to ``run_package.py --stage run --execute``, and
-  no watchdog runs on a contributor's machine (START-CONTRIBUTING, "What it
-  costs you"). Turning both switches on is the consent for that.
-* ``submit.py`` reads ``WIKILEAN_AGENT_TOKEN`` from its environment. This is the
-  one child process that is given the token, it is WikiLean's own code, it
-  calls no model, and the token is passed in the environment rather than on
-  the command line. The model child (model.py) never sees it.
+* The paid model stages belong to ``--stage run --execute``, and no watchdog runs
+  on a contributor's machine (START-CONTRIBUTING, "What it costs you"). Turning
+  both switches on is the consent for that.
+* Every step talks to the claims API, so every step is given ``WIKILEAN_AGENT_TOKEN``
+  in its environment, never on its command line. ``run_package.py --claims`` takes
+  it out of its own environment before it starts anything, so the pipeline's model
+  calls never inherit it; the model child of the other units (model.py) never sees
+  it either.
+* A step that fails leaves the claim held, and the next round starts again at that
+  step (``PROGRESS_JSON``): a failure after the paid run never pays for it twice.
 
-:func:`preconditions` is the honest part of the unit: it names everything that
-has to be in place, and ``wikilean doctor`` prints it.
+:func:`preconditions` names everything that has to be in place, and
+``wikilean doctor`` prints it.
 """
 from __future__ import annotations
 
+import datetime as _dt
+import json
 import os
 import shutil
 import subprocess
@@ -36,7 +41,17 @@ from .config import Config
 from .secrets import ENV_TOKEN, load_token
 
 RUN_PACKAGE = "scripts/pipeline/contribute/run_package.py"
-SUBMIT = "scripts/articles/submit.py"
+# The claims client run_package.py --claims drives; a checkout without it predates claims mode.
+CLAIMS = "scripts/pipeline/contribute/claims.py"
+# run_package.py's record of the claim a work directory holds (claims.py CLAIM_JSON, CLAIM_SCHEMA).
+CLAIM_JSON = "claim.json"
+CLAIM_SCHEMA = "wikilean.contribute.claim/2"
+# This unit's own record: which steps of which claim are done, and the seal's values.
+PROGRESS_JSON = "wikilean-locate.json"
+PROGRESS_SCHEMA = "wikilean.worker.locate/1"
+SETS_DIR = "sets"
+# How long `--stage results` waits for intake to decide before it links the receipt.
+INTAKE_WAIT = "60"
 
 # Unset for every step unless the contributor opts in: see child_environment.
 ANTHROPIC_ENV_KEYS: tuple[str, ...] = ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL")
@@ -48,6 +63,13 @@ class Missing:
     detail: str
 
 
+@dataclass(frozen=True)
+class Step:
+    key: str
+    name: str
+    argv: list[str]
+
+
 def preconditions(config: Config) -> list[Missing]:
     """Everything that must be true before the unit can run, and is not."""
     missing: list[Missing] = []
@@ -57,59 +79,69 @@ def preconditions(config: Config) -> list[Missing]:
     if not checkout or not checkout.is_dir():
         missing.append(Missing("a WikiLean checkout", 'set "locate_checkout" to a clone of Deicyde/WikiLean'))
     else:
-        for script in (RUN_PACKAGE, SUBMIT):
+        for script in (RUN_PACKAGE, CLAIMS):
             if not (checkout / script).is_file():
-                missing.append(Missing(f"{script}", f"not in {checkout}"))
-    if not config.locate_repo:
-        missing.append(Missing("a work repository", 'set "locate_repo" to the clone you were given'))
-    elif not Path(config.locate_repo).expanduser().is_dir():
-        missing.append(Missing("the work repository", f"{config.locate_repo} is not a directory"))
+                missing.append(Missing(f"{script}", f"not in {checkout}; pull a newer main"))
     if not config.locate_workdir:
         missing.append(Missing("a work directory", 'set "locate_workdir" to a scratch directory'))
     if not shutil.which("python3"):
         missing.append(Missing("python3", "the pipeline runs under CPython 3.12"))
+    if not shutil.which("git"):
+        missing.append(Missing("git", "the seal records the checkout's commit, and the gate "
+                                      "code is checked against origin/main"))
     if load_token() is None:
-        missing.append(Missing("an agent token", "run `wikilean login`; the intake upload needs it"))
+        missing.append(Missing("an agent token", "run `wikilean login`; every claims API call needs it"))
     return missing
 
 
-def steps(config: Config) -> list[tuple[str, list[str]]]:
+def _paths(config: Config) -> tuple[str, str]:
+    return (str(Path(config.locate_checkout).expanduser()),
+            str(Path(config.locate_workdir).expanduser()))
+
+
+def steps(config: Config, seal: dict | None = None) -> list[Step]:
     """The exact commands, in order, that one locate unit runs.
 
-    Kept pure so ``--dry-run`` prints precisely what a real run would execute,
-    and so a test can read the sequence without a checkout.
-
-    **Known gap.** ``--stage seal`` also takes ``--set-id``, ``--campaign``,
-    ``--producer-commit``, ``--created`` and ``--challenge-run``
-    (docs/START-CONTRIBUTING.md step 5). Those identify the claimed package
-    and the challenge run that judged it, and this CLI does not know them
-    until a package has been claimed — the claim writes them into the work
-    directory. Reading them back out of a claimed package is the piece of this
-    unit that is wired but not finished; worker/README.md says so too.
+    ``seal`` holds the values the unit gives ``--stage seal`` once a package is claimed
+    (:func:`seal_values`); without it the commands carry placeholders, which is what
+    ``--dry-run`` prints. Kept pure, so a test can read the sequence without a checkout.
     """
-    checkout = str(Path(config.locate_checkout).expanduser())
-    repo = str(Path(config.locate_repo).expanduser())
-    workdir = str(Path(config.locate_workdir).expanduser())
-    package = [f"{checkout}/{RUN_PACKAGE}", "--repo", repo, "--workdir", workdir]
+    checkout, workdir = _paths(config)
+    seal = seal or {"set_id": "<run id>.<created>", "created": "<created>",
+                    "producer_commit": "<the checkout's HEAD>"}
+    record_set = f"{workdir}/{SETS_DIR}/{seal['set_id']}"
+    package = ["python3", f"{checkout}/{RUN_PACKAGE}", "--claims", "--workdir", workdir,
+               "--base-url", config.base_url]
     return [
-        ("claim a package (preview)", ["python3", *package, "--stage", "claim"]),
-        ("claim a package", ["python3", *package, "--stage", "claim", "--execute"]),
-        ("stage and check every prompt (free, calls no model)", ["python3", *package, "--stage", "run"]),
-        ("the paid model run", ["python3", *package, "--stage", "run", "--execute"]),
-        ("seal the result locally and check it offline", ["python3", *package, "--stage", "seal"]),
-        ("submit the sealed set (preview)", ["python3", f"{checkout}/{SUBMIT}", "--record-set", f"{workdir}/set"]),
-        ("submit the sealed set", ["python3", f"{checkout}/{SUBMIT}", "--record-set", f"{workdir}/set",
-                                   "--execute", "--wait", "60"]),
+        Step("claim-preview", "see which package would be claimed (preview)",
+             [*package, "--stage", "claim"]),
+        Step("claim", "claim it and download its package", [*package, "--stage", "claim", "--execute"]),
+        Step("index", "download its declaration index and search corpus",
+             [*package, "--stage", "index", "--execute"]),
+        Step("run-preview", "stage and check every prompt (free, calls no model)",
+             [*package, "--stage", "run"]),
+        Step("run", "the paid model run", [*package, "--stage", "run", "--execute"]),
+        Step("seal", "seal the result locally and check it offline",
+             [*package, "--stage", "seal", "--set-id", seal["set_id"], "--created", seal["created"],
+              "--producer-commit", seal["producer_commit"], "--set-out", record_set]),
+        Step("results-preview", "submit the sealed set (preview)",
+             [*package, "--stage", "results", "--record-set", record_set]),
+        Step("results", "submit the sealed set and link it to the claim",
+             [*package, "--stage", "results", "--record-set", record_set, "--execute",
+              "--wait", INTAKE_WAIT]),
+        Step("release", "release the claim as done, once intake accepts the set",
+             [*package, "--stage", "release", "--reason", "done", "--execute"]),
     ]
 
 
-def child_environment(step_name: str, token: str | None, *, keep_anthropic_env: bool = False) -> dict[str, str]:
-    """The environment one step runs in.
+CLAIM_KEYS = ("claim-preview", "claim")
 
-    Only the submission steps are given the agent token, and only in the
-    environment. The pipeline's own model stages run under the contributor's
-    Claude exactly as the repository's scripts invoke it; this CLI does not
-    reach into that — except for the one variable that would silently break it.
+
+def child_environment(token: str | None, *, keep_anthropic_env: bool = False) -> dict[str, str]:
+    """The environment one step runs in: the token, and never an Anthropic key.
+
+    Every step is ``run_package.py --claims``, which reads the token from
+    ``WIKILEAN_AGENT_TOKEN`` and removes it from its own environment first thing.
 
     **The Max-auth gotcha** (CLAUDE.md, "Security / credentials"): with
     ``ANTHROPIC_API_KEY`` set, a subscription `claude` call fails silently —
@@ -126,9 +158,59 @@ def child_environment(step_name: str, token: str | None, *, keep_anthropic_env: 
     if not keep_anthropic_env:
         for name in ANTHROPIC_ENV_KEYS:
             environment.pop(name, None)
-    if token and "submit" in step_name:
+    if token:
         environment[ENV_TOKEN] = token
     return environment
+
+
+def _read(path: Path) -> dict | None:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def live_claim(workdir: Path) -> dict | None:
+    """The live claim run_package.py records in ``workdir``, or None."""
+    record = _read(workdir / CLAIM_JSON)
+    if record and record.get("schema") == CLAIM_SCHEMA and record.get("state") == "live" \
+            and isinstance(record.get("claim_id"), str) and isinstance(record.get("run_id"), str):
+        return record
+    return None
+
+
+def progress_of(workdir: Path, claim: dict | None) -> dict | None:
+    """This unit's progress on ``claim``, or None when it has none for that claim."""
+    record = _read(workdir / PROGRESS_JSON)
+    if claim and record and record.get("schema") == PROGRESS_SCHEMA \
+            and record.get("claim_id") == claim["claim_id"] and isinstance(record.get("done"), list):
+        return record
+    return None
+
+
+def save_progress(workdir: Path, record: dict) -> None:
+    path = workdir / PROGRESS_JSON
+    scratch = path.with_name(f".{PROGRESS_JSON}.part")
+    scratch.write_text(json.dumps(record, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(scratch, path)
+
+
+def seal_values(claim: dict, producer_commit: str, moment: _dt.datetime | None = None) -> dict:
+    """``--stage seal``'s values for a claimed package: chosen once, kept in the progress."""
+    moment = (moment or _dt.datetime.now(_dt.timezone.utc)).astimezone(_dt.timezone.utc)
+    return {"set_id": f"{claim['run_id']}.{moment.strftime('%Y%m%dT%H%M%SZ')}",
+            "created": moment.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "producer_commit": producer_commit}
+
+
+def head_commit(checkout: str) -> str | None:
+    done = subprocess.run(["git", "-C", checkout, "rev-parse", "HEAD"],
+                          capture_output=True, text=True)
+    commit = done.stdout.strip()
+    if done.returncode == 0 and len(commit) == 40 and all(c in "0123456789abcdef" for c in commit):
+        return commit
+    return None
 
 
 def run_locate(config: Config, options, *, log=print):
@@ -147,27 +229,67 @@ def run_locate(config: Config, options, *, log=print):
                       missing=[gap.what for gap in gaps])
         return Outcome(EX_FAILED, unit="locate", summary=f"{len(gaps)} prerequisite(s) missing")
 
-    plan = steps(config)
+    checkout, workdir_text = _paths(config)
+    workdir = Path(workdir_text)
     if options.dry_run:
+        plan = steps(config)
         log("\n--- would run --------------------------------------------------")
-        for name, argv in plan:
-            log(f"# {name}\n" + " ".join(argv))
+        for step in plan:
+            log(f"# {step.name}\n" + " ".join(step.argv))
         log("--- and nothing else -------------------------------------------\n")
         journal.write("round", ok=True, unit="locate", dry_run=True, sent=False,
-                      steps=[name for name, _ in plan])
+                      steps=[step.key for step in plan])
         return Outcome(EX_OK, unit="locate", summary=f"dry run: {len(plan)} steps")
 
     stored = load_token()
     token = stored.token if stored else None
-    for name, argv in plan:
-        log(f"  {name}")
-        journal.write("locate-step", step=name, argv=argv)
-        done = subprocess.run(argv,
-                              env=child_environment(name, token,
-                                                    keep_anthropic_env=config.locate_keep_anthropic_env),
-                              cwd=str(Path(config.locate_checkout).expanduser()))
-        if done.returncode != 0:
-            journal.write("round", ok=False, unit="locate", stage=name, exit=done.returncode)
-            return Outcome(EX_FAILED, unit="locate", summary=f"{name} exited {done.returncode}")
-    journal.write("round", ok=True, unit="locate", sent=True, result="submitted")
-    return Outcome(EX_OK, unit="locate", summary="a sealed set was submitted", wrote=True)
+    environment = child_environment(token, keep_anthropic_env=config.locate_keep_anthropic_env)
+
+    def run(step: Step) -> int:
+        log(f"  {step.name}")
+        journal.write("locate-step", step=step.key, argv=step.argv)
+        return subprocess.run(step.argv, env=environment, cwd=checkout).returncode
+
+    def failed(step: Step, code: int, claim: dict | None):
+        journal.write("round", ok=False, unit="locate", stage=step.key, exit=code,
+                      claim=(claim or {}).get("claim_id"))
+        held = (f"; claim {claim['claim_id']} is still held, and the next round starts again here"
+                if claim else "")
+        return Outcome(EX_FAILED, unit="locate", summary=f"{step.name} exited {code}{held}")
+
+    claim = live_claim(workdir)
+    progress = progress_of(workdir, claim)
+    if progress is None:
+        for step in steps(config)[:len(CLAIM_KEYS)]:
+            code = run(step)
+            if code != 0:
+                return failed(step, code, live_claim(workdir))
+        claim = live_claim(workdir)
+        if claim is None:
+            journal.write("round", ok=True, unit="locate", result="no package free")
+            return Outcome(EX_NOTHING, unit="locate", summary="no package is free to claim")
+        commit = head_commit(checkout)
+        if commit is None:
+            journal.write("round", ok=False, unit="locate", stage="producer-commit")
+            return Outcome(EX_FAILED, unit="locate",
+                           summary=f"{checkout} has no commit to record as the set's producer")
+        progress = {"schema": PROGRESS_SCHEMA, "claim_id": claim["claim_id"],
+                    "run_id": claim["run_id"], "seal": seal_values(claim, commit),
+                    "done": list(CLAIM_KEYS)}
+        save_progress(workdir, progress)
+    else:
+        log(f"  resuming claim {claim['claim_id']} on {claim['run_id']} after "
+            f"{progress['done'][-1] if progress['done'] else 'nothing'}")
+
+    for step in steps(config, progress["seal"]):
+        if step.key in progress["done"]:
+            continue
+        code = run(step)
+        if code != 0:
+            return failed(step, code, claim)
+        progress["done"].append(step.key)
+        save_progress(workdir, progress)
+    journal.write("round", ok=True, unit="locate", sent=True, result="released",
+                  claim=claim["claim_id"], set_id=progress["seal"]["set_id"])
+    return Outcome(EX_OK, unit="locate", wrote=True,
+                   summary=f"set {progress['seal']['set_id']} was accepted and the claim released")
