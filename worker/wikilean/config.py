@@ -95,9 +95,8 @@ class Config:
     # BOTH this flag and --enable-locate on the command line before it runs.
     locate_enabled: bool = False
     # An existing WikiLean checkout the locate unit runs the contributor
-    # pipeline from, and the work repo clone and work directory it uses.
+    # pipeline from (in claims mode), and the work directory it uses.
     locate_checkout: str = ""
-    locate_repo: str = ""
     locate_workdir: str = ""
     # The pipeline's model stages run on the contributor's Claude subscription,
     # and CLAUDE.md's "Max-auth gotcha" says an ANTHROPIC_API_KEY in the
