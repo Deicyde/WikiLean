@@ -39,6 +39,26 @@ function attrValue(attrs: string, name: string): string | null {
   return m ? (m[2] ?? m[3] ?? m[4] ?? "") : null;
 }
 
+// Where a raw-text element's content ends: the index, IN `html`, of its closing tag,
+// or the end of the body when it has none. Searched case-insensitively on `html`
+// itself rather than on a lowercased copy, because String.toLowerCase is not
+// length-preserving — "İ" (U+0130) lowercases to two code units — so an index into
+// html.toLowerCase() is not an index into html, and a revision carrying one of those
+// before a TemplateStyles <style> would make the scanner resume past real markup and
+// silently drop the repairs after it. It also avoids copying the whole body per
+// raw element.
+const rawClose = new Map<string, RegExp>();
+function rawTextEnd(html: string, name: string, from: number): number {
+  let re = rawClose.get(name);
+  if (!re) {
+    re = new RegExp(`</${name}`, "gi");
+    rawClose.set(name, re);
+  }
+  re.lastIndex = from;
+  const m = re.exec(html);
+  return m ? m.index : html.length;
+}
+
 // A readable name for a link whose content says nothing: the page the href names.
 // "…/wiki/File:Octahedral_group.svg" reads as "File: Octahedral group.svg", which is
 // what the link opens — never a bare URL, and never a guess about the picture.
@@ -110,8 +130,7 @@ export function accessibleArticleBody(html: string): string {
     if (name === "img" && !hasAttr(attrs, "alt")) add(gt, ` alt=""`);
     if (VOID.has(name) || m[4] === "/") continue;
     if (RAW.has(name)) {
-      const end = html.toLowerCase().indexOf(`</${name}`, i);
-      i = end === -1 ? html.length : end;
+      i = rawTextEnd(html, name, i);
       continue;
     }
     stack.push({ name, gt, attrs, children: [] });

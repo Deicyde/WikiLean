@@ -59,9 +59,25 @@ describe("the revision's accessibility repairs", () => {
     const body = `<p>In mathematics, an <b>abelian group</b> is a <a href="/wiki/Group">group</a>.</p>`;
     expect(accessibleArticleBody(body)).toBe(body);
     const messy = `<!-- <img src="a"> --><p>a &amp; b <img src="x.png"> <script>var a = "<li>";</script></p>`;
-    expect(stripped(messy)).toBe(stripped(messy));
+    // The projection of the OUTPUT's text against the INPUT's: the pass adds attributes,
+    // so after the tags are stripped the two bodies read the same word for word.
+    expect(stripped(messy)).toBe(messy.replace(/<[^>]*>/g, ""));
+    expect(stripped(body)).toBe(body.replace(/<[^>]*>/g, ""));
     expect(accessibleArticleBody(messy)).toContain(`<!-- <img src="a"> -->`);
     expect(accessibleArticleBody(messy)).toContain(`<script>var a = "<li>";</script>`);
+  });
+
+  // String.toLowerCase is not length-preserving ("İ", U+0130, lowercases to two code
+  // units), so the end of a <script>/<style> must be found in the body's own indices.
+  // Looking it up in a lowercased copy made the scanner resume past real markup and
+  // drop every repair after it — here the indentation <dl>.
+  it("finds the end of a raw element in the body's own indices, whatever the text before it lowercases to", () => {
+    const tail = `<style>.x{}</style><dl><dd>indent</dd></dl><p><img src="a.png"></p>`;
+    const repaired = `<style>.x{}</style><dl role="presentation"><dd role="presentation">indent</dd></dl>`
+      + `<p><img src="a.png" alt=""></p>`;
+    for (const lead of ["I".repeat(20), "İ".repeat(20), "ẞ", "Σ"]) {
+      expect(accessibleArticleBody(`<p>${lead}</p>${tail}`), lead).toBe(`<p>${lead}</p>${repaired}`);
+    }
   });
 
   it("repairs an image and a link inside an annotation wrapper", () => {
