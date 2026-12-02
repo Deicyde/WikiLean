@@ -186,6 +186,22 @@ class PromotionError(RuntimeError):
     """A fail-closed promotion or reconciliation error."""
 
 
+class SupersededDeploymentRead(PromotionError):
+    """A Wrangler status read showed exactly the deployment the attempt replaced.
+
+    Wrangler's control plane can answer with the predeploy deployment for a moment after it
+    has answered with the candidate. Only the post-canary observation retries this read;
+    to any other caller it is a PromotionError like the rest.
+    """
+
+    def __init__(self, state: DeploymentState) -> None:
+        super().__init__(
+            f"Wrangler status shows the superseded predeploy deployment {state.deployment_id} "
+            f"(version {state.version_id})"
+        )
+        self.state = state
+
+
 @dataclass(frozen=True)
 class RunResult:
     args: tuple[str, ...]
@@ -3487,13 +3503,55 @@ class BrainPromoter:
         expected_trust_source: str,
         expected_attempt_tag: str | None = None,
         expected_attempt_message: str | None = None,
+        expected_deployment_id: str | None = None,
+        superseded: DeploymentState | None = None,
+        status_reads: list[dict[str, object]] | None = None,
         require_new_deployment_from: str | None = None,
         config: Path | None = None,
     ) -> dict[str, object]:
-        before, before_result = self._wrangler_status(config)
+        """One status, version view, selector, status sandwich of the expected release.
+
+        ``expected_deployment_id`` pins the deployment as well as the version. A status
+        read that is not the expected deployment but shows exactly ``superseded`` (the
+        same deployment and version ID) raises SupersededDeploymentRead; every other
+        mismatch raises PromotionError. Each status read is appended to ``status_reads``.
+        """
+
+        def read_status(read: str) -> tuple[DeploymentState, RunResult]:
+            state, result = self._wrangler_status(config)
+            if status_reads is not None:
+                status_reads.append(
+                    {
+                        "read": read,
+                        "deployment_id": state.deployment_id,
+                        "version_id": state.version_id,
+                        "status_sha256": sha256_bytes(result.stdout),
+                    }
+                )
+            expected = state.version_id == expected_version_id and (
+                expected_deployment_id is None
+                or state.deployment_id == expected_deployment_id
+            )
+            if (
+                not expected
+                and superseded is not None
+                and self._same_deployment(state, superseded)
+            ):
+                raise SupersededDeploymentRead(state)
+            return state, result
+
+        before, before_result = read_status("before")
         if before.version_id != expected_version_id:
             raise PromotionError(
                 f"live Worker version {before.version_id} does not equal expected {expected_version_id}"
+            )
+        if (
+            expected_deployment_id is not None
+            and before.deployment_id != expected_deployment_id
+        ):
+            raise PromotionError(
+                f"live Worker deployment {before.deployment_id} is not the candidate "
+                f"deployment {expected_deployment_id} seen after the deploy"
             )
         if require_new_deployment_from is not None and before.deployment_id == require_new_deployment_from:
             raise PromotionError("expected a new Wrangler deployment ID but production did not change")
@@ -3538,7 +3596,7 @@ class BrainPromoter:
             raise PromotionError("live selector bytes differ from the staged selector")
         if selector.audited_at != expected_audited_at:
             raise PromotionError("live selector audited_at differs from the staged selector")
-        after, after_result = self._wrangler_status(config)
+        after, after_result = read_status("after")
         if not self._same_deployment(before, after):
             raise PromotionError("Worker deployment changed during final observation sandwich")
         return {
@@ -3555,6 +3613,77 @@ class BrainPromoter:
             "version_view_sha256": version_view_sha,
             "trust_source": trust_source,
         }
+
+    def _observe_post_canary(
+        self,
+        prepared: PreparedPromotion,
+        live_candidate: DeploymentState,
+        polls: list[dict[str, object]],
+    ) -> dict[str, object]:
+        """The final observation after the canary, retried only past a stale status read.
+
+        Wrangler's deployment status can lag production: on 2026-11-20 it showed the
+        replaced deployment 0.8 s after it had shown the candidate, while production served
+        the candidate. A try whose status read shows exactly the attempt's predeploy
+        deployment is retried within the post-deploy wait's budget, status_attempts tries
+        status_interval seconds apart; any other mismatch fails at once. Only a full
+        sandwich that matches the deployment and version seen after the deploy returns.
+        Each try is appended to ``polls`` with the last status read it made.
+        """
+
+        def record(
+            attempt: int,
+            reads: list[dict[str, object]],
+            *,
+            superseded: bool,
+            error: str | None = None,
+        ) -> None:
+            poll: dict[str, object] = {
+                "attempt": attempt,
+                **(reads[-1] if reads else {}),
+                "superseded_predeploy": superseded,
+            }
+            if error is not None:
+                poll["error"] = error
+            polls.append(poll)
+
+        for attempt in range(1, self.status_attempts + 1):
+            reads: list[dict[str, object]] = []
+            try:
+                observation = self._observe_expected_release(
+                    expected_release_id=prepared.candidate.release_id,
+                    expected_manifest_sha256=prepared.candidate.manifest_sha256,
+                    expected_version_id=live_candidate.version_id,
+                    expected_previous_release_id=prepared.staged_selector.previous_release_id,
+                    expected_previous_manifest_sha256=(
+                        prepared.staged_selector.previous_manifest_sha256
+                    ),
+                    expected_selector_sha256=prepared.staged_selector.body_sha256,
+                    expected_audited_at=prepared.staged_selector.audited_at,
+                    expected_trust_source=prepared.trust_source,
+                    expected_attempt_tag=prepared.tag,
+                    expected_attempt_message=prepared.message,
+                    expected_deployment_id=live_candidate.deployment_id,
+                    superseded=prepared.predeploy,
+                    status_reads=reads,
+                    config=prepared.deploy_config,
+                )
+            except SupersededDeploymentRead:
+                record(attempt, reads, superseded=True)
+                if attempt < self.status_attempts:
+                    self.sleep(self.status_interval)
+                continue
+            except PromotionError as exc:
+                record(attempt, reads, superseded=False, error=str(exc))
+                raise
+            record(attempt, reads, superseded=False)
+            return observation
+        tries = "try" if self.status_attempts == 1 else "tries"
+        raise PromotionError(
+            "Wrangler status still showed the superseded predeploy deployment "
+            f"{prepared.predeploy.deployment_id} (version {prepared.predeploy.version_id}) "
+            f"after {self.status_attempts} {tries}"
+        )
 
     def _intent_payload(self, prepared: PreparedPromotion) -> dict[str, object]:
         payload: dict[str, object] = {
@@ -3994,31 +4123,20 @@ class BrainPromoter:
         append_event(journal, "canary_result", canary_payload)
 
         if live_candidate is not None and canary_ok:
+            polls: list[dict[str, object]] = []
             try:
-                final_observation = self._observe_expected_release(
-                    expected_release_id=prepared.candidate.release_id,
-                    expected_manifest_sha256=prepared.candidate.manifest_sha256,
-                    expected_version_id=live_candidate.version_id,
-                    expected_previous_release_id=prepared.staged_selector.previous_release_id,
-                    expected_previous_manifest_sha256=(
-                        prepared.staged_selector.previous_manifest_sha256
-                    ),
-                    expected_selector_sha256=prepared.staged_selector.body_sha256,
-                    expected_audited_at=prepared.staged_selector.audited_at,
-                    expected_trust_source=prepared.trust_source,
-                    expected_attempt_tag=prepared.tag,
-                    expected_attempt_message=prepared.message,
-                    config=prepared.deploy_config,
+                final_observation = self._observe_post_canary(
+                    prepared, live_candidate, polls
                 )
             except PromotionError as exc:
                 append_event(journal,
                     "observation",
-                    {"phase": "post_canary", "ok": False, "error": str(exc)},
+                    {"phase": "post_canary", "ok": False, "error": str(exc), "polls": polls},
                 )
             else:
                 append_event(journal,
                     "observation",
-                    {"phase": "post_canary", "ok": True, **final_observation},
+                    {"phase": "post_canary", "ok": True, **final_observation, "polls": polls},
                 )
                 outcome = "deployed" if deploy_result.ok else "deployed_after_uncertain_command"
                 final = append_event(journal,
