@@ -214,10 +214,17 @@
 
 /* The declaration's Lean header (build_store --signatures), under its name: monospace,
    flowed at the card's width with a four-column continuation indent (Mathlib's), each
-   binder and each hypothesis kept on one line unless it alone is wider than the card. */
-.articles-sig { margin: 4px 0; padding: 6px 9px; background: var(--surface); border: 1px solid var(--line); border-radius: 4px; color: var(--ink); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: break-word; tab-size: 4; }
+   binder and each hypothesis kept on one line unless it alone is wider than the card.
+   A Lean name is never broken inside itself: `overflow-wrap: break-word` used to split
+   MeasureTheory.Measure.uniformOfFinset across two lines mid-identifier in the reader's
+   narrow panel (the UX audit of 2026-12-02, B7), which reads as two different names. The
+   block wraps at the spaces between units and, where a single unit is still wider than
+   the card, scrolls sideways instead — so it is a focusable scroll region (tabindex on
+   the <pre>, articles-render.ts signatureBlock). */
+.articles-sig { margin: 4px 0; padding: 6px 9px; background: var(--surface); border: 1px solid var(--line); border-radius: 4px; color: var(--ink); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: normal; word-break: normal; overflow-x: auto; tab-size: 4; }
+.articles-sig:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .articles-sig code { display: block; font: inherit; color: inherit; background: none; padding: 0 0 0 4ch; text-indent: -4ch; }
-.articles-sig-u { display: inline-block; max-width: 100%; text-indent: 0; vertical-align: top; }
+.articles-sig-u { display: inline-block; max-width: none; text-indent: 0; vertical-align: top; }
 .articles-nowrap { white-space: nowrap; }
 .articles-sig-full { margin: 0 0 4px; font-size: 12px; color: var(--muted); }
 .articles-sig-full > summary { cursor: pointer; width: max-content; max-width: 100%; }

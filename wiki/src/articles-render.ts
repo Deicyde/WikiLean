@@ -57,11 +57,11 @@ import {
 import type { MergedArticle, MergedBundle, MergedLocation } from "./articles-overlay.js";
 
 // Asset versions: bump with any change to site/assets/articles.{css,js}.
-export const ARTICLES_CSS = "/assets/articles.css?v=16";
+export const ARTICLES_CSS = "/assets/articles.css?v=17";
 export const ARTICLES_JS = "/assets/articles.js?v=10";
 // The article reader (articlesReaderPage) and the view switch on its card list: bump with any
 // change to site/assets/articles-reader.{css,js}.
-export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=10";
+export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=11";
 export const ARTICLES_READER_JS = "/assets/articles-reader.js?v=9";
 // The shared layer (the restyle of 2026-11-19): the token set, the one site header and
 // the status token. home.ts and pages.ts pin the same version.
@@ -1395,11 +1395,17 @@ function sigCode(sig: string): string {
 // the colon, no proof), monospace and flowed at the card's width; a header
 // shortened to fit keeps the whole type, as Lean prints it, under a fold, and a
 // deprecated name says what replaced it.
+//
+// The block never breaks a Lean name inside itself (articles.css .articles-sig): where a
+// unit does not fit it scrolls sideways, so the <pre> is a keyboard-reachable scroll
+// region (axe scrollable-region-focusable), as a wide table on these pages already is.
+const SIG_PRE = `<pre class="articles-sig" tabindex="0">`;
+
 function signatureBlock(loc: ArticlesLocation): string {
   const sig = signatureOf(loc);
   if (!sig) return "";
-  return `<pre class="articles-sig">${sigCode(sig.text)}</pre>\n` +
-    (sig.full ? `<details class="articles-sig-full"><summary>Full type, as Lean prints it</summary><pre class="articles-sig">${sigCode(sig.full)}</pre></details>\n` : "") +
+  return `${SIG_PRE}${sigCode(sig.text)}</pre>\n` +
+    (sig.full ? `<details class="articles-sig-full"><summary>Full type, as Lean prints it</summary>${SIG_PRE}${sigCode(sig.full)}</pre></details>\n` : "") +
     (sig.deprecatedTo ? `<p class="articles-deprecated">Deprecated at this commit, in favour of ${declName(sig.deprecatedTo)}.</p>\n` : "");
 }
 
@@ -1928,6 +1934,16 @@ function passageBlock(passage: ArticlesPassage, article: ArticlesArticle, ctx: C
     section ? `<span class="articles-section">${text(section)}</span>` : "",
   ].filter(Boolean).join(HEADING_SEPARATOR);
   parts.push(`<div class="articles-p-head"><h3 class="articles-p-h"${panel ? ` id="atlr-pp-h-${hex}" tabindex="-1"` : ""}>${heading}</h3>${pill(status)}</div>`);
+  // In the panel the contribution ask rides directly under the status pill, not at the
+  // foot of the first card: on a 900px window that foot opened below the fold of a column
+  // the reader had to scroll (the UX audit of 2026-12-02, B6), so the one action the site
+  // asks for was never seen on first contact. The card list, which is wide and already
+  // reads well, keeps its own ordering.
+  if (panel) {
+    parts.push(ctx.user
+      ? `<p class="atlr-cta articles-muted">Confirm or report a link below, or add one this search missed.</p>`
+      : `<p class="atlr-cta"><a href="${attr(ctx.loginHref)}">Sign in to confirm, report or add a link</a></p>`);
+  }
   // The merged status is labelled as merged, and the published one is said
   // beside it, so a reader always knows which they are looking at (§2.8).
   if (status !== sealedStatus) {

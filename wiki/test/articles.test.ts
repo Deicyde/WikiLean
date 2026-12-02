@@ -337,7 +337,7 @@ describe("articles pages with the fixture store", () => {
     }
     expect(html).toContain('<a class="wl-navlink" href="/articles" aria-current="page">Articles</a>');
     expect(html).toContain('<script src="/assets/articles.js?v=10"></script>');
-    expect(html).toContain('<link rel="stylesheet" href="/assets/articles.css?v=16">');
+    expect(html).toContain('<link rel="stylesheet" href="/assets/articles.css?v=17">');
     expect(html).not.toMatch(/\son[a-z]+=/i); // no inline event handlers
     expect(html).not.toMatch(/\bAI\b|pipeline/); // no generic label anywhere a reader sees
   });
@@ -1940,7 +1940,7 @@ describe("a store built with the optional side files", () => {
     // The store's line break is read as a space: the page flows the header, one piece per
     // binder and per hypothesis, the header's colon ending the last binder's piece.
     expect(lead).toContain('<span class="articles-rel" data-relation="exactMatch" title="States this exactly (exactMatch)">exact match</span></p>\n' +
-      '<pre class="articles-sig"><code><span class="articles-sig-u">theorem Widget.exists_spanning_gadget</span> <span class="articles-sig-u">{W : Widget} :</span> ' +
+      '<pre class="articles-sig" tabindex="0"><code><span class="articles-sig-u">theorem Widget.exists_spanning_gadget</span> <span class="articles-sig-u">{W : Widget} :</span> ' +
       '<span class="articles-sig-u">W.Finite →</span> <span class="articles-sig-u">∃ g,</span> <span class="articles-sig-u">W.Spans g</span></code></pre>\n' +
       '<p class="articles-module">Mathlib.Combinatorics.Widget.Basic · lines 612–640</p>');
     expect(lead.indexOf("articles-decl-line")).toBeLessThan(lead.indexOf("articles-sig"));
@@ -1960,9 +1960,9 @@ describe("a store built with the optional side files", () => {
       "(𝓝, π, R[X], Type*). It is not the source text; Source opens that.</p>");
     // A header shortened to fit keeps the whole type under a fold; a deprecated name says what replaced it.
     const gadget = card(await page(`/articles/${GADGET_PAGEID}`, supplementedStore()), "Gadget.equivVertex");
-    expect(gadget).toContain('<pre class="articles-sig"><code><span class="articles-sig-u">def Gadget.equivVertex</span> ' +
+    expect(gadget).toContain('<pre class="articles-sig" tabindex="0"><code><span class="articles-sig-u">def Gadget.equivVertex</span> ' +
       '<span class="articles-sig-u">{W : Widget}</span> <span class="articles-sig-u">[…] :</span> <span class="articles-sig-u">W.Gadget ≃ W.Vertex</span></code></pre>\n' +
-      '<details class="articles-sig-full"><summary>Full type, as Lean prints it</summary><pre class="articles-sig"><code>' +
+      '<details class="articles-sig-full"><summary>Full type, as Lean prints it</summary><pre class="articles-sig" tabindex="0"><code>' +
       '<span class="articles-sig-u">{W : Widget} →</span> <span class="articles-sig-u">[inst : W.Finite] →</span> <span class="articles-sig-u">W.Gadget ≃ W.Vertex</span>' +
       '</code></pre></details>\n' +
       '<p class="articles-deprecated">Deprecated at this commit, in favour of <code class="articles-decl"><span class="articles-ns">Widget.<wbr></span><b>gadgetEquiv</b></code>.</p>');
@@ -2403,7 +2403,7 @@ describe("articles security headers and CSP", () => {
     expect(start).toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(start);
     const box = loads(article.slice(start, end));
-    expect(box.urls).toEqual(["/assets/articles.css?v=16"]);
+    expect(box.urls).toEqual(["/assets/articles.css?v=17"]);
     expect(box.embeds).toEqual([]);
     expect(box.handlers).toEqual([]);
   });
@@ -3481,7 +3481,7 @@ describe("the article reader", () => {
     const scripts = [...html.matchAll(/<script\b[^>]*\ssrc="([^"]*)"/g)].map((m) => m[1]);
     expect(scripts).toEqual([ARTICLES_JS, ARTICLES_READER_JS]);
     const sheets = [...html.matchAll(/<link\b[^>]*\srel="stylesheet"[^>]*\shref="([^"]*)"/g)].map((m) => m[1]);
-    expect(sheets).toEqual(["/assets/style.css?v=12", "/assets/articles.css?v=16", ARTICLES_READER_CSS]);
+    expect(sheets).toEqual(["/assets/style.css?v=12", "/assets/articles.css?v=17", ARTICLES_READER_CSS]);
     expect([...html.matchAll(/<[a-z][^>]*\s(on[a-z]+)\s*=/gi)]).toEqual([]);
     const js = readFileSync(new URL("../../site/assets/articles-reader.js", import.meta.url), "utf8");
     const css = readFileSync(new URL("../../site/assets/articles-reader.css", import.meta.url), "utf8");
