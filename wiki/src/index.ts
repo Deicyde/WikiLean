@@ -588,7 +588,9 @@ async function runGuardedArticleBatch(
 // beside the Lean declaration that formalizes it, plus the published build's totals.
 // It never throws, and an unbound or unpublished store simply leaves the block out.
 app.get("/", async (c) => {
-  const cacheKey = "page:home:v15"; // v15: the Ledger restyle — the shared header and style.css?v=12
+  // v16: the home page's one example is the whole sentence the store carries, not the
+  // quote, which the record format caps at twelve words (the UX audit of 2026-12-02, B1).
+  const cacheKey = "page:home:v16";
   const cached = await c.env.RENDER_CACHE.get(cacheKey);
   if (cached) return c.html(cached);
   const html = landingPage(await articlesExample(c.env));

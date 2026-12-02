@@ -63,7 +63,7 @@ describe("the cached pages", () => {
     const h = setup();
     const moved: Array<[path: string, key: string, before: string[]]> = [
       [`/${SLUG}`, `render:v22:${SLUG}:1`, ["render:v20:", "render:v21:"]],
-      ["/", "page:home:v15", ["page:home:v13", "page:home:v14"]],
+      ["/", "page:home:v16", ["page:home:v14", "page:home:v15"]],
       ["/about", "page:about:v6", ["page:about:v5"]],
       ["/stats", "page:stats:v9", ["page:stats:v8"]],
       ["/wikifunctions", "page:wikifunctions:v5", ["page:wikifunctions:v4"]],

@@ -3517,12 +3517,30 @@ describe("the article reader", () => {
     }
   });
 
-  it("plainHead gives a passage's first words with each formula as its TeX", () => {
+  it("plainHead gives a passage's words with each formula as its TeX", () => {
     expect(plainHead({ quote: { exact: "every finite widget admits a spanning gadget" } })).toBe("every finite widget admits a spanning gadget");
-    expect(plainHead({ quote: { exact: "the gadget weight g ( w ) = w 3 {\\displaystyle g(w)=w^{3}} is odd" } })).toBe("the gadget weight g(w)=w^{3} is odd");
+    // A capped head is cut, and says so with the one ellipsis (14 words, over the cap).
+    expect(plainHead({ quote: { exact: "the gadget weight g ( w ) = w 3 {\\displaystyle g(w)=w^{3}} is odd" } }))
+      .toBe("the gadget weight g(w)=w^{3} is odd…");
     const long = plainHead({ quote: { exact: "word ".repeat(40).trim() } }, 30);
     expect(long.endsWith("…")).toBe(true);
     expect(long.length).toBeLessThanOrEqual(31);
+  });
+
+  it("plainHead prefers the store's whole passage over the capped quote", () => {
+    const quote = { exact: "The basic space of test function consists of smooth functions with compact" };
+    // The quote alone is the record format's twelve-word head: a fragment, cut mid-clause.
+    expect(plainHead({ quote })).toBe("The basic space of test function consists of smooth functions with compact…");
+    // With --passage-text the whole sentence is shown, formulas as their TeX, refs dropped.
+    const text = { layer: "(slice)", segments: [
+      { text: "The basic space of test functions consists of smooth functions with compact support " },
+      { tex: "C_c^\\infty" }, { text: "." }, { ref: "[3]" },
+    ] };
+    expect(plainHead({ quote, text } as Parameters<typeof plainHead>[0], 220))
+      .toBe("The basic space of test functions consists of smooth functions with compact support C_c^\\infty.");
+    // A corrupt segment list falls back to the quote rather than showing nothing.
+    expect(plainHead({ quote, text: { layer: "", segments: [{ text: 1 }] } } as unknown as Parameters<typeof plainHead>[0]))
+      .toBe("The basic space of test function consists of smooth functions with compact…");
   });
 });
 

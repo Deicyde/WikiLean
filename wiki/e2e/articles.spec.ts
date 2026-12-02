@@ -541,6 +541,24 @@ test.describe("the article reader", () => {
     });
   }
 
+  // The UX audit of 2026-12-02, item 1 (B1/B2): the index used to render quote.exact, the
+  // record format's twelve-word head, so most rows read as sentences cut mid-clause. It now
+  // renders the whole passage the store carries, and an ellipsis marks a cut and nothing else.
+  test("the passage index shows whole sentences, not the capped quote", async ({ page }) => {
+    await page.goto(WIDGET);
+    const row = page.locator('.atlr-row[data-p="5b0e44a1"]');
+    await expect(row.locator(".atlr-row-text")).toHaveText(
+      /Moreover, the number of spanning gadgets of a widget is at most its rank\.$/,
+    );
+    // The quote alone stopped at "at most"; nothing in the row now ends there, and the row
+    // carries no ellipsis, because nothing was cut.
+    await expect(row.locator(".atlr-row-text")).not.toContainText("…");
+    await expect(row).toHaveAttribute("title", "Moreover, the number of spanning gadgets of a widget is at most its rank.");
+    // A passage the store has no text for keeps the quote, and a capped one says it is cut.
+    const capped = page.locator('.atlr-row[data-p="3fa91c07"] .atlr-row-text');
+    await expect(capped).toHaveText("Formalized: every finite widget admits a spanning gadget");
+  });
+
   test("the notice heads the article column, and the panel still fits the window before any scroll", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto(WIDGET);

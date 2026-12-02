@@ -1829,15 +1829,52 @@ function leadOf(passage: ArticlesPassage, status: SummaryStatus, ctx: CardContex
   return loc ? { loc, more: strong.length - 1 } : null;
 }
 
-// A passage's first words as plain text, each formula as its TeX: the label a highlight's
-// screen-reader name and the peek use. The quote is the passage's head, in the layer's form.
-export function plainHead(passage: Pick<ArticlesPassage, "quote">, max = 90): string {
-  const words = quoteSegments(String(passage.quote?.exact ?? ""))
-    .map((seg) => (seg.kind === "text" ? seg.text : seg.tex ?? seg.tokens))
-    .join("").replace(/[\s\u200b-\u200d\u2060\ufeff]+/g, " ").trim();
+// A passage's own text as plain words, each formula as its TeX, or "" when the store
+// carries none (--passage-text absent, or a corrupt segment list). This is the WHOLE
+// passage — the sentence the record is of — not the quote, which the record format caps
+// at twelve words (QUOTE_MAX_WORDS) and so usually cuts mid-clause.
+function passagePlain(passage: Pick<ArticlesPassage, "text">): string {
+  const segments = passage.text?.segments;
+  if (!Array.isArray(segments) || segments.length === 0) return "";
+  let out = "";
+  for (const raw of segments) {
+    if (!raw || typeof raw !== "object") return "";
+    const seg = raw as Record<string, unknown>;
+    if (typeof seg.tex === "string") { out += typeof seg.cut === "string" ? seg.cut : seg.tex; continue; }
+    // A citation marker is not part of the sentence; the quote's plain form drops it too.
+    if (typeof seg.ref === "string") continue;
+    if (typeof seg.text !== "string") return "";
+    out += seg.text;
+  }
+  return out;
+}
+
+// THE ellipsis rule, wherever a passage is shown as plain text (a highlight's accessible
+// name, the peek, an index row's title, the home page's example): the words are shown
+// whole when they fit and otherwise cut at the last word boundary with ONE trailing "…".
+// So an ellipsis appears exactly when something was cut and never otherwise, and a reader
+// can tell a complete sentence from a cut one. An index row's visible text follows the
+// same rule, with the stylesheet's two-line clamp doing the cutting.
+const ELLIPSIS = "…";
+function clip(words: string, max: number): string {
   if (words.length <= max) return words;
   const cut = words.slice(0, max);
-  return `${cut.slice(0, Math.max(cut.lastIndexOf(" "), max - 20)).trim()}…`;
+  return `${cut.slice(0, Math.max(cut.lastIndexOf(" "), max - 20)).trim()}${ELLIPSIS}`;
+}
+
+// A passage as plain text, each formula as its TeX: the label a highlight's screen-reader
+// name and the peek use, an index row's title, and the home page's one example. The
+// store's own full passage text when it has one, and otherwise the quote — which is the
+// passage's capped head, so it ends mid-clause and says so with the same ellipsis.
+export function plainHead(passage: Pick<ArticlesPassage, "quote" | "text" | "quote_capped">, max = 90): string {
+  const space = (s: string) => s.replace(/[\s\u200b-\u200d\u2060\ufeff]+/g, " ").trim();
+  const full = space(passagePlain(passage));
+  if (full !== "") return clip(full, max);
+  const words = space(quoteSegments(String(passage.quote?.exact ?? ""))
+    .map((seg) => (seg.kind === "text" ? seg.text : seg.tex ?? seg.tokens)).join(""));
+  // No full text in the store: a capped quote is a head, so it is cut whether or not it is long.
+  const head = clip(words, max);
+  return words !== "" && quoteCapped(passage) && !head.endsWith(ELLIPSIS) ? `${head}${ELLIPSIS}` : head;
 }
 
 // What the reader's script reads off a panel passage (data attributes, so it never parses
@@ -2241,12 +2278,17 @@ function articleParts(input: ArticlePageInput) {
   const searched = unchecked
     ? `No library has been searched for these ${text(noun.many)}. A tag may name any of the ${librariesLink}, ${pinned}.`
     : `Searched ${librariesLink}, ${pinned}.`;
-  // The article's subject passages, named in the About fold with a link to each.
-  // A capped head's ellipsis follows the closing quotation mark, outside the quote.
+  // The article's subject passages, named in the About fold with a link to each: the
+  // passage in full where the store has its text, else the quote, whose capped head ends
+  // with the ellipsis after the closing quotation mark, outside the quote.
   const subjects = passages.filter(isSubject).map((passage) => {
     const hex = passageHex(passage);
-    const exact = renderQuote({ exact: String(passage.quote?.exact ?? "") }, quoteCapped(passage)).exact;
-    const label = `${text(capital(String(passage.kind ?? "")))}: “${exact}”` + (quoteCapped(passage) ? QUOTE_CONTINUES : "");
+    const whole = texts.get(passage) ?? null;
+    const exact = whole !== null
+      ? whole.html
+      : renderQuote({ exact: String(passage.quote?.exact ?? "") }, quoteCapped(passage)).exact;
+    const label = `${text(capital(String(passage.kind ?? "")))}: “${exact}”` +
+      (whole === null && quoteCapped(passage) ? QUOTE_CONTINUES : "");
     return `<li>${hex ? `<a href="#p-${hex}">${label}</a>` : label} ${pill(shownStatus(passage, ctx))}</li>`;
   });
   const subjectRow = subjects.length
@@ -2422,14 +2464,23 @@ function readerIndex(passages: ArticlesPassage[], placed: Set<string>, ctx: Card
     const status = shownStatus(passage, ctx);
     const hex = passageHex(passage);
     const head = leadOf(passage, status, ctx);
-    const exact = renderQuote({ exact: String(passage.quote?.exact ?? "") }, quoteCapped(passage)).exact;
+    // The passage as the store holds it — the whole sentence (--passage-text) — and only
+    // where the store has none the quote, which the record format caps at twelve words and
+    // so cuts mid-clause; a cut quote says so with the same ellipsis the card gives it.
+    // The row itself is clamped to two lines by the stylesheet, which is where a long
+    // sentence's ellipsis comes from: a mark is shown exactly where text was cut.
+    const full = ctx.texts.get(passage) ?? null;
+    const rowText = full !== null
+      ? full.html
+      : renderQuote({ exact: String(passage.quote?.exact ?? "") }, quoteCapped(passage)).exact +
+        (quoteCapped(passage) ? QUOTE_CONTINUES : "");
     const leadHtml = head
       ? `<code>${text(String(head.loc.declaration ?? "").split(".").pop() ?? "")}</code>${head.more ? ` +${int(head.more)}` : ""}`
       : status === "not_formalized" ? "not found" : "";
     groups[groups.length - 1].rows.push(`<li><a class="atlr-row" href="#p-${hex}" data-p="${hex}" data-status="${status}"` +
       ` title="${attr(plainHead(passage, 220))}">` +
       `<span class="atlr-swatch" data-status="${status}" aria-hidden="true"></span>` +
-      `<span class="atlr-row-text"><span class="articles-sr">${text(STATUS[status].label)}: </span>${exact}</span>` +
+      `<span class="atlr-row-text"><span class="articles-sr">${text(STATUS[status].label)}: </span>${rowText}</span>` +
       `<span class="atlr-row-lead">${leadHtml}${placed.has(hex) ? "" : ` <span class="atlr-row-note">not marked in the text</span>`}</span></a></li>`);
   }
   return `<ol class="atlr-groups">${groups.map((group) =>
