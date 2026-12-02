@@ -302,7 +302,7 @@ document.addEventListener("click",function(e){if(!p.hidden&&!p.contains(e.target
 document.addEventListener("keydown",function(e){if(e.key==="Escape"&&!p.hidden){set(false);b.focus();}});})();
 </script>
 ${SEARCHBOX_SCRIPT}
-<script src="/assets/script.js?v=9"></script>
+<script src="/assets/script.js?v=10"></script>
 </body>
 </html>
 `;

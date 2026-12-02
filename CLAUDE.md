@@ -110,10 +110,10 @@ brain/acquire-wikidata-entities.sh /absolute/private/request-plan.json \
   decide proposals (approve/reject), and an AI approve that changes human bytes re-labels
   them `ai-moderated` — **AI-changed bytes are never left marked `human`, and bots never
   mint `human`** (endorse stays session-only; 403). Humans gate only cross-site pushes.
-- **Render-cache keys are manually versioned + load-bearing** (currently `render:v21:`,
-  `page:home:v14`, `page:articles-index:v1`, `page:about:v5`,
-  `page:sitemap:v5`, `page:stats:v8`, `page:wikifunctions:v4`,
-  `page:wikifunctions-verify:v4` — all in `index.ts`; `page:articles` is retired with the
+- **Render-cache keys are manually versioned + load-bearing** (currently `render:v25:`,
+  `page:home:v17`, `page:articles-index:v1`, `page:about:v7`,
+  `page:sitemap:v7`, `page:stats:v12`, `page:wikifunctions:v6`,
+  `page:wikifunctions-verify:v6` — all in `index.ts`; `page:articles` is retired with the
   D1 article directory the formalization reader replaced at `/articles`) — bump the
   prefix whenever output bytes change, or readers get stale HTML for up to 30 days. Asset
   changes need `?v=` bumps.

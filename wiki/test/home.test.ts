@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { sitemapXml } from "../src/home.js";
+import { SITEMAP_MAX_READER_PAGES, SITEMAP_MAX_URLS, sitemapXml } from "../src/home.js";
 import { computeCounts } from "../scripts/backfill-counts.js";
 
 describe("sitemapXml", () => {
@@ -53,6 +53,20 @@ describe("sitemapXml", () => {
         "  <url><loc>https://wikilean.jackmccarthy.org/about</loc><priority>0.8</priority></url>\n" +
         "</urlset>",
     );
+  });
+
+  it("stops at the protocol's 50,000 URLs, keeping the homepage, the flagships and the first reader pages", () => {
+    const pages = Array.from({ length: SITEMAP_MAX_URLS + 10 }, (_, i) => ({ href: `/articles/${i + 1}/P` }));
+    const xml = sitemapXml([], pages);
+    expect(xml.match(/<url>/g)?.length).toBe(SITEMAP_MAX_URLS);
+    expect(xml).toContain("<loc>https://wikilean.jackmccarthy.org/</loc>");
+    expect(xml).toContain("<loc>https://wikilean.jackmccarthy.org/about</loc>");
+    expect(xml).toContain(`/articles/${SITEMAP_MAX_READER_PAGES}/P</loc>`);
+    expect(xml).not.toContain(`/articles/${SITEMAP_MAX_READER_PAGES + 1}/P</loc>`);
+    expect(xml.trimEnd().endsWith("</urlset>")).toBe(true);
+    // Exactly at the cap nothing is dropped.
+    const full = sitemapXml([], pages.slice(0, SITEMAP_MAX_READER_PAGES));
+    expect(full.match(/<url>/g)?.length).toBe(SITEMAP_MAX_URLS);
   });
 });
 

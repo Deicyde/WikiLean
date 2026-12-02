@@ -38,7 +38,7 @@ import {
   type StatsEventCell,
   type UserProfileRow,
 } from "./pages.js";
-import { aboutPage, contributePage, landingPage, sitemapXml } from "./home.js";
+import { aboutPage, contributePage, landingPage, SITEMAP_MAX_READER_PAGES, sitemapXml } from "./home.js";
 import { wikifunctionsPage } from "./wikifunctions.js";
 import { wikifunctionsVerifyPage } from "./wikifunctions-verify.js";
 import { registerReviewRoutes } from "./review.js";
@@ -235,7 +235,10 @@ async function renderArticleBase(env: Env, row: ArticleRow): Promise<string> {
   // v24: the revision's own markup is repaired for accessibility as it is served
   // (engine/a11y.ts), and script.js?v=9 makes one control of an annotation that wraps
   // the article's links instead of two (the same pass, B12).
-  const cacheKey = `render:v24:${slug}:${row.version}`;
+  // v25: script.js?v=10, whose Alt+ArrowDown takes the keyboard into the tooltip of an
+  // annotation that wraps links, and the header search box drawn above the nav links
+  // on a narrow screen, where Tab reaches it first (engine/searchbox.ts).
+  const cacheKey = `render:v25:${slug}:${row.version}`;
   const cached = await env.RENDER_CACHE.get(cacheKey);
   if (cached) return cached;
 
@@ -653,8 +656,9 @@ app.get("/about", async (c) => {
 
 app.get("/sitemap.xml", async (c) => {
   // v6: + /articles and every reader page, − the 778 old /:slug pages (Jack's
-  // decision of 2026-12-02; the UX audit's item 8).
-  const cacheKey = "page:sitemap:v6";
+  // decision of 2026-12-02; the UX audit's item 8). v7: the reader section is capped
+  // at the sitemap protocol's 50,000 URLs (home.ts SITEMAP_MAX_URLS).
+  const cacheKey = "page:sitemap:v7";
   const headers = { "Content-Type": "application/xml; charset=utf-8" };
   const cached = await c.env.RENDER_CACHE.get(cacheKey);
   if (cached) return c.body(cached, 200, headers);
@@ -666,6 +670,11 @@ app.get("/sitemap.xml", async (c) => {
   const readerPages = (await articlesSitemapPages(c.env)).map((page) => ({
     href: articlesHref(page.pageid, page.title),
   }));
+  if (readerPages.length > SITEMAP_MAX_READER_PAGES) {
+    console.log(JSON.stringify({
+      event: "sitemap-capped", reader_pages: readerPages.length, listed: SITEMAP_MAX_READER_PAGES,
+    }));
+  }
   const xml = sitemapXml(rows, readerPages);
   await c.env.RENDER_CACHE.put(cacheKey, xml, { expirationTtl: 3600 });
   return c.body(xml, 200, headers);
@@ -730,7 +739,8 @@ app.get("/wikifunctions/verify", async (c) => {
 // Annotation blobs are never parsed here. KV-cached with TTL-only
 // invalidation (a write can be up to 5 minutes stale — fine for a dashboard).
 app.get("/stats", async (c) => {
-  const cacheKey = "page:stats:v11"; // v11: a link in a grey paragraph is underlined (quick win 11), and the two planes are not called disjoint
+  // v12: the header search box is drawn above the nav links on a narrow screen (engine/searchbox.ts).
+  const cacheKey = "page:stats:v12"; // v11: a link in a grey paragraph is underlined (quick win 11), and the two planes are not called disjoint
   const cached = await c.env.RENDER_CACHE.get(cacheKey);
   if (cached) return c.html(cached);
   const db = drizzle(c.env.DB);

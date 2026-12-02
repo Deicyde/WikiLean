@@ -132,6 +132,9 @@
   function openFlagForm(i) {
     const a = currentAnnos[i];
     if (!a) return;
+    // The content is replaced wholesale, so focus on the link that opened the form would
+    // fall to <body>; from the keyboard it moves to the form's first reason instead.
+    const hadFocus = tooltip.contains(document.activeElement);
     flagFormOpen = true;
     tooltip.innerHTML =
       '<div class="tt-flag-form" data-i="' + i + '">' +
@@ -149,13 +152,24 @@
       '<div class="tt-flag-msg"></div>' +
       "</div>";
     if (activeEl) positionTooltip(activeEl);
+    if (hadFocus) {
+      const first = tooltip.querySelector(".tt-chip");
+      if (first) first.focus();
+    }
   }
 
   function closeFlagForm() {
+    const hadFocus = tooltip.contains(document.activeElement);
+    const form = tooltip.querySelector(".tt-flag-form");
     flagFormOpen = false;
     if (currentAnnos.length) {
       setTooltipContent(currentAnnos);
       if (activeEl) positionTooltip(activeEl);
+      // Cancel from the keyboard: back to the report link the form was opened from.
+      if (hadFocus && form) {
+        const link = tooltip.querySelector('.tt-flag-link[data-i="' + form.dataset.i + '"]');
+        if (link) link.focus();
+      }
     } else {
       hideTooltip();
     }
@@ -170,6 +184,8 @@
     if (comment) payload.comment = comment;
     // ids are 12-hex server-minted; only send one if this payload has it.
     if (a && typeof a.id === "string" && a.id) payload.annotation_id = a.id;
+    // Read before the button is disabled, which can move focus off it.
+    const hadFocus = tooltip.contains(document.activeElement);
     const btn = form.querySelector(".tt-flag-submit");
     btn.disabled = true;
     btn.textContent = "sending…";
@@ -186,6 +202,12 @@
         flagFormOpen = false;
         tooltip.innerHTML = '<div class="tt-flag-thanks">✓ thanks — a moderator will review</div>';
         if (activeEl) positionTooltip(activeEl);
+        // Nothing focusable is left, so a keyboard user's focus stays on the tooltip
+        // itself, where Escape and Tab still close it and hand focus back.
+        if (hadFocus) {
+          tooltip.setAttribute("tabindex", "-1");
+          tooltip.focus();
+        }
       })
       .catch(function () {
         btn.disabled = false;
@@ -214,6 +236,10 @@
       return;
     }
     if (e.target.closest(".tt-flag-cancel")) {
+      // Cancel replaces the content, so by the time this click reached the document's
+      // click-outside handler its target was no longer in the tooltip, and that handler
+      // closed the whole tooltip instead of going back to the annotation.
+      e.stopPropagation();
       closeFlagForm();
       return;
     }
@@ -280,13 +306,30 @@
   // Keyboard pinning (fix #4): Enter/Space on a focused .anno pins the tooltip
   // open as a dialog and moves focus into it; while pinned, the blur/mouseleave
   // hide path is suppressed (mirrors the flagFormOpen guard). Escape returns
-  // focus to the pinning .anno and closes.
+  // focus to where it was pinned from (pinReturn) and closes. A wrap that holds
+  // links pins on Alt+ArrowDown instead (the review of the UX audit's part 2, P1).
   let pinnedEl = null;
+  // Where focus goes back to when a pinned tooltip closes: the element that had it
+  // when the tooltip was pinned. That is the .anno itself where the wrap is a button,
+  // and the article link inside it where the wrap holds links (the wrap is then not
+  // focusable, and focus sent to it would fall to <body>).
+  let pinReturn = null;
+  // True while focus is being handed back to pinReturn: the wrap's focusin must not
+  // reopen the tooltip that Escape just closed.
+  let refocusing = false;
+
+  function returnFocus(el) {
+    if (!el) return;
+    refocusing = true;
+    try { el.focus(); } finally { refocusing = false; }
+  }
 
   function pinTooltip(annoEl, annos) {
+    const from = document.activeElement;
     showTooltip(annoEl, annos);
     if (tooltip.hidden) return; // flagFormOpen guard in showTooltip won
     pinnedEl = annoEl;
+    pinReturn = from && annoEl.contains(from) ? from : annoEl;
     tooltip.setAttribute("role", "dialog");
     tooltip.setAttribute("aria-label", "Annotation details");
     const target = tooltip.querySelector("a, button, input, select, textarea, [tabindex]");
@@ -298,7 +341,12 @@
     }
   }
 
-  function showTooltip(annoEl, annos) {
+  // The keyboard way in, shown only when keyboard focus opened the tooltip from a link
+  // inside a wrap: there Enter belongs to the link, and the tooltip sits at the end of
+  // <body>, so Tab never reaches it.
+  const KEY_HINT = "Alt+↓ (⌥↓ on a Mac) moves focus here; Esc closes.";
+
+  function showTooltip(annoEl, annos, keyHint) {
     // A half-typed report shouldn't be lost because the cursor grazed another
     // annotation (or re-entered this one); Escape / Cancel / tap-outside
     // still dismiss the form.
@@ -308,6 +356,16 @@
     }
     clearTimeout(hideTimer);
     setTooltipContent(annos);
+    if (keyHint) {
+      // Added before positionTooltip measures the box. Styled here, not in style.css,
+      // to match .tt-prov-ai without a stylesheet version bump.
+      const hint = document.createElement("div");
+      hint.className = "tt-row tt-keys";
+      hint.style.fontSize = "11px";
+      hint.style.color = "#aaa294";
+      hint.textContent = KEY_HINT;
+      tooltip.appendChild(hint);
+    }
     positionTooltip(annoEl);
     activeEl = annoEl;
   }
@@ -319,6 +377,7 @@
     tooltip.removeAttribute("aria-label");
     activeEl = null;
     pinnedEl = null;
+    pinReturn = null;
     flagFormOpen = false;
   }
 
@@ -411,12 +470,30 @@
         e.stopPropagation();
         pinTooltip(el, annos);
       });
+    } else {
+      // Where the wrap holds links, Enter and Space stay the link's, and Alt+ArrowDown
+      // pins the tooltip and moves focus into it instead, so its controls (the Mathlib
+      // docs link, the report form) are reachable from the keyboard. The tooltip names
+      // the key when keyboard focus opens it (KEY_HINT).
+      el.addEventListener("keydown", (e) => {
+        if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+        if (e.key !== "ArrowDown" && e.key !== "Down") return;
+        e.preventDefault();
+        e.stopPropagation();
+        pinTooltip(el, annos);
+      });
     }
 
     el.addEventListener("mouseenter", () => showTooltip(el, annos));
     el.addEventListener("mouseleave", scheduleHide);
     // focusin, not focus: it bubbles, so a link inside the wrap opens the tooltip too.
-    el.addEventListener("focusin", () => showTooltip(el, annos));
+    // The key hint shows only for keyboard focus (:focus-visible), not for a click or tap.
+    el.addEventListener("focusin", (e) => {
+      if (refocusing) return;
+      let keyboard = false;
+      try { keyboard = !!inner && e.target.matches(":focus-visible"); } catch (_) {}
+      showTooltip(el, annos, keyboard);
+    });
     el.addEventListener("focusout", scheduleHide);
     el.addEventListener("click", (e) => {
       if (!noHover) return; // hover devices: let the wrapped link navigate
@@ -430,14 +507,34 @@
   // Keep the tooltip visible while the cursor is over it (so the link is clickable).
   tooltip.addEventListener("mouseenter", cancelHide);
   tooltip.addEventListener("mouseleave", scheduleHide);
+  // The same for focus: focus arriving in the tooltip keeps it open.
+  tooltip.addEventListener("focusin", cancelHide);
 
-  // Escape closes (returning focus to the pinning .anno when keyboard-pinned,
+  // Escape closes (returning focus to where the tooltip was pinned from,
   // fix #4); clicking/tapping outside dismisses an open tooltip.
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
-    const ret = pinnedEl;
+    const ret = pinReturn;
     hideTooltip();
-    if (ret) ret.focus();
+    returnFocus(ret);
+  });
+  // The tooltip is the last thing in <body>, so Tab past its last control (or
+  // Shift+Tab before its first) would leave the article for the end of the page.
+  // Instead it closes and focus goes back to where it was pinned from. In the report
+  // form Tab cycles inside the form, since closing it would lose what was typed.
+  tooltip.addEventListener("keydown", (e) => {
+    if (e.key !== "Tab" || !pinnedEl) return;
+    const stops = tooltip.querySelectorAll("a[href], button:not([disabled]), input, select, textarea, [tabindex]:not([tabindex='-1'])");
+    const edge = e.shiftKey ? stops[0] : stops[stops.length - 1];
+    if (stops.length && document.activeElement !== edge) return;
+    e.preventDefault();
+    if (flagFormOpen && stops.length) {
+      (e.shiftKey ? stops[stops.length - 1] : stops[0]).focus();
+      return;
+    }
+    const ret = pinReturn;
+    hideTooltip();
+    returnFocus(ret);
   });
   // Tabbing focus out of a pinned tooltip closes it (fix #4). relatedTarget is
   // null on clicks into non-focusable content — leave those to the click path.

@@ -87,6 +87,87 @@ test("repairs the revision's own accessibility faults on an annotated article pa
   expect(errors).toEqual([]);
 });
 
+// The review of the UX audit's part 2, P1: an annotation that wraps the article's links
+// is not a button, so Enter and Space are the link's, and its tooltip sits at the end of
+// <body>, where Tab does not reach it. Alt+ArrowDown takes the keyboard in; Escape, or
+// Tab past the tooltip's edge, brings focus back to the link.
+test("the keyboard reaches the tooltip of an annotation that wraps links, and comes back", async ({ page }) => {
+  const errors = collectPageErrors(page);
+  await page.goto("/A11y_Article");
+  const link = page.locator(".anno a").first();
+  const tooltip = page.locator("#wl-tooltip");
+  const inTooltip = () => tooltip.evaluate((el) => el.contains(el.ownerDocument.activeElement));
+
+  // Arrive by Tab, so the focus is keyboard focus: the tooltip then names the key.
+  await link.focus();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  await expect(link).toBeFocused();
+  await expect(tooltip).toBeVisible();
+  await expect(tooltip.locator(".tt-keys")).toContainText("Alt+↓");
+
+  await page.keyboard.press("Alt+ArrowDown");
+  await expect.poll(inTooltip).toBe(true);
+  await expect(tooltip).toHaveAttribute("role", "dialog");
+  await expect(tooltip.locator(".tt-keys")).toHaveCount(0);
+
+  // The report form: opened from the keyboard, focus is on its first reason, Tab cycles
+  // inside it, and Cancel goes back to the report link.
+  const report = tooltip.locator(".tt-flag-link").first();
+  await report.focus();
+  await page.keyboard.press("Enter");
+  await expect(tooltip.locator(".tt-chip").first()).toBeFocused();
+  await tooltip.locator(".tt-flag-cancel").focus();
+  await page.keyboard.press("Tab");
+  await expect(tooltip.locator(".tt-chip").first()).toBeFocused();
+  await tooltip.locator(".tt-flag-cancel").focus();
+  await page.keyboard.press("Enter");
+  await expect(tooltip).toBeVisible();
+  await expect(tooltip.locator(".tt-flag-link").first()).toBeFocused();
+
+  // Escape closes, focus is back on the article's link, and the tooltip stays closed.
+  await page.keyboard.press("Escape");
+  await expect(tooltip).toBeHidden();
+  await expect(link).toBeFocused();
+
+  // Tab past the last control closes it too, instead of leaving for the end of the page.
+  await page.keyboard.press("Alt+ArrowDown");
+  await expect.poll(inTooltip).toBe(true);
+  await tooltip.locator(".tt-flag-link").last().focus();
+  await page.keyboard.press("Tab");
+  await expect(tooltip).toBeHidden();
+  await expect(link).toBeFocused();
+  expect(errors).toEqual([]);
+});
+
+// The review of the UX audit's part 1, F4: at 640px and below the header search box
+// takes a row of its own. With `order:10` that row was drawn under the links while the
+// box, the nav's first child, was still the first thing Tab reached in it (WCAG 2.4.3).
+// Every control in the nav is now drawn after the one before it in tab order.
+for (const width of [375, 1280]) {
+  test(`at ${width}px the header nav is drawn in its tab order`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 812 });
+    await page.goto(ARTICLE_PATH);
+    const nav = page.locator(".wl-header .wl-nav");
+    const boxes = await nav.evaluate((el) =>
+      [...el.querySelectorAll("a[href], button, input")]
+        .map((n) => n.getBoundingClientRect())
+        .filter((r) => r.width > 0 && r.height > 0)
+        .map((r) => ({ top: r.top, bottom: r.bottom, left: r.left })));
+    expect(boxes.length).toBeGreaterThan(2);
+    for (let i = 1; i < boxes.length; i++) {
+      const [a, b] = [boxes[i - 1], boxes[i]];
+      const sameRow = b.top < a.bottom && a.top < b.bottom;
+      // On the same row and to the right of the one before it, or on a later row.
+      expect(sameRow ? b.left > a.left : b.top >= a.bottom - 1, `control ${i} at ${width}px`).toBe(true);
+    }
+    const search = await nav.locator("#wl-search").boundingBox();
+    const first = await nav.locator("a.wl-navlink").first().boundingBox();
+    if (width === 375) expect(search!.y + search!.height).toBeLessThanOrEqual(first!.y + 1);
+    else expect(search!.x).toBeLessThan(first!.x);
+  });
+}
+
 test("returns to the article after development login", async ({ page }) => {
   const errors = collectPageErrors(page);
   await page.goto(ARTICLE_PATH);
