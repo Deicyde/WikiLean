@@ -58,7 +58,7 @@ describe("the one site header", () => {
 // articles-render.ts, engine/page.ts). A page left on an older query serves the OLD
 // bytes from the edge and the browser cache, which is the whole point of the pin.
 describe("the shared stylesheet's version", () => {
-  const STYLE = "/assets/style.css?v=12";
+  const STYLE = "/assets/style.css?v=13";
 
   it("is the same on every page that links it", async () => {
     const h = setup();

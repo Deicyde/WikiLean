@@ -165,7 +165,7 @@ export function injectArticlesSummary(page: string, box: string | null): string 
 
 // The shared layer. Bump with any change to site/assets/style.css, in step with
 // home.ts and articles-render.ts, which link the same file.
-const STYLE_CSS = "/assets/style.css?v=12";
+const STYLE_CSS = "/assets/style.css?v=13";
 
 // The chrome pages' own components. The palette, the type scale, the spacing,
 // the header and the theme toggle all come from the shared layer

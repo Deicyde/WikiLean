@@ -275,7 +275,7 @@ describe("articles pages with the fixture store", () => {
     expect(html).toContain('<tr><th scope="row">High</th><td class="num">1</td><td class="num">3</td><td class="num" data-status="formalized">1</td>' +
       '<td class="num" data-status="statement_only">1</td><td class="num" data-status="partial">0</td><td class="num" data-status="not_formalized">1</td></tr>');
     expect(html).toMatch(/<a href="\/articles\/1001\/Widget_lemma">Widget lemma<\/a><\/th><td class="articles-cov"><div class="articles-bar" role="img" aria-label="3 passages: 1 formalized, 1 statement only, 1 not formalized">/);
-    expect(html).toContain('data-title="widget lemma" data-passages="3" data-formalized="1" data-libraries="3" data-importance="high"');
+    expect(html).toContain('data-title="widget lemma" data-passages="3" data-formalized="1" data-has="formalized statement_only not_formalized" data-libraries="3" data-importance="high"');
     // By library: most passages first, then most complete locations, then by
     // name (FormalFrontier and TauCeti hold one passage each, and only
     // FormalFrontier's location is complete). Batteries holds only a related
@@ -336,8 +336,8 @@ describe("articles pages with the fixture store", () => {
       expect(html).toContain(`<div class="articles-table-wrap" role="region" tabindex="0" aria-label="Table: ${name}">`);
     }
     expect(html).toContain('<a class="wl-navlink" href="/articles" aria-current="page">Articles</a>');
-    expect(html).toContain('<script src="/assets/articles.js?v=10"></script>');
-    expect(html).toContain('<link rel="stylesheet" href="/assets/articles.css?v=17">');
+    expect(html).toContain('<script src="/assets/articles.js?v=11"></script>');
+    expect(html).toContain('<link rel="stylesheet" href="/assets/articles.css?v=18">');
     expect(html).not.toMatch(/\son[a-z]+=/i); // no inline event handlers
     expect(html).not.toMatch(/\bAI\b|pipeline/); // no generic label anywhere a reader sees
   });
@@ -2395,7 +2395,7 @@ describe("articles security headers and CSP", () => {
       expect(urls.filter((url) => !sameOrigin(url)), path).toEqual([]);
       expect(embeds, path).toEqual([]);
       expect(handlers, path).toEqual([]);
-      expect(html, path).toContain('<script src="/assets/articles.js?v=10"></script>');
+      expect(html, path).toContain('<script src="/assets/articles.js?v=11"></script>');
     }
     const article = await (await get(h.env, `/${SLUG}`)).text();
     const start = article.indexOf('<link rel="stylesheet" href="/assets/articles.css');
@@ -2403,7 +2403,7 @@ describe("articles security headers and CSP", () => {
     expect(start).toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(start);
     const box = loads(article.slice(start, end));
-    expect(box.urls).toEqual(["/assets/articles.css?v=17"]);
+    expect(box.urls).toEqual(["/assets/articles.css?v=18"]);
     expect(box.embeds).toEqual([]);
     expect(box.handlers).toEqual([]);
   });
@@ -2586,8 +2586,8 @@ describe("article page summary box", () => {
     expect(html.indexOf("wl-articles-box")).toBeLessThan(html.indexOf('<main class="wl-article-body">'));
     // The publish switch and one index shard, nothing else from the store (each kept a minute).
     expect(h.gets).toEqual(["articles/v1/current.json", "articles/v1/index/1.json"]);
-    // The cached base page (render:v22) does not carry the box.
-    const cached = [...h.renderCache.store.entries()].filter(([key]) => key.startsWith("render:v22:"));
+    // The cached base page (render:v23) does not carry the box.
+    const cached = [...h.renderCache.store.entries()].filter(([key]) => key.startsWith("render:v23:"));
     expect(cached).toHaveLength(1);
     expect(String(cached[0][1])).not.toContain("wl-articles-box");
   });
@@ -3481,7 +3481,7 @@ describe("the article reader", () => {
     const scripts = [...html.matchAll(/<script\b[^>]*\ssrc="([^"]*)"/g)].map((m) => m[1]);
     expect(scripts).toEqual([ARTICLES_JS, ARTICLES_READER_JS]);
     const sheets = [...html.matchAll(/<link\b[^>]*\srel="stylesheet"[^>]*\shref="([^"]*)"/g)].map((m) => m[1]);
-    expect(sheets).toEqual(["/assets/style.css?v=12", "/assets/articles.css?v=17", ARTICLES_READER_CSS]);
+    expect(sheets).toEqual(["/assets/style.css?v=13", "/assets/articles.css?v=18", ARTICLES_READER_CSS]);
     expect([...html.matchAll(/<[a-z][^>]*\s(on[a-z]+)\s*=/gi)]).toEqual([]);
     const js = readFileSync(new URL("../../site/assets/articles-reader.js", import.meta.url), "utf8");
     const css = readFileSync(new URL("../../site/assets/articles-reader.css", import.meta.url), "utf8");
@@ -3876,7 +3876,7 @@ describe("a build of both kinds of article", () => {
     expect(html).toContain("<p>3 articles · 9 passages (6 checked, 3 not checked yet) · 7 Lean locations · 1 related declaration</p>");
     expect(html).toContain('aria-label="6 checked passages: 4 formalized, 1 statement only, 1 not formalized"');
     // Both rows, each with its own shape.
-    expect(html).toMatch(/data-title="widget lemma" data-passages="3" data-formalized="1" data-libraries="3"/);
+    expect(html).toMatch(/data-title="widget lemma" data-passages="3" data-formalized="1" data-has="formalized statement_only not_formalized" data-libraries="3"/);
     expect(html).toContain('<td class="num">0 of 3 checked</td>');
     // The importance table gains the column, with a zero where nothing is unchecked.
     expect(html).toContain('<th scope="col" class="num"><span class="articles-ico" aria-hidden="true">○</span>Not checked yet</th>');

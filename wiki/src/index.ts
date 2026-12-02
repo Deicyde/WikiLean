@@ -229,7 +229,9 @@ async function renderArticleBase(env: Env, row: ArticleRow): Promise<string> {
   // on the dark surface).
   // v22: the Ledger restyle — the page template carries the shared site header
   // (src/site-shell.ts) instead of its own copy, and links style.css?v=12.
-  const cacheKey = `render:v22:${slug}:${row.version}`;
+  // v23: style.css?v=13 (the /articles key is a closed fold and the sortable column
+  // heads carry a mark), from the UX-audit pass of 2026-12-02.
+  const cacheKey = `render:v23:${slug}:${row.version}`;
   const cached = await env.RENDER_CACHE.get(cacheKey);
   if (cached) return cached;
 
@@ -590,7 +592,8 @@ async function runGuardedArticleBatch(
 app.get("/", async (c) => {
   // v16: the home page's one example is the whole sentence the store carries, not the
   // quote, which the record format caps at twelve words (the UX audit of 2026-12-02, B1).
-  const cacheKey = "page:home:v16";
+  // v17: style.css?v=13.
+  const cacheKey = "page:home:v17";
   const cached = await c.env.RENDER_CACHE.get(cacheKey);
   if (cached) return c.html(cached);
   const html = landingPage(await articlesExample(c.env));
@@ -636,7 +639,7 @@ app.get("/api/articles", async (c) => {
 
 // About describes the current workflow; counts stay with their corpus.
 app.get("/about", async (c) => {
-  const cacheKey = "page:about:v6";  // v6: the Ledger restyle — the shared header and style.css?v=12
+  const cacheKey = "page:about:v7";  // v7: style.css?v=13 (the UX-audit pass of 2026-12-02)
   const cached = await c.env.RENDER_CACHE.get(cacheKey);
   if (cached) return c.html(cached);
   const html = aboutPage();
@@ -719,7 +722,7 @@ app.get("/wikifunctions/verify", async (c) => {
 // Annotation blobs are never parsed here. KV-cached with TTL-only
 // invalidation (a write can be up to 5 minutes stale — fine for a dashboard).
 app.get("/stats", async (c) => {
-  const cacheKey = "page:stats:v9"; // v9: the Ledger restyle — the shared header and style.css?v=12
+  const cacheKey = "page:stats:v10"; // v10: style.css?v=13 (the UX-audit pass of 2026-12-02)
   const cached = await c.env.RENDER_CACHE.get(cacheKey);
   if (cached) return c.html(cached);
   const db = drizzle(c.env.DB);

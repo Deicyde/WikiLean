@@ -555,6 +555,7 @@
     var count = document.getElementById("articles-count");
     var total = Number(table.getAttribute("data-total")) || 0;
     var shards = (table.getAttribute("data-shards") || "").split(/\s+/).filter(Boolean);
+    var universeLibraries = Number(table.getAttribute("data-universe-libraries")) || 0;
     // The statuses a CHECK can give a passage: one with no status yet is in no column and no
     // count, and a statement no library has been searched for takes no share of the bar, as
     // the server-rendered rows have it (articles-render.ts CHECKED_STATUSES).
@@ -643,6 +644,12 @@
       if (notChecked) tr.setAttribute("data-not-checked", String(notChecked));
       tr.setAttribute("data-libraries", String(ids.length));
       tr.setAttribute("data-importance", String(entry.importance || ""));
+      // The statuses the article has at least one passage of, which the list's chips
+      // filter on — the same attribute the server writes (articles-render.ts listRow).
+      var has = [];
+      STATUSES.forEach(function (s) { if ((Number(entry[s]) || 0) > 0) has.push(s); });
+      if (notChecked > 0) has.push("not_checked");
+      tr.setAttribute("data-has", has.join(" "));
       var th = el("th");
       th.setAttribute("scope", "row");
       var a = el("a", null, entry.title);
@@ -657,7 +664,15 @@
       tr.appendChild(el("td", "num", notChecked ? checked + " of " + shown + " checked" : checked));
       var libs = el("td", "num");
       if (!ids.length) {
-        libs.appendChild(el("span", "articles-muted", "none"));
+        // Not "none", which reads as "nothing was searched" — the opposite of what the
+        // reader says about the same article (articles-render.ts emptyLibraryCell).
+        if (checked === 0 && notChecked > 0) {
+          libs.appendChild(el("span", "articles-muted", "not searched yet"));
+        } else {
+          var searched = el("span", "articles-muted", "0 of " + universeLibraries + " searched");
+          searched.setAttribute("title", "Every library of the set was searched and none states a passage of this article");
+          libs.appendChild(searched);
+        }
       } else {
         var names = ids.map(function (id) {
           return Object.prototype.hasOwnProperty.call(libraryNames, id) ? libraryNames[id] : id;
@@ -722,10 +737,13 @@
       rows.forEach(function (tr) { tbody.appendChild(tr); });
       heads.forEach(function (th) {
         var on = th.getAttribute("data-sort") === sortKey;
-        if (on) th.setAttribute("aria-sort", sortDir === 1 ? "ascending" : "descending");
-        else th.removeAttribute("aria-sort");
+        // Every sortable head says it is sortable: aria-sort="none" and a muted "⇅" on
+        // the columns not in force, the direction's arrow on the one that is. Before this
+        // only the active column carried a mark, so sorting looked inert (the UX audit of
+        // 2026-12-02, item 3 and quick win 1) and nobody found "sort by coverage".
+        th.setAttribute("aria-sort", on ? (sortDir === 1 ? "ascending" : "descending") : "none");
         var mark = th.querySelector(".articles-sort-mark");
-        if (mark) mark.textContent = sortDir === 1 ? "▲" : "▼";
+        if (mark) mark.textContent = on ? (sortDir === 1 ? "▲" : "▼") : "⇅";
       });
     };
     heads.forEach(function (th) {
@@ -747,35 +765,99 @@
     });
     if (heads.length) applySort();
 
+    // ---- the list's own filters (status and library) ----
+    // Two facets, combined with AND, the same model an article page's chips use: a second
+    // chip in a row replaces the first, and pressing a pressed chip clears its facet.
+    // An entry matches a status chip when the article has at least one passage of it.
+    var listChips = Array.prototype.slice.call(dashboard.querySelectorAll(".articles-chip[data-list]"));
+    var listClear = document.getElementById("articles-list-clear");
+    var active = { status: null, library: null };
+    var statusesOf = function (tr) { return " " + (tr.getAttribute("data-has") || "") + " "; };
+    var keep = function (has, libraries) {
+      if (active.status && has.indexOf(" " + active.status + " ") === -1) return false;
+      if (active.library === "some" && !(libraries > 0)) return false;
+      if (active.library === "none" && libraries > 0) return false;
+      return true;
+    };
+    var keepRow = function (tr) {
+      return keep(statusesOf(tr), Number(tr.getAttribute("data-libraries")) || 0);
+    };
+    var keepEntry = function (e) {
+      var has = " ";
+      STATUSES.forEach(function (s) { if ((Number(e[s]) || 0) > 0) has += s + " "; });
+      if ((Number(e.not_checked) || 0) > 0) has += "not_checked ";
+      return keep(has, Array.isArray(e.libraries) ? e.libraries.length : 0);
+    };
+    // What the count line says a filter is showing, after the match figure.
+    var facetWords = function () {
+      var words = [];
+      if (active.status) words.push(statusPlural(active.status));
+      if (active.library === "some") words.push("in a library");
+      if (active.library === "none") words.push("with no library yet");
+      return words.length ? " (" + words.join(", ") + ")" : "";
+    };
+
     var render = function () {
       var q = fold(input.value.trim());
+      var filtered = Boolean(q || active.status || active.library);
+      var shown = 0, matched = 0, of = total;
       if (all) {
-        var hits = q ? all.filter(function (e) { return e.key.indexOf(q) !== -1; }) : all;
+        of = all.length;
+        var hits = all.filter(function (e) {
+          return (!q || e.key.indexOf(q) !== -1) && keepEntry(e);
+        });
+        matched = hits.length;
         tbody.textContent = "";
         hits.slice(0, LIMIT).forEach(function (e) { tbody.appendChild(rowFor(e)); });
+        shown = Math.min(matched, LIMIT);
         applySort();
-        if (count) count.textContent = (q ? hits.length + " of " + all.length + " articles match." : all.length + " articles.") +
-          (hits.length > LIMIT ? " Showing the first " + LIMIT + "." : "");
-        return;
+      } else {
+        var rows = Array.prototype.slice.call(tbody.querySelectorAll("tr"));
+        rows.forEach(function (tr) {
+          var ok = (!q || (tr.getAttribute("data-title") || "").indexOf(q) !== -1) && keepRow(tr);
+          tr.hidden = !ok;
+          if (ok) shown += 1;
+        });
+        matched = shown;
       }
-      var rows = Array.prototype.slice.call(tbody.querySelectorAll("tr"));
-      var shown = 0;
-      rows.forEach(function (tr) {
-        var ok = !q || (tr.getAttribute("data-title") || "").indexOf(q) !== -1;
-        tr.hidden = !ok;
-        if (ok) shown += 1;
-      });
-      if (count) count.textContent = q ? shown + " of " + total + " articles match." : total + " articles.";
+      if (count) {
+        count.textContent = (filtered
+          ? matched + " of " + of + " articles match" + facetWords() + "."
+          : of + " articles.") + (matched > shown ? " Showing the first " + shown + "." : "");
+      }
+      if (listClear) listClear.hidden = !filtered;
     };
+    var filterNow = function () {
+      // The server rendered every article: filter in place. Otherwise fetch the index
+      // shards once and filter all of them.
+      if (total > tbody.querySelectorAll("tr").length && shards.length) loadAll(render);
+      else render();
+    };
+    listChips.forEach(function (chip) {
+      chip.addEventListener("click", function () {
+        var value = chip.getAttribute("data-list"), cut = value.indexOf(":");
+        var kind = value.slice(0, cut), id = value.slice(cut + 1);
+        if (kind !== "status" && kind !== "library") return;
+        active[kind] = active[kind] === id ? null : id;
+        listChips.forEach(function (c) {
+          var v = c.getAttribute("data-list"), i = v.indexOf(":");
+          c.setAttribute("aria-pressed", active[v.slice(0, i)] === v.slice(i + 1) ? "true" : "false");
+        });
+        filterNow();
+      });
+    });
+    if (listClear) listClear.addEventListener("click", function () {
+      active.status = null;
+      active.library = null;
+      input.value = "";
+      listChips.forEach(function (c) { c.setAttribute("aria-pressed", "false"); });
+      filterNow();
+      input.focus();
+    });
     var timer = null;
     input.addEventListener("input", function () {
       clearTimeout(timer);
-      timer = setTimeout(function () {
-        // The server rendered every article: filter in place. Otherwise
-        // fetch the index shards once and filter all of them.
-        if (total > tbody.querySelectorAll("tr").length && shards.length) loadAll(render);
-        else render();
-      }, 120);
+      timer = setTimeout(filterNow, 120);
     });
   }
 })();

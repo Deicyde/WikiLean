@@ -57,15 +57,15 @@ import {
 import type { MergedArticle, MergedBundle, MergedLocation } from "./articles-overlay.js";
 
 // Asset versions: bump with any change to site/assets/articles.{css,js}.
-export const ARTICLES_CSS = "/assets/articles.css?v=17";
-export const ARTICLES_JS = "/assets/articles.js?v=10";
+export const ARTICLES_CSS = "/assets/articles.css?v=18";
+export const ARTICLES_JS = "/assets/articles.js?v=11";
 // The article reader (articlesReaderPage) and the view switch on its card list: bump with any
 // change to site/assets/articles-reader.{css,js}.
 export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=11";
 export const ARTICLES_READER_JS = "/assets/articles-reader.js?v=9";
 // The shared layer (the restyle of 2026-11-19): the token set, the one site header and
 // the status token. home.ts and pages.ts pin the same version.
-const STYLE_CSS = "/assets/style.css?v=12";
+const STYLE_CSS = "/assets/style.css?v=13";
 
 const text = (s: string) => htmlEscape(String(s ?? ""), false);
 const attr = (s: string) => htmlEscape(String(s ?? ""), true);
@@ -795,7 +795,9 @@ function mapKey(byStatus: Record<SummaryStatus, number>): string {
   const rows = shownStatuses(byStatus).map((s) =>
     `<li data-status="${s}">${swatch(s)}${tok(s)}<span><b>${text(STATUS[s].label)}</b>` +
     `<span class="wl-key-mean">${text(READER_LEGEND[s])}</span></span></li>`).join("");
-  return `<div class="wl-key"><h2>Key</h2><ul>${rows}</ul></div>`;
+  // Closed: the words are in every chip's title and in the "About this page" fold, and
+  // open it costs the list page 160px of first screen (the UX audit of 2026-12-02, item 3).
+  return `<details class="wl-key"><summary>Key</summary><ul>${rows}</ul></details>`;
 }
 
 // ---- quotes ----------------------------------------------------------------
@@ -2652,9 +2654,22 @@ function covWords(byStatus: Record<SummaryStatus, number>, notChecked: number): 
   return parts.length ? `<span class="articles-cov-words">${parts.join("")}</span>` : "";
 }
 
+// The LIBRARIES cell of an article no library holds a match in. "none" read as "nothing
+// was searched", which is the opposite of what the reader says about the same article
+// ("Searched 48 libraries — not found"; the UX audit of 2026-12-02, B4). The two pages now
+// agree: a searched article says how many libraries came back empty, and an article whose
+// statements no locate run has looked for says that instead.
+function emptyLibraryCell(searched: boolean, universeLibraries: number): string {
+  if (!searched) return `<span class="articles-muted">not searched yet</span>`;
+  return `<span class="articles-muted" title="Every library of the set was searched and none states a passage of this article">` +
+    `0 of ${int(universeLibraries)} searched</span>`;
+}
+
 // One row of that list. Every key the script sorts by is a data attribute, so sorting
 // never re-reads a cell, and the library names a row counts are its cell's title.
-function listRow(row: DashboardRow, libs: Map<string, LibraryView>): string {
+// data-has lists the statuses the article has at least one passage of, which is what the
+// list's status chips filter on.
+function listRow(row: DashboardRow, libs: Map<string, LibraryView>, universeLibraries: number): string {
   const byStatus = shownStatusCounts(row as unknown as Partial<Record<SummaryStatus, number>>);
   const shown = passagesShown(row.passages, row.unresolved);
   const notChecked = count(byStatus.not_checked);
@@ -2666,14 +2681,39 @@ function listRow(row: DashboardRow, libs: Map<string, LibraryView>): string {
   // track when there are none (the statement-set design, section 3).
   const bar = statusBar(byStatus, notChecked ? "checked passage" : "passage", notChecked ? "checked passages" : "passages")
     || (notChecked > 0 ? emptyStatusBar(notChecked) : `<span class="articles-muted">no status yet</span>`);
+  const has = ARTICLE_STATUSES.filter((s) => count(byStatus[s]) > 0);
   return `<tr data-title="${attr(foldTitle(row.title))}" data-passages="${int(checked)}" data-formalized="${int(byStatus.formalized)}"` +
     `${notChecked ? ` data-not-checked="${int(notChecked)}"` : ""}` +
+    ` data-has="${attr(has.join(" "))}"` +
     ` data-libraries="${int(ids.length)}" data-importance="${attr(String(row.importance ?? ""))}">` +
     `<th scope="row"><a href="${attr(row.href)}">${text(row.title)}</a></th>` +
     `<td class="articles-cov">${bar}${covWords(byStatus, notChecked)}</td>` +
     `<td class="num">${notChecked > 0 ? `${int(checked)} of ${int(shown)} checked` : int(checked)}</td>` +
     `<td class="num">${ids.length ? `<span title="${attr(names)}">${plural(ids.length, "library", "libraries")}</span>`
-      : `<span class="articles-muted">none</span>`}</td></tr>`;
+      : emptyLibraryCell(checked > 0 || notChecked === 0, universeLibraries)}</td></tr>`;
+}
+
+// The list's own filters (the UX audit of 2026-12-02, item 3): one status facet and one
+// library facet, combined with AND, exactly as an article page's chips are (articles.js
+// reads data-list and sets aria-pressed). Progressive enhancement — without the script
+// the list is still the whole list, in title order, so the chips do nothing and the page
+// is not broken by them; the script is what makes them filter.
+function listFilters(statuses: SummaryStatus[]): string {
+  const chips = statuses.map((s) =>
+    `<button type="button" class="articles-chip" data-list="status:${s}" data-status="${s}" aria-pressed="false"` +
+    ` title="${attr(`Show only articles with at least one passage that is ${STATUS[s].label.toLowerCase()}: ${READER_LEGEND[s]}`)}">` +
+    `${swatch(s)}${tok(s)}${text(STATUS[s].label)}</button>`).join("");
+  const libraries =
+    `<button type="button" class="articles-chip" data-list="library:some" aria-pressed="false"` +
+    ` title="Show only articles at least one Lean library holds a match in">In a library</button>` +
+    `<button type="button" class="articles-chip" data-list="library:none" aria-pressed="false"` +
+    ` title="Show only articles no searched library holds a match in — where a contribution is most useful">No library yet</button>`;
+  return `<div class="articles-list-filters">` +
+    `<div class="articles-strip-row"><span class="articles-strip-h" id="articles-h-fstatus">Status</span>` +
+    `<div class="articles-chips" role="group" aria-labelledby="articles-h-fstatus">${chips}</div></div>` +
+    `<div class="articles-strip-row"><span class="articles-strip-h" id="articles-h-flib">Library</span>` +
+    `<div class="articles-chips" role="group" aria-labelledby="articles-h-flib">${libraries}` +
+    `<button type="button" class="articles-clear" id="articles-list-clear" hidden>Show all articles</button></div></div></div>`;
 }
 
 // The dashboard's "About this build": the build's campaign and date, then each
@@ -2783,7 +2823,7 @@ export function articlesDashboardPage(input: DashboardInput): string {
     .map(([key, bucket]) => `<tr><th scope="row">${text(importanceLabel(key))}</th><td class="num">${int(bucket?.articles)}</td><td class="num">${int(passagesShown(bucket?.passages, bucket?.by_status?.unresolved))}</td>${statusCells(bucket?.by_status, buildStatuses)}</tr>`)
     .join("");
   const hasImportance = Object.keys(counts.by_importance ?? {}).some((key) => key !== "unknown");
-  const list = rows.map((row) => listRow(row, libs)).join("\n");
+  const list = rows.map((row) => listRow(row, libs, count(current.universe.libraries))).join("\n");
   const shown = rows.length;
   const showing = q
     ? `${matched} of ${total} articles match “${text(q)}”${matched > shown ? `; showing the first ${shown}` : ""}.`
@@ -2817,10 +2857,11 @@ ${countsLine(byStatus, nUnread, [`<b>${plural(count(counts.articles), "article",
   plural(nPassages, buildNoun.one, buildNoun.many)])}
 ${about}
 <section aria-labelledby="articles-h-list">
-<form class="articles-search" method="get" action="/articles" role="search"><label for="articles-q">Search covered articles</label> <input id="articles-q" name="q" type="search" value="${attr(q)}" maxlength="200" autocomplete="off"> <button type="submit">Search</button></form>
+<form class="articles-search" method="get" action="/articles" role="search"><label for="articles-q">Search covered articles</label> <input id="articles-q" name="q" type="search" value="${attr(q)}" maxlength="200" autocomplete="off" placeholder="e.g. prime number"> <button type="submit">Search</button></form>
+${listFilters(buildStatuses)}
 <p class="articles-count" id="articles-count" role="status">${showing}</p>
 ${mapKey(byStatus)}
-${tableWrap("Articles", `<table class="articles-table articles-list" id="articles-list" data-total="${int(total)}" data-shards="${attr(shards.join(" "))}" data-library-names="${attr(libraryNames)}"><thead><tr>${listHeads()}</tr></thead><tbody>
+${tableWrap("Articles", `<table class="articles-table articles-list" id="articles-list" data-total="${int(total)}" data-shards="${attr(shards.join(" "))}" data-universe-libraries="${int(current.universe.libraries)}" data-library-names="${attr(libraryNames)}"><thead><tr>${listHeads()}</tr></thead><tbody>
 ${list}
 </tbody></table>`)}
 </section>

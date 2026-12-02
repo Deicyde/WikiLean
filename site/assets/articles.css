@@ -320,11 +320,18 @@
 .articles-list .articles-libtag { margin: 0 0 2px; }
 /* A sortable column head: plain text without the script, a button with it
    (articles.js wraps the head's words), and an arrow for the column in force. */
+/* Every sortable head shows a muted "⇅"; the column in force shows its direction's
+   arrow and is the only one in ink. Hiding the mark on the other columns made the
+   table read as three inert words (the UX audit of 2026-12-02, quick win 1). */
 .articles-sort { display: inline-flex; align-items: center; gap: 4px; font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; text-transform: inherit; letter-spacing: inherit; }
 .articles-sort:hover { color: var(--accent); }
-.articles-sort .articles-sort-mark { visibility: hidden; font-size: 10px; }
-[aria-sort] .articles-sort .articles-sort-mark { visibility: visible; }
-[aria-sort] .articles-sort { color: var(--ink); }
+.articles-sort .articles-sort-mark { font-size: 10px; opacity: .5; }
+[aria-sort]:not([aria-sort="none"]) .articles-sort .articles-sort-mark { opacity: 1; }
+[aria-sort]:not([aria-sort="none"]) .articles-sort { color: var(--ink); }
+
+/* The list's status and library facets, above the count line. */
+.articles-list-filters { margin: 0 0 var(--s2); }
+.articles-list-filters .articles-strip-row { margin: 2px 0; }
 .articles-table tbody th { font-weight: 600; }
 .articles-table .num { text-align: right; font-variant-numeric: tabular-nums; }
 .articles-list td.num { font: var(--t-s)/1.5 var(--sans); color: var(--muted); white-space: nowrap; }

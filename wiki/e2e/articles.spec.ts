@@ -306,7 +306,10 @@ test("the list's columns sort, and the server's order stands without the script"
   await page.locator('#articles-list th[data-sort="formalized"]').getByRole("button").click();
   await expect(page.locator('#articles-list th[data-sort="formalized"]')).toHaveAttribute("aria-sort", "descending");
   expect(await titles()).toEqual(["Gadget (mathematics)", "Widget lemma"]);
-  await expect(article).not.toHaveAttribute("aria-sort", /./);
+  // The column not in force still says it is sortable: aria-sort="none" and a muted mark,
+  // so the table reads as sortable before anything is clicked (the UX audit, quick win 1).
+  await expect(article).toHaveAttribute("aria-sort", "none");
+  await expect(article.locator(".articles-sort-mark")).toHaveText("⇅");
   // Without the script the heads are plain words over the server's own order.
   await page.setContent("");
   const res = await page.request.get("/articles");

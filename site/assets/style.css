@@ -174,17 +174,23 @@ body {
   background: none; box-shadow: none; border: 1px dashed var(--st);
 }
 
-/* The map Key (from the "Terrain" direction): a bordered, titled box that
-   appears on every page showing a coverage bar, so nobody has to guess what a
-   fill means. Each row is swatch · token · word · meaning. */
+/* The map Key (from the "Terrain" direction): a box that says what a coverage
+   bar's fills mean, on every page showing one. Each row is swatch · token ·
+   word · meaning. It is a CLOSED fold: open, it took 160px above the first row
+   of /articles and pushed the table off a 900px screen (the UX audit of
+   2026-12-02, item 3), and every chip repeats its words in a title. */
 .wl-key {
   margin: var(--s4) 0; padding: var(--s3) var(--s4);
   border: 1px solid var(--line-strong); border-radius: 4px; background: var(--surface);
 }
-.wl-key > h2, .wl-key > h3 {
-  margin: 0 0 var(--s2); font: 700 var(--t-xs)/1.4 var(--sans);
+.wl-key > h2, .wl-key > h3, .wl-key > summary {
+  margin: 0; font: 700 var(--t-xs)/1.4 var(--sans);
   letter-spacing: 0.1em; text-transform: uppercase; color: var(--faint);
 }
+.wl-key > h2, .wl-key > h3 { margin-bottom: var(--s2); }
+.wl-key > summary { cursor: pointer; width: max-content; max-width: 100%; }
+.wl-key > summary:hover { color: var(--accent); }
+.wl-key[open] > summary { margin-bottom: var(--s2); }
 .wl-key ul {
   list-style: none; margin: 0; padding: 0; display: grid;
   grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: var(--s1) var(--s4);
