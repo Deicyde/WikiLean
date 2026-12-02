@@ -61,7 +61,7 @@ export const ARTICLES_CSS = "/assets/articles.css?v=18";
 export const ARTICLES_JS = "/assets/articles.js?v=11";
 // The article reader (articlesReaderPage) and the view switch on its card list: bump with any
 // change to site/assets/articles-reader.{css,js}.
-export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=11";
+export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=12";
 export const ARTICLES_READER_JS = "/assets/articles-reader.js?v=9";
 // The shared layer (the restyle of 2026-11-19): the token set, the one site header and
 // the status token. home.ts and pages.ts pin the same version.
@@ -94,22 +94,27 @@ export type DashboardRow = IndexEntry & { href: string };
 
 // ---- vocabulary ------------------------------------------------------------
 
-const STATUS: Record<SummaryStatus, { label: string; icon: string; plural: string }> = {
-  formalized: { label: "Formalized", icon: "✓", plural: "formalized" },
-  statement_only: { label: "Statement only", icon: "◐", plural: "statement only" },
-  partial: { label: "Partial", icon: "◔", plural: "partial" },
+// `short` is the status in ONE compact form, for a surface too narrow for the pill: the
+// reader index's row, where the status used to be spelled a third way ("not found", which
+// reads as a lookup error rather than as the claim the site is making; the UX audit of
+// 2026-12-02, item 4). It is part of this table and travels with it to the scripts in
+// <body data-wl-status>, so there is still exactly one definition of each status's words.
+const STATUS: Record<SummaryStatus, { label: string; icon: string; plural: string; short: string }> = {
+  formalized: { label: "Formalized", icon: "✓", plural: "formalized", short: "formalized" },
+  statement_only: { label: "Statement only", icon: "◐", plural: "statement only", short: "statement only" },
+  partial: { label: "Partial", icon: "◔", plural: "partial", short: "partial" },
   // The glyph is the empty set, not a cross (the Ledger restyle, 2026-11-19). A cross
   // reads as "wrong" or "failed"; the status claims that the set of formalizations found
   // is empty, which is what the empty set says, and it is at home on this site. The word
   // is unchanged, and so is the meaning.
-  not_formalized: { label: "Not formalized", icon: "∅", plural: "not formalized" },
+  not_formalized: { label: "Not formalized", icon: "∅", plural: "not formalized", short: "not formalized" },
   // Phase 1 (the statement-set design, section 3): the statement was cut and no library has
   // been searched for it. Shown only where there is one (shownStatuses), and never counted,
   // coloured or worded as "not formalized", which is the opposite claim.
-  not_checked: { label: "Not checked yet", icon: "○", plural: "not checked yet" },
+  not_checked: { label: "Not checked yet", icon: "○", plural: "not checked yet", short: "not checked yet" },
   // Never shown: a passage with no status is set aside (ARTICLE_STATUSES, below), so it gets no
   // status word, icon or count anywhere; this entry only completes the record.
-  unresolved: { label: "No status yet", icon: "", plural: "with no status yet" },
+  unresolved: { label: "No status yet", icon: "", plural: "with no status yet", short: "no status yet" },
 };
 const STATUS_ORDER: SummaryStatus[] = ["formalized", "statement_only", "partial", "not_formalized", "not_checked", "unresolved"];
 // The statuses the pages show. A passage with no status ("unresolved" in the store) gets no
@@ -2492,9 +2497,19 @@ function readerIndex(passages: ArticlesPassage[], placed: Set<string>, ctx: Card
       ? full.html
       : renderQuote({ exact: String(passage.quote?.exact ?? "") }, quoteCapped(passage)).exact +
         (quoteCapped(passage) ? QUOTE_CONTINUES : "");
+    // The declaration with its namespace, dimmed before the emphasised final segment, as
+    // the card renders it: the namespace is what tells a mathematician what a declaration
+    // is about, and two declarations with the same final segment used to read alike.
+    // An absence says the status's own word and the scope of the claim, never "not found".
+    const searched = count(passage.absence?.libraries);
     const leadHtml = head
-      ? `<code>${text(String(head.loc.declaration ?? "").split(".").pop() ?? "")}</code>${head.more ? ` +${int(head.more)}` : ""}`
-      : status === "not_formalized" ? "not found" : "";
+      ? `${declName(String(head.loc.declaration ?? ""))}${head.more ? ` +${int(head.more)}` : ""}`
+      : status === "not_formalized"
+      ? `<span class="atlr-row-st" data-status="${status}">${text(STATUS[status].short)}` +
+        `${searched ? ` · ${int(searched)} libraries searched` : ""}</span>`
+      // A statement nothing has searched for says neither: its lead is empty, because
+      // there is no claim to make about it. It is never shown as an absence.
+      : "";
     groups[groups.length - 1].rows.push(`<li><a class="atlr-row" href="#p-${hex}" data-p="${hex}" data-status="${status}"` +
       ` title="${attr(plainHead(passage, 220))}">` +
       `<span class="atlr-swatch" data-status="${status}" aria-hidden="true"></span>` +

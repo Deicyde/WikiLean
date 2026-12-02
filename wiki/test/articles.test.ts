@@ -2521,8 +2521,8 @@ describe("articles security headers and CSP", () => {
     expect(data, "the status table on <body>").not.toBeNull();
     const table = JSON.parse(data![1].replace(/&quot;/g, '"').replace(/&#x27;/g, "'").replace(/&amp;/g, "&")) as
       Record<string, { label: string; icon: string; plural: string }>;
-    expect(table.not_formalized).toEqual({ label: "Not formalized", icon: "∅", plural: "not formalized" });
-    expect(table.formalized).toEqual({ label: "Formalized", icon: "✓", plural: "formalized" });
+    expect(table.not_formalized).toEqual({ label: "Not formalized", icon: "∅", plural: "not formalized", short: "not formalized" });
+    expect(table.formalized).toEqual({ label: "Formalized", icon: "✓", plural: "formalized", short: "formalized" });
     // Only the statuses the build shows: nothing in this one is unchecked, so the page
     // carries no "not checked yet" in its data either, exactly as it carries none in its text.
     expect(Object.keys(table)).toEqual(["formalized", "statement_only", "partial", "not_formalized"]);
@@ -3396,7 +3396,12 @@ describe("the article reader", () => {
       .toEqual(["Statement", "Definitions", "Statement › Bounds"]);
     expect(html).toContain('<a class="atlr-row" href="#p-91aa02de" data-p="91aa02de" data-status="not_formalized"' +
       ' title="a widget is balanced if every gadget has equal weight">');
-    expect(html).toContain("not found</span></a>");
+    // The row's absence says the status's own word and the scope of the claim. The bare
+    // "not found" is gone; the absence box's scoped sentence, which is honest, stays.
+    expect(html).not.toContain(">not found<");
+    expect(html).toContain('<span class="atlr-row-st" data-status="not_formalized">not formalized · 5 libraries searched</span>');
+    // A located row keeps the declaration's namespace, not its final segment alone.
+    expect(html).toContain('<span class="articles-ns">Widget.<wbr></span><b>exists_<wbr>spanning_<wbr>gadget</b>');
   });
 
   it("names a passage the revision leaves unmarked, and still gives it its panel", async () => {
@@ -3756,7 +3761,8 @@ describe("the article reader on a statement-only article", () => {
     expect(html).toContain('<span class="articles-sr">Not checked yet: </span>');
     // A row's lead names the declaration, or says "not found" for an absence: a statement
     // nothing searched for has neither, and its lead is empty.
-    expect(html).not.toContain('<span class="atlr-row-lead">not found');
+    expect(html).not.toContain(">not found<");
+    expect(html).not.toContain("atlr-row-st");
     expect(html.match(/<span class="atlr-row-lead"><\/span>/g)).toHaveLength(3);
     expect(html).toContain('<link rel="stylesheet" href="' + ARTICLES_READER_CSS + '">');
   });

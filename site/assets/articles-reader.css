@@ -218,6 +218,13 @@ mark.atl.is-off, mark.atl.is-off .mwe-math-element-block { background: none; bor
 .atlr-row-text .articles-math-display { display: inline; }
 .atlr-row-lead { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--faint); font: 0.7rem/1.45 var(--mono); }
 .atlr-row-lead code { font: inherit; color: var(--muted); }
+/* The declaration keeps its namespace, dimmed before the final segment, as the card
+   renders it (articles-render.ts declName). */
+.atlr-row-lead .articles-decl { font: inherit; }
+.atlr-row-lead .articles-ns { color: var(--faint); }
+.atlr-row-lead .articles-decl b { color: var(--ink); font-weight: 600; }
+/* An absence says the status's own word, not "not found" (the UX audit, item 4). */
+.atlr-row-st { font-family: var(--sans); color: var(--st-ink); }
 .atlr-row-note { color: var(--c-partial-ink); }
 .atlr-keys { margin: var(--s4) 0 0; font: var(--t-xs)/1.6 var(--sans); color: var(--muted); }
 .atlr-keys kbd { display: inline-block; min-width: 1.2em; padding: 0 4px; border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: 3px; background: var(--surface); font: 11px/1.5 var(--mono); text-align: center; }
