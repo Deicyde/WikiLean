@@ -343,6 +343,25 @@
       .replace(/"/g, "&quot;");
   }
 
+  // One off-article container for the annotations' descriptions. A description target
+  // may be display:none — accname resolves it either way — and keeping it out of the
+  // article means the sentence is never read as part of the prose.
+  let descBox = null;
+  let descN = 0;
+  function describe(sentence) {
+    if (!descBox) {
+      descBox = document.createElement("div");
+      descBox.id = "wl-anno-desc";
+      descBox.hidden = true;
+      document.body.appendChild(descBox);
+    }
+    const span = document.createElement("span");
+    span.id = "wl-anno-d-" + ++descN;
+    span.textContent = sentence;
+    descBox.appendChild(span);
+    return span.id;
+  }
+
   // Touch / no-hover devices can't trigger mouseenter, so a tap must reveal the
   // tooltip (and not just follow the wrapped Wikipedia link). On hover-capable
   // devices we leave clicks alone so inner links still navigate normally.
@@ -359,28 +378,46 @@
     const annos = idxs.map((i) => annotations[i]).filter(Boolean);
     if (!annos.length) return;
 
-    // Make each annotation reachable and announced for keyboard / screen-reader
-    // users. aria-label includes the term text so the accessible name is not
-    // lost when we override it with the status summary.
-    el.setAttribute("tabindex", "0");
-    el.setAttribute("role", "button");
+    // The annotation's status sentence, as a DESCRIPTION rather than a label: an
+    // aria-label that restates the wrapped words and then adds the status is an
+    // accessible name a speech-input user cannot say and, where the wrap covers a
+    // formula, one that leaves out text the element shows (WCAG 2.5.3, axe
+    // label-content-name-mismatch). The name is now the wrapped words themselves and
+    // the sentence rides aria-describedby, in a container outside the article so a
+    // screen reader reading the prose never meets it twice (the UX audit of
+    // 2026-12-02, B11).
     const a0 = annos[0];
-    let aria = (el.textContent || "").trim() + ": " + a0.status.replace("_", " ");
-    if (a0.decl) aria += ", Mathlib " + a0.decl;
-    if (annos.length > 1) aria += " (+" + (annos.length - 1) + " more)";
-    el.setAttribute("aria-label", aria);
+    let sentence = a0.status.replace("_", " ");
+    if (a0.decl) sentence += ", Mathlib " + a0.decl;
+    if (annos.length > 1) sentence += " (+" + (annos.length - 1) + " more)";
+    el.setAttribute("aria-describedby", describe(sentence));
+
+    // One control, not two. A wrap that covers Wikipedia prose usually covers the
+    // article's own links, and a role="button" holding focusable links is two widgets
+    // in one place: axe nested-interactive, 44 nodes on /Abelian_group, and a keyboard
+    // user who cannot tell which of them Enter will act on (the UX audit of
+    // 2026-12-02, B12). So the wrap becomes a button ONLY where it holds nothing
+    // focusable. Where it does, the links stay the controls they are, the tooltip
+    // opens when focus enters the wrap from any of them, and the status still reaches
+    // a screen reader through the description above.
+    const inner = el.querySelector("a[href], button, input, select, textarea, [tabindex]");
+    if (!inner) {
+      el.setAttribute("tabindex", "0");
+      el.setAttribute("role", "button");
+      // Enter/Space pins the tooltip open and moves focus into it (fix #4).
+      el.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter" && e.key !== " ") return;
+        e.preventDefault();
+        e.stopPropagation();
+        pinTooltip(el, annos);
+      });
+    }
 
     el.addEventListener("mouseenter", () => showTooltip(el, annos));
     el.addEventListener("mouseleave", scheduleHide);
-    el.addEventListener("focus", () => showTooltip(el, annos));
-    el.addEventListener("blur", scheduleHide);
-    // Enter/Space pins the tooltip open and moves focus into it (fix #4).
-    el.addEventListener("keydown", (e) => {
-      if (e.key !== "Enter" && e.key !== " ") return;
-      e.preventDefault();
-      e.stopPropagation();
-      pinTooltip(el, annos);
-    });
+    // focusin, not focus: it bubbles, so a link inside the wrap opens the tooltip too.
+    el.addEventListener("focusin", () => showTooltip(el, annos));
+    el.addEventListener("focusout", scheduleHide);
     el.addEventListener("click", (e) => {
       if (!noHover) return; // hover devices: let the wrapped link navigate
       e.preventDefault();

@@ -239,7 +239,10 @@ mark.atl.is-off, mark.atl.is-off .mwe-math-element-block { background: none; bor
 /* An absence says the status's own word, not "not found" (the UX audit, item 4). */
 .atlr-row-st { font-family: var(--sans); color: var(--st-ink); }
 .atlr-row-note { color: var(--c-partial-ink); }
-.atlr-keys { margin: var(--s4) 0 0; font: var(--t-xs)/1.6 var(--sans); color: var(--muted); }
+/* The stepper's keys are advertised at the HEAD of the index, before a passage is
+   picked — at its foot they sat below the whole list and nobody scrolling for a
+   passage ever reached them (the UX audit of 2026-12-02, quick win 10). */
+.atlr-keys { margin: 0 0 var(--s3); font: var(--t-xs)/1.6 var(--sans); color: var(--muted); }
 .atlr-keys kbd { display: inline-block; min-width: 1.2em; padding: 0 4px; border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: 3px; background: var(--surface); font: 11px/1.5 var(--mono); text-align: center; }
 .atlr-panel .articles-legend-rel { margin-top: 10px; }
 

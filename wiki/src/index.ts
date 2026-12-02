@@ -231,7 +231,10 @@ async function renderArticleBase(env: Env, row: ArticleRow): Promise<string> {
   // (src/site-shell.ts) instead of its own copy, and links style.css?v=12.
   // v23: style.css?v=13 (the /articles key is a closed fold and the sortable column
   // heads carry a mark), from the UX-audit pass of 2026-12-02.
-  const cacheKey = `render:v23:${slug}:${row.version}`;
+  // v24: the revision's own markup is repaired for accessibility as it is served
+  // (engine/a11y.ts), and script.js?v=9 makes one control of an annotation that wraps
+  // the article's links instead of two (the same pass, B12).
+  const cacheKey = `render:v24:${slug}:${row.version}`;
   const cached = await env.RENDER_CACHE.get(cacheKey);
   if (cached) return cached;
 
@@ -722,7 +725,7 @@ app.get("/wikifunctions/verify", async (c) => {
 // Annotation blobs are never parsed here. KV-cached with TTL-only
 // invalidation (a write can be up to 5 minutes stale — fine for a dashboard).
 app.get("/stats", async (c) => {
-  const cacheKey = "page:stats:v10"; // v10: style.css?v=13 (the UX-audit pass of 2026-12-02)
+  const cacheKey = "page:stats:v11"; // v11: a link in a grey paragraph is underlined (quick win 11)
   const cached = await c.env.RENDER_CACHE.get(cacheKey);
   if (cached) return c.html(cached);
   const db = drizzle(c.env.DB);

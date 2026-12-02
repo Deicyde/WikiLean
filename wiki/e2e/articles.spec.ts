@@ -694,10 +694,16 @@ test.describe("the article reader", () => {
     await page.goto(WIDGET);
     await expect(page.locator("#atlr-article mark.atl[role=button]")).toHaveCount(3);
     const stop = page.locator('#atlr-article mark.atl[data-p="5b0e44a1"][role=button]');
-    // The name holds every word the highlight shows — here the passage's three marks, which
-    // run through a link — and not the store's quote, which the format caps twelve words in
-    // (WCAG 2.5.3; the quote itself is on the card).
-    await expect(stop).toHaveAccessibleName(/^Moreover, the number of spanning gadgets of a widget is at most its rank\.: statement only, TauCeti /);
+    // The name is the highlight's own words and nothing else — this mark's run of the
+    // passage, which a link cuts in three — so a speech-input user can say exactly what
+    // they can see (WCAG 2.5.3; the UX audit of 2026-12-02, B11). The status sentence is
+    // a DESCRIPTION, read after the words rather than in place of them.
+    await expect(stop).toHaveAccessibleName("Moreover, the number of");
+    await expect(stop).toHaveAccessibleDescription(/^statement only, TauCeti /);
+    await expect(stop).not.toHaveAttribute("aria-label", /./);
+    // Every passage's description sits outside the article, so the prose reads once.
+    await expect(page.locator("#atlr-article #atlr-mark-desc")).toHaveCount(0);
+    await expect(page.locator("#atlr-mark-desc span")).toHaveCount(3);
     await stop.focus();
     await page.keyboard.press("Enter");
     await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-5b0e44a1");
@@ -1128,7 +1134,8 @@ test.describe("a statement-only article", () => {
     await page.goto(SPROCKET);
     await expect(page.locator("#atlr-article mark.atl[role=button]")).toHaveCount(3);
     const stop = page.locator('#atlr-article mark.atl[data-p="a1b2c3d4"][role=button]');
-    await expect(stop).toHaveAccessibleName(/^every sprocket admits a balanced cog: not checked yet$/);
+    await expect(stop).toHaveAccessibleName("every sprocket admits a balanced cog");
+    await expect(stop).toHaveAccessibleDescription("not checked yet");
     await stop.focus();
     await page.keyboard.press("Enter");
     await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-a1b2c3d4");

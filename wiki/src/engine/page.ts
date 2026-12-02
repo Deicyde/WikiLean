@@ -4,6 +4,7 @@
 // the annotation wrapping in <main> is byte-identical to the static site.
 
 import { isNativeItem, legacyAnchorOccurrences } from "../native-companion.js";
+import { accessibleArticleBody } from "./a11y.js";
 import { formalLinks } from "./formal-links.js";
 import { htmlEscape } from "./html.js";
 import { SEARCHBOX_CSS, SEARCHBOX_HTML, SEARCHBOX_SCRIPT } from "./searchbox.js";
@@ -255,7 +256,7 @@ ${siteHeader({
     </span>
   </div>`)}
 <main class="wl-article-body">
-${body}
+${accessibleArticleBody(body)}
 </main>
 ${unresolvedPanel}
 <footer class="wl-attribution">
@@ -301,7 +302,7 @@ document.addEventListener("click",function(e){if(!p.hidden&&!p.contains(e.target
 document.addEventListener("keydown",function(e){if(e.key==="Escape"&&!p.hidden){set(false);b.focus();}});})();
 </script>
 ${SEARCHBOX_SCRIPT}
-<script src="/assets/script.js?v=8"></script>
+<script src="/assets/script.js?v=9"></script>
 </body>
 </html>
 `;

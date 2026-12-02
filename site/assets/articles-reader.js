@@ -261,6 +261,19 @@
     });
   }
 
+  // ---- the revision's own tables: a header cell with nothing in it ----
+  // A pinned Wikipedia table often opens with a blank corner cell above the column of
+  // row headings, which is a <th> a screen reader reads as an unnamed column (axe
+  // empty-table-header; the UX audit of 2026-12-02, quick win 4). The revision's bytes
+  // are the builder's and stay that way, so the name is added here, in the browser, and
+  // says what the cell is rather than inventing a heading the article never wrote.
+  each(art.querySelectorAll("th"), function (cell) {
+    if (cell.textContent.trim() || cell.getAttribute("aria-label") || cell.getAttribute("aria-labelledby")) return;
+    var row = cell.parentNode;
+    var first = row && row.firstElementChild === cell;
+    cell.setAttribute("aria-label", first ? "Row heading" : "Column heading");
+  });
+
   // ---- the passages, in reading order ----
   var info = {};
   var order = [];
@@ -299,31 +312,36 @@
     if (p) p.row = row;
   });
 
-  // The highlight's own words, for its accessible name: the text of every mark of the
-  // passage, in document order. A mark covers the WHOLE passage while data-first is the
-  // store's quote, which the record format caps at twelve words, so a name built from the
-  // quote would leave out text the button shows: WCAG 2.5.3 (Label in Name), which axe
-  // reports as label-content-name-mismatch. The quote is the fallback for a passage the
-  // revision leaves unmarked (no button, so nothing to contain).
-  function marked(p) {
-    var words = "";
-    for (var i = 0; i < p.marks.length; i++) {
-      var mark = p.marks[i];
-      // innerText, not textContent: the stored revision keeps each formula's TeX
-      // annotation, which MathML never draws (articles-reader.css), and a name must be
-      // the words the highlight SHOWS. textContent would read the TeX source aloud.
-      var shown = typeof mark.innerText === "string" ? mark.innerText : mark.textContent;
-      words += shown || "";
-    }
-    return words.replace(/\s+/g, " ").trim();
-  }
-
-  function label(p) {
+  // A highlight's accessible NAME is its own words -- the text the reader can see and a
+  // speech-input user can say (WCAG 2.5.3, Label in Name; axe
+  // label-content-name-mismatch). It used to be an aria-label that began with those
+  // words and went on with the status, which is a name that contains text the button
+  // does not show and, where the mark holds a formula, dropped text it does. So the
+  // mark carries NO aria-label at all: the name falls out of its contents, and the
+  // status sentence rides aria-describedby instead, read after the words
+  // (the UX audit of 2026-12-02, B11).
+  //
+  // The descriptions live in one container outside the article, so the sentence is
+  // never read twice by a screen reader going through the prose. A description target
+  // may be display:none -- accname resolves it anyway -- and keeping it out of the flow
+  // keeps the revision's own text exactly as the builder wrote it.
+  var descBox = null;
+  function describedBy(p, mark) {
     var st = STATUS[p.status];
-    var shown = marked(p) || p.first;
-    var words = (shown ? shown + ": " : "") + st[1].toLowerCase();
+    var words = st[1].toLowerCase();
     if (p.lead) words += ", " + (p.leadLib ? p.leadLib + " " : "") + p.lead + (p.more ? " (+" + p.more + ")" : "");
-    return words;
+    if (!descBox) {
+      descBox = document.createElement("div");
+      descBox.id = "atlr-mark-desc";
+      descBox.hidden = true;
+      document.body.appendChild(descBox);
+    }
+    var id = "atlr-d-" + p.hex;
+    var box = document.createElement("span");
+    box.id = id;
+    box.textContent = words;
+    descBox.appendChild(box);
+    mark.setAttribute("aria-describedby", id);
   }
   // One keyboard stop per passage: its first highlight that is not inside a link (a button
   // inside a link would be two controls in one). A passage whose every run is link text is
@@ -337,7 +355,7 @@
       if (!mark.closest("a")) {
         mark.setAttribute("tabindex", "0");
         mark.setAttribute("role", "button");
-        mark.setAttribute("aria-label", label(p));
+        describedBy(p, mark);
         p.stop = mark;
         break;
       }

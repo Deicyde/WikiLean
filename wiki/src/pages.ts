@@ -185,6 +185,12 @@ th{background:var(--sunken);text-transform:uppercase;letter-spacing:.06em;font-s
 tr:last-child td{border-bottom:none}
 a{color:var(--accent);text-decoration:none;text-underline-offset:3px}
 a:hover{text-decoration:underline}
+/* A link inside a grey paragraph is told apart from the text around it by colour
+   alone, and the accent on --muted measures 1.2:1 — far under the 3:1 WCAG 1.4.1
+   wants of a non-underlined link (axe link-in-text-block, the UX audit of
+   2026-12-02, quick win 11). In running grey prose the link is underlined; in a
+   table cell or a nav row, where it is the whole of the text, it is not. */
+.lead a,.muted a,.wl-stats-foot a{text-decoration:underline}
 .muted{color:var(--muted)}
 button.revert{font:var(--t-xs)/1.5 var(--sans);padding:3px 10px;border:1px solid var(--line-strong);border-radius:3px;background:var(--surface);color:var(--ink);cursor:pointer;margin-right:4px}
 button.revert:hover{border-color:var(--accent);color:var(--accent)}
@@ -281,7 +287,10 @@ export function historyPage(
     `<h1>Revision history — <a href="/${encodeURIComponent(slug)}">${htmlEscape(displayTitle, false)}</a></h1>` +
     `<p class="lead">${rows.length} revision${rows.length === 1 ? "" : "s"}, newest first.</p>` +
     `<div style="overflow-x:auto">` +
-    `<table><thead><tr><th>When</th><th>Editor</th><th>Annotations</th><th>Comment</th><th></th></tr></thead><tbody>` +
+    // A header cell with nothing in it is a column a screen reader cannot name, so the
+    // action columns say what they hold in an aria-label (axe empty-table-header, the UX
+    // audit of 2026-12-02, quick win 4).
+    `<table><thead><tr><th>When</th><th>Editor</th><th>Annotations</th><th>Comment</th><th aria-label="Actions"></th></tr></thead><tbody>` +
     rows
       .map((r, i) => {
         const who = r.userId ? htmlEscape(r.userName ?? r.userId, false) : '<span class="muted">system</span>';
@@ -396,7 +405,7 @@ export function recentChangesPage(
     scopeBar +
     `<p class="wl-filterbar">Show: ${kindLinks}</p>` +
     `<div style="overflow-x:auto">` +
-    `<table><thead><tr><th>When</th><th>Article</th><th>Editor</th><th>Kind</th><th>Comment</th><th>Patrol</th><th></th></tr></thead><tbody>` +
+    `<table><thead><tr><th>When</th><th>Article</th><th>Editor</th><th>Kind</th><th>Comment</th><th>Patrol</th><th aria-label="Actions"></th></tr></thead><tbody>` +
     rows
       .map((r) => {
         const who = r.userId ? htmlEscape(r.userName ?? r.userId, false) : '<span class="muted">system</span>';
@@ -496,7 +505,7 @@ export function flagsPage(
       ? `<p class="muted">No open flags — the queue is clear.</p>`
       : `<div style="overflow-x:auto">` +
         `<table><thead><tr><th>Age</th><th>Article</th><th>Annotation</th><th>Reason</th><th>Comment</th>` +
-        (canResolve ? `<th></th>` : "") +
+        (canResolve ? `<th aria-label="Actions"></th>` : "") +
         `</tr></thead><tbody>${rows}</tbody></table></div>`);
 
   const script = canResolve
@@ -919,7 +928,7 @@ export function userProfilePage(
     watchSection +
     `<h2 class="wl-stats-h">Recent revisions</h2>` +
     `<div style="overflow-x:auto"><table>` +
-    `<thead><tr><th>When</th><th>Article</th><th>Kind</th><th>Comment</th><th></th></tr></thead>` +
+    `<thead><tr><th>When</th><th>Article</th><th>Kind</th><th>Comment</th><th aria-label="Actions"></th></tr></thead>` +
     `<tbody>${recentRows}</tbody></table></div>`;
 
   return shell(name, body);
