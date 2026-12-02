@@ -1211,13 +1211,14 @@ test.describe("the built mixed store", () => {
   // The store's quote is the record format's capped head (twelve words); a mark covers the
   // whole passage. An accessible name built from the quote would leave out text the button
   // shows — WCAG 2.5.3, which the hand-written fixtures could not catch, because their marks
-  // are exactly their quotes.
+  // are exactly their quotes. The status rides the description, so the name is the text alone.
   test("a highlight's accessible name holds all of the text it shows", async ({ page }) => {
     await page.goto(CUT);
     const stop = page.locator('#atlr-article mark.atl[data-p="4c9ae6f6"][role=button]');
     const shown = (await stop.innerText()).replace(/\s+/g, " ").trim();
     expect(shown).toBe("A sprocket bundle is a widget equipped with a chosen sprocket over each handle.");
-    await expect(stop).toHaveAccessibleName(`${shown}: not checked yet`);
+    await expect(stop).toHaveAccessibleName(shown);
+    await expect(stop).toHaveAccessibleDescription("not checked yet");
     // The store's own quote of it stops twelve words in, which is why the name is not it.
     const quote = page.locator("#atlr-pp-4c9ae6f6 blockquote.articles-quote mark");
     expect((await quote.textContent())?.trim())
