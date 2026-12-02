@@ -2621,8 +2621,8 @@ describe("article page summary box", () => {
     expect(html.indexOf("wl-articles-box")).toBeLessThan(html.indexOf('<main class="wl-article-body">'));
     // The publish switch and one index shard, nothing else from the store (each kept a minute).
     expect(h.gets).toEqual(["articles/v1/current.json", "articles/v1/index/1.json"]);
-    // The cached base page (render:v23) does not carry the box.
-    const cached = [...h.renderCache.store.entries()].filter(([key]) => key.startsWith("render:v23:"));
+    // The cached base page (render:v24) does not carry the box.
+    const cached = [...h.renderCache.store.entries()].filter(([key]) => key.startsWith("render:v24:"));
     expect(cached).toHaveLength(1);
     expect(String(cached[0][1])).not.toContain("wl-articles-box");
   });
@@ -2660,8 +2660,10 @@ describe("article page summary box", () => {
   });
 });
 
-describe("the articles is kept out of search indexes", () => {
-  it("every answer under /articles and /api/articles carries X-Robots-Tag: noindex, whatever its status", async () => {
+describe("what search engines may index of the articles plane", () => {
+  // Jack's decision of 2026-12-02 (the UX audit's item 8): /articles and the reader
+  // pages are indexed; every other answer of the plane still asks not to be.
+  it("every answer that is not /articles or a reader page carries X-Robots-Tag: noindex", async () => {
     const h = setup();
     bindArticles(h.env, articlesReaderFiles());
     const limited = setup({ brainApiLimiterAllows: false });
@@ -2669,8 +2671,7 @@ describe("the articles is kept out of search indexes", () => {
     const unbound = setup();
     const answers: Array<[string, () => Promise<Response>, number]> = [
       ...([
-        [WIDGET_PATH, 200], [`${WIDGET_PATH}?view=cards`, 200], [`/articles/${WIDGET_PAGEID}`, 200], ["/articles", 200],
-        ["/articles?q=gadg", 200], [`/articles/universe/${FIXTURE_UNIVERSE_SHA}`, 200], ["/articles/9999", 404],
+        [`${WIDGET_PATH}?view=cards`, 200], [`/articles/universe/${FIXTURE_UNIVERSE_SHA}`, 200], ["/articles/9999", 404],
         [`/articles/universe/${"0".repeat(64)}`, 404],
         // Paths no articles route takes answer the site's 404, and are kept out too.
         ["/articles/abc", 404], [`${WIDGET_PATH}/extra`, 404], ["/api/articles/nope", 404],
@@ -2691,6 +2692,12 @@ describe("the articles is kept out of search indexes", () => {
       expect(res.status, label).toBe(status);
       expect(res.headers.get("X-Robots-Tag"), label).toBe("noindex");
     }
+    // The indexable three send no header at all.
+    for (const path of [WIDGET_PATH, `/articles/${WIDGET_PAGEID}`, "/articles", "/articles?q=gadg"]) {
+      const res = await get(h.env, path);
+      expect(res.status, path).toBe(200);
+      expect(res.headers.get("X-Robots-Tag"), path).toBe(null);
+    }
     // Nothing outside the plane: WikiLean's article pages, the box on them included, stay indexable.
     h.db.prepare("UPDATE articles SET wikipedia_title = 'Widget lemma' WHERE slug = ?").run(SLUG);
     for (const path of [`/${SLUG}`, "/about", "/api/articles", "/articlesx", "/"]) {
@@ -2699,13 +2706,13 @@ describe("the articles is kept out of search indexes", () => {
     expect(await (await get(h.env, `/${SLUG}`)).text()).not.toContain("noindex");
   });
 
-  it("every articles page says noindex in its head, once", async () => {
+  it("a page that is not indexed says noindex in its head, once, and an indexed one does not", async () => {
     const h = setup();
     bindArticles(h.env, articlesReaderFiles());
     const limited = setup({ brainApiLimiterAllows: false });
     bindArticles(limited.env);
     const pages: Array<[Harness, string]> = [
-      [h, WIDGET_PATH], [h, `${WIDGET_PATH}?view=cards`], [h, "/articles"], [h, `/articles/universe/${FIXTURE_UNIVERSE_SHA}`],
+      [h, `${WIDGET_PATH}?view=cards`], [h, `/articles/universe/${FIXTURE_UNIVERSE_SHA}`],
       [h, "/articles/9999"], [limited, WIDGET_PATH], [setup(), "/articles"],
     ];
     for (const [env, path] of pages) {
@@ -2713,6 +2720,15 @@ describe("the articles is kept out of search indexes", () => {
       const head = html.slice(0, html.indexOf("</head>"));
       expect(head.match(/<meta name="robots" content="noindex">/g), path).toHaveLength(1);
       expect(html.match(/<meta name="robots"/g), path).toHaveLength(1);
+    }
+    // The card list is the same passages as the reader page, and says so.
+    const cards = await (await get(h.env, `${WIDGET_PATH}?view=cards`)).text();
+    expect(cards).toContain(`<link rel="canonical" href="https://wikilean.jackmccarthy.org${WIDGET_PATH}">`);
+    for (const path of [WIDGET_PATH, "/articles"]) {
+      const html = await (await get(h.env, path)).text();
+      expect(html.match(/<meta name="robots"/g), path).toBe(null);
+      // The preliminary notice stays on every page of the plane, indexed or not.
+      expect(html, path).toContain("Preliminary");
     }
   });
 });

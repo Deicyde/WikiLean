@@ -61,8 +61,8 @@ export const ARTICLES_CSS = "/assets/articles.css?v=18";
 export const ARTICLES_JS = "/assets/articles.js?v=13";
 // The article reader (articlesReaderPage) and the view switch on its card list: bump with any
 // change to site/assets/articles-reader.{css,js}.
-export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=14";
-export const ARTICLES_READER_JS = "/assets/articles-reader.js?v=10";
+export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=15";
+export const ARTICLES_READER_JS = "/assets/articles-reader.js?v=11";
 // The shared layer (the restyle of 2026-11-19): the token set, the one site header and
 // the status token. home.ts and pages.ts pin the same version.
 const STYLE_CSS = "/assets/style.css?v=13";
@@ -1017,6 +1017,10 @@ function shell(opts: {
   // one search box per page, so no reader is offered two boxes over two corpora under
   // the same word (the UX audit of 2026-12-02, item 7).
   search?: boolean;
+  // True on the two pages search engines may index: /articles and a reader page
+  // (Jack's decision of 2026-12-02; articles.ts articlesIndexable, which sets the
+  // matching X-Robots-Tag). Everything else of the plane keeps the robots meta.
+  indexable?: boolean;
 }): string {
   // aria-current="page" only on /articles itself: an article or universe page is
   // inside the plane but is not the page the nav link opens.
@@ -1026,8 +1030,7 @@ function shell(opts: {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>WikiLean · ${text(opts.title)}</title>
-<meta name="robots" content="noindex">
-<meta name="description" content="${attr(opts.description)}">
+${opts.indexable ? "" : `<meta name="robots" content="noindex">\n`}<meta name="description" content="${attr(opts.description)}">
 ${opts.canonical ? `<link rel="canonical" href="${attr(opts.canonical)}">\n` : ""}${THEME_BOOTSTRAP}
 <link rel="stylesheet" href="${STYLE_CSS}">
 <link rel="stylesheet" href="${ARTICLES_CSS}">
@@ -2488,6 +2491,10 @@ ${user ? `<p class="articles-muted articles-fb-help">Confirm says the link is ri
 </footer>`;
   return shell({
     title: `Articles · ${article.title}`, description, canonical: `https://wikilean.jackmccarthy.org${selfHref}`, main, fullText: nText > 0, footer,
+    // With a marked revision this is ?view=cards — the same passages as the reader
+    // page, which the canonical above already names — so it is not indexed. Without
+    // one it IS the article's page and is.
+    indexable: readerHref === null,
     turnstile: pageNeedsTurnstile(ctx.overlay), statuses,
     ...(readerHref
       ? {
@@ -2631,12 +2638,12 @@ ${html}
 <div class="atlr-nav" id="atlr-nav" hidden><button type="button" class="atlr-back" id="atlr-back">← All passages</button><span class="atlr-step"><button type="button" class="atlr-stepbtn" id="atlr-prev" aria-label="Previous passage">‹</button><span class="atlr-pos" id="atlr-pos" aria-live="polite"></span><button type="button" class="atlr-stepbtn" id="atlr-next" aria-label="Next passage">›</button></span></div>
 <div class="atlr-index" id="atlr-index">
 <h2 class="articles-h2 atlr-h2" id="atlr-h-index">${unchecked ? "Statements" : "Passages"}</h2>
+<p class="atlr-keys"><kbd>←</kbd> <kbd>→</kbd> previous and next passage · <kbd>Esc</kbd> back to this list</p>
 <p class="atlr-missing" id="atlr-missing" role="status" hidden></p>
 <nav class="atlr-toc" aria-labelledby="atlr-h-index">${readerIndex(passages, placed, ctx)}</nav>
 ${overlayRow}${agreement ? `${agreement}\n` : ""}${readerRelations}
 <p class="articles-data">Data: ${dataLinks(article)} · <a href="${attr(selfHref)}?view=cards">card list</a></p>
 ${user ? `<p class="articles-muted articles-fb-help">Confirm says the link is right as stated (library, declaration and relation); Report says it is wrong. A report can carry a short note, which the WikiLean maintainers read when they audit the locate and challenge runs.</p>` : ""}
-<p class="atlr-keys"><kbd>←</kbd> <kbd>→</kbd> previous and next passage · <kbd>Esc</kbd> back to this list</p>
 </div>
 <div class="atlr-slot" id="articles-article" data-pageid="${int(article.pageid)}" data-campaign="${attr(article.campaign)}">
 ${passages.map((p) => passageBlock(p, article, ctx, true)).join("\n")}
@@ -2656,6 +2663,7 @@ ${passages.map((p) => passageBlock(p, article, ctx, true)).join("\n")}
 </footer>`;
   return shell({
     title: `Articles · ${article.title}`, description, canonical: `https://wikilean.jackmccarthy.org${selfHref}`, main,
+    indexable: true,
     readerCss: true, readerJs: true, bodyClass: "atlr-body", contextStrip: strip, footer, noticeInMain: true,
     turnstile: pageNeedsTurnstile(ctx.overlay), statuses,
     skip: `<a class="atlr-skip" href="#atlr-panel">Skip to the passage panel</a>`,
@@ -2951,6 +2959,7 @@ ${list}
     description: `Which WikiProject Mathematics statements are formalized in Lean, and where: ${plural(count(counts.articles), "article", "articles")}, ${plural(nPassages, buildNoun.one, buildNoun.many)}.`,
     canonical: "https://wikilean.jackmccarthy.org/articles",
     main,
+    indexable: true,
     dashboard: true,
     statuses: buildStatuses,
     search: false,

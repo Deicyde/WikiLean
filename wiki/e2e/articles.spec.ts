@@ -361,6 +361,11 @@ test("the dashboard filters its list as you type", async ({ page }) => {
   await expect(page.locator("#articles-list tbody tr:visible")).toHaveCount(1);
   await expect(page.locator("#articles-count")).toHaveText("1 of 2 articles match.");
   await expect(page.locator("#articles-list tbody tr:visible td").nth(2)).toHaveText("1 library");
+  // A status chip keeps an article with one such passage, and the count line says so.
+  await page.getByLabel("Search covered articles").fill("");
+  await page.locator('.articles-chip[data-list="status:formalized"]').click();
+  await expect(page.locator("#articles-count"))
+    .toHaveText(/^\d+ of 2 articles match \(with a passage that is formalized\)\.$/);
 });
 
 // The list is server-rendered and then kept live: a search for more than the rows the
@@ -694,10 +699,16 @@ test.describe("the article reader", () => {
     await page.goto(WIDGET);
     await expect(page.locator("#atlr-article mark.atl[role=button]")).toHaveCount(3);
     const stop = page.locator('#atlr-article mark.atl[data-p="5b0e44a1"][role=button]');
-    // The name holds every word the highlight shows — here the passage's three marks, which
-    // run through a link — and not the store's quote, which the format caps twelve words in
-    // (WCAG 2.5.3; the quote itself is on the card).
-    await expect(stop).toHaveAccessibleName(/^Moreover, the number of spanning gadgets of a widget is at most its rank\.: statement only, TauCeti /);
+    // The name is the highlight's own words and nothing else — this mark's run of the
+    // passage, which a link cuts in three — so a speech-input user can say exactly what
+    // they can see (WCAG 2.5.3; the UX audit of 2026-12-02, B11). The status sentence is
+    // a DESCRIPTION, read after the words rather than in place of them.
+    await expect(stop).toHaveAccessibleName("Moreover, the number of");
+    await expect(stop).toHaveAccessibleDescription(/^statement only, TauCeti /);
+    await expect(stop).not.toHaveAttribute("aria-label", /./);
+    // Every passage's description sits outside the article, so the prose reads once.
+    await expect(page.locator("#atlr-article #atlr-mark-desc")).toHaveCount(0);
+    await expect(page.locator("#atlr-mark-desc span")).toHaveCount(3);
     await stop.focus();
     await page.keyboard.press("Enter");
     await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-5b0e44a1");
@@ -1128,7 +1139,8 @@ test.describe("a statement-only article", () => {
     await page.goto(SPROCKET);
     await expect(page.locator("#atlr-article mark.atl[role=button]")).toHaveCount(3);
     const stop = page.locator('#atlr-article mark.atl[data-p="a1b2c3d4"][role=button]');
-    await expect(stop).toHaveAccessibleName(/^every sprocket admits a balanced cog: not checked yet$/);
+    await expect(stop).toHaveAccessibleName("every sprocket admits a balanced cog");
+    await expect(stop).toHaveAccessibleDescription("not checked yet");
     await stop.focus();
     await page.keyboard.press("Enter");
     await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-a1b2c3d4");
@@ -1204,13 +1216,14 @@ test.describe("the built mixed store", () => {
   // The store's quote is the record format's capped head (twelve words); a mark covers the
   // whole passage. An accessible name built from the quote would leave out text the button
   // shows — WCAG 2.5.3, which the hand-written fixtures could not catch, because their marks
-  // are exactly their quotes.
+  // are exactly their quotes. The status rides the description, so the name is the text alone.
   test("a highlight's accessible name holds all of the text it shows", async ({ page }) => {
     await page.goto(CUT);
     const stop = page.locator('#atlr-article mark.atl[data-p="4c9ae6f6"][role=button]');
     const shown = (await stop.innerText()).replace(/\s+/g, " ").trim();
     expect(shown).toBe("A sprocket bundle is a widget equipped with a chosen sprocket over each handle.");
-    await expect(stop).toHaveAccessibleName(`${shown}: not checked yet`);
+    await expect(stop).toHaveAccessibleName(shown);
+    await expect(stop).toHaveAccessibleDescription("not checked yet");
     // The store's own quote of it stops twelve words in, which is why the name is not it.
     const quote = page.locator("#atlr-pp-4c9ae6f6 blockquote.articles-quote mark");
     expect((await quote.textContent())?.trim())

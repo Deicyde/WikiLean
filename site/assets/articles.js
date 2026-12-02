@@ -803,7 +803,12 @@
     // What the count line says a filter is showing, after the match figure.
     var facetWords = function () {
       var words = [];
-      if (active.status) words.push(statusPlural(active.status));
+      // An article matches with ONE such passage, so the words say so, as the chip's title
+      // does: "not formalized" alone read as if the article were (the review of #239, F5).
+      if (active.status) {
+        var label = STATUS[active.status] && STATUS[active.status].label;
+        words.push("with a passage that is " + (label ? String(label).toLowerCase() : statusPlural(active.status)));
+      }
       if (active.library === "some") words.push("in a library");
       if (active.library === "none") words.push("with no library yet");
       return words.length ? " (" + words.join(", ") + ")" : "";

@@ -51,6 +51,42 @@ test("renders the seeded article without serious accessibility violations", asyn
   expect(errors).toEqual([]);
 });
 
+// The old /:slug plane was the site's accessibility low point: the only `critical`
+// finding on it (an image with no alt), link-name, nested-interactive on every
+// annotation that wraps one of the article's own links, and definition-list on
+// Wikipedia's indentation idiom (the UX audit of 2026-12-02, B12). e2e/server.ts
+// seeds /A11y_Article with one of each.
+test("repairs the revision's own accessibility faults on an annotated article page", async ({ page }) => {
+  const errors = collectPageErrors(page);
+  await page.goto("/A11y_Article");
+
+  // The annotation covers the article's links, so it is NOT a button: the links inside
+  // it stay the only controls, and focusing one still opens the annotation's tooltip.
+  const anno = page.locator(".anno").first();
+  await expect(anno).toHaveCount(1);
+  await expect(anno.locator("a")).not.toHaveCount(0);
+  await expect(anno).not.toHaveAttribute("role", "button");
+  await expect(anno).toHaveAttribute("aria-describedby", /wl-anno-d-/);
+  await expect(anno).not.toHaveAttribute("aria-label", /./);
+  await page.locator(".anno a").first().focus();
+  await expect(page.locator("#wl-tooltip")).toBeVisible();
+
+  // The image with no alt is decorative, and the link that holds it is named.
+  await expect(page.locator('.wl-article-body img[alt=""]')).toHaveCount(1);
+  await expect(page.getByRole("link", { name: "File:Cyclic group.svg" })).toHaveCount(1);
+  // Wikipedia's indentation <dl> says it is layout, not a definition list.
+  await expect(page.locator(".wl-article-body dl[role=presentation]")).toHaveCount(1);
+
+  const results = await new AxeBuilder({ page })
+    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "best-practice"])
+    .analyze();
+  const ruled = results.violations.filter((violation) =>
+    ["image-alt", "link-name", "nested-interactive", "definition-list",
+      "label-content-name-mismatch"].includes(violation.id));
+  expect(ruled).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
 test("returns to the article after development login", async ({ page }) => {
   const errors = collectPageErrors(page);
   await page.goto(ARTICLE_PATH);

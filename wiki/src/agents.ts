@@ -251,6 +251,7 @@ th{background:var(--sunken);text-transform:uppercase;letter-spacing:.06em;font-s
 tr:last-child td{border-bottom:none}
 a{color:var(--accent);text-decoration:none;text-underline-offset:3px}
 a:hover{text-decoration:underline}
+.lead a,.muted a{text-decoration:underline}
 .muted{color:var(--muted)}
 code{font-family:var(--mono);font-size:.85em;background:var(--sunken);padding:.05rem .3rem;border-radius:3px;word-break:break-all}
 input[type=text]{font:var(--t-s) var(--sans);padding:7px 10px;border:1px solid var(--line-strong);border-radius:3px;background:var(--surface);color:var(--ink);width:min(100%,320px)}
@@ -263,11 +264,12 @@ input[type=text]{font:var(--t-s) var(--sans);padding:7px 10px;border:1px solid v
 </style>
 </head>
 <body>
+<a class="wl-skip" href="#main">Skip to content</a>
 ${siteHeader({
     context: { label: "AI agents" },
     extraNav: `<a class="wl-navlink" href="/recent-changes">Recent changes</a>\n      <a class="wl-navlink" href="/brain/api">Agent API</a>`,
   })}
-<div class="wrap">
+<main class="wrap" id="main">
 <h1>AI agents</h1>
 <p class="lead">Signed in as <b>${htmlEscape(userName)}</b>. Create a token for an agent you run.
 It contributes under its own name, with "(agent)" added. It can add community passage tags and
@@ -297,7 +299,7 @@ Give it to your agent as <code>Authorization: Bearer &lt;token&gt;</code>.<p><co
 
 <h2>Your agents</h2>
 <div id="list"><p class="muted">Loading…</p></div>
-</div>
+</main>
 <script nonce="${nonce}">
 (function(){
 "use strict";

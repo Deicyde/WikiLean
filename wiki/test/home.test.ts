@@ -3,20 +3,24 @@ import { sitemapXml } from "../src/home.js";
 import { computeCounts } from "../scripts/backfill-counts.js";
 
 describe("sitemapXml", () => {
-  it("emits a standard urlset with loc + ISO lastmod, sorted by slug", () => {
+  // The old /:slug pages left the sitemap with Jack's decision of 2026-12-02 (the UX
+  // audit's item 8); the reader's pages took their place. The rows are still what
+  // dates the homepage.
+  it("emits a standard urlset of the reader's pages, with the homepage dated by the rows", () => {
     const xml = sitemapXml([
       { slug: "Zorn_lemma", updatedAt: Date.UTC(2026, 5, 11) },
       { slug: "Abelian_group", updatedAt: Date.UTC(2026, 0, 2) },
-    ]);
+    ], [{ href: "/articles/23538/Probability_interpretations" }]);
     expect(xml.startsWith('<?xml version="1.0" encoding="UTF-8"?>\n')).toBe(true);
     expect(xml).toContain('<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">');
     expect(xml).toContain(
-      "<url><loc>https://wikilean.jackmccarthy.org/Abelian_group</loc><lastmod>2026-01-02</lastmod><priority>0.6</priority></url>",
+      "<url><loc>https://wikilean.jackmccarthy.org/articles</loc><priority>0.8</priority></url>",
     );
     expect(xml).toContain(
-      "<url><loc>https://wikilean.jackmccarthy.org/Zorn_lemma</loc><lastmod>2026-06-11</lastmod><priority>0.6</priority></url>",
+      "<url><loc>https://wikilean.jackmccarthy.org/articles/23538/Probability_interpretations</loc><priority>0.7</priority></url>",
     );
-    expect(xml.indexOf("Abelian_group")).toBeLessThan(xml.indexOf("Zorn_lemma"));
+    expect(xml).not.toContain("/Abelian_group<");
+    expect(xml).not.toContain("/Zorn_lemma<");
     expect(xml.trimEnd().endsWith("</urlset>")).toBe(true);
     // Homepage root is listed first at top priority (brand-query target),
     // lastmod tracking the most recently updated article.
@@ -24,24 +28,25 @@ describe("sitemapXml", () => {
       "<url><loc>https://wikilean.jackmccarthy.org/</loc><lastmod>2026-06-11</lastmod><priority>1.0</priority></url>",
     );
     expect(xml.indexOf("<loc>https://wikilean.jackmccarthy.org/</loc>")).toBeLessThan(
-      xml.indexOf("Abelian_group"),
+      xml.indexOf("/articles<"),
     );
   });
 
-  it("escapes slugs in <loc>", () => {
-    // W3 fix #10: slugs are percent-encoded in <loc> (then XML-escaped).
-    const xml = sitemapXml([{ slug: "A&B", updatedAt: Date.UTC(2026, 5, 11) }]);
-    expect(xml).toContain("<loc>https://wikilean.jackmccarthy.org/A%26B</loc>");
+  it("escapes a reader page's path in <loc>", () => {
+    // W3 fix #10: the path is XML-escaped (articlesHref percent-encodes the slug).
+    const xml = sitemapXml([], [{ href: "/articles/1/A&B" }]);
+    expect(xml).toContain("<loc>https://wikilean.jackmccarthy.org/articles/1/A&amp;B</loc>");
     expect(xml).not.toContain("/A&B<");
   });
 
-  it("still lists the homepage root when there are zero article rows", () => {
+  it("still lists the homepage root and the flagships with no pages at all", () => {
     const xml = sitemapXml([]);
     // No articles, but the homepage + flagship static pages always exist —
     // root first with no lastmod, then the flagships at 0.8.
     expect(xml).toContain(
       '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' +
         "  <url><loc>https://wikilean.jackmccarthy.org/</loc><priority>1.0</priority></url>\n" +
+        "  <url><loc>https://wikilean.jackmccarthy.org/articles</loc><priority>0.8</priority></url>\n" +
         "  <url><loc>https://wikilean.jackmccarthy.org/brain</loc><priority>0.8</priority></url>\n" +
         "  <url><loc>https://wikilean.jackmccarthy.org/mcp</loc><priority>0.8</priority></url>\n" +
         "  <url><loc>https://wikilean.jackmccarthy.org/concepts</loc><priority>0.8</priority></url>\n" +
