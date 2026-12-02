@@ -58,7 +58,7 @@ import type { MergedArticle, MergedBundle, MergedLocation } from "./articles-ove
 
 // Asset versions: bump with any change to site/assets/articles.{css,js}.
 export const ARTICLES_CSS = "/assets/articles.css?v=18";
-export const ARTICLES_JS = "/assets/articles.js?v=12";
+export const ARTICLES_JS = "/assets/articles.js?v=13";
 // The article reader (articlesReaderPage) and the view switch on its card list: bump with any
 // change to site/assets/articles-reader.{css,js}.
 export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=14";
@@ -1625,10 +1625,18 @@ function bundleForm(passage: ArticlesPassage, parts: MergedLocation[], ctx: Card
 // "Tag this passage": the one new write of release R1. The form is server
 // rendered and inert until the page's script wires it, and it carries no inline
 // handler and no inline script (articlesCsp lists neither).
+// Whether the passage carries the Tag surface at all: the overlay is shown and the
+// producer gave the passage a key. tagForm's own guard, named so the panel's
+// contribution ask (passageBlock) cannot promise a form the page does not render.
+function taggable(passage: ArticlesPassage, ctx: CardContext): boolean {
+  const key = typeof passage.passage_key === "string" ? passage.passage_key : "";
+  return ctx.overlay?.show === true && key !== "";
+}
+
 function tagForm(passage: ArticlesPassage, ctx: CardContext): string {
   const overlay = ctx.overlay;
   const key = typeof passage.passage_key === "string" ? passage.passage_key : "";
-  if (!overlay?.show || key === "") return "";
+  if (!taggable(passage, ctx) || !overlay) return "";
   const hex = passageHex(passage) || key.slice(0, 8);
   if (!overlay.canEdit) {
     return `<p class="articles-tag-signin"><a href="${attr(ctx.loginHref)}">Sign in to tag this passage</a></p>`;
@@ -1905,6 +1913,26 @@ function readerData(passage: ArticlesPassage, status: SummaryStatus, ctx: CardCo
     ` data-first="${attr(plainHead(passage))}"`;
 }
 
+// The panel's contribution ask, under the status pill: the one action the site wants,
+// where a reader on a 900px window sees it (the UX audit of 2026-12-02, B6). It is a
+// function of what the card below it actually carries, and nothing else — `verdict` is a
+// sealed location to confirm or report, `tag` the overlay's Tag form, `unsearched` a
+// statement no locate run has looked for. null where the card offers neither action.
+export function contributionAsk(verdict: boolean, tag: boolean, unsearched: boolean):
+  { said: string; signIn: string } | null {
+  // "this search missed" is a claim that a search ran; an unchecked statement makes none.
+  const add = unsearched ? "add the first one" : "add one this search missed";
+  if (verdict && tag) {
+    return { said: `Confirm or report a link below, or ${add}.`, signIn: "Sign in to confirm, report or add a link" };
+  }
+  if (verdict) return { said: "Confirm or report a link below.", signIn: "Sign in to confirm or report a link" };
+  if (!tag) return null;
+  return unsearched
+    ? { said: "No library has been searched for this statement: add the first Lean declaration.",
+        signIn: "Sign in to add the first Lean declaration for this statement" }
+    : { said: "Add a link this search missed.", signIn: "Sign in to add a link this search missed" };
+}
+
 // One passage: an item of the card list (`panel` false), or the reader's panel for it, a
 // hidden section the reader's script shows when the passage is selected (`panel` true).
 // Both hold the same heading, status sentence, text, cards and Details.
@@ -1949,10 +1977,21 @@ function passageBlock(passage: ArticlesPassage, article: ArticlesArticle, ctx: C
   // the reader had to scroll (the UX audit of 2026-12-02, B6), so the one action the site
   // asks for was never seen on first contact. The card list, which is wide and already
   // reads well, keeps its own ordering.
+  // It names only what THIS card offers. Confirm and Report are a verdict on a sealed
+  // location (locationCard: a community card carries neither, and a passage with no
+  // location has no card at all); the Tag form is the overlay's (tagForm/taggable). And
+  // a statement nothing has searched for has no search that missed it: saying so would
+  // contradict the "no library has been searched" box directly under it
+  // (docs/ARTICLES.md §9a) and fold not_checked into not_formalized, which are opposite
+  // claims. With neither action on offer the panel says nothing.
   if (panel) {
-    parts.push(ctx.user
-      ? `<p class="atlr-cta articles-muted">Confirm or report a link below, or add one this search missed.</p>`
-      : `<p class="atlr-cta"><a href="${attr(ctx.loginHref)}">Sign in to confirm, report or add a link</a></p>`);
+    const cta = contributionAsk(liveShown.some((m) => m.origin !== "community"),
+      taggable(passage, ctx), sealedStatus === "not_checked");
+    if (cta) {
+      parts.push(ctx.user
+        ? `<p class="atlr-cta articles-muted">${text(cta.said)}</p>`
+        : `<p class="atlr-cta"><a href="${attr(ctx.loginHref)}">${text(cta.signIn)}</a></p>`);
+    }
   }
   // The merged status is labelled as merged, and the published one is said
   // beside it, so a reader always knows which they are looking at (§2.8).
@@ -2692,8 +2731,15 @@ function covWords(byStatus: Record<SummaryStatus, number>, notChecked: number): 
 // ("Searched 48 libraries — not found"; the UX audit of 2026-12-02, B4). The two pages now
 // agree: a searched article says how many libraries came back empty, and an article whose
 // statements no locate run has looked for says that instead.
-function emptyLibraryCell(searched: boolean, universeLibraries: number): string {
-  if (!searched) return `<span class="articles-muted">not searched yet</span>`;
+// An article with nothing to search for — every passage still without a status, the row
+// whose coverage column says "no status yet" — has had no search either, and must not
+// claim one: it is neither "not searched YET" (nothing is waiting on a locate run) nor
+// "0 of N searched" (no library was asked).
+function emptyLibraryCell(checked: number, notChecked: number, universeLibraries: number): string {
+  if (checked === 0 && notChecked === 0) {
+    return `<span class="articles-muted" title="This article has no passage with a status yet">—</span>`;
+  }
+  if (checked === 0) return `<span class="articles-muted">not searched yet</span>`;
   return `<span class="articles-muted" title="Every library of the set was searched and none states a passage of this article">` +
     `0 of ${int(universeLibraries)} searched</span>`;
 }
@@ -2723,7 +2769,7 @@ function listRow(row: DashboardRow, libs: Map<string, LibraryView>, universeLibr
     `<td class="articles-cov">${bar}${covWords(byStatus, notChecked)}</td>` +
     `<td class="num">${notChecked > 0 ? `${int(checked)} of ${int(shown)} checked` : int(checked)}</td>` +
     `<td class="num">${ids.length ? `<span title="${attr(names)}">${plural(ids.length, "library", "libraries")}</span>`
-      : emptyLibraryCell(checked > 0 || notChecked === 0, universeLibraries)}</td></tr>`;
+      : emptyLibraryCell(checked, notChecked, universeLibraries)}</td></tr>`;
 }
 
 // The list's own filters (the UX audit of 2026-12-02, item 3): one status facet and one

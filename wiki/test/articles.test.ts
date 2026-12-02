@@ -26,7 +26,8 @@ import {
 } from "../src/articles.js";
 import {
   ARTICLES_JS, ARTICLES_NOTICE, ARTICLES_READER_CSS, ARTICLES_READER_JS, NO_LOCATE_RUN, UNMEASURED, articlesSummaryBox,
-  campaignLabel, campaignRuns, challengeSentence, coverageStatus, locationStatus, plainHead, statusData,
+  campaignLabel, campaignRuns, challengeSentence, contributionAsk, coverageStatus, locationStatus, plainHead,
+  statusData,
 } from "../src/articles-render.js";
 import { libraryInfo, libraryInfos, repoHref, sourceUrl, treeUrl } from "../src/libraries.js";
 import { CC0_AGREEMENT_VERSION } from "../src/articles-overlay.js";
@@ -336,7 +337,7 @@ describe("articles pages with the fixture store", () => {
       expect(html).toContain(`<div class="articles-table-wrap" role="region" tabindex="0" aria-label="Table: ${name}">`);
     }
     expect(html).toContain('<a class="wl-navlink" href="/articles" aria-current="page">Articles</a>');
-    expect(html).toContain('<script src="/assets/articles.js?v=12"></script>');
+    expect(html).toContain('<script src="/assets/articles.js?v=13"></script>');
     expect(html).toContain('<link rel="stylesheet" href="/assets/articles.css?v=18">');
     expect(html).not.toMatch(/\son[a-z]+=/i); // no inline event handlers
     expect(html).not.toMatch(/\bAI\b|pipeline/); // no generic label anywhere a reader sees
@@ -672,6 +673,35 @@ describe("articles pages with the fixture store", () => {
     expect(html).not.toContain(`href="${WIDGET_PATH}"`);
     const none = await (await get(h.env, "/articles?q=" + encodeURIComponent("<script>"))).text();
     expect(none).toContain("0 of 2 articles match “&lt;script&gt;”");
+  });
+
+  // Review of 2026-12-02, F2: an article whose every passage is still without a status
+  // has had NO search, so its library cell must not say one was run and came back empty.
+  it("the list claims no search for an article with no passage with a status yet", async () => {
+    const files = articlesFixtureFiles();
+    let shardKey = "";
+    for (const key of files.keys()) if (key.startsWith("articles/v1/index/")) shardKey = key;
+    const shard = JSON.parse(files.get(shardKey)!);
+    const at = (name: string) => shard.fields.indexOf(name);
+    for (const row of shard.articles as unknown[][]) {
+      const n = Number(row[at("passages")]) || 0;
+      for (const name of ["formalized", "statement_only", "partial", "not_formalized"]) row[at(name)] = 0;
+      if (at("not_checked") !== -1) row[at("not_checked")] = 0;
+      row[at("unresolved")] = n;
+      row[at("libraries")] = [];
+    }
+    files.set(shardKey, JSON.stringify(shard));
+    const h = setup();
+    bindArticles(h.env, files);
+    const html = await (await get(h.env, "/articles")).text();
+    expect(html).toContain('<span class="articles-muted">no status yet</span>');
+    expect(html).not.toContain("searched</span>");
+    expect(html).not.toContain("Every library of the set was searched");
+    expect(html).toContain('<span class="articles-muted" title="This article has no passage with a status yet">—</span>');
+    // The script rebuilds the same cell from the shard, so the two must agree.
+    const js = readFileSync(new URL("../../site/assets/articles.js", import.meta.url), "utf8");
+    expect(js).toContain('"This article has no passage with a status yet"');
+    expect(js).toMatch(/checked === 0 && notChecked === 0/);
   });
 
   it("an article coverage page renders every outcome", async () => {
@@ -2395,7 +2425,7 @@ describe("articles security headers and CSP", () => {
       expect(urls.filter((url) => !sameOrigin(url)), path).toEqual([]);
       expect(embeds, path).toEqual([]);
       expect(handlers, path).toEqual([]);
-      expect(html, path).toContain('<script src="/assets/articles.js?v=12"></script>');
+      expect(html, path).toContain('<script src="/assets/articles.js?v=13"></script>');
     }
     const article = await (await get(h.env, `/${SLUG}`)).text();
     const start = article.indexOf('<link rel="stylesheet" href="/assets/articles.css');
@@ -2416,23 +2446,24 @@ describe("articles security headers and CSP", () => {
     bindArticles(reader.env, articlesReaderFiles());
     const limited = setup({ brainApiLimiterAllows: false });
     bindArticles(limited.env);
-    const pages: Array<[Harness, string]> = [
-      [reader, WIDGET_PATH], [reader, `${WIDGET_PATH}?view=cards`], [reader, "/articles"], [reader, "/articles?q=gadg"],
-      [reader, `/articles/universe/${FIXTURE_UNIVERSE_SHA}`], [reader, "/articles/9999"], [reader, `/articles/universe/${"0".repeat(64)}`],
-      [limited, WIDGET_PATH], [setup(), "/articles"],
+    // The third element is how many inline scripts the page must serve, EXACTLY: the
+    // theme bootstrap always, and the header search except on the published dashboard,
+    // which has a search box of its own (one search box per page). A range here would
+    // let a page quietly gain an inline script, which is what this test exists to catch;
+    // the unpublished /articles is not the dashboard and still carries the box.
+    const pages: Array<[Harness, string, number]> = [
+      [reader, WIDGET_PATH, 2], [reader, `${WIDGET_PATH}?view=cards`, 2], [reader, "/articles", 1], [reader, "/articles?q=gadg", 1],
+      [reader, `/articles/universe/${FIXTURE_UNIVERSE_SHA}`, 2], [reader, "/articles/9999", 2], [reader, `/articles/universe/${"0".repeat(64)}`, 2],
+      [limited, WIDGET_PATH, 2], [setup(), "/articles", 2],
     ];
     const listed = new Set(Object.values(ARTICLES_INLINE_SCRIPT_HASHES));
     const seen = new Set<string>();
-    for (const [h, path] of pages) {
+    for (const [h, path, scripts] of pages) {
       const res = await get(h.env, path);
       expect(res.headers.get("Content-Security-Policy"), path).toBe(`${ARTICLES_CSP}, ${SECURITY_HEADERS["Content-Security-Policy"]}`);
       const html = await res.text();
       const inline = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)].filter((m) => !/\ssrc=/.test(m[1]));
-      // The theme bootstrap, and the header search where the page carries it: the
-      // dashboard has a search box of its own and renders neither the box nor its script
-      // (one search box per page), so it serves the bootstrap alone.
-      expect(inline.length, path).toBeGreaterThanOrEqual(1);
-      expect(inline.length, path).toBeLessThanOrEqual(2);
+      expect(inline.length, path).toBe(scripts);
       for (const m of inline) {
         expect(m[1], `${path}: an inline script carries no attribute`).toBe("");
         const hash = `'sha256-${createHash("sha256").update(m[2], "utf8").digest("base64")}'`;
@@ -3551,6 +3582,44 @@ describe("the article reader", () => {
     expect(plainHead({ quote, text: { layer: "", segments: [{ text: 1 }] } } as unknown as Parameters<typeof plainHead>[0]))
       .toBe("The basic space of test function consists of smooth functions with compact…");
   });
+
+  // Review of 2026-12-02, F1: the ask lifted under the status pill named Confirm and
+  // Report on cards that carry neither, and told a reader that a search had missed a
+  // statement no library had been searched for.
+  it("the panel's contribution ask names only what the card offers", () => {
+    expect(contributionAsk(true, true, false)).toEqual({
+      said: "Confirm or report a link below, or add one this search missed.",
+      signIn: "Sign in to confirm, report or add a link",
+    });
+    // No sealed location: nothing to confirm or report, so neither word is used.
+    expect(contributionAsk(false, true, false)?.said).toBe("Add a link this search missed.");
+    expect(contributionAsk(false, true, false)?.signIn).toBe("Sign in to add a link this search missed");
+    // A statement nothing has searched for makes no claim of a search that missed it.
+    for (const ask of [contributionAsk(false, true, true), contributionAsk(true, true, true)]) {
+      expect(`${ask?.said} ${ask?.signIn}`).not.toMatch(/search missed/);
+    }
+    expect(contributionAsk(false, true, true)?.said)
+      .toBe("No library has been searched for this statement: add the first Lean declaration.");
+    // No Tag form and no sealed location: the panel says nothing at all.
+    expect(contributionAsk(false, false, false)).toBeNull();
+    expect(contributionAsk(false, false, true)).toBeNull();
+    expect(contributionAsk(true, false, false)?.said).toBe("Confirm or report a link below.");
+  });
+
+  it("the panel never asks for a contribution the page cannot take", async () => {
+    const h = setup();
+    bindArticles(h.env, articlesReaderFiles());
+    const html = await (await get(h.env, WIDGET_PATH)).text();
+    // This store's pages render no Tag surface at all (no "Tag this passage", no
+    // "Sign in to tag this passage"), so the ask must not offer to add a link.
+    expect(html).not.toMatch(/Tag this passage|articles-tag-signin/);
+    const asks = [...html.matchAll(/<p class="atlr-cta[^"]*">([\s\S]*?)<\/p>/g)].map((m) => m[1]);
+    expect(asks).toHaveLength(3);
+    for (const ask of asks) {
+      expect(ask).toContain(">Sign in to confirm or report a link</a>");
+      expect(ask).not.toMatch(/add|missed/i);
+    }
+  });
 });
 
 // ---- phase 1: statements, cut and not checked ------------------------------------------------
@@ -3768,6 +3837,15 @@ describe("the article reader on a statement-only article", () => {
     expect(html).not.toContain(">not found<");
     expect(html).not.toContain("atlr-row-st");
     expect(html.match(/<span class="atlr-row-lead"><\/span>/g)).toHaveLength(3);
+    // Review of 2026-12-02, F1: the panel's contribution ask must not name Confirm or
+    // Report — this card carries neither (docs/ARTICLES.md §9a) — and must not say a
+    // search missed the statement, which is the not_formalized claim, not this one.
+    const asks = [...html.matchAll(/<p class="atlr-cta[^"]*">([\s\S]*?)<\/p>/g)].map((m) => m[1]);
+    expect(asks).toHaveLength(3);
+    for (const ask of asks) {
+      expect(ask).not.toMatch(/confirm|report|search missed/i);
+      expect(ask).toContain("Sign in to add the first Lean declaration for this statement");
+    }
     expect(html).toContain('<link rel="stylesheet" href="' + ARTICLES_READER_CSS + '">');
   });
 

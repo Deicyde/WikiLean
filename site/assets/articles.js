@@ -673,7 +673,12 @@
       if (!ids.length) {
         // Not "none", which reads as "nothing was searched" — the opposite of what the
         // reader says about the same article (articles-render.ts emptyLibraryCell).
-        if (checked === 0 && notChecked > 0) {
+        // An article with no passage with a status yet claims neither.
+        if (checked === 0 && notChecked === 0) {
+          var nothing = el("span", "articles-muted", "—");
+          nothing.setAttribute("title", "This article has no passage with a status yet");
+          libs.appendChild(nothing);
+        } else if (checked === 0) {
           libs.appendChild(el("span", "articles-muted", "not searched yet"));
         } else {
           var searched = el("span", "articles-muted", "0 of " + universeLibraries + " searched");
