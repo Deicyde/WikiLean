@@ -809,7 +809,7 @@ export function statsPage(d: StatsData): string {
     `<p class="muted">Every figure on this page is the <b>annotation plane</b>&#x27;s — the ` +
     `<a href="/recent-changes">annotated article pages</a> and their annotations. The totals on the ` +
     `<a href="/">home page</a> are the <a href="/articles">formalization reader</a>&#x27;s, a separate and much ` +
-    `smaller corpus of Wikipedia passages checked against Lean libraries. Neither is a subset of the other, ` +
+    `smaller corpus of Wikipedia passages checked against Lean libraries. The two sets are not the same, ` +
     `and they are never added together.</p>` +
     `<h2 class="wl-stats-h">Articles by review state (the annotation plane)</h2>` +
     statTable(metricHead, reviewRows) +

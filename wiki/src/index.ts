@@ -730,7 +730,7 @@ app.get("/wikifunctions/verify", async (c) => {
 // Annotation blobs are never parsed here. KV-cached with TTL-only
 // invalidation (a write can be up to 5 minutes stale — fine for a dashboard).
 app.get("/stats", async (c) => {
-  const cacheKey = "page:stats:v11"; // v11: a link in a grey paragraph is underlined (quick win 11)
+  const cacheKey = "page:stats:v11"; // v11: a link in a grey paragraph is underlined (quick win 11), and the two planes are not called disjoint
   const cached = await c.env.RENDER_CACHE.get(cacheKey);
   if (cached) return c.html(cached);
   const db = drizzle(c.env.DB);

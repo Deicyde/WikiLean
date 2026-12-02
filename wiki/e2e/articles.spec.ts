@@ -361,6 +361,11 @@ test("the dashboard filters its list as you type", async ({ page }) => {
   await expect(page.locator("#articles-list tbody tr:visible")).toHaveCount(1);
   await expect(page.locator("#articles-count")).toHaveText("1 of 2 articles match.");
   await expect(page.locator("#articles-list tbody tr:visible td").nth(2)).toHaveText("1 library");
+  // A status chip keeps an article with one such passage, and the count line says so.
+  await page.getByLabel("Search covered articles").fill("");
+  await page.locator('.articles-chip[data-list="status:formalized"]').click();
+  await expect(page.locator("#articles-count"))
+    .toHaveText(/^\d+ of 2 articles match \(with a passage that is formalized\)\.$/);
 });
 
 // The list is server-rendered and then kept live: a search for more than the rows the
