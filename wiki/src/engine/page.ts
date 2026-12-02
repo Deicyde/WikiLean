@@ -277,8 +277,10 @@ window.__WL_MATCHED__ = ${JSON.stringify(matched)};
 /* Theme toggle. Flips between explicit "dark" / "light" and persists in
    localStorage so the choice survives across articles. */
 (function(){var b=document.getElementById("wl-theme-toggle");if(!b)return;
-b.addEventListener("click",function(){var r=document.documentElement;
-var n=r.dataset.theme==="dark"?"light":"dark";r.dataset.theme=n;
+var r=document.documentElement;
+var mark=function(){b.setAttribute("aria-pressed",r.dataset.theme==="dark"?"true":"false");};mark();
+b.addEventListener("click",function(){
+var n=r.dataset.theme==="dark"?"light":"dark";r.dataset.theme=n;mark();
 try{localStorage.setItem("wl-theme",n);}catch(e){}});})();
 </script>
 <script>

@@ -13,10 +13,17 @@
   // ---- theme toggle (the plane's shell carries no inline handlers) ----
   var toggle = document.getElementById("wl-theme-toggle");
   if (toggle) {
+    var root = document.documentElement;
+    // aria-pressed says whether dark mode is on. The server ships "false" because the
+    // theme is decided here; this sets it from the theme the bootstrap chose.
+    var markTheme = function () {
+      toggle.setAttribute("aria-pressed", root.dataset.theme === "dark" ? "true" : "false");
+    };
+    markTheme();
     toggle.addEventListener("click", function () {
-      var root = document.documentElement;
       var next = root.dataset.theme === "dark" ? "light" : "dark";
       root.dataset.theme = next;
+      markTheme();
       try { localStorage.setItem("wl-theme", next); } catch (e) { /* private mode */ }
     });
   }

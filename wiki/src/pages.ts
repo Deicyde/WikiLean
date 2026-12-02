@@ -231,7 +231,12 @@ h2.wl-stats-h{font-family:var(--serif);font-size:var(--t-lg);font-weight:500;mar
 .wl-watch-list li{margin:3px 0;break-inside:avoid}
 `;
 
-function shell(title: string, bodyInner: string, extraScript = ""): string {
+// `description` is the page's meta description; "" leaves the tag out, as these pages
+// did before (/stats and /recent-changes had none at all). The body is ONE <main>
+// landmark: without it every section of /stats sat outside any landmark, which is
+// 23 `region` violations and the largest axe count on the site (the UX audit of
+// 2026-12-02, quick wins 5 and 6).
+function shell(title: string, bodyInner: string, extraScript = "", description = ""): string {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -239,16 +244,17 @@ function shell(title: string, bodyInner: string, extraScript = ""): string {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>WikiLean · ${htmlEscape(title, false)}</title>
 <meta name="robots" content="noindex">
-${THEME_BOOTSTRAP}
+${description ? `<meta name="description" content="${htmlEscape(description, true)}">\n` : ""}${THEME_BOOTSTRAP}
 <link rel="stylesheet" href="${STYLE_CSS}">
 <style>${SHELL_CSS}${SEARCHBOX_CSS}</style>
 </head>
 <body>
+<a class="wl-skip" href="#main">Skip to content</a>
 ${siteHeader({ search: SEARCHBOX_HTML })}
-<div class="wrap">
+<main class="wrap" id="main">
 ${bodyInner}
 <footer><p>${SITE_TOOLS}</p><p>Moderation: <a href="/proposals">Proposals</a> · <a href="/flags">Reader reports</a></p></footer>
-</div>
+</main>
 ${themeToggleScript()}
 ${SEARCHBOX_SCRIPT}
 ${extraScript}
@@ -424,7 +430,8 @@ document.querySelectorAll("button.wl-patrol").forEach(function(b){ // (canPatrol
 </script>`
     : "";
 
-  return shell("Recent changes", body, script);
+  return shell("Recent changes", body, script,
+    "Every recent edit to WikiLean's annotated articles: who made it, when, and what it changed.");
 }
 
 // ---- /flags — the anonymous-report patrol queue (D-C4/D-C6) ----------------
@@ -767,9 +774,17 @@ export function statsPage(d: StatsData): string {
     `<h1>Stats</h1>` +
     `<p class="lead">Live instrumentation for the human+AI moderation experiment. Cached for up to 5 minutes; ` +
     `each row names the research question (RQ1–RQ8) it feeds.</p>` +
-    `<h2 class="wl-stats-h">Articles by review state</h2>` +
+    // WikiLean has two planes and they count different things. The home page's figures are
+    // the formalization reader's; every table below is the older annotation plane's, which
+    // is why the two differ by an order of magnitude (the UX audit of 2026-12-02, B10).
+    `<p class="muted">Every figure on this page is the <b>annotation plane</b>&#x27;s — the ` +
+    `<a href="/recent-changes">annotated article pages</a> and their annotations. The totals on the ` +
+    `<a href="/">home page</a> are the <a href="/articles">formalization reader</a>&#x27;s, a separate and much ` +
+    `smaller corpus of Wikipedia passages checked against Lean libraries. Neither is a subset of the other, ` +
+    `and they are never added together.</p>` +
+    `<h2 class="wl-stats-h">Articles by review state (the annotation plane)</h2>` +
     statTable(metricHead, reviewRows) +
-    `<h2 class="wl-stats-h">Annotations by status</h2>` +
+    `<h2 class="wl-stats-h">Annotations by status (the annotation plane)</h2>` +
     statTable(metricHead, annRows) +
     `<p class="muted" style="font-size:.82rem">By-provenance totals are deliberately not computed here (they would ` +
     `require parsing every annotation blob per request); the human-provenance signal is read from the events below.</p>` +
@@ -816,7 +831,9 @@ export function statsPage(d: StatsData): string {
     `decision sidecars, not in this database; RQ6 (inter-generation agreement) and RQ7 (confidence calibration) ` +
     `are deferred pending their sample/field (docs/research-plan.md).</p>`;
 
-  return shell("Stats", body);
+  return shell("Stats", body, "",
+    "Live instrumentation for WikiLean's human and AI moderation experiment: the annotation plane's articles, " +
+    "annotations, events, flags, revisions and pipeline runs.");
 }
 
 // ---- /u/:id — user profile (P3 contribution-loop) --------------------------

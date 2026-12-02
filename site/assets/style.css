@@ -203,6 +203,11 @@ body {
 .wl-key b { color: var(--st-ink); font-weight: 700; }
 .wl-key .wl-key-mean { display: block; color: var(--faint); }
 
+/* The chrome pages' skip link (pages.ts shell), styled like the entry pages'. */
+.wl-skip { position: absolute; left: var(--s4); top: -100px; z-index: 200; padding: var(--s2) var(--s3);
+  background: var(--surface); border: 2px solid var(--accent); border-radius: 4px; color: var(--accent); }
+.wl-skip:focus { top: var(--s2); }
+
 .wl-controls {
   display: flex;
   gap: var(--s3) var(--s4);
