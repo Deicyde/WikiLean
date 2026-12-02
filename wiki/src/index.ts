@@ -24,6 +24,7 @@ import { getUser, requireRole, registerAuthRoutes } from "./auth.js";
 import { scheduled } from "./drift.js";
 import {
   injectArticlesSummary,
+  injectSlugRobots,
   injectAuthAndEditor,
   historyPage,
   recentChangesPage,
@@ -50,7 +51,7 @@ import { registerRepoRoutes } from "./repos.js";
 import { AGENT_MODEL_MAX, AGENT_PENDING_PER_ARTICLE, AGENT_PENDING_TOTAL, editLimitKey, registerAgentRoutes } from "./agents.js";
 import { registerNativeMigrationRoutes } from "./native-migration-api.js";
 import { registerCompanionRoutes } from "./companion.js";
-import { articlesExample, articlesHref, articlesSummaryFor, registerArticlesRoutes } from "./articles.js";
+import { articlesExample, articlesHref, articlesSitemapPages, articlesSummaryFor, registerArticlesRoutes } from "./articles.js";
 import { articlesSummaryBox } from "./articles-render.js";
 import {
   NATIVE_SCHEMA_VERSION, isNativeItem, validateNativeItems,
@@ -651,7 +652,9 @@ app.get("/about", async (c) => {
 });
 
 app.get("/sitemap.xml", async (c) => {
-  const cacheKey = "page:sitemap:v5";  // v5: − /articles, which is now noindex
+  // v6: + /articles and every reader page, − the 778 old /:slug pages (Jack's
+  // decision of 2026-12-02; the UX audit's item 8).
+  const cacheKey = "page:sitemap:v6";
   const headers = { "Content-Type": "application/xml; charset=utf-8" };
   const cached = await c.env.RENDER_CACHE.get(cacheKey);
   if (cached) return c.body(cached, 200, headers);
@@ -660,7 +663,10 @@ app.get("/sitemap.xml", async (c) => {
     .select({ slug: articles.slug, updatedAt: articles.updatedAt })
     .from(articles)
     .orderBy(articles.slug);
-  const xml = sitemapXml(rows);
+  const readerPages = (await articlesSitemapPages(c.env)).map((page) => ({
+    href: articlesHref(page.pageid, page.title),
+  }));
+  const xml = sitemapXml(rows, readerPages);
   await c.env.RENDER_CACHE.put(cacheKey, xml, { expirationTtl: 3600 });
   return c.body(xml, 200, headers);
 });
@@ -3249,7 +3255,7 @@ async function serveArticle(c: Context<{ Bindings: Env }>, slug: string) {
   const formalizationBox = entry ? articlesSummaryBox(entry, articlesPage as string, row.revid) : null;
   // latestRevid/revid feed the per-request staleness banner (rendered by
   // injectAuthAndEditor — never baked into the cached base page).
-  const page = injectArticlesSummary(injectAuthAndEditor(base, {
+  const page = injectSlugRobots(injectArticlesSummary(injectAuthAndEditor(base, {
     slug,
     user,
     annotations: editorItems(annotations as unknown as AnnRecord[]) as unknown as Annotation[],
@@ -3261,7 +3267,7 @@ async function serveArticle(c: Context<{ Bindings: Env }>, slug: string) {
     isWatching,
     proposals,
     ...(slugEditing ? {} : { editingOff: { articlesHref: articlesPage } }),
-  }), formalizationBox);
+  }), formalizationBox), articlesPage);
   return c.html(page);
 }
 

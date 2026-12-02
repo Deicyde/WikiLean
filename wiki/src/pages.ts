@@ -7,6 +7,7 @@ import { editorItems, wikipediaSourceUri } from "./native-companion.js";
 import { htmlEscape } from "./engine/html.js";
 import { SEARCHBOX_CSS, SEARCHBOX_HTML, SEARCHBOX_SCRIPT } from "./engine/searchbox.js";
 import { docsUrlFor } from "./decl.js";
+import { BASE_URL } from "./engine/page.js";
 import type { AuthUser } from "./auth.js";
 import type { Annotation } from "./engine/types.js";
 
@@ -151,6 +152,25 @@ export function injectAuthAndEditor(
 // null (no articles entry, or ARTICLES unbound), in which case the page is returned
 // byte-for-byte unchanged. Placed just above the article body, outside <main>,
 // so the wrap engine, script.js and the editor never see it.
+// What a search engine should do with an old /:slug annotation page (Jack's decision
+// of 2026-12-02; the UX audit's item 8). The reader at /articles is the plane the
+// project is building, so where it covers this article the old page points at its
+// reader page with a canonical — one page, one URL, and the reader's is the one that
+// wins. Where it does not, the old page is a read-only dead end and asks not to be
+// indexed rather than being the site's public face.
+//
+// Per request, like the summary box and for the same reason: coverage is the store's
+// and changes independently of articles.version, so a cached head would go stale for
+// up to 30 days. `readerHref` is articlesHref() output or null.
+export function injectSlugRobots(page: string, readerHref: string | null): string {
+  const self = page.match(/<link rel="canonical" href="[^"]*">/);
+  if (!self || self.index === undefined) return page;
+  const replacement = readerHref
+    ? `<link rel="canonical" href="${BASE_URL}${htmlEscape(readerHref, true)}">`
+    : `${self[0]}\n<meta name="robots" content="noindex">`;
+  return page.slice(0, self.index) + replacement + page.slice(self.index + self[0].length);
+}
+
 export function injectArticlesSummary(page: string, box: string | null): string {
   if (!box) return page;
   const at = page.indexOf('<main class="wl-article-body">');

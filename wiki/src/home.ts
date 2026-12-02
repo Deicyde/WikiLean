@@ -10,6 +10,8 @@ import { siteHeader, THEME_BOOTSTRAP, themeToggleScript } from "./site-shell.js"
 import type { ArticlesExample } from "./articles.js";
 
 export interface SitemapRow { slug: string; updatedAt: number }
+// One reader page of the formalization plane, as articlesHref() builds its path.
+export interface ReaderPage { href: string }
 const SITE_ORIGIN = "https://wikilean.jackmccarthy.org";
 // The shared layer. Bump with any change to site/assets/style.css, in step with
 // articles-render.ts's STYLE_CSS, which links the same file.
@@ -168,32 +170,32 @@ export function aboutPage(): string {
 <p>Developers can use the <a href="/brain/api">Brain API</a>, <a href="/mcp">MCP tools</a>, and <a href="/concepts">concept dataset</a>. Project plans and technical details live in the <a href="https://github.com/Deicyde/WikiLean">repository</a>.</p>`);
 }
 
-export function sitemapXml(rows: SitemapRow[]): string {
+export function sitemapXml(rows: SitemapRow[], readerPages: ReaderPage[] = []): string {
   // Homepage root first, at top priority — it's the page that owns the brand
   // query. lastmod tracks the most recently updated article (the homepage
   // re-renders whenever any article changes).
   const newest = rows.reduce((m, r) => (r.updatedAt > m ? r.updatedAt : m), 0);
   const rootMod = newest ? `<lastmod>${new Date(newest).toISOString().slice(0, 10)}</lastmod>` : "";
   const rootUrl = `  <url><loc>${SITE_ORIGIN}/</loc>${rootMod}<priority>1.0</priority></url>`;
-  // Flagship pages (the old /map + /article-graph routes are deleted — not listed;
-  // /articles is the formalization reader since 2026-11-05 and asks not to be
-  // indexed, src/articles.ts ARTICLES_ROBOTS, so it is not listed either).
-  const staticUrls = ["brain", "mcp", "concepts", "about"].map(
+  // Flagship pages (the old /map + /article-graph routes are deleted — not listed).
+  // /articles leads them: it is the formalization reader's list, and since Jack's
+  // decision of 2026-12-02 it and its reader pages are what the site offers a search
+  // engine (the UX audit's item 8).
+  const staticUrls = ["articles", "brain", "mcp", "concepts", "about"].map(
     (p) => `  <url><loc>${SITE_ORIGIN}/${p}</loc><priority>0.8</priority></url>`,
   );
+  // The old /:slug annotation pages are NOT here any more. They are read-only, the
+  // reader does not cover most of them, and a search visitor landing on one met a
+  // dead end; the page itself now says so with a canonical or a noindex (pages.ts
+  // injectSlugRobots). The plane keeps its pages, its history and its search box —
+  // it stops being the site's public face.
   const urls = [
     rootUrl,
     ...staticUrls,
-    ...[...rows]
-      .sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0))
-      .map(
-        (r) =>
-          // <loc> must be a valid URL: percent-encode the slug, then XML-escape
-          // (W3 fix #10).
-          `  <url><loc>${SITE_ORIGIN}/${esc(encodeURIComponent(r.slug))}</loc>` +
-          `<lastmod>${new Date(r.updatedAt).toISOString().slice(0, 10)}</lastmod>` +
-          `<priority>0.6</priority></url>`,
-      ),
+    ...readerPages.map(
+      (page) =>
+        `  <url><loc>${SITE_ORIGIN}${esc(page.href)}</loc><priority>0.7</priority></url>`,
+    ),
   ];
   return (
     `<?xml version="1.0" encoding="UTF-8"?>\n` +
