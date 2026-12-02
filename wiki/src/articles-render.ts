@@ -61,7 +61,7 @@ export const ARTICLES_CSS = "/assets/articles.css?v=18";
 export const ARTICLES_JS = "/assets/articles.js?v=11";
 // The article reader (articlesReaderPage) and the view switch on its card list: bump with any
 // change to site/assets/articles-reader.{css,js}.
-export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=13";
+export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=14";
 export const ARTICLES_READER_JS = "/assets/articles-reader.js?v=10";
 // The shared layer (the restyle of 2026-11-19): the token set, the one site header and
 // the status token. home.ts and pages.ts pin the same version.
@@ -1013,6 +1013,10 @@ function shell(opts: {
   turnstile?: boolean;
   // The statuses this page shows, for the scripts that redraw one (statusData).
   statuses?: SummaryStatus[];
+  // False on a page that carries a search box of its own (the dashboard's #articles-q):
+  // one search box per page, so no reader is offered two boxes over two corpora under
+  // the same word (the UX audit of 2026-12-02, item 7).
+  search?: boolean;
 }): string {
   // aria-current="page" only on /articles itself: an article or universe page is
   // inside the plane but is not the page the nav link opens.
@@ -1033,7 +1037,7 @@ ${opts.readerCss ? `<link rel="stylesheet" href="${ARTICLES_READER_CSS}">\n` : "
 ${opts.skip ? `${opts.skip}\n` : ""}${siteHeader({
     current: opts.dashboard ? "/articles" : "",
     context: { label: "Articles", href: "/articles", cls: "articles-home" },
-    search: SEARCHBOX_HTML,
+    search: opts.search === false ? "" : SEARCHBOX_HTML,
   })}
 ${opts.contextStrip ? `${opts.contextStrip}\n` : ""}${opts.noticeInMain ? "" : `${NOTICE_LINE}\n`}${opts.main}
 ${opts.footer ?? `<footer class="articles-foot">
@@ -1044,8 +1048,7 @@ ${opts.footer ?? `<footer class="articles-foot">
   </details>
   <p>${SITE_TOOLS}</p>
 </footer>`}
-${SEARCHBOX_SCRIPT}
-${opts.turnstile ? `<script src="${TURNSTILE_SCRIPT}" async defer></script>\n` : ""}${opts.script === false ? "" : `<script src="${ARTICLES_JS}"></script>\n`}${opts.readerJs ? `<script src="${ARTICLES_READER_JS}"></script>\n` : ""}</body>
+${opts.search === false ? "" : `${SEARCHBOX_SCRIPT}\n`}${opts.turnstile ? `<script src="${TURNSTILE_SCRIPT}" async defer></script>\n` : ""}${opts.script === false ? "" : `<script src="${ARTICLES_JS}"></script>\n`}${opts.readerJs ? `<script src="${ARTICLES_READER_JS}"></script>\n` : ""}</body>
 </html>
 `;
 }
@@ -2549,6 +2552,20 @@ export function articlesReaderPage(input: ArticlePageInput & { html: string }): 
       `<button type="button" class="atlr-panel-toggle" id="atlr-panel-toggle" aria-controls="atlr-panel" aria-expanded="true">Hide the passage list</button>`,
   });
   const unplaced = passages.filter((p) => !placed.has(passageHex(p))).length;
+  // An article where every search came back empty is the most actionable page the project
+  // has, and it used to say only "Select a highlighted passage to see where Lean
+  // formalizes it" over 27 identical red underlines (the UX audit of 2026-12-02, item 6).
+  // It now says what the absence IS, with its scope, and asks for the thing that would
+  // fix it. A page nothing has searched for is NOT this: it makes no claim of absence.
+  const nLocated = passages.filter((p) => {
+    const status = shownStatus(p, ctx);
+    return status === "formalized" || status === "statement_only" || status === "partial";
+  }).length;
+  const gap = !unchecked && nLocated === 0 && passages.some((p) => shownStatus(p, ctx) === "not_formalized")
+    ? `No library we searched states anything in this article — ${int(article.universe.libraries)} libraries, ` +
+      `pinned ${text(article.universe.frozen)}. If you know a declaration that matches one of these ` +
+      `${text(noun.many)}, <a href="/contribute">add it</a>.`
+    : "";
   // With no card in the panel there is nothing for the relation legend to explain.
   const readerRelations = !unchecked || passages.some((p) => shownLocations(p, ctx).length > 0)
     ? relationLegend() : "";
@@ -2561,7 +2578,7 @@ ${key}
 ${filterNote(true, noun)}
 ${moreFilters(libraryChips, extraChips)}
 ${about}
-<p class="atlr-hint">${unchecked ? "Select a highlighted statement to read it on its own; no library has been searched for it yet" : "Select a highlighted passage to see where Lean formalizes it"}${unplaced ? `. ${plural(unplaced, `${noun.one} is`, `${noun.many} are`)} listed in the panel only` : ""}.</p>
+<p class="atlr-hint${gap ? " is-gap" : ""}">${gap || `${unchecked ? "Select a highlighted statement to read it on its own; no library has been searched for it yet" : "Select a highlighted passage to see where Lean formalizes it"}${unplaced ? `. ${plural(unplaced, `${noun.one} is`, `${noun.many} are`)} listed in the panel only` : ""}.`}</p>
 <p class="atlr-to-panel"><a href="#atlr-panel" id="atlr-to-panel">${text(`See the ${n} ${n === 1 ? noun.one : noun.many} as a list`)}<span aria-hidden="true"> ↓</span></a></p>
 ${NOTICE_LINE}
 </div>
@@ -2890,6 +2907,7 @@ ${list}
     main,
     dashboard: true,
     statuses: buildStatuses,
+    search: false,
   });
 }
 

@@ -492,8 +492,8 @@ test("the reader's flows work under its enforced policy, and the article box und
   await expect(card.getByRole("status")).toHaveText("Thanks: you confirmed this link.");
   expect(await violations()).toEqual([]);
 
-  // The dashboard's live search (it fetches index shards), and the header search, an inline
-  // script the policy allows by its hash (it fetches /api/articles).
+  // The dashboard's live search (it fetches index shards). The header search box is NOT
+  // on this page: it searches the other plane, and one page gets one box.
   await page.goto("/articles");
   // Each row's bar is sized by style="width:…", which the policy still allows.
   const widths = await page.locator(".articles-seg").evaluateAll((segs) =>
@@ -502,6 +502,12 @@ test("the reader's flows work under its enforced policy, and the article box und
   expect(widths.every((width) => /%$/.test(width))).toBe(true);
   await page.getByLabel("Search covered articles").fill("gadg");
   await expect(page.locator("#articles-count")).toHaveText("1 of 2 articles match.");
+  await expect(page.locator("#wl-search")).toHaveCount(0);
+  expect(await violations()).toEqual([]);
+
+  // The header search, an inline script the policy allows by its hash (it fetches
+  // /api/articles), on a page of the plane that has no search of its own.
+  await page.goto(WIDGET);
   await page.locator("#wl-search").fill("Test");
   await expect(page.locator("#wl-search-list")).toBeVisible();
   await expect(page.locator("#wl-search-list a").first()).toContainText("Test Article");

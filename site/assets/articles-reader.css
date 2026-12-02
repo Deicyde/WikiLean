@@ -45,6 +45,9 @@
 .atlr-head { max-width: 860px; margin: 0 auto; padding: var(--s5) var(--s5) 0; box-sizing: border-box; color: var(--ink); font-size: var(--t-s); line-height: 1.6; }
 .atlr-head a, .atlr-panel a, .atlr-foot a { color: var(--accent); text-underline-offset: 2px; }
 .atlr-hint { margin: var(--s2) 0 0; font: var(--t-xs)/1.6 var(--sans); color: var(--muted); max-width: 75ch; }
+/* An article every search came back empty on: the line is the page's own subject, not a
+   hint under it, so it reads at the article's size and its ask is a link. */
+.atlr-hint.is-gap { font-size: var(--t-s); color: var(--ink); }
 /* On a phone the panel is a bottom sheet, hidden until something opens it, and the
    column toggle is gone — so the only way to the index was the floating button in the
    corner (the UX audit of 2026-12-02, B9). This link sits in the article's own head,

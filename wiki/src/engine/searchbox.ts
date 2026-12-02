@@ -52,10 +52,14 @@ export const SEARCHBOX_CSS = `
 }
 `;
 
+// The box searches the OLD annotation plane (GET /api/articles), not the formalization
+// reader, so it says which: on /articles it sat 300px from a box that searched the other
+// plane under the same word (the UX audit of 2026-12-02, item 7). That page no longer
+// renders it at all — a page with its own search gets one box.
 export const SEARCHBOX_HTML =
   `<span class="wl-searchbox">` +
-  `<input id="wl-search" class="wl-search" type="search" placeholder="Search articles" ` +
-  `aria-label="Search articles" autocomplete="off" role="combobox" ` +
+  `<input id="wl-search" class="wl-search" type="search" placeholder="Search annotated articles" ` +
+  `aria-label="Search annotated articles" autocomplete="off" role="combobox" ` +
   `aria-expanded="false" aria-controls="wl-search-list" aria-autocomplete="list">` +
   `<div id="wl-search-list" class="wl-search-list" role="listbox" aria-label="Article matches" hidden></div>` +
   `</span>`;
