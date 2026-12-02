@@ -61,8 +61,8 @@ export const ARTICLES_CSS = "/assets/articles.css?v=18";
 export const ARTICLES_JS = "/assets/articles.js?v=11";
 // The article reader (articlesReaderPage) and the view switch on its card list: bump with any
 // change to site/assets/articles-reader.{css,js}.
-export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=12";
-export const ARTICLES_READER_JS = "/assets/articles-reader.js?v=9";
+export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=13";
+export const ARTICLES_READER_JS = "/assets/articles-reader.js?v=10";
 // The shared layer (the restyle of 2026-11-19): the token set, the one site header and
 // the status token. home.ts and pages.ts pin the same version.
 const STYLE_CSS = "/assets/style.css?v=13";
@@ -2562,6 +2562,7 @@ ${filterNote(true, noun)}
 ${moreFilters(libraryChips, extraChips)}
 ${about}
 <p class="atlr-hint">${unchecked ? "Select a highlighted statement to read it on its own; no library has been searched for it yet" : "Select a highlighted passage to see where Lean formalizes it"}${unplaced ? `. ${plural(unplaced, `${noun.one} is`, `${noun.many} are`)} listed in the panel only` : ""}.</p>
+<p class="atlr-to-panel"><a href="#atlr-panel" id="atlr-to-panel">${text(`See the ${n} ${n === 1 ? noun.one : noun.many} as a list`)}<span aria-hidden="true"> ↓</span></a></p>
 ${NOTICE_LINE}
 </div>
 <article class="wl-article-body atlr-article" id="atlr-article" lang="en" aria-label="${attr(article.title)}, Wikipedia revision ${int(article.revision)}">
@@ -2587,7 +2588,7 @@ ${passages.map((p) => passageBlock(p, article, ctx, true)).join("\n")}
 </aside>
 </div>
 <div class="atlr-peek" id="atlr-peek" aria-hidden="true" hidden></div>
-<button type="button" class="atlr-fab" id="atlr-fab" aria-controls="atlr-panel" aria-expanded="false" hidden>${plural(n, noun.one, noun.many)} <span aria-hidden="true">▴</span></button>`;
+<button type="button" class="atlr-fab" id="atlr-fab" aria-controls="atlr-panel" aria-expanded="false" hidden aria-label="${attr(`Show the list of ${n} ${n === 1 ? noun.one : noun.many}`)}">${plural(n, noun.one, noun.many)} <span aria-hidden="true">▴</span></button>`;
   const images = readerImages(article);
   const footer = `<footer class="articles-foot atlr-foot">
   <p>This page is an adaptation of ${articleCredit(article)}, and is shared under ${textLicence(article, true)}, the revision&#x27;s licence. ${downloadsLine(true)}</p>

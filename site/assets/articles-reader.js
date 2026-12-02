@@ -566,6 +566,20 @@
     fab.setAttribute("aria-expanded", "false");
     measure();
   }
+  // The head's "See the N passages as a list" link (articles-reader.css .atlr-to-panel):
+  // without this script it jumps to the panel, which is a block under the article; with
+  // it the panel is a sheet, so the link opens the sheet instead of jumping nowhere.
+  var toPanel = document.getElementById("atlr-to-panel");
+  if (toPanel) {
+    toPanel.addEventListener("click", function (e) {
+      if (!phone.matches) return;
+      e.preventDefault();
+      if (current) showIndex();
+      openSheet();
+      panel.scrollTop = 0;
+      panel.focus({ preventScroll: true });
+    });
+  }
   fab.hidden = false;
   fab.addEventListener("click", function () {
     if (current) showIndex();

@@ -43,8 +43,11 @@ export const SEARCHBOX_CSS = `
    input, so left-anchoring can never overflow the right edge. */
 @media (max-width:640px){
 /* iOS zooms the page when a focused input's font-size is < 16px (same fix as
-   the flag comment box in style.css). */
-.wl-search{width:130px;font-size:16px}
+   the flag comment box in style.css). The box takes a row of its own rather
+   than the 130px left over beside the nav, which showed "Search artic" and
+   could not be read while it was typed in (the UX audit of 2026-12-02, B8). */
+.wl-searchbox{flex:1 1 100%;order:10}
+.wl-search{width:100%;max-width:none;font-size:16px}
 .wl-search-list{max-width:calc(100vw - 40px)}
 }
 `;

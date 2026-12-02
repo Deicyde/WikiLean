@@ -45,6 +45,16 @@
 .atlr-head { max-width: 860px; margin: 0 auto; padding: var(--s5) var(--s5) 0; box-sizing: border-box; color: var(--ink); font-size: var(--t-s); line-height: 1.6; }
 .atlr-head a, .atlr-panel a, .atlr-foot a { color: var(--accent); text-underline-offset: 2px; }
 .atlr-hint { margin: var(--s2) 0 0; font: var(--t-xs)/1.6 var(--sans); color: var(--muted); max-width: 75ch; }
+/* On a phone the panel is a bottom sheet, hidden until something opens it, and the
+   column toggle is gone — so the only way to the index was the floating button in the
+   corner (the UX audit of 2026-12-02, B9). This link sits in the article's own head,
+   where a reader starts. Without the script it jumps to the panel, which is then a plain
+   block under the article; with it, the script opens the sheet. A window wide enough to
+   show the panel beside the article does not need it. */
+.atlr-to-panel { display: none; }
+@media (max-width: 999px) {
+  .atlr-to-panel { display: block; margin: var(--s2) 0 0; font: 600 var(--t-s)/1.5 var(--sans); }
+}
 /* Shown only where there is a column to hide: on a phone the panel is the bottom sheet. */
 .atlr-panel-toggle { font: var(--t-xs)/1.6 var(--sans); color: var(--muted); background: var(--surface); border: 1px solid var(--line-strong); border-radius: 3px; padding: 3px 10px; cursor: pointer; }
 .atlr-panel-toggle:hover { border-color: var(--accent); color: var(--accent); }

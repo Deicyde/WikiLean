@@ -562,6 +562,27 @@ test.describe("the article reader", () => {
     await expect(capped).toHaveText("Formalized: every finite widget admits a spanning gadget");
   });
 
+  // The UX audit of 2026-12-02, B9: on a phone the panel is a bottom sheet and the column
+  // toggle is gone, so the index could only be reached from the floating button in the
+  // corner or by tapping a highlight somewhere in a very long article.
+  test("a phone reader reaches the passage list from the article's head", async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto(WIDGET);
+    const link = page.locator("#atlr-to-panel");
+    await expect(link).toBeVisible();
+    await expect(link).toHaveText(/See the 3 passages as a list/);
+    await expect(page.locator("#atlr-panel")).toBeHidden();
+    await link.click();
+    await expect(page.locator("#atlr-panel")).toBeVisible();
+    await expect(page.locator("#atlr-index .atlr-row")).toHaveCount(3);
+    // The floating button says what it opens, not just a count.
+    await page.locator("#atlr-close").click();
+    await expect(page.locator("#atlr-fab")).toHaveAttribute("aria-label", "Show the list of 3 passages");
+    // A window wide enough for the panel beside the article does not offer the link.
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await expect(link).toBeHidden();
+  });
+
   test("the notice heads the article column, and the panel still fits the window before any scroll", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto(WIDGET);
