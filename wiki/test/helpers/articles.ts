@@ -429,13 +429,26 @@ export function readerHtml(omit: string[] = []): string {
 </div>`;
 }
 
+// The passage whose quote the record format's twelve-word cap cuts mid-clause, and the
+// whole sentence the store carries for it (build_store --passage-text). The reader shows
+// the sentence; without the supplement it would show "…is at most".
+export const READER_FULL_TEXT_HEX = "5b0e44a1";
+export const READER_FULL_TEXT = "Moreover, the number of spanning gadgets of a widget is at most its rank.";
+
 // The golden store with the Widget lemma's marked revision: reader/1001.html and the view's
-// `reader` (its sha256, as the page checks). `omit` leaves passages unmarked (unplaced);
-// `html` stores other bytes than the view names (a store written in part).
+// `reader` (its sha256, as the page checks). One passage carries the store's full text, so
+// the reader's index and cards show a whole sentence rather than the capped quote. `omit`
+// leaves passages unmarked (unplaced); `html` stores other bytes than the view names (a
+// store written in part).
 export function articlesReaderFiles(opts: { omit?: string[]; html?: string } = {}): Map<string, string> {
   const files = articlesFixtureFiles();
   const html = readerHtml(opts.omit ?? []);
   const article = fixtureArticle(WIDGET_PAGEID);
+  for (const passage of article.passages as Array<{ item: string; text?: unknown }>) {
+    if (passage.item.endsWith(`#${READER_FULL_TEXT_HEX}`)) {
+      passage.text = { layer: READER_FULL_TEXT, segments: [{ text: READER_FULL_TEXT }] };
+    }
+  }
   const unplaced = article.passages
     .filter((p: { item: string }) => [...(opts.omit ?? []), NO_STATUS_HEX].some((hex) => p.item.endsWith(`#${hex}`)))
     .map((p: { id: string }) => p.id);

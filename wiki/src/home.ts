@@ -13,7 +13,7 @@ export interface SitemapRow { slug: string; updatedAt: number }
 const SITE_ORIGIN = "https://wikilean.jackmccarthy.org";
 // The shared layer. Bump with any change to site/assets/style.css, in step with
 // articles-render.ts's STYLE_CSS, which links the same file.
-const STYLE_CSS = "/assets/style.css?v=12";
+const STYLE_CSS = "/assets/style.css?v=13";
 const esc = (s: string) => htmlEscape(s, true);
 
 // One small shell for home, About and Contribute; no corpus or account data.

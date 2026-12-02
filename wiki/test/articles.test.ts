@@ -26,7 +26,8 @@ import {
 } from "../src/articles.js";
 import {
   ARTICLES_JS, ARTICLES_NOTICE, ARTICLES_READER_CSS, ARTICLES_READER_JS, NO_LOCATE_RUN, UNMEASURED, articlesSummaryBox,
-  campaignLabel, campaignRuns, challengeSentence, coverageStatus, locationStatus, plainHead, statusData,
+  campaignLabel, campaignRuns, challengeSentence, contributionAsk, coverageStatus, locationStatus, plainHead,
+  statusData,
 } from "../src/articles-render.js";
 import { libraryInfo, libraryInfos, repoHref, sourceUrl, treeUrl } from "../src/libraries.js";
 import { CC0_AGREEMENT_VERSION } from "../src/articles-overlay.js";
@@ -275,7 +276,7 @@ describe("articles pages with the fixture store", () => {
     expect(html).toContain('<tr><th scope="row">High</th><td class="num">1</td><td class="num">3</td><td class="num" data-status="formalized">1</td>' +
       '<td class="num" data-status="statement_only">1</td><td class="num" data-status="partial">0</td><td class="num" data-status="not_formalized">1</td></tr>');
     expect(html).toMatch(/<a href="\/articles\/1001\/Widget_lemma">Widget lemma<\/a><\/th><td class="articles-cov"><div class="articles-bar" role="img" aria-label="3 passages: 1 formalized, 1 statement only, 1 not formalized">/);
-    expect(html).toContain('data-title="widget lemma" data-passages="3" data-formalized="1" data-libraries="3" data-importance="high"');
+    expect(html).toContain('data-title="widget lemma" data-passages="3" data-formalized="1" data-has="formalized statement_only not_formalized" data-libraries="3" data-importance="high"');
     // By library: most passages first, then most complete locations, then by
     // name (FormalFrontier and TauCeti hold one passage each, and only
     // FormalFrontier's location is complete). Batteries holds only a related
@@ -336,8 +337,8 @@ describe("articles pages with the fixture store", () => {
       expect(html).toContain(`<div class="articles-table-wrap" role="region" tabindex="0" aria-label="Table: ${name}">`);
     }
     expect(html).toContain('<a class="wl-navlink" href="/articles" aria-current="page">Articles</a>');
-    expect(html).toContain('<script src="/assets/articles.js?v=10"></script>');
-    expect(html).toContain('<link rel="stylesheet" href="/assets/articles.css?v=16">');
+    expect(html).toContain('<script src="/assets/articles.js?v=13"></script>');
+    expect(html).toContain('<link rel="stylesheet" href="/assets/articles.css?v=18">');
     expect(html).not.toMatch(/\son[a-z]+=/i); // no inline event handlers
     expect(html).not.toMatch(/\bAI\b|pipeline/); // no generic label anywhere a reader sees
   });
@@ -672,6 +673,35 @@ describe("articles pages with the fixture store", () => {
     expect(html).not.toContain(`href="${WIDGET_PATH}"`);
     const none = await (await get(h.env, "/articles?q=" + encodeURIComponent("<script>"))).text();
     expect(none).toContain("0 of 2 articles match “&lt;script&gt;”");
+  });
+
+  // Review of 2026-12-02, F2: an article whose every passage is still without a status
+  // has had NO search, so its library cell must not say one was run and came back empty.
+  it("the list claims no search for an article with no passage with a status yet", async () => {
+    const files = articlesFixtureFiles();
+    let shardKey = "";
+    for (const key of files.keys()) if (key.startsWith("articles/v1/index/")) shardKey = key;
+    const shard = JSON.parse(files.get(shardKey)!);
+    const at = (name: string) => shard.fields.indexOf(name);
+    for (const row of shard.articles as unknown[][]) {
+      const n = Number(row[at("passages")]) || 0;
+      for (const name of ["formalized", "statement_only", "partial", "not_formalized"]) row[at(name)] = 0;
+      if (at("not_checked") !== -1) row[at("not_checked")] = 0;
+      row[at("unresolved")] = n;
+      row[at("libraries")] = [];
+    }
+    files.set(shardKey, JSON.stringify(shard));
+    const h = setup();
+    bindArticles(h.env, files);
+    const html = await (await get(h.env, "/articles")).text();
+    expect(html).toContain('<span class="articles-muted">no status yet</span>');
+    expect(html).not.toContain("searched</span>");
+    expect(html).not.toContain("Every library of the set was searched");
+    expect(html).toContain('<span class="articles-muted" title="This article has no passage with a status yet">—</span>');
+    // The script rebuilds the same cell from the shard, so the two must agree.
+    const js = readFileSync(new URL("../../site/assets/articles.js", import.meta.url), "utf8");
+    expect(js).toContain('"This article has no passage with a status yet"');
+    expect(js).toMatch(/checked === 0 && notChecked === 0/);
   });
 
   it("an article coverage page renders every outcome", async () => {
@@ -1940,7 +1970,7 @@ describe("a store built with the optional side files", () => {
     // The store's line break is read as a space: the page flows the header, one piece per
     // binder and per hypothesis, the header's colon ending the last binder's piece.
     expect(lead).toContain('<span class="articles-rel" data-relation="exactMatch" title="States this exactly (exactMatch)">exact match</span></p>\n' +
-      '<pre class="articles-sig"><code><span class="articles-sig-u">theorem Widget.exists_spanning_gadget</span> <span class="articles-sig-u">{W : Widget} :</span> ' +
+      '<pre class="articles-sig" tabindex="0"><code><span class="articles-sig-u">theorem Widget.exists_spanning_gadget</span> <span class="articles-sig-u">{W : Widget} :</span> ' +
       '<span class="articles-sig-u">W.Finite →</span> <span class="articles-sig-u">∃ g,</span> <span class="articles-sig-u">W.Spans g</span></code></pre>\n' +
       '<p class="articles-module">Mathlib.Combinatorics.Widget.Basic · lines 612–640</p>');
     expect(lead.indexOf("articles-decl-line")).toBeLessThan(lead.indexOf("articles-sig"));
@@ -1960,9 +1990,9 @@ describe("a store built with the optional side files", () => {
       "(𝓝, π, R[X], Type*). It is not the source text; Source opens that.</p>");
     // A header shortened to fit keeps the whole type under a fold; a deprecated name says what replaced it.
     const gadget = card(await page(`/articles/${GADGET_PAGEID}`, supplementedStore()), "Gadget.equivVertex");
-    expect(gadget).toContain('<pre class="articles-sig"><code><span class="articles-sig-u">def Gadget.equivVertex</span> ' +
+    expect(gadget).toContain('<pre class="articles-sig" tabindex="0"><code><span class="articles-sig-u">def Gadget.equivVertex</span> ' +
       '<span class="articles-sig-u">{W : Widget}</span> <span class="articles-sig-u">[…] :</span> <span class="articles-sig-u">W.Gadget ≃ W.Vertex</span></code></pre>\n' +
-      '<details class="articles-sig-full"><summary>Full type, as Lean prints it</summary><pre class="articles-sig"><code>' +
+      '<details class="articles-sig-full"><summary>Full type, as Lean prints it</summary><pre class="articles-sig" tabindex="0"><code>' +
       '<span class="articles-sig-u">{W : Widget} →</span> <span class="articles-sig-u">[inst : W.Finite] →</span> <span class="articles-sig-u">W.Gadget ≃ W.Vertex</span>' +
       '</code></pre></details>\n' +
       '<p class="articles-deprecated">Deprecated at this commit, in favour of <code class="articles-decl"><span class="articles-ns">Widget.<wbr></span><b>gadgetEquiv</b></code>.</p>');
@@ -2395,7 +2425,7 @@ describe("articles security headers and CSP", () => {
       expect(urls.filter((url) => !sameOrigin(url)), path).toEqual([]);
       expect(embeds, path).toEqual([]);
       expect(handlers, path).toEqual([]);
-      expect(html, path).toContain('<script src="/assets/articles.js?v=10"></script>');
+      expect(html, path).toContain('<script src="/assets/articles.js?v=13"></script>');
     }
     const article = await (await get(h.env, `/${SLUG}`)).text();
     const start = article.indexOf('<link rel="stylesheet" href="/assets/articles.css');
@@ -2403,7 +2433,7 @@ describe("articles security headers and CSP", () => {
     expect(start).toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(start);
     const box = loads(article.slice(start, end));
-    expect(box.urls).toEqual(["/assets/articles.css?v=16"]);
+    expect(box.urls).toEqual(["/assets/articles.css?v=18"]);
     expect(box.embeds).toEqual([]);
     expect(box.handlers).toEqual([]);
   });
@@ -2416,19 +2446,24 @@ describe("articles security headers and CSP", () => {
     bindArticles(reader.env, articlesReaderFiles());
     const limited = setup({ brainApiLimiterAllows: false });
     bindArticles(limited.env);
-    const pages: Array<[Harness, string]> = [
-      [reader, WIDGET_PATH], [reader, `${WIDGET_PATH}?view=cards`], [reader, "/articles"], [reader, "/articles?q=gadg"],
-      [reader, `/articles/universe/${FIXTURE_UNIVERSE_SHA}`], [reader, "/articles/9999"], [reader, `/articles/universe/${"0".repeat(64)}`],
-      [limited, WIDGET_PATH], [setup(), "/articles"],
+    // The third element is how many inline scripts the page must serve, EXACTLY: the
+    // theme bootstrap always, and the header search except on the published dashboard,
+    // which has a search box of its own (one search box per page). A range here would
+    // let a page quietly gain an inline script, which is what this test exists to catch;
+    // the unpublished /articles is not the dashboard and still carries the box.
+    const pages: Array<[Harness, string, number]> = [
+      [reader, WIDGET_PATH, 2], [reader, `${WIDGET_PATH}?view=cards`, 2], [reader, "/articles", 1], [reader, "/articles?q=gadg", 1],
+      [reader, `/articles/universe/${FIXTURE_UNIVERSE_SHA}`, 2], [reader, "/articles/9999", 2], [reader, `/articles/universe/${"0".repeat(64)}`, 2],
+      [limited, WIDGET_PATH, 2], [setup(), "/articles", 2],
     ];
     const listed = new Set(Object.values(ARTICLES_INLINE_SCRIPT_HASHES));
     const seen = new Set<string>();
-    for (const [h, path] of pages) {
+    for (const [h, path, scripts] of pages) {
       const res = await get(h.env, path);
       expect(res.headers.get("Content-Security-Policy"), path).toBe(`${ARTICLES_CSP}, ${SECURITY_HEADERS["Content-Security-Policy"]}`);
       const html = await res.text();
       const inline = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)].filter((m) => !/\ssrc=/.test(m[1]));
-      expect(inline.length, path).toBe(2);
+      expect(inline.length, path).toBe(scripts);
       for (const m of inline) {
         expect(m[1], `${path}: an inline script carries no attribute`).toBe("");
         const hash = `'sha256-${createHash("sha256").update(m[2], "utf8").digest("base64")}'`;
@@ -2521,8 +2556,8 @@ describe("articles security headers and CSP", () => {
     expect(data, "the status table on <body>").not.toBeNull();
     const table = JSON.parse(data![1].replace(/&quot;/g, '"').replace(/&#x27;/g, "'").replace(/&amp;/g, "&")) as
       Record<string, { label: string; icon: string; plural: string }>;
-    expect(table.not_formalized).toEqual({ label: "Not formalized", icon: "∅", plural: "not formalized" });
-    expect(table.formalized).toEqual({ label: "Formalized", icon: "✓", plural: "formalized" });
+    expect(table.not_formalized).toEqual({ label: "Not formalized", icon: "∅", plural: "not formalized", short: "not formalized" });
+    expect(table.formalized).toEqual({ label: "Formalized", icon: "✓", plural: "formalized", short: "formalized" });
     // Only the statuses the build shows: nothing in this one is unchecked, so the page
     // carries no "not checked yet" in its data either, exactly as it carries none in its text.
     expect(Object.keys(table)).toEqual(["formalized", "statement_only", "partial", "not_formalized"]);
@@ -2586,8 +2621,8 @@ describe("article page summary box", () => {
     expect(html.indexOf("wl-articles-box")).toBeLessThan(html.indexOf('<main class="wl-article-body">'));
     // The publish switch and one index shard, nothing else from the store (each kept a minute).
     expect(h.gets).toEqual(["articles/v1/current.json", "articles/v1/index/1.json"]);
-    // The cached base page (render:v22) does not carry the box.
-    const cached = [...h.renderCache.store.entries()].filter(([key]) => key.startsWith("render:v22:"));
+    // The cached base page (render:v23) does not carry the box.
+    const cached = [...h.renderCache.store.entries()].filter(([key]) => key.startsWith("render:v23:"));
     expect(cached).toHaveLength(1);
     expect(String(cached[0][1])).not.toContain("wl-articles-box");
   });
@@ -3396,7 +3431,12 @@ describe("the article reader", () => {
       .toEqual(["Statement", "Definitions", "Statement › Bounds"]);
     expect(html).toContain('<a class="atlr-row" href="#p-91aa02de" data-p="91aa02de" data-status="not_formalized"' +
       ' title="a widget is balanced if every gadget has equal weight">');
-    expect(html).toContain("not found</span></a>");
+    // The row's absence says the status's own word and the scope of the claim. The bare
+    // "not found" is gone; the absence box's scoped sentence, which is honest, stays.
+    expect(html).not.toContain(">not found<");
+    expect(html).toContain('<span class="atlr-row-st" data-status="not_formalized">not formalized · 5 libraries searched</span>');
+    // A located row keeps the declaration's namespace, not its final segment alone.
+    expect(html).toContain('<span class="articles-ns">Widget.<wbr></span><b>exists_<wbr>spanning_<wbr>gadget</b>');
   });
 
   it("names a passage the revision leaves unmarked, and still gives it its panel", async () => {
@@ -3481,7 +3521,7 @@ describe("the article reader", () => {
     const scripts = [...html.matchAll(/<script\b[^>]*\ssrc="([^"]*)"/g)].map((m) => m[1]);
     expect(scripts).toEqual([ARTICLES_JS, ARTICLES_READER_JS]);
     const sheets = [...html.matchAll(/<link\b[^>]*\srel="stylesheet"[^>]*\shref="([^"]*)"/g)].map((m) => m[1]);
-    expect(sheets).toEqual(["/assets/style.css?v=12", "/assets/articles.css?v=16", ARTICLES_READER_CSS]);
+    expect(sheets).toEqual(["/assets/style.css?v=13", "/assets/articles.css?v=18", ARTICLES_READER_CSS]);
     expect([...html.matchAll(/<[a-z][^>]*\s(on[a-z]+)\s*=/gi)]).toEqual([]);
     const js = readFileSync(new URL("../../site/assets/articles-reader.js", import.meta.url), "utf8");
     const css = readFileSync(new URL("../../site/assets/articles-reader.css", import.meta.url), "utf8");
@@ -3517,12 +3557,68 @@ describe("the article reader", () => {
     }
   });
 
-  it("plainHead gives a passage's first words with each formula as its TeX", () => {
+  it("plainHead gives a passage's words with each formula as its TeX", () => {
     expect(plainHead({ quote: { exact: "every finite widget admits a spanning gadget" } })).toBe("every finite widget admits a spanning gadget");
-    expect(plainHead({ quote: { exact: "the gadget weight g ( w ) = w 3 {\\displaystyle g(w)=w^{3}} is odd" } })).toBe("the gadget weight g(w)=w^{3} is odd");
+    // A capped head is cut, and says so with the one ellipsis (14 words, over the cap).
+    expect(plainHead({ quote: { exact: "the gadget weight g ( w ) = w 3 {\\displaystyle g(w)=w^{3}} is odd" } }))
+      .toBe("the gadget weight g(w)=w^{3} is odd…");
     const long = plainHead({ quote: { exact: "word ".repeat(40).trim() } }, 30);
     expect(long.endsWith("…")).toBe(true);
     expect(long.length).toBeLessThanOrEqual(31);
+  });
+
+  it("plainHead prefers the store's whole passage over the capped quote", () => {
+    const quote = { exact: "The basic space of test function consists of smooth functions with compact" };
+    // The quote alone is the record format's twelve-word head: a fragment, cut mid-clause.
+    expect(plainHead({ quote })).toBe("The basic space of test function consists of smooth functions with compact…");
+    // With --passage-text the whole sentence is shown, formulas as their TeX, refs dropped.
+    const text = { layer: "(slice)", segments: [
+      { text: "The basic space of test functions consists of smooth functions with compact support " },
+      { tex: "C_c^\\infty" }, { text: "." }, { ref: "[3]" },
+    ] };
+    expect(plainHead({ quote, text } as Parameters<typeof plainHead>[0], 220))
+      .toBe("The basic space of test functions consists of smooth functions with compact support C_c^\\infty.");
+    // A corrupt segment list falls back to the quote rather than showing nothing.
+    expect(plainHead({ quote, text: { layer: "", segments: [{ text: 1 }] } } as unknown as Parameters<typeof plainHead>[0]))
+      .toBe("The basic space of test function consists of smooth functions with compact…");
+  });
+
+  // Review of 2026-12-02, F1: the ask lifted under the status pill named Confirm and
+  // Report on cards that carry neither, and told a reader that a search had missed a
+  // statement no library had been searched for.
+  it("the panel's contribution ask names only what the card offers", () => {
+    expect(contributionAsk(true, true, false)).toEqual({
+      said: "Confirm or report a link below, or add one this search missed.",
+      signIn: "Sign in to confirm, report or add a link",
+    });
+    // No sealed location: nothing to confirm or report, so neither word is used.
+    expect(contributionAsk(false, true, false)?.said).toBe("Add a link this search missed.");
+    expect(contributionAsk(false, true, false)?.signIn).toBe("Sign in to add a link this search missed");
+    // A statement nothing has searched for makes no claim of a search that missed it.
+    for (const ask of [contributionAsk(false, true, true), contributionAsk(true, true, true)]) {
+      expect(`${ask?.said} ${ask?.signIn}`).not.toMatch(/search missed/);
+    }
+    expect(contributionAsk(false, true, true)?.said)
+      .toBe("No library has been searched for this statement: add the first Lean declaration.");
+    // No Tag form and no sealed location: the panel says nothing at all.
+    expect(contributionAsk(false, false, false)).toBeNull();
+    expect(contributionAsk(false, false, true)).toBeNull();
+    expect(contributionAsk(true, false, false)?.said).toBe("Confirm or report a link below.");
+  });
+
+  it("the panel never asks for a contribution the page cannot take", async () => {
+    const h = setup();
+    bindArticles(h.env, articlesReaderFiles());
+    const html = await (await get(h.env, WIDGET_PATH)).text();
+    // This store's pages render no Tag surface at all (no "Tag this passage", no
+    // "Sign in to tag this passage"), so the ask must not offer to add a link.
+    expect(html).not.toMatch(/Tag this passage|articles-tag-signin/);
+    const asks = [...html.matchAll(/<p class="atlr-cta[^"]*">([\s\S]*?)<\/p>/g)].map((m) => m[1]);
+    expect(asks).toHaveLength(3);
+    for (const ask of asks) {
+      expect(ask).toContain(">Sign in to confirm or report a link</a>");
+      expect(ask).not.toMatch(/add|missed/i);
+    }
   });
 });
 
@@ -3738,8 +3834,18 @@ describe("the article reader on a statement-only article", () => {
     expect(html).toContain('<span class="articles-sr">Not checked yet: </span>');
     // A row's lead names the declaration, or says "not found" for an absence: a statement
     // nothing searched for has neither, and its lead is empty.
-    expect(html).not.toContain('<span class="atlr-row-lead">not found');
+    expect(html).not.toContain(">not found<");
+    expect(html).not.toContain("atlr-row-st");
     expect(html.match(/<span class="atlr-row-lead"><\/span>/g)).toHaveLength(3);
+    // Review of 2026-12-02, F1: the panel's contribution ask must not name Confirm or
+    // Report — this card carries neither (docs/ARTICLES.md §9a) — and must not say a
+    // search missed the statement, which is the not_formalized claim, not this one.
+    const asks = [...html.matchAll(/<p class="atlr-cta[^"]*">([\s\S]*?)<\/p>/g)].map((m) => m[1]);
+    expect(asks).toHaveLength(3);
+    for (const ask of asks) {
+      expect(ask).not.toMatch(/confirm|report|search missed/i);
+      expect(ask).toContain("Sign in to add the first Lean declaration for this statement");
+    }
     expect(html).toContain('<link rel="stylesheet" href="' + ARTICLES_READER_CSS + '">');
   });
 
@@ -3858,7 +3964,7 @@ describe("a build of both kinds of article", () => {
     expect(html).toContain("<p>3 articles · 9 passages (6 checked, 3 not checked yet) · 7 Lean locations · 1 related declaration</p>");
     expect(html).toContain('aria-label="6 checked passages: 4 formalized, 1 statement only, 1 not formalized"');
     // Both rows, each with its own shape.
-    expect(html).toMatch(/data-title="widget lemma" data-passages="3" data-formalized="1" data-libraries="3"/);
+    expect(html).toMatch(/data-title="widget lemma" data-passages="3" data-formalized="1" data-has="formalized statement_only not_formalized" data-libraries="3"/);
     expect(html).toContain('<td class="num">0 of 3 checked</td>');
     // The importance table gains the column, with a zero where nothing is unchecked.
     expect(html).toContain('<th scope="col" class="num"><span class="articles-ico" aria-hidden="true">○</span>Not checked yet</th>');

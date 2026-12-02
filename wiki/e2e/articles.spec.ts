@@ -306,7 +306,10 @@ test("the list's columns sort, and the server's order stands without the script"
   await page.locator('#articles-list th[data-sort="formalized"]').getByRole("button").click();
   await expect(page.locator('#articles-list th[data-sort="formalized"]')).toHaveAttribute("aria-sort", "descending");
   expect(await titles()).toEqual(["Gadget (mathematics)", "Widget lemma"]);
-  await expect(article).not.toHaveAttribute("aria-sort", /./);
+  // The column not in force still says it is sortable: aria-sort="none" and a muted mark,
+  // so the table reads as sortable before anything is clicked (the UX audit, quick win 1).
+  await expect(article).toHaveAttribute("aria-sort", "none");
+  await expect(article.locator(".articles-sort-mark")).toHaveText("⇅");
   // Without the script the heads are plain words over the server's own order.
   await page.setContent("");
   const res = await page.request.get("/articles");
@@ -489,8 +492,8 @@ test("the reader's flows work under its enforced policy, and the article box und
   await expect(card.getByRole("status")).toHaveText("Thanks: you confirmed this link.");
   expect(await violations()).toEqual([]);
 
-  // The dashboard's live search (it fetches index shards), and the header search, an inline
-  // script the policy allows by its hash (it fetches /api/articles).
+  // The dashboard's live search (it fetches index shards). The header search box is NOT
+  // on this page: it searches the other plane, and one page gets one box.
   await page.goto("/articles");
   // Each row's bar is sized by style="width:…", which the policy still allows.
   const widths = await page.locator(".articles-seg").evaluateAll((segs) =>
@@ -499,6 +502,12 @@ test("the reader's flows work under its enforced policy, and the article box und
   expect(widths.every((width) => /%$/.test(width))).toBe(true);
   await page.getByLabel("Search covered articles").fill("gadg");
   await expect(page.locator("#articles-count")).toHaveText("1 of 2 articles match.");
+  await expect(page.locator("#wl-search")).toHaveCount(0);
+  expect(await violations()).toEqual([]);
+
+  // The header search, an inline script the policy allows by its hash (it fetches
+  // /api/articles), on a page of the plane that has no search of its own.
+  await page.goto(WIDGET);
   await page.locator("#wl-search").fill("Test");
   await expect(page.locator("#wl-search-list")).toBeVisible();
   await expect(page.locator("#wl-search-list a").first()).toContainText("Test Article");
@@ -540,6 +549,45 @@ test.describe("the article reader", () => {
       expect(errors).toEqual([]);
     });
   }
+
+  // The UX audit of 2026-12-02, item 1 (B1/B2): the index used to render quote.exact, the
+  // record format's twelve-word head, so most rows read as sentences cut mid-clause. It now
+  // renders the whole passage the store carries, and an ellipsis marks a cut and nothing else.
+  test("the passage index shows whole sentences, not the capped quote", async ({ page }) => {
+    await page.goto(WIDGET);
+    const row = page.locator('.atlr-row[data-p="5b0e44a1"]');
+    await expect(row.locator(".atlr-row-text")).toHaveText(
+      /Moreover, the number of spanning gadgets of a widget is at most its rank\.$/,
+    );
+    // The quote alone stopped at "at most"; nothing in the row now ends there, and the row
+    // carries no ellipsis, because nothing was cut.
+    await expect(row.locator(".atlr-row-text")).not.toContainText("…");
+    await expect(row).toHaveAttribute("title", "Moreover, the number of spanning gadgets of a widget is at most its rank.");
+    // A passage the store has no text for keeps the quote, and a capped one says it is cut.
+    const capped = page.locator('.atlr-row[data-p="3fa91c07"] .atlr-row-text');
+    await expect(capped).toHaveText("Formalized: every finite widget admits a spanning gadget");
+  });
+
+  // The UX audit of 2026-12-02, B9: on a phone the panel is a bottom sheet and the column
+  // toggle is gone, so the index could only be reached from the floating button in the
+  // corner or by tapping a highlight somewhere in a very long article.
+  test("a phone reader reaches the passage list from the article's head", async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto(WIDGET);
+    const link = page.locator("#atlr-to-panel");
+    await expect(link).toBeVisible();
+    await expect(link).toHaveText(/See the 3 passages as a list/);
+    await expect(page.locator("#atlr-panel")).toBeHidden();
+    await link.click();
+    await expect(page.locator("#atlr-panel")).toBeVisible();
+    await expect(page.locator("#atlr-index .atlr-row")).toHaveCount(3);
+    // The floating button says what it opens, not just a count.
+    await page.locator("#atlr-close").click();
+    await expect(page.locator("#atlr-fab")).toHaveAttribute("aria-label", "Show the list of 3 passages");
+    // A window wide enough for the panel beside the article does not offer the link.
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await expect(link).toBeHidden();
+  });
 
   test("the notice heads the article column, and the panel still fits the window before any scroll", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });

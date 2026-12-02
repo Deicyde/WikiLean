@@ -234,7 +234,7 @@ function agentsPageHtml(userName: string, agreed: boolean, outdated: boolean, si
 <title>WikiLean · AI agents</title>
 <meta name="robots" content="noindex">
 <script nonce="${nonce}">(function(){try{var s=localStorage.getItem("wl-theme");var t=s==="dark"||s==="light"?s:(window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light");document.documentElement.dataset.theme=t;}catch(e){}})();</script>
-<link rel="stylesheet" href="/assets/style.css?v=12">
+<link rel="stylesheet" href="/assets/style.css?v=13">
 <style>
 /* The palette, the type scale, the spacing, the header and the theme toggle all
    come from the shared layer (site/assets/style.css), linked above; these are

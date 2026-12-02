@@ -76,8 +76,12 @@ test("persists an explicit theme selection across reload", async ({ page }) => {
   await page.goto(ARTICLE_PATH);
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
 
-  await page.getByRole("button", { name: "Toggle dark mode" }).click();
+  const toggle = page.getByRole("button", { name: "Dark mode" });
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await toggle.click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  // The toggle announces its state (the UX audit of 2026-12-02, quick win 7).
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
   await expect.poll(() => page.evaluate(() => localStorage.getItem("wl-theme"))).toBe("dark");
 
   await page.reload();
