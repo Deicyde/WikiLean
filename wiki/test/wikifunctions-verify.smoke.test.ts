@@ -36,7 +36,8 @@ describe("wikifunctions verify explainer page", () => {
   });
   it("links back to the spec tracker and carries the shared nav", () => {
     expect(html).toContain('<a href="/wikifunctions">');
-    expect(html).toContain('<a href="/wikifunctions/verify">How we verify</a>');
+    // The page's own name rides the header's context slot, not a nav of its own.
+    expect(html).toContain('<span class="wl-article">How we verify</span>');
   });
   it("carries the site-wide dark-mode pattern (no-FOUC script, toggle, dark CSS)", () => {
     expect(html).toContain('localStorage.getItem("wl-theme")');
@@ -45,6 +46,6 @@ describe("wikifunctions verify explainer page", () => {
     expect(html).toContain('id="wl-theme-toggle"');
     expect(html).toContain('class="wl-theme-toggle"');
     expect(html).toContain('[data-theme="dark"]');
-    expect(html).toContain("--paper:#1a1816");
+    expect(html).toContain('href="/assets/style.css?v=13"');
   });
 });

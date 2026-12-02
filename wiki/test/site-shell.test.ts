@@ -62,22 +62,26 @@ describe("the shared stylesheet's version", () => {
 
   it("is the same on every page that links it", async () => {
     const h = setup();
-    for (const path of ["/", "/about", "/contribute", "/stats", "/recent-changes", `/${SLUG}`]) {
+    for (const path of ["/", "/about", "/contribute", "/stats", "/recent-changes",
+      "/wikifunctions", "/wikifunctions/verify", "/brain/api", `/${SLUG}`]) {
       const html = await (await get(h.env, path)).text();
       const links = [...html.matchAll(/href="(\/assets\/style\.css[^"]*)"/g)].map((m) => m[1]);
       expect(new Set(links), path).toEqual(new Set([STYLE]));
     }
   });
 
-  // These two keep their own <header> and their own inline palette, and link no
-  // stylesheet at all. Their cache keys say so (index.ts); restyling one onto the shared
-  // layer changes its bytes and needs its key bumped, which this test is here to catch.
-  it("is not on the two Wikifunctions pages, which are not restyled", async () => {
+  // The two Wikifunctions pages came onto the shared layer with the rest of the
+  // chrome (the UX audit of 2026-12-02, item 10): they link it, they carry the one
+  // header, and they no longer restate a palette of their own.
+  it("is on the two Wikifunctions pages, with the one header and no palette of their own", async () => {
     const h = setup();
     for (const path of ["/wikifunctions", "/wikifunctions/verify"]) {
       const html = await (await get(h.env, path)).text();
-      expect(html, path).not.toContain('href="/assets/style.css');
-      expect(html, path).toContain("--accent:");  // its own palette, stated inline
+      expect(html, path).toContain(`href="${STYLE}"`);
+      expect(html, path).not.toContain("--paper:#");
+      expect(html, path).toContain('<header class="wl-header">');
+      expect(html, path).toContain('<main class="wrap" id="main">');
+      expect(html, path).toContain('<a href="/recent-changes">Recent changes</a>');
     }
   });
 });

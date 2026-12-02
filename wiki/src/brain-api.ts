@@ -79,6 +79,12 @@ import {
   type SuffixBucket,
 } from "./decl.js";
 import { limiterIp } from "./security.js";
+import { SITE_TOOLS } from "./site-nav.js";
+import { siteHeader, themeToggleScript, THEME_BOOTSTRAP } from "./site-shell.js";
+
+// The shared layer. Bump with any change to site/assets/style.css, in step with
+// home.ts and pages.ts, which link the same file.
+const STYLE_CSS = "/assets/style.css?v=13";
 
 type Ctx = Context<{ Bindings: Env }>;
 
@@ -2208,46 +2214,48 @@ const API_REFERENCE_HTML = `<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Wikibrain API — WikiLean</title>
 <meta name="description" content="The Wikibrain agent API: REST + MCP query surface over WikiLean's Brain — jump between informal mathematics (Wikipedia/Wikidata) and formal Mathlib declarations.">
+${THEME_BOOTSTRAP}
+<link rel="stylesheet" href="${STYLE_CSS}">
 <style>
+/* The palette, the type scale, the header and the theme toggle come from the shared
+   layer (site/assets/style.css), linked above: this reference is on the one site
+   chrome now, and follows the theme toggle like every other page, instead of being
+   dark whatever the reader asked for (the UX audit of 2026-12-02, item 10). It stays
+   the dense developer page it was; only its chrome and its colours are the site's. */
 * { box-sizing:border-box; }
-body { margin:0; background:#0b0e14; color:#e6e4de; line-height:1.55;
-  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }
-a { color:#7cb3ff; text-decoration:none; } a:hover { text-decoration:underline; }
-.wl-header { background:#10141d; border-bottom:1px solid #262c3a; padding:10px 20px;
-  display:flex; align-items:baseline; justify-content:space-between; gap:12px; flex-wrap:wrap; }
-.wl-brand { font-weight:700; color:#7cb3ff; font-size:18px; }
-.tag { color:#9aa3b2; font-size:.85rem; }
-.wl-nav { display:flex; gap:14px; align-items:center; flex-wrap:wrap; font-size:.9rem; }
+body { margin:0; background:var(--paper); color:var(--ink); line-height:1.55;
+  font-family:var(--sans); }
+a { color:var(--accent); text-decoration:none; } a:hover { text-decoration:underline; }
 main { max-width:880px; margin:0 auto; padding:24px 20px 80px; }
-h1 { font-size:1.5rem; margin:0 0 4px; } h2 { font-size:1.15rem; margin:2.2em 0 .5em;
-  border-bottom:1px solid #262c3a; padding-bottom:6px; }
-h3 { font-size:1rem; margin:1.6em 0 .4em; color:#c9d4e3; }
-p, li { color:#c4c2bb; font-size:.95rem; }
-code { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:.85em;
-  background:#131826; border:1px solid #262c3a; border-radius:4px; padding:1px 5px; }
-pre { background:#131826; border:1px solid #262c3a; border-radius:8px; padding:12px 14px;
+h1 { font-family:var(--serif); font-size:1.5rem; font-weight:500; margin:0 0 4px; }
+h2 { font-family:var(--serif); font-size:1.15rem; font-weight:500; margin:2.2em 0 .5em;
+  border-bottom:1px solid var(--line); padding-bottom:6px; }
+h3 { font-size:1rem; margin:1.6em 0 .4em; color:var(--ink); }
+p, li { color:var(--ink); font-size:.95rem; }
+code { font-family:var(--mono); font-size:.85em;
+  background:var(--sunken); border:1px solid var(--line); border-radius:4px; padding:1px 5px; }
+pre { background:var(--sunken); border:1px solid var(--line); border-radius:8px; padding:12px 14px;
   overflow-x:auto; font-size:.82rem; line-height:1.5; }
 pre code { background:none; border:0; padding:0; }
 table { border-collapse:collapse; width:100%; font-size:.88rem; margin:.6em 0; }
-th, td { text-align:left; border-bottom:1px solid #262c3a; padding:6px 10px 6px 0; vertical-align:top; }
-th { color:#9aa3b2; font-weight:600; }
-.muted { color:#9aa3b2; font-size:.85rem; }
-.pill { display:inline-block; background:#16233a; color:#7cb3ff; border-radius:10px;
+th, td { text-align:left; border-bottom:1px solid var(--line); padding:6px 10px 6px 0; vertical-align:top; }
+th { color:var(--muted); font-weight:600; }
+.muted { color:var(--muted); font-size:.85rem; }
+/* A link in a grey paragraph is told apart by colour alone at 1.2:1, far under the
+   3:1 WCAG 1.4.1 asks of a link with no underline (axe link-in-text-block, quick
+   win 11). */
+.muted a, footer a { text-decoration:underline; text-underline-offset:2px; }
+.pill { display:inline-block; background:var(--accent-soft); color:var(--accent); border-radius:10px;
   padding:0 8px; font-size:.75rem; margin-left:6px; vertical-align:middle; }
+footer { max-width:880px; margin:0 auto; padding:0 20px 56px; border-top:1px solid var(--line);
+  color:var(--muted); font-size:.82rem; line-height:1.6; }
+footer p { margin:8px 0 4px; }
 </style>
 </head>
 <body>
-<header class="wl-header">
-  <span><span class="wl-brand">WikiLean</span>
-    <span class="tag">— Wikibrain API: the agent-facing query surface over the Brain.</span></span>
-  <nav class="wl-nav" aria-label="Site">
-    <a href="/brain">Brain</a>
-    <a href="/mcp">MCP docs</a>
-    <a href="/articles">Articles</a>
-    <a href="/">Home</a>
-  </nav>
-</header>
-<main>
+<a class="wl-skip" href="#main">Skip to content</a>
+${siteHeader({ context: { label: "Wikibrain API" } })}
+<main id="main">
 <h1>Wikibrain API <span class="pill">v3 — cells</span></h1>
 <p class="muted">Read-only and unauthenticated. Current-selector responses revalidate
 (<code>Cache-Control: public, max-age=0, must-revalidate</code>); immutable release assets remain cacheable.
@@ -2424,5 +2432,11 @@ where the source license permits and each row carries its license
 (nLab attribution · Stacks GFDL · LMFDB/OEIS CC-BY-SA-4.0 · ProofWiki CC-BY-SA-3.0 ·
 PlanetMath CC-BY-SA · Mathlib Apache-2.0); other sources deep-link out.</p>
 </main>
+<footer>
+<p>${SITE_TOOLS}</p>
+<p>Brain cell and synapse data: <a href="https://creativecommons.org/publicdomain/zero/1.0/">CC0</a>.
+Full reference: <a href="https://github.com/Deicyde/WikiLean/blob/main/docs/BRAIN-API.md">docs/BRAIN-API.md</a>.</p>
+</footer>
+${themeToggleScript()}
 </body>
 </html>`;

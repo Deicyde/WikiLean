@@ -691,11 +691,10 @@ app.get("/favicon.ico", (c) =>
 // is KV-cached with a long TTL; bump the cache key suffix when the page or the
 // embedded data changes.
 app.get("/wikifunctions", async (c) => {
-  // v5: bumped with the Ledger restyle. This page is NOT restyled — wikifunctions.ts
-  // still defines its own .wl-header and palette and links no stylesheet — so its bytes
-  // did not change; the bump only costs one miss. Restyling it onto src/site-shell.ts
-  // and /assets/style.css needs another bump.
-  const cacheKey = "page:wikifunctions:v5";
+  // v6: the page IS on src/site-shell.ts and /assets/style.css now — the shared header,
+  // one <main>, the shared footer and the shared token set (the UX audit of 2026-12-02,
+  // item 10), so its bytes did change.
+  const cacheKey = "page:wikifunctions:v6";
   const cached = await c.env.RENDER_CACHE.get(cacheKey);
   if (cached) return c.html(cached);
   const html = wikifunctionsPage();
@@ -709,9 +708,9 @@ app.get("/wikifunctions", async (c) => {
 // cache pattern; bump the suffix when the page copy changes. Registered before
 // the /:slug catch-all (which only matches a single path segment anyway).
 app.get("/wikifunctions/verify", async (c) => {
-  // v5: bumped with the Ledger restyle, which this page did not get either
-  // (wikifunctions-verify.ts keeps its own header and palette). Its bytes are unchanged.
-  const cacheKey = "page:wikifunctions-verify:v5";
+  // v6: the page is on src/site-shell.ts and /assets/style.css now, with its sibling
+  // (the UX audit of 2026-12-02, item 10).
+  const cacheKey = "page:wikifunctions-verify:v6";
   const cached = await c.env.RENDER_CACHE.get(cacheKey);
   if (cached) return c.html(cached);
   const html = wikifunctionsVerifyPage();
