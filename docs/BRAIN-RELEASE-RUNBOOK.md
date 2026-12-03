@@ -849,6 +849,21 @@ invocation leaves production unchanged; deployment uncertainty or canary failure
 nonzero and leaves the journal open for explicit reconciliation or separately approved
 manual recovery.
 
+Wrangler 4.151.3 deploys this Worker, an existing modules Worker without Durable Objects
+or containers, through the versions API and applies its script-level settings in a
+separate call afterwards: `observability` (Workers Logs and Issues), `logpush`, tail
+consumers and tags. A failure of that call prints only the unrelated warning
+`Could not apply service and environment tags` on stderr, Wrangler still exits 0, and
+the canary reads served responses, not settings, so the attempt can close `deployed`
+either way. After a promotion that changes one of these settings in
+`wiki/wrangler.jsonc`, search the attempt's journal for the warning and confirm the
+setting in the Cloudflare dashboard:
+
+```bash
+grep -rl 'Could not apply service and environment tags' \
+  "$WIKILEAN_BRAIN_RECEIPT_DIR/attempts/<attempt-id>/blobs"
+```
+
 If an attempt is incomplete, every later promotion is blocked. Reconcile it read-only:
 
 ```bash
