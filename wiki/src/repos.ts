@@ -8,11 +8,25 @@
 // lib matches ^[A-Z][A-Za-z0-9_]{0,63}$; enabled-only, distinct, ≤500 rows,
 // stable order.
 //
-// The GitHub listing is SERVER-side via GITHUB_API_TOKEN (read-only PAT):
-// the shared wiki login is identity-only by design (auth.ts) — no repo
-// scopes, and stored user OAuth tokens are never used here. We resolve the
-// caller's numeric GitHub account id from the better-auth accounts table,
-// then read their PUBLIC repos, which needs no user consent or scope.
+// The nightly clones every enabled repo onto the operator Mac, so POST
+// /api/repos takes only the caller's OWN repositories. Each owner must be the
+// caller's GitHub login, compared case-insensitively as GitHub compares
+// logins, so another user's repos and an organization's are refused (403).
+// A repo is enabled only if it is one of the public repositories GitHub lists
+// for that login (the list the /repos page shows), so a name GitHub merely
+// redirects to another repository (one transferred away, or one left at a
+// renamed login) is refused too. When the login or that list cannot be read
+// (no linked GitHub account, no server token, a failed GitHub read) the route
+// refuses with 403 and never falls back to accepting. These checks run when a
+// row is written; a repo transferred after that stays enabled until the
+// harvester itself checks where the name leads (brain/ingest/lean_repo.py).
+//
+// Every GitHub read is SERVER-side via GITHUB_API_TOKEN (read-only PAT): the
+// shared wiki login is identity-only by design (auth.ts) — no repo scopes,
+// and stored user OAuth tokens are never read here. We resolve the caller's
+// numeric GitHub account id from the better-auth accounts table, its current
+// login from GitHub's public /user/{id}, and the PUBLIC repos that login owns,
+// none of which needs user consent or scope.
 
 import type { Context, Hono } from "hono";
 import { drizzle } from "drizzle-orm/d1";
@@ -22,6 +36,7 @@ import type { Env } from "./env.js";
 import { getUser, type AuthUser } from "./auth.js";
 import { accounts, userRepos } from "./db/schema.js";
 import { htmlEscape } from "./engine/html.js";
+import { writeBrake } from "./site-settings.js";
 
 type Ctx = Context<{ Bindings: Env }>;
 
@@ -92,12 +107,129 @@ async function ghJson<T>(url: string, token: string): Promise<T> {
   return r.json() as Promise<T>;
 }
 
+// A login as an owner field may spell it: GitHub's own charset is narrower
+// ([A-Za-z0-9-]), so every real login passes, and an answer outside the
+// owner charset could never match an owner anyway.
+function isGithubLogin(v: unknown): v is string {
+  return typeof v === "string" && REPO_NAME_RE.test(v) && !v.startsWith(".");
+}
+
+type GithubLogin =
+  | { ok: true; login: string }
+  | { ok: false; reason: "unlinked" | "unconfigured" | "lookup"; error: string };
+
+// The caller's current GitHub login, shared by the listing route and POST's
+// checks. better-auth stores the numeric GitHub account id at sign-in
+// (accounts.account_id); GitHub's public /user/{id}, read with the server's
+// token, gives the current login, so a renamed account resolves to its new
+// name. Nothing here reads a stored OAuth token. The accounts row is read on
+// every call, so an unlinked account counts at once; the id → login answer is
+// cached for GH_CACHE_TTL under the account id, so one caller costs the shared
+// token at most one read per 10 minutes.
+async function githubLogin(c: Ctx, userId: string): Promise<GithubLogin> {
+  const db = drizzle(c.env.DB);
+  const acct = (
+    await db
+      .select({ accountId: accounts.accountId })
+      .from(accounts)
+      .where(and(eq(accounts.userId, userId), eq(accounts.providerId, "github")))
+      .orderBy(asc(accounts.createdAt), asc(accounts.id))
+      .limit(1)
+  )[0];
+  // Numeric-id check doubles as URL-injection safety on the fetch below.
+  if (!acct || !/^\d+$/.test(acct.accountId)) {
+    return { ok: false, reason: "unlinked", error: "no linked GitHub account" };
+  }
+  const cacheKey = `repos:gh-login:${acct.accountId}`;
+  const cached = await c.env.RENDER_CACHE.get(cacheKey);
+  if (isGithubLogin(cached)) return { ok: true, login: cached };
+  const token = c.env.GITHUB_API_TOKEN;
+  if (!token) return { ok: false, reason: "unconfigured", error: "GITHUB_API_TOKEN not configured" };
+  let login: unknown;
+  try {
+    login = (await ghJson<{ login?: unknown } | null>(`${GH_API}/user/${acct.accountId}`, token))?.login;
+  } catch (e) {
+    return { ok: false, reason: "lookup", error: String(e instanceof Error ? e.message : e) };
+  }
+  if (!isGithubLogin(login)) {
+    return { ok: false, reason: "lookup", error: "GitHub account lookup returned no login" };
+  }
+  await c.env.RENDER_CACHE.put(cacheKey, login, { expirationTtl: GH_CACHE_TTL });
+  return { ok: true, login };
+}
+
 interface GhRepoOut {
   name: string;
   owner: string;
   language: string | null;
   description: string | null;
   updated_at: string | null;
+}
+
+type GithubListing =
+  | { ok: true; repos: GhRepoOut[]; body: string }
+  | { ok: false; reason: "unconfigured" | "lookup"; error: string };
+
+// The public repositories `login` owns, as the /repos page lists them:
+// GitHub's /users/{login}/repos (its default type is owner, and the /users
+// listing only ever returns public repos), at most 3 pages of 100, most
+// recently updated first. The listing route and POST's check share one cache
+// entry per user (GH_CACHE_TTL), so POST registers or enables only a repo the
+// page lists, and the page's save reads GitHub no further. A cached list is
+// used only while it names the caller's current login, so a rename or a
+// relinked account reads it afresh. `body` is the listing route's answer.
+async function githubListing(c: Ctx, userId: string, login: string): Promise<GithubListing> {
+  const cacheKey = `repos:gh:${userId}`;
+  const cached = await c.env.RENDER_CACHE.get(cacheKey);
+  const hit = cachedRepos(cached, login);
+  if (cached !== null && hit) return { ok: true, repos: hit, body: cached };
+  const token = c.env.GITHUB_API_TOKEN;
+  if (!token) return { ok: false, reason: "unconfigured", error: "GITHUB_API_TOKEN not configured" };
+  try {
+    const repos: GhRepoOut[] = [];
+    for (let page = 1; page <= 3; page++) {
+      const batch = await ghJson<
+        Array<{
+          name?: string;
+          owner?: { login?: string };
+          language?: string | null;
+          description?: string | null;
+          updated_at?: string | null;
+        }>
+      >(`${GH_API}/users/${encodeURIComponent(login)}/repos?per_page=100&page=${page}&sort=updated`, token);
+      for (const r of batch) {
+        if (typeof r.name !== "string") continue;
+        repos.push({
+          name: r.name,
+          owner: r.owner?.login ?? login,
+          language: r.language ?? null,
+          description: r.description ?? null,
+          updated_at: r.updated_at ?? null,
+        });
+      }
+      if (batch.length < 100) break;
+    }
+    const body = JSON.stringify({ ok: true, login, repos });
+    await c.env.RENDER_CACHE.put(cacheKey, body, { expirationTtl: GH_CACHE_TTL });
+    return { ok: true, repos, body };
+  } catch (e) {
+    return { ok: false, reason: "lookup", error: String(e instanceof Error ? e.message : e) };
+  }
+}
+
+// A cached listing's repos; null when there is none, it does not parse, or it
+// was read for another login.
+function cachedRepos(raw: string | null, login: string): GhRepoOut[] | null {
+  if (raw === null) return null;
+  let v: unknown;
+  try {
+    v = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!v || typeof v !== "object") return null;
+  const o = v as { ok?: unknown; login?: unknown; repos?: unknown };
+  return o.ok === true && o.login === login && Array.isArray(o.repos) ? (o.repos as GhRepoOut[]) : null;
 }
 
 interface RepoItem {
@@ -142,75 +274,42 @@ export function registerRepoRoutes(app: Hono<{ Bindings: Env }>): void {
 
   // ---- GET /api/repos/github — the caller's PUBLIC GitHub repos ------------
   // Server-side reads with GITHUB_API_TOKEN (5000/hr); the client marks Lean
-  // ones by `language`. Cached per user for 10 min in RENDER_CACHE.
+  // ones by `language`. Cached in RENDER_CACHE for 10 min, the list per user
+  // and the login per account (githubListing, githubLogin).
   app.get("/api/repos/github", async (c) => {
     const user = await sessionUser(c);
     if (user instanceof Response) return user;
 
-    const cacheKey = `repos:gh:${user.id}`;
-    const cached = await c.env.RENDER_CACHE.get(cacheKey);
-    if (cached) return c.body(cached, 200, { "Content-Type": "application/json" });
-
-    const db = drizzle(c.env.DB);
-    const acct = (
-      await db
-        .select({ accountId: accounts.accountId })
-        .from(accounts)
-        .where(and(eq(accounts.userId, user.id), eq(accounts.providerId, "github")))
-        .limit(1)
-    )[0];
-    // Numeric-id check doubles as URL-injection safety on the fetch below.
-    if (!acct || !/^\d+$/.test(acct.accountId)) {
-      return c.json({ ok: false, error: "no linked GitHub account" }, 404);
+    // Numeric account id → current login (survives renames) → its public repos.
+    const gu = await githubLogin(c, user.id);
+    if (!gu.ok) {
+      const status = gu.reason === "unlinked" ? 404 : gu.reason === "unconfigured" ? 503 : 502;
+      return c.json({ ok: false, error: gu.error }, status);
     }
-    const token = c.env.GITHUB_API_TOKEN;
-    if (!token) return c.json({ ok: false, error: "GITHUB_API_TOKEN not configured" }, 503);
-
-    try {
-      // Numeric account id → current login (survives renames), then the
-      // login's public repos (the /users listing only ever returns public).
-      const gu = await ghJson<{ login?: string }>(`${GH_API}/user/${acct.accountId}`, token);
-      if (!gu.login) throw new Error("GitHub account lookup returned no login");
-      const repos: GhRepoOut[] = [];
-      for (let page = 1; page <= 3; page++) {
-        const batch = await ghJson<
-          Array<{
-            name?: string;
-            owner?: { login?: string };
-            language?: string | null;
-            description?: string | null;
-            updated_at?: string | null;
-          }>
-        >(
-          `${GH_API}/users/${encodeURIComponent(gu.login)}/repos?per_page=100&page=${page}&sort=updated`,
-          token,
-        );
-        for (const r of batch) {
-          if (typeof r.name !== "string") continue;
-          repos.push({
-            name: r.name,
-            owner: r.owner?.login ?? gu.login,
-            language: r.language ?? null,
-            description: r.description ?? null,
-            updated_at: r.updated_at ?? null,
-          });
-        }
-        if (batch.length < 100) break;
-      }
-      const json = JSON.stringify({ ok: true, login: gu.login, repos });
-      await c.env.RENDER_CACHE.put(cacheKey, json, { expirationTtl: GH_CACHE_TTL });
-      return c.body(json, 200, { "Content-Type": "application/json" });
-    } catch (e) {
-      return c.json({ ok: false, error: String(e instanceof Error ? e.message : e) }, 502);
+    const listing = await githubListing(c, user.id, gu.login);
+    if (!listing.ok) {
+      return c.json({ ok: false, error: listing.error }, listing.reason === "unconfigured" ? 503 : 502);
     }
+    return c.body(listing.body, 200, { "Content-Type": "application/json" });
   });
 
   // ---- POST /api/repos — bulk upsert [{owner,repo,enabled,lib?}] -----------
+  // Only the caller's own repositories (module header). After the shape
+  // checks, so a malformed body costs no GitHub read, every item's owner must
+  // be the caller's GitHub login in any letter case, and every item that
+  // creates or enables a row must name one of the public repositories GitHub
+  // lists for that login. One kind of item passes the owner check without
+  // matching, because it adds nothing to the harvest: enabled:false for a row
+  // the caller already has (registered before this check, or under a login
+  // since renamed) turns that row off and never creates one. The /repos page
+  // saves every unchecked row that way, so it keeps working for them.
   app.post("/api/repos", async (c) => {
     const bad = checkOrigin(c);
     if (bad) return bad;
     const user = await sessionUser(c);
     if (user instanceof Response) return user;
+    const brake = await writeBrake(c);
+    if (brake) return brake;
     const limiter = c.env.REPO_LIMITER ?? c.env.EDIT_LIMITER;
     const rl = await limiter.limit({ key: `repos:${user.id}` });
     if (!rl.success) return c.json({ ok: false, error: "rate limited" }, 429);
@@ -223,7 +322,7 @@ export function registerRepoRoutes(app: Hono<{ Bindings: Env }>): void {
 
     // Validate everything before writing anything (no partial application);
     // duplicate (owner,repo) within one call: last wins.
-    const items = new Map<string, RepoItem & { libExplicit: boolean }>();
+    const items = new Map<string, RepoItem & { libExplicit: boolean; at: number; offOnly: boolean }>();
     for (let i = 0; i < raw.length; i++) {
       const it = raw[i];
       const owner = typeof it.owner === "string" ? it.owner : "";
@@ -250,20 +349,82 @@ export function registerRepoRoutes(app: Hono<{ Bindings: Env }>): void {
           );
         }
       }
-      items.set(`${owner}/${repo}`, { owner, repo, lib, enabled, libExplicit });
+      items.set(`${owner}/${repo}`, { owner, repo, lib, enabled, libExplicit, at: i, offOnly: false });
     }
 
-    // Per-user cap: existing keys + genuinely-new keys must stay ≤ REPO_CAP.
+    const gh = await githubLogin(c, user.id);
+    if (!gh.ok) {
+      return c.json(
+        {
+          ok: false,
+          error: `cannot determine your GitHub login (${gh.error}); repos can be registered only under your own GitHub login, so nothing was registered`,
+        },
+        403,
+      );
+    }
     const db = drizzle(c.env.DB);
     const existing = await db
       .select({ owner: userRepos.owner, repo: userRepos.repo })
       .from(userRepos)
       .where(eq(userRepos.userId, user.id));
     const existingKeys = new Set(existing.map((r) => `${r.owner}/${r.repo}`));
+    const login = gh.login.toLowerCase();
+    for (const [k, it] of items) {
+      if (it.owner.toLowerCase() === login) continue;
+      if (!it.enabled && existingKeys.has(k)) {
+        it.offOnly = true;
+        continue;
+      }
+      return c.json(
+        {
+          ok: false,
+          error: `repos[${it.at}]: owner '${it.owner}' is not your GitHub login '${gh.login}'; only your own repositories can be registered`,
+        },
+        403,
+      );
+    }
+
+    // Per-user cap: existing keys + genuinely-new keys must stay ≤ REPO_CAP.
     let fresh = 0;
     for (const k of items.keys()) if (!existingKeys.has(k)) fresh += 1;
     if (existingKeys.size + fresh > REPO_CAP) {
       return c.json({ ok: false, error: `repo cap exceeded (max ${REPO_CAP} registered repos)` }, 422);
+    }
+
+    // The owner check compares only a name, and GitHub redirects a moved
+    // repository's old name to wherever it went, which the harvester follows.
+    // So an item that creates or enables a row must also be one of the
+    // caller's public repositories as GitHub lists them (the page's list, up
+    // to 10 minutes old), compared without letter case as GitHub compares
+    // names. Turning an existing row off needs no list.
+    const adding: Array<RepoItem & { at: number }> = [];
+    for (const [k, it] of items) if (it.enabled || !existingKeys.has(k)) adding.push(it);
+    if (adding.length > 0) {
+      const listing = await githubListing(c, user.id, gh.login);
+      if (!listing.ok) {
+        return c.json(
+          {
+            ok: false,
+            error: `cannot list your public GitHub repositories (${listing.error}); only those can be registered or enabled, so nothing was registered`,
+          },
+          403,
+        );
+      }
+      const owned = new Set(
+        listing.repos
+          .filter((r) => r && typeof r.owner === "string" && typeof r.name === "string")
+          .map((r) => `${r.owner}/${r.name}`.toLowerCase()),
+      );
+      for (const it of adding) {
+        if (owned.has(`${it.owner}/${it.repo}`.toLowerCase())) continue;
+        return c.json(
+          {
+            ok: false,
+            error: `repos[${it.at}]: '${it.owner}/${it.repo}' is not one of the public repositories GitHub lists for '${gh.login}' (a list up to 10 minutes old); only those can be registered or enabled`,
+          },
+          403,
+        );
+      }
     }
 
     // Upsert. An omitted lib must NOT clobber a customized one on an existing
@@ -277,7 +438,16 @@ export function registerRepoRoutes(app: Hono<{ Bindings: Env }>): void {
       "INSERT INTO user_repos (user_id, owner, repo, lib, enabled, created_at) VALUES (?,?,?,?,?,?) " +
         "ON CONFLICT(user_id, owner, repo) DO UPDATE SET enabled = excluded.enabled",
     );
+    // A row under another owner is only ever turned off: an UPDATE, which
+    // cannot create one and leaves its lib alone.
+    const turnOff = c.env.DB.prepare(
+      "UPDATE user_repos SET enabled = 0 WHERE user_id = ? AND owner = ? AND repo = ?",
+    );
     for (const it of items.values()) {
+      if (it.offOnly) {
+        await turnOff.bind(user.id, it.owner, it.repo).run();
+        continue;
+      }
       const stmt = it.libExplicit ? upsertWithLib : upsertKeepLib;
       await stmt.bind(user.id, it.owner, it.repo, it.lib, it.enabled ? 1 : 0, now).run();
     }
