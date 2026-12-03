@@ -47,8 +47,34 @@ if [ -s "$WORK/check.out" ]; then
   exit 1
 fi
 
+# Wrangler asks before a remote export, which leaves the database unable to
+# serve queries until it finishes, but only when its stdin and stdout are a
+# terminal, and its stdout is discarded below. So the script asks in its place
+# when its own stdin and stdout are a terminal. As in wrangler, an empty answer
+# means yes and end of input means no. Runs without a terminal, such as cron's,
+# export without asking.
+if [ -t 0 ] && [ -t 1 ]; then
+  echo "The export may take some time, during which the wikilean D1 database will be unavailable to serve queries."
+  printf 'Ok to proceed? (Y/n) '
+  read -r answer || { echo; answer=n; }
+  case "$answer" in
+    "" | [Yy] | [Yy][Ee][Ss]) ;;
+    *) echo "Not exporting." >&2; exit 1 ;;
+  esac
+fi
+
 mkdir -p "$DIR"
-npx wrangler d1 export wikilean --remote --output="$WORK/wikilean-$STAMP.sql"
+# `d1 export --remote` logs a presigned URL that serves the plaintext dump to
+# anyone for an hour. As in .github/workflows/backup-d1.yml, keep wrangler to
+# warnings and errors, skip its on-disk debug log (which records every message,
+# URL included), discard its stdout, and redact URLs from its stderr. pipefail
+# keeps wrangler's exit status. sed runs in the C locale, where it takes any
+# byte: in a UTF-8 locale macOS sed stops at an invalid one.
+# Wrangler sees no terminal here, so it never starts a browser login: if it
+# asks for CLOUDFLARE_API_TOKEN, run `npx wrangler login` and try again.
+WRANGLER_LOG=warn WRANGLER_WRITE_LOGS=false \
+  npx wrangler d1 export wikilean --remote --output="$WORK/wikilean-$STAMP.sql" 2>&1 >/dev/null \
+  | LC_ALL=C sed -E 's#[A-Za-z][A-Za-z0-9+.-]*://[^[:space:]]+#[URL redacted]#g' >&2
 test -s "$WORK/wikilean-$STAMP.sql" || { echo "wrangler produced an empty export" >&2; exit 1; }
 # Encrypt next to the destination and rename, so an interrupted run never
 # leaves a truncated .age that looks like a real backup.
