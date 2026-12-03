@@ -45,8 +45,11 @@ export const SEARCHBOX_CSS = `
 /* iOS zooms the page when a focused input's font-size is < 16px (same fix as
    the flag comment box in style.css). The box takes a row of its own rather
    than the 130px left over beside the nav, which showed "Search artic" and
-   could not be read while it was typed in (the UX audit of 2026-12-02, B8). */
-.wl-searchbox{flex:1 1 100%;order:10}
+   could not be read while it was typed in (the UX audit of 2026-12-02, B8).
+   That row is the nav's first, above the links, because the box is the nav's
+   first child: no order property, so what is drawn first is also reached first by Tab
+   (WCAG 2.4.3; with order:10 it was drawn last and focused first). */
+.wl-searchbox{flex:1 1 100%}
 .wl-search{width:100%;max-width:none;font-size:16px}
 .wl-search-list{max-width:calc(100vw - 40px)}
 }

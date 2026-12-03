@@ -170,6 +170,16 @@ export function aboutPage(): string {
 <p>Developers can use the <a href="/brain/api">Brain API</a>, <a href="/mcp">MCP tools</a>, and <a href="/concepts">concept dataset</a>. Project plans and technical details live in the <a href="https://github.com/Deicyde/WikiLean">repository</a>.</p>`);
 }
 
+const SITEMAP_FLAGSHIPS = ["articles", "brain", "mcp", "concepts", "about"];
+// The sitemap protocol (sitemaps.org) allows one file at most 50,000 URLs and 50 MB;
+// 50,000 lines of this length come to about 5 MB, so the URL count is the limit that
+// binds. A file over it may be refused whole, so the reader section is cut to fit after
+// the homepage and the flagships, keeping the lowest pageids (articlesSitemapPages sorts
+// by pageid). A store that outgrows the cap needs a sitemap index over several files,
+// not a larger number here.
+export const SITEMAP_MAX_URLS = 50_000;
+export const SITEMAP_MAX_READER_PAGES = SITEMAP_MAX_URLS - 1 - SITEMAP_FLAGSHIPS.length;
+
 export function sitemapXml(rows: SitemapRow[], readerPages: ReaderPage[] = []): string {
   // Homepage root first, at top priority — it's the page that owns the brand
   // query. lastmod tracks the most recently updated article (the homepage
@@ -181,7 +191,7 @@ export function sitemapXml(rows: SitemapRow[], readerPages: ReaderPage[] = []): 
   // /articles leads them: it is the formalization reader's list, and since Jack's
   // decision of 2026-12-02 it and its reader pages are what the site offers a search
   // engine (the UX audit's item 8).
-  const staticUrls = ["articles", "brain", "mcp", "concepts", "about"].map(
+  const staticUrls = SITEMAP_FLAGSHIPS.map(
     (p) => `  <url><loc>${SITE_ORIGIN}/${p}</loc><priority>0.8</priority></url>`,
   );
   // The old /:slug annotation pages are NOT here any more. They are read-only, the
@@ -192,7 +202,7 @@ export function sitemapXml(rows: SitemapRow[], readerPages: ReaderPage[] = []): 
   const urls = [
     rootUrl,
     ...staticUrls,
-    ...readerPages.map(
+    ...readerPages.slice(0, SITEMAP_MAX_READER_PAGES).map(
       (page) =>
         `  <url><loc>${SITE_ORIGIN}${esc(page.href)}</loc><priority>0.7</priority></url>`,
     ),
