@@ -89,10 +89,12 @@ SEARCH_DIR = "search"
 NAMES_DIR = "names"
 LICENCE_TEXTS_DIR = "licences"
 #: A library's licence files, as a repository names them: ``LICENSE``, ``LICENCE.md``,
-#: ``COPYING``, ``LICENSE-APACHE``. ``NOTICE`` files ride along; at least one of the
-#: others is required.
+#: ``COPYING``, ``LICENSE-APACHE``. ``NOTICE`` files ride along, and so does a
+#: ``LICENSES`` file, which holds the licences of third-party code the repository
+#: carries (lean4 has one beside its ``LICENSE``); at least one of the others is
+#: required.
 _LICENCE_FILE = re.compile(r"^(?:licen[cs]e|copying)(?:[._-].*)?$", re.IGNORECASE)
-_NOTICE_FILE = re.compile(r"^notice(?:[._-].*)?$", re.IGNORECASE)
+_NOTICE_FILE = re.compile(r"^(?:notice|licen[cs]es)(?:[._-].*)?$", re.IGNORECASE)
 #: The converter's own search files, taken by name and never globbed, so a stray file
 #: beside them does not ride into a published bundle.
 SEARCH_FILES = converter.SEARCH_FILES
