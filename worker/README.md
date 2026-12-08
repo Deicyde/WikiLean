@@ -285,17 +285,22 @@ What a failure counts for depends on `run_package.py`'s exit code. "Try again
 later" (75: the network, the site's write brake, a rate limit, claims closed,
 or the intake still deciding on the set) never counts: the unit waits, renewing
 the claim each round, for as long as its lease and its seven-day limit allow.
-A paid run that stopped before any task ran (4) counts, but cost nothing. Any
-other failure, three rounds in a row, gives the claim up: it is released as
-`gave_up`, so it stops holding one of your two live claims, and the next round
-claims another package. **Once the paid run is done, the unit never gives the
-claim up**: its work waits for `results` and `release`, and the unit says what
-failed each round until you fix it.
+A paid run that stopped before any task ran (4) counts, but cost nothing, and
+the next round runs `index` again to fetch the inputs it was missing; a run
+that stops so after an earlier run paid for tasks is not a 4 but an ordinary
+failure. Any other failure, three rounds in a row, gives the claim up: it is
+released as `gave_up`, so it stops holding one of your two live claims, and the
+next round claims another package. **Once the paid run is started or done, the
+unit never gives the claim up**: its paid work waits, the claim renewed each
+round until its seven days end, and the unit says what failed each round until
+you fix it (or release it yourself with `--stage release`).
 
 Only one round runs at a time: a round holds `<locate_workdir>/.lock`, and a
 second one (another terminal, a scheduled copy) stops at once and counts
 nothing. `run_package.py --claims` holds a lock of its own on each claim
-directory, so stages you run by hand are kept apart as well.
+directory, so stages you run by hand are kept apart as well. A `locate_workdir`
+on a filesystem that cannot lock files (some SMB and NFS mounts) is refused
+with a message that says so; use a local disk.
 
 Before it claims anything, the unit asks the checkout whether `python3` is an
 interpreter `--stage results` accepts (CPython 3.12.13 or a later 3.12), so it

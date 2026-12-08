@@ -34,12 +34,16 @@ Three consequences are worth stating plainly:
   later" (the network, the write brake, a rate limit, claims closed, intake still
   deciding): it never counts, and the unit waits for as long as the claim's lease and
   its seven-day ``expires_at`` allow, renewing it each round. 4 is a run stage that
-  stopped before any task ran, which counts but paid for nothing. Anything else is a
-  definite failure; ``GIVE_UP_AFTER`` of those in a row release the claim as
-  ``gave_up``, except once the paid run is done: that claim is never released by the
-  unit, and its paid work waits for ``results`` and ``release``.
+  stopped before any task ran, in a work directory where no run paid for one: it counts
+  but paid for nothing, and ``index`` runs again next round to fetch the inputs it
+  installs. Anything else is a definite failure; ``GIVE_UP_AFTER`` of those in a row
+  release the claim as ``gave_up``, **except once the paid run is started or done**:
+  that claim is never released by the unit. Its paid work waits, renewed each round
+  and bounded only by the claim's ``expires_at``, and each round's message says which
+  step to fix; the contributor can still release it by hand.
 * One round at a time: a round holds ``<locate_workdir>/.lock`` (``flock``) from start
-  to finish, and a second one stops at once without counting a failure.
+  to finish, and a second one stops at once without counting a failure. A filesystem
+  that cannot lock at all is a definite failure that says so.
 
 :func:`preconditions` names everything that has to be in place, and
 ``wikilean doctor`` prints it.
@@ -453,7 +457,6 @@ def _run_locate(config: Config, checkout: str, top: Path, *, log=print):
                 return Outcome(EX_WAIT, unit="locate", wait=RETRY_WAIT,
                                summary=f"{step.name}: the site said try again later")
             return Outcome(EX_FAILED, unit="locate", summary=f"{step.name} exited {code}")
-        paid = progress is not None and "run" in progress.get("done", [])
         if code == RP_RETRY:
             # a wait, not a failure: for as long as the claim can be held
             ends = deadline(live_claim(current) or claim) if current else deadline(claim)
@@ -465,9 +468,18 @@ def _run_locate(config: Config, checkout: str, top: Path, *, log=print):
                                        f"intake); claim {claim['claim_id']} is still held, and "
                                        "nothing counts towards giving it up")
             log(f"  claim {claim['claim_id']}'s lease or its seven days ran out while waiting")
-        if progress is not None and step.key == "run" and code == RP_NOT_RUN:
-            # nothing was paid for: the run is not started after all
-            progress.pop("started", None)
+        if progress is not None and code == RP_NOT_RUN:
+            # nothing was paid for in this work directory (run_package.py says 2 when an
+            # earlier run paid), so the run is not started after all; and the inputs it
+            # stopped for are what index installs, so index runs again next round, and
+            # the free preview after it checks them again before the paid run
+            if step.key == "run":
+                progress.pop("started", None)
+            progress["done"] = [key for key in progress.get("done", [])
+                                if key not in ("index", "run-preview")]
+        # a started paid run is held like a finished one: its money is in the directory
+        paid = progress is not None and ("run" in progress.get("done", [])
+                                         or progress.get("started") == "run")
         failures = progress.setdefault("failures", {}) if progress is not None else {}
         failures[step.key] = count = failures.get(step.key, 0) + 1
         if progress is not None:
@@ -476,9 +488,10 @@ def _run_locate(config: Config, checkout: str, top: Path, *, log=print):
         if paid:
             return Outcome(EX_FAILED, unit="locate",
                            summary=f"{step.name} exited {code}{free} ({count} in a row); the paid "
-                                   f"run of claim {claim['claim_id']} is done, so the claim is "
-                                   "still held for its results and is never given up by this "
-                                   "unit: "
+                                   f"run of claim {claim['claim_id']} is "
+                                   + ("done" if "run" in progress.get("done", []) else "started")
+                                   + ", so the claim is still held and is never given up by "
+                                   "this unit (it can be held until its seven days end): "
                                    f"read the step's message, fix it, and the next round "
                                    f"starts again here ({current})")
         if count < GIVE_UP_AFTER:

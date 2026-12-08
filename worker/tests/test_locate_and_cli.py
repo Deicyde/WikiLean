@@ -566,6 +566,28 @@ class LocateRoundTest(LocateCase):
         self.assertNotEqual(fake.workdirs[0], link)
         self.assertNotEqual(fake.workdirs[0].resolve(), elsewhere.resolve())
 
+    # ---- the third review (N-B, N-C, N-D, N-F, N-G) -------------------------------------
+
+    def test_a_run_that_stopped_before_any_task_fetches_the_index_again(self):
+        self.round(FakeRunPackage(fail={"run": locate.RP_NOT_RUN}))
+        self.assertNotIn("index", self.progress()["done"])
+        again = FakeRunPackage()
+        self.assertEqual(self.round(again).code, EX_OK)
+        self.assertEqual(again.calls, ["interpreter", "renew", "index", "run-preview", "run",
+                                       "seal", "results-preview", "results", "release"])
+
+    def test_a_started_run_that_keeps_failing_is_never_released(self):
+        # run_package.py exits 2 (not 4) once an earlier run paid for tasks
+        for number in range(1, locate.GIVE_UP_AFTER + 3):
+            fake = FakeRunPackage(fail={"run": 2})
+            outcome = self.round(fake)
+            self.assertEqual(outcome.code, EX_FAILED)
+            self.assertIn("is started", outcome.summary)
+            self.assertIn("never given up", outcome.summary)
+            self.assertNotIn("give-up", fake.calls)
+            self.assertEqual(self.progress()["started"], "run")
+            self.assertEqual(self.progress()["failures"], {"run": number})
+
     # ---- the checkout (N5) and the children's environment (N7) ------------------------
 
     def fetch_head(self, days_old: float) -> None:
