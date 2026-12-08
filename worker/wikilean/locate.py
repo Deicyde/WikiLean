@@ -392,6 +392,9 @@ def interpreter_problem(checkout: str) -> str | None:
 def _git(checkout: str, *argv: str, timeout: float = 60) -> subprocess.CompletedProcess:
     environment = child_environment(None)
     environment["GIT_TERMINAL_PROMPT"] = "0"   # a fetch never waits for a password
+    # nor for an SSH passphrase or host-key prompt (GIT_TERMINAL_PROMPT is HTTPS only)
+    environment["GIT_SSH_COMMAND"] = (environment.get("GIT_SSH_COMMAND") or "ssh") \
+        + " -o BatchMode=yes"
     try:
         return subprocess.run(["git", "-C", checkout, *argv], capture_output=True, text=True,
                               env=environment, timeout=timeout)
@@ -407,6 +410,20 @@ def head_commit(checkout: str) -> str | None:
     return None
 
 
+def origin_main_age(checkout: str, now: float) -> float | None:
+    """How many days ago ``origin/main`` last moved here, or None when git cannot say.
+
+    Its own reflog's newest entry, or failing that its tip's committer date. Not
+    ``FETCH_HEAD``, which any fetch of any remote or branch rewrites.
+    """
+    moved = _git(checkout, "reflog", "-1", "--date=unix", "--format=%gd", "refs/remotes/origin/main")
+    found = re.search(r"@\{([0-9]+)\}", moved.stdout or "") if moved.returncode == 0 else None
+    if found is None:
+        tip = _git(checkout, "log", "-1", "--format=%ct", "refs/remotes/origin/main")
+        found = re.fullmatch(r"\s*([0-9]+)\s*", tip.stdout or "") if tip.returncode == 0 else None
+    return None if found is None else (now - int(found.group(1))) / 86400
+
+
 def checkout_problem(checkout: str, *, log=print, now: float | None = None) -> str | None:
     """Why this checkout should not claim a package now, or None.
 
@@ -415,21 +432,16 @@ def checkout_problem(checkout: str, *, log=print, now: float | None = None) -> s
     ``origin/main`` is weeks old claims a package and then fails its gate check round
     after round. ``git fetch origin main`` moves only ``refs/remotes/origin/main`` and
     ``FETCH_HEAD``, never a branch or the working tree, so the round fetches first; when
-    the fetch fails it says so and goes on with the last fetch, if that is recent.
+    the fetch fails it says so and goes on with ``origin/main`` as it is, if that moved
+    recently (:func:`origin_main_age`).
     """
     fetched = _git(checkout, "fetch", "--quiet", "origin", "main", timeout=120)
     if fetched.returncode != 0:
         log(f"  warning: git fetch origin main failed ({(fetched.stderr or '').strip()[-200:]}); "
             "going on with the last fetch")
-        path = _git(checkout, "rev-parse", "--git-path", "FETCH_HEAD")
-        head = Path(checkout) / (path.stdout or "").strip() if path.returncode == 0 else None
-        try:
-            age = ((time.time() if now is None else now) - head.stat().st_mtime) / 86400 \
-                if head else None
-        except OSError:
-            age = None
+        age = origin_main_age(checkout, time.time() if now is None else now)
         if age is None or age > STALE_AFTER_DAYS:
-            return (f"origin/main in {checkout} was last fetched "
+            return (f"origin/main in {checkout} was last updated "
                     + (f"{age:.0f} days ago" if age is not None else "never, as far as git says")
                     + ", and this round could not fetch it: run `git -C "
                     f"{checkout} fetch origin` and try again")

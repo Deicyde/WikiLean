@@ -165,15 +165,22 @@ class FakeRunPackage:
     Each call is named from its own argv: ``--stage claim --execute --package <run>`` is
     the renewal of a held claim (locate.renew_step), and plain ``--stage claim
     --execute`` the claim. ``fail`` names the steps that fail, with the exit code each
-    gets (a name alone exits 1, a definite failure).
+    gets (a name alone exits 1, a definite failure). A renewal once the lease has run
+    out records the end and exits 2, as run_package.py does with the Worker's
+    ``claim_expired`` (``ends_at_expiry``). ``moved_days`` and ``tip_days`` are how long
+    ago ``origin/main``'s reflog and its tip's commit say it moved (None: git has none).
     """
 
     COMMIT = "c" * 40
 
     def __init__(self, *, free: bool = True, fail: str | dict | None = None,
                  ended: bool = False, interpreter: str = "", fetch: int = 0,
-                 contains: bool = True, expires_in: float = 7 * 86400):
+                 contains: bool = True, expires_in: float = 7 * 86400,
+                 ends_at_expiry: bool = True, moved_days: float | None = 0.5,
+                 tip_days: float | None = 3.0):
         self.free, self.ended, self.interpreter = free, ended, interpreter
+        self.ends_at_expiry, self.moved_days, self.tip_days = ends_at_expiry, moved_days, tip_days
+        self.git_environments: list[dict] = []
         self.fail = {fail: 1} if isinstance(fail, str) else dict(fail or {})
         self.fetch, self.contains, self.expires_in = fetch, contains, expires_in
         self.calls: list[str] = []
@@ -187,10 +194,20 @@ class FakeRunPackage:
             command = list(argv[3:])
             self.git.append(command)
             self.other_environments.append(env)
+            self.git_environments.append(env)
             if command[0] == "fetch":
                 return mock.Mock(returncode=self.fetch, stdout="", stderr="could not resolve host")
             if command[:2] == ["rev-parse", "--git-path"]:
                 return mock.Mock(returncode=0, stdout=".git/FETCH_HEAD\n", stderr="")
+            if command[0] in ("reflog", "log"):
+                days = self.moved_days if command[0] == "reflog" else self.tip_days
+                if days is None:
+                    return mock.Mock(returncode=0 if command[0] == "reflog" else 128,
+                                     stdout="", stderr="")
+                moment = int(time.time() - days * 86400)
+                return mock.Mock(returncode=0, stderr="",
+                                 stdout=(f"origin/main@{{{moment}}}" if command[0] == "reflog"
+                                         else str(moment)) + "\n")
             if command[0] == "merge-base":
                 return mock.Mock(returncode=0 if self.contains else 1, stdout="", stderr="")
             return mock.Mock(returncode=0, stdout=self.COMMIT + "\n", stderr="")
@@ -698,19 +715,47 @@ class LocateRoundTest(LocateCase):
         self.assertIn("not on its origin/main", outcome.summary)
         self.assertEqual(fake.calls, ["interpreter"])
 
-    def test_a_failed_fetch_goes_on_with_a_recent_fetch_and_stops_with_a_stale_one(self):
-        self.fetch_head(days_old=1)
+    def test_a_failed_fetch_goes_on_with_a_recent_origin_main_and_stops_with_a_stale_one(self):
         printed = []
-        with mock.patch.object(locate.subprocess, "run", side_effect=FakeRunPackage(fetch=128)):
+        with mock.patch.object(locate.subprocess, "run",
+                               side_effect=FakeRunPackage(fetch=128, moved_days=1)):
             outcome = locate.run_locate(self.config, Options(enable_locate=True), log=printed.append)
         self.assertEqual(outcome.code, EX_OK, outcome.summary)
         self.assertTrue(any("git fetch origin main failed" in line for line in printed))
-        self.fetch_head(days_old=locate.STALE_AFTER_DAYS + 3)
-        fake = FakeRunPackage(fetch=128)
-        outcome = self.round(fake)
-        self.assertEqual(outcome.code, EX_FAILED)
-        self.assertIn("last fetched", outcome.summary)
-        self.assertEqual(fake.calls, ["interpreter"])
+        # N-E: origin/main's own age, not FETCH_HEAD's, which a fetch of anything rewrites
+        self.fetch_head(days_old=0)
+        for moved, tip, recent in ((locate.STALE_AFTER_DAYS + 3, 0.1, False),
+                                   (None, 1, True),
+                                   (None, locate.STALE_AFTER_DAYS + 3, False),
+                                   (None, None, False)):
+            with self.subTest(moved=moved, tip=tip):
+                (self.workdir / locate.PROGRESS_JSON).unlink(missing_ok=True)
+                fake = FakeRunPackage(fetch=128, moved_days=moved, tip_days=tip)
+                outcome = self.round(fake)
+                if recent:
+                    self.assertEqual(outcome.code, EX_OK, outcome.summary)
+                    continue
+                self.assertEqual(outcome.code, EX_FAILED)
+                self.assertIn("last updated", outcome.summary)
+                self.assertEqual(fake.calls, ["interpreter"])
+                self.assertTrue(any(c[:2] == ["reflog", "-1"] and c[-1] == "refs/remotes/origin/main"
+                                    for c in fake.git))
+
+    def test_git_never_prompts_for_a_password_or_a_passphrase(self):
+        fake = FakeRunPackage()
+        with mock.patch.dict(os.environ, {"GIT_SSH_COMMAND": "ssh -i ~/.ssh/other"}):
+            self.assertEqual(self.round(fake).code, EX_OK)
+            self.assertEqual(locate.child_environment(None)["GIT_SSH_COMMAND"], "ssh -i ~/.ssh/other")
+        self.assertTrue(fake.git_environments)
+        for environment in fake.git_environments:
+            self.assertEqual(environment["GIT_TERMINAL_PROMPT"], "0")
+            self.assertEqual(environment["GIT_SSH_COMMAND"], "ssh -i ~/.ssh/other -o BatchMode=yes")
+        fake = FakeRunPackage()
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("GIT_SSH_COMMAND", None)
+            with mock.patch.object(locate.subprocess, "run", side_effect=fake):
+                locate._git(self.config.locate_checkout, "rev-parse", "HEAD")
+        self.assertEqual(fake.git_environments[-1]["GIT_SSH_COMMAND"], "ssh -o BatchMode=yes")
 
     def test_a_resumed_round_does_not_fetch(self):
         self.round(FakeRunPackage(fail="seal"))

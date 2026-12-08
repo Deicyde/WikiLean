@@ -309,7 +309,10 @@ does not pay for a run whose set it could not send. It also runs `git fetch
 origin main` (which moves only `origin/main`, never your branches or working
 tree) and checks that your `HEAD` is on `origin/main`, because the package's
 gate code is checked against `origin/main` and the seal records `HEAD`. When the
-fetch fails, it says so and goes on if the last fetch is under a week old.
+fetch fails, it says so and goes on if `origin/main` itself was updated less
+than a week ago (by its reflog, or failing that its tip's commit date). git runs
+with `GIT_TERMINAL_PROMPT=0` and SSH in batch mode, so a fetch never waits for a
+password or passphrase.
 
 **Not finished, and needed before it runs end to end:**
 
