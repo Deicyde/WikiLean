@@ -583,13 +583,13 @@ def lock_workdir(workdir: Path):
         handle.close()
         raise RetryLater(f"another run_package.py --claims is running in {workdir}; let it "
                          "finish, or use another --workdir") from None
-    return handle
     except OSError as exc:
         # ENOLCK, EOPNOTSUPP and the like: the filesystem cannot lock, so waiting never helps
         handle.close()
         raise RunProblem(f"cannot lock {workdir / LOCK_NAME}: the filesystem it is on does "
                          f"not support file locks ({exc.strerror or exc}); some network "
                          "mounts (SMB, NFS) do not. Use a --workdir on a local disk") from None
+    return handle
 
 
 def run_claims(args, stages: tuple[str, ...], machine: str) -> int:
