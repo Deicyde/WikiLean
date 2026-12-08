@@ -1517,12 +1517,16 @@ does not name is a 404 that reads nothing. `articles` was already in `RESERVED`,
 security middleware (`src/security.ts`) adds its headers to every one of these responses, and
 every page of the plane also enforces `articlesCsp` (section 8).
 
-**Indexing.** Every answer under `/articles` and `/api/articles` carries `X-Robots-Tag: noindex`,
-whatever its status (the site's 404 for a path no route of the plane takes among them), and every
-page also has `<meta name="robots" content="noindex">`: a reader page copies a whole pinned
-Wikipedia revision, a card list its passages, and the JSON views the same text. Links on the
-pages are still followed, and `robots.txt` still lets crawlers fetch the paths, which is how they
-see the header. WikiLean's own article pages, with the summary box (section 9), stay indexable.
+**Indexing** (Jack's decision of 2026-12-02, the UX audit's item 8). `/articles` and every reader
+page, `/articles/<pageid>/<slug>`, are indexable and listed in `sitemap.xml`; each keeps its
+"preliminary" notice. Everything else of the plane asks not to be indexed, as before:
+`X-Robots-Tag: noindex` on the JSON routes under `/api/articles/`, on `/articles/universe/*`, on
+every non-200 answer and on the card view (`?view=cards`), whose page also carries a canonical to
+its reader page, since it shows the same passages; those pages keep
+`<meta name="robots" content="noindex">` (`articles.ts` `articlesIndexable`, `articles-render.ts`
+`shell`). The old `/:slug` annotation pages left the sitemap: where the reader covers the article
+the page carries `<link rel="canonical">` to its reader page, and where it does not, `noindex`
+(`pages.ts` `injectSlugRobots`, decided per request because coverage is the store's).
 
 The store's small objects, `current.json`, the universe and the index shards, are cached per
 isolate for 60 seconds (`INDEX_CACHE_MS` in `src/articles.ts`), each with its text and its parsed
@@ -2675,9 +2679,10 @@ recommendation.
   query plan (the slug lookup a search of the index, a re-run a no-op), the slug lookup's
   per-isolate memo (one D1 read for repeated views, with or without a WikiLean article, read
   again after a minute, at most `MAX_SLUG_CACHE` titles, per binding, no failure kept),
-  `X-Robots-Tag: noindex` on every answer under `/articles` and `/api/articles/` (pages, JSON, 404,
-  429, 503 and the site's 404 there), on none outside and never on `/api/articles` itself, and
-  each page's robots meta, the
+  `X-Robots-Tag: noindex` on every answer under `/articles` and `/api/articles/` except a 200
+  from `/articles` or a reader page (JSON, card view, universe, 404, 429, 503 and the site's 404
+  there), on none outside and never on `/api/articles` itself, and each non-indexable page's robots
+  meta, the
   footers' licence statements (the reader an adaptation of its revision under the licence the
   article's JSON gives its text, with what changed, `rel="license"` once, and its images and media
   listed with their file pages, authors and licences, each licence linked over https only, a

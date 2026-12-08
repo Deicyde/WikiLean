@@ -76,61 +76,14 @@ def main() -> None:
     print("Wrote out/404.html, out/robots.txt")
 
 
-# Warm academic-minimalist palette, matching style.css / home.ts (W3 fix #6e):
-# paper #f7f4ee, surface #fffdf9, ink #1f1d1a, muted #5f594e, accent #1a4b8c,
-# hairlines #e6e0d2/#d8d0bd, status trio #2f7d4f/#b08020/#b3372f.
-SHARED_CSS = """
-* { box-sizing:border-box; }
-body { margin:0; background:#f7f4ee; color:#1f1d1a;
-  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }
-:focus-visible { outline:2px solid #1a4b8c; outline-offset:2px; }
-.wl-header { background:#fffdf9; border-bottom:1px solid #d8d0bd; padding:14px 28px;
-  display:flex; align-items:center; justify-content:space-between; }
-.wl-brand { font-family:Charter,'Bitstream Charter','Iowan Old Style',Georgia,'Times New Roman',serif;
-  font-weight:700; color:#1f1d1a; font-size:18px; text-decoration:none; }
-.wl-brand:hover { color:#1a4b8c; }
-.wl-nav { display:flex; gap:18px; }
-.wl-navlink { color:#1a4b8c; text-decoration:none; font-size:.9rem; }
-.wl-navlink:hover { text-decoration:underline; }
-.wrap { max-width:760px; margin:0 auto; padding:32px 28px 64px; }
-h1, h2 { font-family:Charter,'Bitstream Charter','Iowan Old Style',Georgia,'Times New Roman',serif; }
-h1 { font-size:1.7rem; margin:0 0 .5rem; }
-h2 { font-size:1.15rem; margin:2rem 0 .6rem; }
-p, li { color:#1f1d1a; font-size:1.0rem; line-height:1.65; }
-a { color:#1a4b8c; text-decoration:none; }
-a:hover { text-decoration:underline; }
-.lead { color:#5f594e; font-size:1.05rem; }
-.swatch { display:inline-block; width:11px; height:11px; border-radius:2px;
-  margin-right:6px; vertical-align:middle; }
-.s-f { background:#2f7d4f; } .s-p { background:#b08020; } .s-n { background:#b3372f; }
-.stats { display:flex; gap:24px; margin:18px 0 8px; flex-wrap:wrap; font-size:.9rem; color:#5f594e; }
-.stats b { color:#1f1d1a; }
-footer { margin-top:48px; padding-top:20px; border-top:1px solid #d8d0bd;
-  font-size:.82rem; color:#5f594e; }
-.wl-theme-toggle { background:transparent; border:1px solid #d8d0bd; color:#5f594e;
-  border-radius:50%; width:28px; height:28px; padding:0; line-height:1; font-size:14px;
-  cursor:pointer; display:inline-flex; align-items:center; justify-content:center; margin-left:10px; }
-[data-theme="dark"] .wl-theme-toggle { color:#9a9081; border-color:#4d4742; }
-
-/* Dark mode — shared palette across the site (bg #1a1816, surface #232020,
-   text #ebe5d8, muted #9a9081, accent #6e9adf, borders #4d4742). */
-[data-theme="dark"] body { background:#1a1816; color:#ebe5d8; }
-[data-theme="dark"] :focus-visible { outline-color:#6e9adf; }
-[data-theme="dark"] .wl-header { background:#232020; border-bottom-color:#4d4742; }
-[data-theme="dark"] .wl-brand { color:#ebe5d8; }
-[data-theme="dark"] .wl-brand:hover { color:#8fb4e8; }
-[data-theme="dark"] .wl-navlink { color:#6e9adf; }
-[data-theme="dark"] .wl-navlink.active { color:#ebe5d8; }
-[data-theme="dark"] h1, [data-theme="dark"] h2 { color:#ebe5d8; }
-[data-theme="dark"] p, [data-theme="dark"] li { color:#ebe5d8; }
-[data-theme="dark"] a { color:#6e9adf; }
-[data-theme="dark"] a:hover { color:#8fb4e8; }
-[data-theme="dark"] .lead { color:#9a9081; }
-[data-theme="dark"] .stats { color:#9a9081; }
-[data-theme="dark"] .stats b { color:#ebe5d8; }
-[data-theme="dark"] code { background:#2c2926; color:#ebe5d8; }
-[data-theme="dark"] footer { border-top-color:#4d4742; color:#9a9081; }
-"""
+# The one site chrome, in the exact bytes wiki/src/site-shell.ts emits for a page
+# with no search box, no context label and no extra nav: the static 404 is the only
+# page of the site the Worker never renders, so the header it shows has to be written
+# out here rather than imported. Keep it in step with site-shell.ts siteHeader() /
+# THEME_BOOTSTRAP / THEME_TOGGLE_BUTTON / themeToggleScript() and site-nav.ts
+# (siteNav, SITE_TOOLS); wiki/e2e/public-pages.spec.ts compares the rendered page with
+# a Worker-rendered one.
+STYLE_CSS = "/assets/style.css?v=13"
 
 # Run before any stylesheet so the theme is set before first paint (no flash).
 NO_FOUC = (
@@ -142,15 +95,48 @@ NO_FOUC = (
 
 THEME_TOGGLE_BTN = (
     '<button id="wl-theme-toggle" class="wl-theme-toggle" type="button" '
-    'aria-label="Toggle dark mode" title="Toggle dark mode">\U0001f313</button>'
+    'aria-pressed="false" aria-label="Dark mode" title="Toggle dark mode">\U0001f313</button>'
 )
 
 THEME_TOGGLE_SCRIPT = (
-    '<script>(function(){var b=document.getElementById("wl-theme-toggle");'
-    'if(!b)return;b.addEventListener("click",function(){var r=document.documentElement;'
-    'var n=r.dataset.theme==="dark"?"light":"dark";r.dataset.theme=n;'
+    '<script>(function(){var b=document.getElementById("wl-theme-toggle");if(!b)return;'
+    'var r=document.documentElement;'
+    'var mark=function(){b.setAttribute("aria-pressed",r.dataset.theme==="dark"?"true":"false");};mark();'
+    'b.addEventListener("click",function(){'
+    'var n=r.dataset.theme==="dark"?"light":"dark";r.dataset.theme=n;mark();'
     'try{localStorage.setItem("wl-theme",n);}catch(e){}});})();</script>'
 )
+
+SITE_NAV = "\n".join(
+    f'<a class="wl-navlink" href="{href}">{label}</a>'
+    for href, label in (
+        ("/articles", "Articles"),
+        ("/brain", "Brain"),
+        ("/contribute", "Contribute"),
+        ("/about", "About"),
+    )
+)
+
+SITE_TOOLS = (
+    '<a href="/recent-changes">Recent changes</a> \u00b7 <a href="/stats">Stats</a> \u00b7 '
+    '<a href="/concepts">Concept data</a> \u00b7 <a href="/wikifunctions">Wikifunctions</a> \u00b7 '
+    '<a href="/mcp">Agent API</a>'
+)
+
+SITE_HEADER = (
+    '<header class="wl-header">\n'
+    '  <div class="wl-title">\n'
+    '    <a class="wl-brand" href="/">WikiLean</a>\n'
+    '    <nav class="wl-nav" aria-label="Site">\n'
+    "      \n"
+    f"      {SITE_NAV}\n"
+    "      \n"
+    f"      {THEME_TOGGLE_BTN}\n"
+    "    </nav>\n"
+    "  </div>\n"
+    "</header>"
+)
+
 
 NOT_FOUND_TEMPLATE = (
     """<!doctype html>
@@ -158,41 +144,53 @@ NOT_FOUND_TEMPLATE = (
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>WikiLean — Page not found</title>
+<title>WikiLean \u2014 Page not found</title>
+<meta name="description" content="That page is not here. Find WikiLean's formalization reader, its annotated articles, or the Brain.">
 <meta name="robots" content="noindex">
 %NOFOUC%
-<style>%CSS%
-.nf { text-align:center; padding:72px 0; }
-.nf .code { font-size:3rem; font-weight:700; color:#1a4b8c; margin:0; }
-.nf p { color:#5f594e; }
-[data-theme="dark"] .nf .code { color:#6e9adf; }
-[data-theme="dark"] .nf p { color:#9a9081; }
+<link rel="stylesheet" href="%STYLE_CSS%">
+<style>
+/* The palette, the type scale, the header and the theme toggle come from the shared
+   layer (site/assets/style.css), linked above, so this page is the site's chrome and
+   not a copy of a chrome the site stopped using (the UX audit of 2026-12-02, item 10).
+   Only the 404 block itself is here. */
+* { box-sizing:border-box; }
+body { margin:0; background:var(--paper); color:var(--ink); font:var(--t-base)/1.62 var(--serif); }
+main { max-width:var(--page); margin:0 auto; padding:var(--s8) var(--s5) var(--s7); }
+h1 { font-family:var(--serif); font-size:var(--t-2xl); font-weight:500; margin:0 0 var(--s3); }
+.nf { text-align:center; padding:var(--s7) 0; }
+.nf .code { font:700 3rem/1 var(--sans); color:var(--accent); margin:0 0 var(--s4); }
+.nf p { color:var(--muted); }
+.nf a { color:var(--accent); text-decoration:underline; text-underline-offset:3px; }
+footer { max-width:var(--page); margin:0 auto; border-top:1px solid var(--line);
+  padding:var(--s5) var(--s5) var(--s7); color:var(--muted); font:var(--t-xs)/1.6 var(--sans); }
+footer p { margin:var(--s1) 0; }
+footer a { color:var(--accent); text-decoration:underline; text-underline-offset:2px; }
 </style>
 </head>
 <body>
-<header class="wl-header">
-  <a class="wl-brand" href="/">WikiLean</a>
-  <nav class="wl-nav">
-    <a class="wl-navlink" href="/concepts">Concepts</a>
-    <a class="wl-navlink" href="/brain">Brain</a>
-    <a class="wl-navlink" href="/about">About &amp; method</a>
-    %TOGGLE_BTN%
-  </nav>
-</header>
-<div class="wrap">
+<a class="wl-skip" href="#main">Skip to content</a>
+%HEADER%
+<main id="main">
   <div class="nf">
     <p class="code">404</p>
-    <p>That page isn't here. It may not be one of the annotated articles yet.</p>
-    <p><a href="/">Browse all articles</a> &middot; <a href="/concepts">Concepts</a> &middot; <a href="/brain">Brain</a></p>
+    <h1>That page is not here</h1>
+    <p>It may not be one of the annotated articles, or one of the articles the formalization reader covers, yet.</p>
+    <p><a href="/articles">Browse the formalization reader</a> &middot; <a href="/brain">Brain</a> &middot; <a href="/about">About &amp; method</a></p>
   </div>
-</div>
+</main>
+<footer>
+<p>%SITE_TOOLS%</p>
+<p><a href="https://github.com/Deicyde/WikiLean">Source on GitHub</a> &middot; A project by <a href="https://jackmccarthy.org">Jack McCarthy</a></p>
+</footer>
 %TOGGLE_SCRIPT%
 </body>
 </html>
 """
-    .replace("%CSS%", SHARED_CSS)
     .replace("%NOFOUC%", NO_FOUC)
-    .replace("%TOGGLE_BTN%", THEME_TOGGLE_BTN)
+    .replace("%STYLE_CSS%", STYLE_CSS)
+    .replace("%HEADER%", SITE_HEADER)
+    .replace("%SITE_TOOLS%", SITE_TOOLS)
     .replace("%TOGGLE_SCRIPT%", THEME_TOGGLE_SCRIPT)
 )
 

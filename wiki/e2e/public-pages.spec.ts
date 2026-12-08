@@ -28,6 +28,25 @@ for (const colorScheme of ["light", "dark"] as const) {
   });
 }
 
+// The 404 is the one page of the site the Worker never renders — it is a static asset
+// built by site/build_static_pages.py — and it carried the pre-restyle header, no
+// <main>, no <h1> and no footer (the UX audit of 2026-12-02, item 10 and B5).
+test("the 404 page is on the shared chrome, with a main landmark and a heading", async ({ page }) => {
+  const response = await page.goto("/no-such-page-ux-audit-2026");
+  expect(response?.status()).toBe(404);
+  await expect(page.locator("header.wl-header .wl-brand")).toHaveText("WikiLean");
+  await expect(page.locator("header.wl-header").getByRole("link", { name: "Articles", exact: true }))
+    .toHaveAttribute("href", "/articles");
+  await expect(page.locator("#wl-theme-toggle")).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByRole("main")).toBeVisible();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("That page is not here");
+  await expect(page.locator("footer").getByRole("link", { name: "Wikifunctions" })).toHaveCount(1);
+  const audit = await new AxeBuilder({ page })
+    .withTags(["wcag2a", "wcag2aa", "wcag21aa", "best-practice"]).analyze();
+  expect(audit.violations.filter((v) => ["landmark-one-main", "page-has-heading-one", "region"]
+    .includes(v.id))).toEqual([]);
+});
+
 test("a new visitor can reach an article and find the contribution instructions", async ({ page }) => {
   const graphRequests: string[] = [];
   page.on("request", (request) => {
