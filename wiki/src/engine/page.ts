@@ -4,6 +4,7 @@
 // the annotation wrapping in <main> is byte-identical to the static site.
 
 import { isNativeItem, legacyAnchorOccurrences } from "../native-companion.js";
+import { accessibleArticleBody } from "./a11y.js";
 import { formalLinks } from "./formal-links.js";
 import { htmlEscape } from "./html.js";
 import { SEARCHBOX_CSS, SEARCHBOX_HTML, SEARCHBOX_SCRIPT } from "./searchbox.js";
@@ -187,7 +188,7 @@ export function renderArticlePage(input: PageInput): string {
 var t=s==="dark"||s==="light"?s:(window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light");
 document.documentElement.dataset.theme=t;}catch(e){}})();
 </script>
-<link rel="stylesheet" href="/assets/style.css?v=12">
+<link rel="stylesheet" href="/assets/style.css?v=13">
 <style>
 /* Use the article-stylesheet's tokens so the attribution footer recolors in
    dark mode along with the rest of the chrome. */
@@ -255,7 +256,7 @@ ${siteHeader({
     </span>
   </div>`)}
 <main class="wl-article-body">
-${body}
+${accessibleArticleBody(body)}
 </main>
 ${unresolvedPanel}
 <footer class="wl-attribution">
@@ -277,8 +278,10 @@ window.__WL_MATCHED__ = ${JSON.stringify(matched)};
 /* Theme toggle. Flips between explicit "dark" / "light" and persists in
    localStorage so the choice survives across articles. */
 (function(){var b=document.getElementById("wl-theme-toggle");if(!b)return;
-b.addEventListener("click",function(){var r=document.documentElement;
-var n=r.dataset.theme==="dark"?"light":"dark";r.dataset.theme=n;
+var r=document.documentElement;
+var mark=function(){b.setAttribute("aria-pressed",r.dataset.theme==="dark"?"true":"false");};mark();
+b.addEventListener("click",function(){
+var n=r.dataset.theme==="dark"?"light":"dark";r.dataset.theme=n;mark();
 try{localStorage.setItem("wl-theme",n);}catch(e){}});})();
 </script>
 <script>
@@ -299,7 +302,7 @@ document.addEventListener("click",function(e){if(!p.hidden&&!p.contains(e.target
 document.addEventListener("keydown",function(e){if(e.key==="Escape"&&!p.hidden){set(false);b.focus();}});})();
 </script>
 ${SEARCHBOX_SCRIPT}
-<script src="/assets/script.js?v=8"></script>
+<script src="/assets/script.js?v=10"></script>
 </body>
 </html>
 `;

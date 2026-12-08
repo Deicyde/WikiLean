@@ -307,6 +307,20 @@ def test_build_meta_shape():
         "moderation_flags": []}
 
 
+def test_build_meta_carries_the_ids_the_native_merge_only_carried():
+    # M3: the rebase and the flush re-finalize this payload against a newer
+    # article, so the merge's own record of what it carried has to ride with
+    # it. Nothing to carry, nothing in meta.
+    ctx = SimpleNamespace(run_id="deadbeef", mode="review", model="claude-opus-4-7",
+                          prompt_sha="abc123abc123", mathlib_sha="1234567",
+                          auth="subscription")
+    rec = {"native_merge": {"carried_items": 2,
+                            "carried_ids": ["001122334455", "aabbccddeeff", "001122334455"]}}
+    assert m.build_meta(ctx, rec, {})["native_carried"] == ["001122334455", "aabbccddeeff"]
+    assert "native_carried" not in m.build_meta(ctx, {"native_merge": {"carried_items": 0}}, {})
+    assert "native_carried" not in m.build_meta(ctx, {}, {})
+
+
 def test_prompt_sha_moves_with_the_agent_sandbox_version():
     # The sandbox changed what the agents see (tools, settings, CLAUDE.md,
     # hooks, cwd) without moving any prompt text; prompt_sha must still mark
@@ -674,6 +688,34 @@ def test_write_article_409_rebases_once_with_fresh_state():
     assert rebased["meta"]["ids"]["human_reinserted_wire"] == 1  # stats refreshed
 
 
+def test_write_article_409_rebase_drops_a_carried_item_d1_no_longer_has():
+    # M3: the payload was built against an older snapshot. 'cccccccccccc' is a
+    # review item the native merge only carried forward — the agent said
+    # nothing about it — and a person deleted it in between. Re-posting it
+    # would hand the deletion a fresh id and bring the annotation back.
+    import io
+    authored = ann(label="a", id="bbbbbbbbbbbb")
+    idless = ann(label="n")
+    carried = ann(label="c", id="cccccccccccc")
+    fresh = {"annotations": [ann(label="a", id="bbbbbbbbbbbb")], "version": 9,
+             "wikipedia_title": "S"}
+    body = {"annotations": [authored, idless, carried], "base_version": 4,
+            "meta": {"ids": {"stale": True}, "native_carried": ["cccccccccccc"]}}
+    out = io.StringIO()
+    with _patched_get(200, fresh) as gets:
+        with _patched_transport([(409, {"error": "stale", "version": 9}),
+                                 (200, {"version": 10})]) as t:
+            with contextlib.redirect_stdout(out):
+                code, _payload, rebased = asyncio.run(
+                    m._write_article(_write_ctx(), "S", body, "post"))
+    assert code == 200 and rebased is True and len(gets) == 1
+    posted = t.calls[1]["body"]["annotations"]
+    # The agent's own item and the id-less one ride on; only the carried one goes.
+    assert [a["label"] for a in posted] == ["a", "n"]
+    assert all(a["id"] != "cccccccccccc" for a in posted)
+    assert "cccccccccccc" in out.getvalue()      # and it is reported, not silent
+
+
 def test_write_article_409_second_conflict_returned():
     # F9: only ONE rebase — a second 409 goes back to the caller (skip+requeue).
     with _patched_get(200, {"annotations": [], "version": 9}) as gets:
@@ -841,6 +883,88 @@ def test_process_review_dry_run_no_agents_no_writes():
     # the dry-run wire stats come from finalize_for_post(existing, existing)
     assert rec["ids"]["ids_echoed"] == 1          # the ai annotation echoes its id
     assert rec["ids"]["human_restored_wire"] == 0
+
+
+def test_process_review_dry_run_reports_a_tripwire_failure_like_the_live_path():
+    # L3: the dry run ran finalize_for_post outside the try/except the live
+    # path has, so one stored article the tripwire cannot pass — here two
+    # id-less native items whose anchor signatures collide — raised out of
+    # process_review instead of being that article's error.
+    twins = [{"links": [], "unlinked": [], "provenance": "ai"},
+             {"links": [], "unlinked": [], "provenance": "ai"}]
+    rec, t, ctx = _run_review([], dry_run=True, get_payload={
+        "annotations": twins, "version": 7, "wikipedia_title": "T Article", "revid": 1})
+    assert rec["error"].startswith("native_output_needs_review: ")
+    assert "ambiguous native work items" in rec["error"]
+    assert t.calls == [] and ctx._state["agent_calls"] == 0
+    assert "dry_run" not in rec
+
+
+def test_process_review_reports_what_the_native_merge_carried():
+    # The merge carries stored selections and items forward itself, so what it
+    # carried has to reach the run log — a silently unreviewed item is a finding.
+    import tempfile, io, contextlib
+    report = {"carried_items": 1, "promoted": 2,
+              "rejections": [{"item": "aabbccddeeff", "ref": "u3", "reason": "no longer stated"}],
+              "skipped_items": [{"item": "001122334455", "reason": "unknown source-selection reference 'u9'"}]}
+    with tempfile.TemporaryDirectory() as td:
+        ctx = _review_ctx(Path(td))
+        inner = ctx.ba.annotate_one
+
+        async def annotate_one(*a, **kw):
+            return {**await inner(*a, **kw), "native_merge": report}
+
+        ctx.ba = SimpleNamespace(annotate_one=annotate_one, ANNOT=Path(td))
+        out = io.StringIO()
+        with _patched_get(200, {"annotations": [], "version": 7,
+                                "wikipedia_title": "T Article", "revid": 123456789}):
+            with _patched_transport([(200, {"version": 8})]):
+                with contextlib.redirect_stdout(out):
+                    rec = asyncio.run(m.process_review(
+                        {"slug": "T_Article"}, ctx, asyncio.Semaphore(1)))
+    printed = out.getvalue()
+    assert '"carried_items": 1' in printed and "rejections" not in printed
+    assert "u3" in printed and "no longer stated" in printed
+    assert "001122334455" in printed and "unknown source-selection reference" in printed
+    # The report is run-log material; the stored meta ladder keeps its shape.
+    assert m.build_meta(ctx, rec, {})["ladder"] == {
+        "restored": 0, "reinserted": 0, "downgrades_blocked": 0, "moderation_flags": []}
+
+
+def test_prompt_sha_covers_the_native_prompts_the_review_actually_runs():
+    # Every converted article runs the native prompts; a change there has to
+    # move the cohort boundary, or the research data cannot tell the runs apart.
+    prompts = dict(MODERATE_AGENT1_SYSTEM="a1-review", AGENT1_SYSTEM="a1", AGENT2_SYSTEM="a2",
+                   NATIVE_AGENT1_SYSTEM="n1", NATIVE_AGENT2_SYSTEM="n2")
+    for changed in ("NATIVE_AGENT1_SYSTEM", "NATIVE_AGENT2_SYSTEM"):
+        after = SimpleNamespace(**{**prompts, changed: "moved"})
+        for mode in ("review", "new"):
+            assert m.get_prompt_sha(SimpleNamespace(**prompts), mode) != m.get_prompt_sha(after, mode), (changed, mode)
+    import batch_annotate as ba
+    for name in ("NATIVE_AGENT1_SYSTEM", "NATIVE_AGENT2_SYSTEM"):
+        assert isinstance(getattr(ba, name), str) and getattr(ba, name)
+
+
+def test_prompt_sha_covers_the_view_that_replaced_the_agents_data():
+    # L2: review_view replaced the selections in the agents' user prompt with
+    # reference stubs — the largest cohort change there is — with no prompt
+    # text moving. prompt_sha must move with it, as it does with the sandbox.
+    import native_review as nr
+    prompts = dict(MODERATE_AGENT1_SYSTEM="a1-review", AGENT1_SYSTEM="a1", AGENT2_SYSTEM="a2")
+    before = SimpleNamespace(**prompts)
+    baseline = {mode: m.get_prompt_sha(before, mode) for mode in ("review", "new")}
+    live = nr.VIEW_VERSION
+    assert isinstance(live, str) and live
+    try:
+        nr.VIEW_VERSION = "review-view-vNEXT"
+        for mode in ("review", "new"):
+            assert m.get_prompt_sha(before, mode) != baseline[mode], mode
+    finally:
+        nr.VIEW_VERSION = live
+    assert m.get_prompt_sha(before, "review") == baseline["review"]
+    # The docstring describes what is actually hashed.
+    doc = m.get_prompt_sha.__doc__
+    assert "VIEW_VERSION" in doc and "SANDBOX_VERSION" in doc
 
 
 def test_process_review_agent_error_short_circuits():
@@ -1766,6 +1890,34 @@ def test_flush_post_preserves_human_and_clears():
         assert posted["meta"]["flushed"] is True     # flush marker on meta
         assert posted["meta"]["ids"]["human_reinserted_wire"] == 1
         assert m.list_checkpoints(pend) == []        # cleared on 200
+
+
+def test_flush_post_drops_a_carried_item_d1_no_longer_has():
+    # M3, the other re-finalize path: a checkpoint written days ago carries a
+    # review item the agent never touched, and the article has lost it since.
+    # The flush must not bring a human's deletion back with a fresh id.
+    import io
+    with _tmp_pending() as pend:
+        authored = ann(label="a", id="bbbbbbbbbbbb")
+        carried = ann(label="c", id="cccccccccccc")
+        body = {"annotations": [authored, carried], "base_version": 3,
+                "comment": "ai-moderate:review:r0",
+                "meta": {"run_id": "r0", "ids": {"stale": True},
+                         "native_carried": ["cccccccccccc"]}}
+        m.write_checkpoint("Foo", "post", body, "r0", "review", pending_dir=pend)
+        current = {"annotations": [ann(label="a", id="bbbbbbbbbbbb")], "version": 9,
+                   "wikipedia_title": "Foo"}
+        out = io.StringIO()
+        with _patched_get_article([(current, 200)]):
+            with _patched_transport([(200, {"version": 10})]) as t:
+                with contextlib.redirect_stdout(out):
+                    stats = asyncio.run(m.flush_pending(_flush_ctx(),
+                                                        pending_dir=pend))
+        assert stats == {"flushed": 1, "skipped": 0, "failed": 0}
+        posted = t.calls[0]["body"]["annotations"]
+        assert [a["id"] for a in posted] == ["bbbbbbbbbbbb"]
+        assert "cccccccccccc" in out.getvalue()
+        assert m.list_checkpoints(pend) == []
 
 
 def test_flush_post_422_clears_and_counts_failed():
@@ -2705,6 +2857,252 @@ def test_review_mode_dry_run_never_writes_the_record():
         assert n.saves == 0 and not m.REVIEW_FAILURES.exists()
         n.night()
         assert n.saves == 1 and "h0" in json.loads(m.REVIEW_FAILURES.read_text())
+
+
+# ---------------------------------------------------------------------------
+# A run that crashes outside run_jobs still registers (2026-11-09)
+# ---------------------------------------------------------------------------
+
+_GIT = ["git", "-C", "/Users/jack/Desktop/LEAN/mathlib4", "rev-parse", "--short", "HEAD"]
+
+
+def test_get_mathlib_sha_returns_none_when_git_hangs():
+    """2026-11-09: a git timeout here escaped make_ctx and ended the night's
+    review. TimeoutExpired is a SubprocessError, not an OSError."""
+    import subprocess
+    timeouts = []
+
+    def hung_git(cmd, **kw):
+        timeouts.append(kw.get("timeout"))
+        raise subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+
+    def odd_git(cmd, **kw):
+        raise subprocess.SubprocessError("git failed oddly")
+
+    def no_git(cmd, **kw):
+        raise FileNotFoundError("git")
+
+    def git_ok(cmd, **kw):
+        return subprocess.CompletedProcess(cmd, 0, stdout="abc1234\n", stderr="")
+
+    saved = m.subprocess.run, m.ba
+    m.ba = None
+    try:
+        for fake in (hung_git, odd_git, no_git):
+            m.subprocess.run = fake
+            try:
+                sha = m.get_mathlib_sha()
+            except Exception as e:  # the 2026-11-09 failure
+                raise AssertionError(f"{fake.__name__}: {type(e).__name__} escaped") from e
+            assert sha is None, (fake.__name__, sha)
+        m.subprocess.run = git_ok
+        assert m.get_mathlib_sha() == "abc1234"
+    finally:
+        m.subprocess.run, m.ba = saved
+    assert timeouts == [10], timeouts
+
+
+def _drive_main(argv, fetch_work, mathlib_sha=lambda: "1234567", flush=None,
+                **patches):
+    """Run m.main() on `argv` with every outside effect faked: the token, the
+    checkpoint flush (`flush`; by default nothing to flush), batch_annotate,
+    GET /api/work (`fetch_work`), the Mathlib sha, and POST /api/runs through
+    _patched_transport's fake `requests`, which answers 200. `patches` sets
+    more module attributes for the call. Returns (rc, the exception main
+    raised, the POSTs, output)."""
+    import io
+    import tempfile
+    fake_ba = SimpleNamespace(MODEL="test-model", MODERATE_AGENT1_SYSTEM="a",
+                              AGENT1_SYSTEM="a", AGENT2_SYSTEM="b",
+                              load_articles=lambda: ([], {"Seed": "Seed.decl"}))
+
+    def fake_import(auth):
+        m.ba = fake_ba   # main reads the module global after _import_ba
+        return fake_ba
+
+    async def no_flush(ctx, pending_dir=None):
+        return {"flushed": 0, "skipped": 0, "failed": 0}
+
+    saved = {k: getattr(m, k) for k in (
+        "resolve_token", "flush_pending", "_import_ba", "_try_import_ba",
+        "fetch_work", "get_mathlib_sha", "ba", "REVIEW_FAILURES",
+        "MODERATE_LOG", "DECISIONS_LOG", *patches)}
+    saved_argv = sys.argv
+    rc = raised = None
+    out = io.StringIO()
+    with tempfile.TemporaryDirectory() as td:
+        m.resolve_token = lambda: "tok-test"   # never reads wiki/.dev.vars
+        m.flush_pending = flush or no_flush
+        m._import_ba = m._try_import_ba = fake_import
+        m.fetch_work = fetch_work
+        m.get_mathlib_sha = mathlib_sha
+        m.REVIEW_FAILURES = Path(td) / ".review_failures.json"
+        m.MODERATE_LOG = Path(td) / "run.log"
+        m.DECISIONS_LOG = Path(td) / "dec.jsonl"
+        for k, v in patches.items():
+            setattr(m, k, v)
+        sys.argv = ["moderate.py", *argv, "--api-base", "http://api.test"]
+        try:
+            with _patched_transport([(200, {"ok": True})]) as t, \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                try:
+                    rc = m.main()
+                except (Exception, SystemExit) as e:
+                    raised = e
+        finally:
+            sys.argv = saved_argv
+            for k, v in saved.items():
+                setattr(m, k, v)
+    return rc, raised, t.calls, out.getvalue()
+
+
+def test_main_registers_a_run_that_crashes_before_run_jobs():
+    """2026-11-09: make_ctx raised, main() left before maybe_register_run and
+    the night's review had no pipeline_runs row. The crash, or fetch_work's
+    exit on a failed /api/work, now registers the run once with the error in
+    notes and one error no article accounts for (GET /api/runs serves no
+    notes, so that is what manage/status.py reads), then propagates
+    unchanged, so the wrapper sees the same exit."""
+    import subprocess
+
+    def hung_git():  # get_mathlib_sha as it behaved before the fix
+        raise subprocess.TimeoutExpired(_GIT, 10)
+
+    def one_job(api_base, token, mode, limit):
+        return [{"slug": "Group_(mathematics)"}]
+
+    rc, raised, posts, printed = _drive_main(["review", "--limit", "3"], one_job, hung_git)
+    assert rc is None and isinstance(raised, subprocess.TimeoutExpired), (rc, raised)
+    assert [p["url"] for p in posts] == ["http://api.test/api/runs"], posts
+    body = posts[0]["body"]
+    assert body["kind"] == "review", body
+    assert (body["articles_processed"], body["errors"], body["tokens"]) == (0, 1, 0), body
+    assert body["notes"] == (
+        "modes=review; crashed in review: TimeoutExpired: Command '['git', '-C', "
+        "'~/Desktop/LEAN/mathlib4', 'rev-parse', '--short', 'HEAD']' timed out "
+        "after 10 seconds"), body["notes"]
+    assert body["model"] == "test-model" and len(body["prompt_sha"]) == 12, body
+    assert "registered in pipeline_runs" in printed, printed
+
+    msg = "GET /api/work?mode=review failed: 503 upstream unavailable"
+
+    def work_503(api_base, token, mode, limit):
+        sys.exit(msg)
+
+    rc, raised, posts, _ = _drive_main(["review"], work_503)
+    assert isinstance(raised, SystemExit) and raised.code == msg, raised
+    assert [(p["body"]["notes"], p["body"]["errors"]) for p in posts] == [
+        ("modes=review; crashed in review: SystemExit: " + msg, 1)], posts
+
+    # `all`: a crash in its second mode keeps the first mode's counts and adds
+    # the one error to them.
+    def wp_update_done(args, token):
+        return 0, {"processed": 4, "errors": 1, "tokens": 0, "cost": 0.0}
+
+    rc, raised, posts, _ = _drive_main(["all"], one_job, hung_git,
+                                       run_wp_update=wp_update_done)
+    assert isinstance(raised, subprocess.TimeoutExpired), raised
+    body = posts[0]["body"]
+    assert (body["kind"], body["articles_processed"], body["errors"]) == ("all", 4, 2), body
+    assert body["notes"].startswith(
+        "modes=wp-update+review+new; crashed in review: TimeoutExpired: "), body["notes"]
+
+
+def test_main_registers_a_run_whose_checkpoint_flush_crashes():
+    """main() flushes prior checkpoints before the modes start, and the flush
+    re-reads each checkpointed article from the Worker. A failed read there
+    raised past the registration, so that night had no row either. It now
+    registers once, as a crash in the flush whose time spans the flush, and
+    re-raises; the checkpoint stays for the next run, and a `flush` run still
+    never registers."""
+    import tempfile
+    import time
+    real_flush = m.flush_pending
+    flush_started, reads, fetched = [], [], []
+
+    async def timed_flush(ctx, pending_dir=None):
+        flush_started.append(int(time.time() * 1000))
+        return await real_flush(ctx, pending_dir)
+
+    def worker_down(url, token=None):  # requests.get on a dropped connection
+        reads.append(url)
+        raise ConnectionError("Max retries exceeded with url: "
+                              "/api/article/Group_%28mathematics%29.json")
+
+    def fetch(api_base, token, mode, limit):
+        fetched.append(mode)
+        return []
+
+    with tempfile.TemporaryDirectory() as td:
+        pending = Path(td) / "pending"
+        m.write_checkpoint("Group_(mathematics)", "post",
+                           {"annotations": [], "base_version": 3}, "0badc0de",
+                           "review", pending_dir=pending)
+        rc, raised, posts, printed = _drive_main(
+            ["review"], fetch, flush=timed_flush,
+            PENDING_DIR=pending, _http_get=worker_down)
+        assert rc is None and isinstance(raised, ConnectionError), (rc, raised, printed)
+        assert len(reads) == 1 and fetched == [], (reads, fetched)
+        assert [p["url"] for p in posts] == ["http://api.test/api/runs"], posts
+        body = posts[0]["body"]
+        assert body["notes"] == (
+            "modes=review; crashed in flush: ConnectionError: Max retries exceeded "
+            "with url: /api/article/Group_%28mathematics%29.json"), body["notes"]
+        assert (body["kind"], body["articles_processed"], body["errors"]) == ("review", 0, 1), body
+        assert body["started_at"] <= flush_started[0] <= body["finished_at"], body
+        assert len(m.list_checkpoints(pending)) == 1, "the checkpoint stays for the next run"
+
+        rc, raised, posts, _ = _drive_main(
+            ["flush"], fetch, flush=real_flush,
+            PENDING_DIR=pending, _http_get=worker_down)
+        assert isinstance(raised, ConnectionError) and posts == [], (raised, posts)
+
+
+def test_main_registers_a_finished_run_once_and_a_dry_run_never():
+    """The crash path is the only other registration: a run that finishes
+    posts once with plain notes, no error, and a start time taken after the
+    flush, as before the crash path existed; a dry run that crashes posts
+    nothing."""
+    import subprocess
+    import time
+    flushed_at = []
+
+    async def slow_flush(ctx, pending_dir=None):
+        time.sleep(0.05)
+        flushed_at.append(int(time.time() * 1000))
+        return {"flushed": 1, "skipped": 0, "failed": 0}
+
+    def no_jobs(api_base, token, mode, limit):
+        return []
+
+    rc, raised, posts, _ = _drive_main(["review"], no_jobs, flush=slow_flush)
+    assert rc == 0 and raised is None, (rc, raised)
+    assert [p["body"]["notes"] for p in posts] == ["modes=review"], posts
+    body = posts[0]["body"]
+    assert (body["articles_processed"], body["errors"]) == (0, 0), body
+    assert body["started_at"] >= flushed_at[0], (body["started_at"], flushed_at)
+
+    def hung_git():
+        raise subprocess.TimeoutExpired(_GIT, 10)
+
+    rc, raised, posts, _ = _drive_main(
+        ["review", "--dry-run"], lambda *a: [{"slug": "S"}], hung_git)
+    assert isinstance(raised, subprocess.TimeoutExpired) and posts == [], (raised, posts)
+
+
+def test_build_run_notes_puts_the_crash_ahead_of_the_sample():
+    """The Worker's cap cuts from the end, so the crash comes first; it is
+    sanitized like a per-article error."""
+    jobs = [{"slug": f"S{i}", "error": f"err {i} " + "x" * 300} for i in range(40)]
+    crash = m.crash_note("review", RuntimeError("boom " + "y" * 3000))
+    assert crash.startswith("crashed in review: RuntimeError: boom ") and crash.endswith("…")
+    assert len(crash) == len("crashed in review: ") + m.CRASH_NOTE_MAX, len(crash)
+    notes = m.build_run_notes(["review"], False, m.error_sample(jobs), crash)
+    assert notes.startswith("modes=review; " + crash + "; 40/40 errors: "), notes[:120]
+    assert len(notes) <= m.RUN_NOTES_MAX and notes.endswith("…"), len(notes)
+    leaky = m.crash_note("new", OSError("auth s3cr3t-pipeline-token at /Users/jack/x"),
+                         token="s3cr3t-pipeline-token")
+    assert leaky == "crashed in new: OSError: auth [redacted] at ~/x", leaky
 
 
 

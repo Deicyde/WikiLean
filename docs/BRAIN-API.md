@@ -78,9 +78,10 @@ curl -s https://wikilean.jackmccarthy.org/mcp \
 | `lit:<arxiv>#<ref>` | statement organ | `lit:1707.04448#thm1.2` |
 | *(an article slug)* | article organ | `Abelian_group` |
 
-Synapse kinds — **exactly these eleven**, derived from every `kinds` key in
-`brain/data/synapses.jsonl` and exported once as `SYNAPSE_KINDS` in
-`wiki/src/brain-api.ts` so the code and this table cannot drift:
+Synapse kinds — **exactly these fifteen**: the eleven derived from every `kinds` key
+in `brain/data/synapses.jsonl`, and the four plan kinds a build with the Tau Ceti plans
+layer adds (`brain/SCHEMA.md` "Plan cells"). They are exported once as `SYNAPSE_KINDS`
+in `wiki/src/brain-api.ts`, so the code and this table cannot drift:
 
 | kind | what it is | bonds |
 |---|---|---|
@@ -95,6 +96,10 @@ Synapse kinds — **exactly these eleven**, derived from every `kinds` key in
 | `related` | a `formalizes` grade that never merges (rule 3) | 123 |
 | `special_case` | an attach grade that did NOT produce a merge (rule 2) | 60 |
 | `generalization` | an attach grade that did NOT produce a merge (rule 2) | 42 |
+| `plan-depends` | a Tau Ceti roadmap depends on another (a verified README line names it) | live builds with plans |
+| `plan-mentions` | a Tau Ceti roadmap or layer names a Lean declaration | live builds with plans |
+| `plan-xref` | a Tau Ceti roadmap or layer cites a Stacks tag that an atom owns | live builds with plans |
+| `plan-cites` | a Tau Ceti roadmap or layer cites an arXiv paper that an atom owns (rare: papers have no atom of their own) | live builds with plans |
 
 **`formalizes` and `matches` are NOT synapse kinds** — they are strong bonds that
 fuse organs INTO a cell (SCHEMA rules 1/4), so they are never a bond *between* atoms;
@@ -198,7 +203,7 @@ curl 'https://wikilean.jackmccarthy.org/api/brain/cell?key=Vector_space'   # →
   "organs_by_kind": { "concept": 1, "decl": 1, "page": 3, "article": 1 },
   "breadcrumb": [ { "id": "path:Mathlib", "label": "Mathlib" }, … ],
   "synapses_summary": { "depends": 12, "relates": 2, "mentions": 1 },
-  "synapses_preview": [ { "id": "cell:Q18848", "w": 15, "kinds": {…} } ],  // strongest 10, no traces
+  "synapses_preview": [ { "id": "cell:Q18848", "w": 15, "kinds": {…} } ],  // the first 10, no traces: library partners heaviest first, then Tau Ceti roadmaps
   "counts": { "syn": 757, "organs": 16 },
   "truncated": { "syn": 557 }     // a COUNT of synapses the shard dropped, not a flag
 }
@@ -279,9 +284,31 @@ curl 'https://wikilean.jackmccarthy.org/api/brain/transfer?q=Module&direction=fo
 
 Empty results in either direction return 200 with `hits: []`, a `note`, and
 near-miss `suggestions` — read them before concluding something is
-unformalized. A decl whose atom holds no concept organ is a *formal-only cell*
+unformalized (a Tau Ceti roadmap's own id is the exception: its answer is its note,
+below). A decl whose atom holds no concept organ is a *formal-only cell*
 (5,082 of these ship), which the `note` says explicitly. `limit` defaults to 10,
 caps at 50.
+
+A Tau Ceti roadmap (a plan cell: facet bit 16, or a `cell:tauceti:` id) is never the
+free-text answer: the `informal_to_formal` fallback skips it, so a q that only roadmaps
+match returns 404 with them in `suggestions`, as `/api/brain/bridge` does (a q under two
+UTF-16 units lists none, as suggestions never do). `formal_to_informal` answers 200, and its
+near-miss suggestions (by the name's last segment) may include roadmaps, marked. Asked for by its own id (the roadmap's or one of its layers'), a
+roadmap answers with `hits: []`, `plan: true` and a note saying it plans a formalization,
+and so does a `path:Plans` container, which is never a `field`. `informal_to_formal` and
+the bridge also say `match: "none"` (the bridge's `depends` is then empty and
+untruncated); `formal_to_informal` has no `match` key in any answer. Every row object that
+lists either, and every answer about one, carries `plan: true`: search and filter hits,
+`suggestions`, the bridge's `atoms` and `nearest`, both directions here, a card and its
+`synapses_preview`, a neighborhood and its rows, and snippets. A breadcrumb's
+`{id, label}` entries, a bare id (`containers`, a folder's cells and children), a roadmap
+card's nested `cell` head and organ rows, a trace's endpoints and `/api/brain/edges` rows
+do not. Know a plan there by its id: `cell:tauceti:…`, `path:Plans` or `path:Plans/…` (a
+breadcrumb is all `path:Plans` containers or none, and the answer it sits in is marked),
+and in a trace or an `/api/brain/edges` row the plan node's own id, `tauceti:…` (the
+overlay stores an endpoint without its `cell:` envelope). Where a row carries `f` (a
+labels or filter row, a fetched atom), bit 16 marks a plan too, either one enough
+(`brain/SCHEMA.md` "Plan cells", "The marker", "Bit or id").
 
 ### `GET /api/brain/neighborhood?id=&kinds=&limit=&traces=&min_w=&cursor=&min_conf=`
 
@@ -291,7 +318,11 @@ filters the traces too, so asking for `depends` never dumps `links`);
 `limit` ≤ 200 (default 50); `traces=0` omits traces for a compact partner list.
 
 Rows come in a **stable `(-w, id)` order** so a long-running agent can walk a
-chain across turns:
+chain across turns. A Tau Ceti roadmap partner (a `cell:tauceti:…`, `path:Plans` or `path:Plans/…` id,
+whose row says `plan: true`) comes after every library partner, whatever its weight: a
+`plan-mentions` weight counts a roadmap's mentions, not a formal bond. The partner's id
+decides, not the bond's kinds, so on a roadmap's own card, where every bond is `plan-*`,
+the library partners still come first. Without plans the order is unchanged.
 
 - `cursor` — an **opaque, versioned, release-bound** token; pass the previous
   response's `next_cursor` back to resume. `next_cursor` is present only while
@@ -378,7 +409,8 @@ them would be worse than failing.
 Facet bits (`brain/SCHEMA.md`): 0 gold `@[wikidata]` tag · 1 `@[stacks]` ·
 2 `@[kerodon]` · 3 any xref · 4 formalized · 5 partial · 6 has WikiLean
 article · 7 has literature · ~~8 is ext~~ · 9 lmfdb · 10 nlab · 11 mathworld ·
-12 proofwiki · 13 stacks-tag · 14 oeis · 15 has stored snippet.
+12 proofwiki · 13 stacks-tag · 14 oeis · 15 has stored snippet · 16 is a Tau Ceti
+plan (a roadmap cell whose organs are its layers; `brain/SCHEMA.md` "Plan cells").
 
 **Bit 8 is never set on a cell** (verified on the shipped build: 0 of 8,914) —
 it meant "this node IS an external page", which no atom is; the builder masks
@@ -584,7 +616,14 @@ snapshots comes later.
 - Community-edit writes (`POST /api/brain/edge`, `/node`, `/quickstatements`,
   and the deletes) take a session or a bearer. The pipeline bearer declares
   `actor_type`; an agent token from `/agents` always writes `ai` and deletes
-  only AI-made rows (docs/AGENT-CONTRIBUTIONS.md).
+  only AI-made rows (docs/AGENT-CONTRIBUTIONS.md). An `xref`, `matches` or
+  `formalizes` edge with a Tau Ceti roadmap or a `path:Plans` container at either end
+  is refused with a 400 naming the side. A quickstatements row with one fails whole and
+  writes none of its edges; it is listed `ok: false` with that error, and the submit
+  answers 200 if another row was accepted (400 if none was). A roadmap is never the same
+  object as anything, nor a formalization. `relates`,
+  `mentions` and `cites` may name one (`brain/SCHEMA.md` "Plan cells", "Community
+  edges").
 - `GET /decl/<name>` — durable decl resolver; 302 → mathlib4_docs, or JSON
   (module, docs_url, reverse citations) with `Accept: application/json`.
 

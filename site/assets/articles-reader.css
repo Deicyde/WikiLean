@@ -34,12 +34,30 @@
    Hidden ("Hide the passage list"), the article has the whole width; the script remembers
    which, per reader, in localStorage. */
 .atlr-layout { display: grid; grid-template-columns: minmax(0, 1fr) clamp(300px, 26vw, 400px); align-items: start; }
+/* The panel holds the evidence — a Lean signature, which is code and does not reflow —
+   while the article column is capped at 860px and leaves the rest of a wide window empty.
+   From 1100px the panel takes that room, so a declaration name fits on one line
+   (the UX audit of 2026-12-02, item 2 and B7). */
+@media (min-width: 1100px) { .atlr-layout { grid-template-columns: minmax(0, 1fr) clamp(380px, 30%, 540px); } }
 .atlr-body.atlr-no-panel .atlr-layout { grid-template-columns: minmax(0, 1fr); }
 .atlr-body.atlr-no-panel .atlr-panel { display: none; }
 .atlr-main { min-width: 0; }
 .atlr-head { max-width: 860px; margin: 0 auto; padding: var(--s5) var(--s5) 0; box-sizing: border-box; color: var(--ink); font-size: var(--t-s); line-height: 1.6; }
 .atlr-head a, .atlr-panel a, .atlr-foot a { color: var(--accent); text-underline-offset: 2px; }
 .atlr-hint { margin: var(--s2) 0 0; font: var(--t-xs)/1.6 var(--sans); color: var(--muted); max-width: 75ch; }
+/* An article every search came back empty on: the line is the page's own subject, not a
+   hint under it, so it reads at the article's size and its ask is a link. */
+.atlr-hint.is-gap { font-size: var(--t-s); color: var(--ink); }
+/* On a phone the panel is a bottom sheet, hidden until something opens it, and the
+   column toggle is gone — so the only way to the index was the floating button in the
+   corner (the UX audit of 2026-12-02, B9). This link sits in the article's own head,
+   where a reader starts. Without the script it jumps to the panel, which is then a plain
+   block under the article; with it, the script opens the sheet. A window wide enough to
+   show the panel beside the article does not need it. */
+.atlr-to-panel { display: none; }
+@media (max-width: 999px) {
+  .atlr-to-panel { display: block; margin: var(--s2) 0 0; font: 600 var(--t-s)/1.5 var(--sans); }
+}
 /* Shown only where there is a column to hide: on a phone the panel is the bottom sheet. */
 .atlr-panel-toggle { font: var(--t-xs)/1.6 var(--sans); color: var(--muted); background: var(--surface); border: 1px solid var(--line-strong); border-radius: 3px; padding: 3px 10px; cursor: pointer; }
 .atlr-panel-toggle:hover { border-color: var(--accent); color: var(--accent); }
@@ -213,8 +231,18 @@ mark.atl.is-off, mark.atl.is-off .mwe-math-element-block { background: none; bor
 .atlr-row-text .articles-math-display { display: inline; }
 .atlr-row-lead { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--faint); font: 0.7rem/1.45 var(--mono); }
 .atlr-row-lead code { font: inherit; color: var(--muted); }
+/* The declaration keeps its namespace, dimmed before the final segment, as the card
+   renders it (articles-render.ts declName). */
+.atlr-row-lead .articles-decl { font: inherit; }
+.atlr-row-lead .articles-ns { color: var(--faint); }
+.atlr-row-lead .articles-decl b { color: var(--ink); font-weight: 600; }
+/* An absence says the status's own word, not "not found" (the UX audit, item 4). */
+.atlr-row-st { font-family: var(--sans); color: var(--st-ink); }
 .atlr-row-note { color: var(--c-partial-ink); }
-.atlr-keys { margin: var(--s4) 0 0; font: var(--t-xs)/1.6 var(--sans); color: var(--muted); }
+/* The stepper's keys are advertised at the HEAD of the index, before a passage is
+   picked — at its foot they sat below the whole list and nobody scrolling for a
+   passage ever reached them (the UX audit of 2026-12-02, quick win 10). */
+.atlr-keys { margin: 0 0 var(--s3); font: var(--t-xs)/1.6 var(--sans); color: var(--muted); }
 .atlr-keys kbd { display: inline-block; min-width: 1.2em; padding: 0 4px; border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: 3px; background: var(--surface); font: 11px/1.5 var(--mono); text-align: center; }
 .atlr-panel .articles-legend-rel { margin-top: 10px; }
 
@@ -226,6 +254,9 @@ mark.atl.is-off, mark.atl.is-off .mwe-math-element-block { background: none; bor
 .atlr-pp.is-subject { box-shadow: none; }
 .atlr-pp .articles-p-h:focus { outline: none; }
 .atlr-pp .articles-p-h:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* The contribution ask, under the status pill and above the passage's text: one quiet
+   line, so it is the first thing the panel offers and never a banner over the evidence. */
+.atlr-cta { margin: var(--s2) 0 var(--s1); font: var(--t-xs)/1.6 var(--sans); }
 .atlr-clamp:not(.is-open) .articles-quote { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
 .atlr-clamp:not(.is-open) .articles-math-display { display: inline; }
 /* Clamped, the panel shows the passage itself; the sentence around it (grey) comes with "Show

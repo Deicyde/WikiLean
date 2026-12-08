@@ -62,12 +62,12 @@ describe("the cached pages", () => {
   it("each moved to a new key, and its cached bytes carry the link", async () => {
     const h = setup();
     const moved: Array<[path: string, key: string, before: string[]]> = [
-      [`/${SLUG}`, `render:v22:${SLUG}:1`, ["render:v20:", "render:v21:"]],
-      ["/", "page:home:v15", ["page:home:v13", "page:home:v14"]],
-      ["/about", "page:about:v6", ["page:about:v5"]],
-      ["/stats", "page:stats:v9", ["page:stats:v8"]],
-      ["/wikifunctions", "page:wikifunctions:v5", ["page:wikifunctions:v4"]],
-      ["/wikifunctions/verify", "page:wikifunctions-verify:v5", ["page:wikifunctions-verify:v4"]],
+      [`/${SLUG}`, `render:v25:${SLUG}:1`, ["render:v23:", "render:v24:"]],
+      ["/", "page:home:v17", ["page:home:v15", "page:home:v16"]],
+      ["/about", "page:about:v7", ["page:about:v6"]],
+      ["/stats", "page:stats:v12", ["page:stats:v11"]],
+      ["/wikifunctions", "page:wikifunctions:v6", ["page:wikifunctions:v5"]],
+      ["/wikifunctions/verify", "page:wikifunctions-verify:v6", ["page:wikifunctions-verify:v5"]],
     ];
     for (const [path, key, before] of moved) {
       expect((await get(h.env, path)).status, path).toBe(200);
@@ -86,15 +86,18 @@ describe("the cached pages", () => {
     expect(keys.some((k) => k.startsWith("page:articles:"))).toBe(false);
   });
 
-  it("the article index keeps its key, and the sitemap leaves out /articles", async () => {
+  // Jack's decision of 2026-12-02 (the UX audit's item 8): /articles and its reader pages are
+  // what the site offers a search engine, so the sitemap lists /articles (v6); v7 caps
+  // the reader section at the protocol's 50,000 URLs.
+  it("the article index keeps its key, and the sitemap lists /articles", async () => {
     const h = setup();
     expect((await get(h.env, "/api/articles")).status).toBe(200);
     const sitemap = await get(h.env, "/sitemap.xml");
     expect(sitemap.status).toBe(200);
     expect(h.renderCache.store.has("page:articles-index:v1")).toBe(true);
-    expect(h.renderCache.store.has("page:sitemap:v5")).toBe(true);
+    expect(h.renderCache.store.has("page:sitemap:v7")).toBe(true);
     const xml = await sitemap.text();
-    expect(xml).not.toContain("<loc>https://wikilean.jackmccarthy.org/articles</loc>");
+    expect(xml).toContain("<loc>https://wikilean.jackmccarthy.org/articles</loc>");
     expect(xml).not.toContain("/atlas");
   });
 });

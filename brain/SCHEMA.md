@@ -165,6 +165,108 @@ single-claimant Wikidata `xref` pages.
 `depends` · `mentions` · `links` · `relates` · `cites` · TheoremGraph informal
 dependency · multi-claimant page sharing.
 
+### Plan cells (Tau Ceti roadmaps)
+
+A plan is what a library PLANS to formalize, never what it contains, so no merge rule
+touches it (`plan_cells`, brain/build_cells.py). Built only when plan nodes exist
+(the "Plans layer" below); without them every output is byte for byte what it was.
+
+- **One cell per roadmap**, `cell:<roadmap id>`. Its organs, all of kind `plan`: the
+  roadmap node (the anchor, bond `exact`) and then its layers in roadmap order (bond
+  `layer`). A nested roadmap is a cell of its own, and its anchor organ carries
+  `parent`, the enclosing roadmap's id.
+- **Placement.** The cell's supercell is its nearest `path:` ancestor, the
+  `path:Plans/TauCeti/<topic>` container (supercell ids stay `path:` ids). A plan cell
+  is never homeless: the frontier partition leaves it out, and its synapses enter no
+  frontier input (the FRONTIER layer below).
+- **The card rides on the organ**, in `cells.jsonl` itself: `plan_kind`, `key`,
+  `state`, `ordinal`, `origin`, `topic`, `source`, `status_source`, `planned_names`,
+  `unqualified_names`, `arxiv_ids`, `stacks_tags`, as the plan node gives them
+  (`PLAN_ORGAN_FIELDS`), so the shards and their verifier pass it through unchanged. A
+  layer id resolves to its roadmap's cell through `aliases.json`, and layer titles are
+  search aliases, at most 16 a cell (`AKA_CAP`, `build_cell_shards.py`): a longer roadmap
+  drops the rest, counted in `caps.aka_labels_dropped`, and search finds a dropped title
+  nowhere (102 layer titles on 12 roadmaps in Tau Ceti export `42c2a7d1…`, which has
+  465 roadmaps). The layer's own id still resolves.
+- **Bonds are synapses of their own kinds**, so a plan never passes for a formalization
+  claim: `plan-depends` (one roadmap depends on another: a README line naming it,
+  verified at the pin; never the kernel-extracted `depends`), `plan-mentions` (a Lean
+  name the roadmap uses), `plan-xref` (a Stacks tag it cites: the base graph's `cites`
+  edge to the page, never an `xref`) and `plan-cites` (an arXiv paper it cites). A plan
+  citing a page never claims it (rule 4 is the libraries'): it
+  bonds to the cell that owns it, or for an area page to the area that holds it, and
+  counts as `unowned_plan-xref` when none does. A cited paper owns no atom in v3, so most `cites` count as
+  `unowned_plan-cites`; the card lists every cited arXiv id and Stacks tag instead,
+  held ones included. Their provenance class is human: a line the roadmap states.
+- **Facets.** The cell's `f` is bit 16 alone. Its nodes' one other bit is a base-graph
+  fact about edges (7, from a `cites` of a Stacks tag or an arXiv paper); on a cell, bit 7
+  would claim a literature organ the plan cell does not hold. No formalization bit
+  either: a layer's `state` is the roadmap's own claim.
+- **Search.** A plan cell never answers an exact name (it resolves by its own ids
+  through `aliases.json`) and ranks after every atom and every supercell in a search:
+  roadmaps are titled like the topics they plan. The transfer fallback never resolves to
+  one, and the bridge ranks it after every library atom (both its search and statement
+  passes); when only plans match, both answer the 404, whose suggestions list every plan
+  those passes found (none for a q under two UTF-16 units, where suggestions list nothing),
+  and the bridge reads no shard to say so. So a plan is the atom a transfer or the bridge
+  answers with only when q is one of its own ids (the cell's, the roadmap's, a layer's, a
+  `path:Plans` container's). The answer is then that plan alone, with `plan: true`, a note
+  saying what a roadmap is, no hits and no `depends`: the bridge reads no library name
+  out of the id. A transfer to a `path:Plans` container
+  answers `match: "none"`, never `field`. On the page a plan is violet, never the formal
+  blue, and `path:Plans` is never a library.
+- **The marker.** `plan: true` is on every row object that lists a plan cell or a
+  `path:Plans` container, and on every answer about one: search and filter hits,
+  suggestions, the bridge's `atoms` and `nearest` and its answer to a plan's own id, both
+  transfer directions, a card (`cell`, `unit`) and its `synapses_preview`, a neighborhood
+  and its rows, `snippets`, the MCP tools that wrap these, and every `brain/query.py`
+  command (a card's and a folder's `syn` rows included). No library row or answer
+  carries it (a plan card's `organs_by_kind.plan` counts organs of kind `plan`; it is not
+  the marker). A breadcrumb's `{id, label}` entries, a bare id inside an answer
+  (`containers`, a folder's `cells` or `children`), a roadmap card's nested `cell` head
+  and its organ rows, a trace's endpoints and the community overlay's stored rows
+  (`/api/brain/edges`) have none. There a plan is known by its id: `cell:tauceti:…` or
+  `path:Plans` and `path:Plans/…` (a breadcrumb is all `path:Plans` containers or none,
+  and the answer it sits in carries the marker), and in a trace or a stored community
+  row the plan node's own id, `tauceti:…`, since the overlay stores an endpoint without
+  its `cell:` envelope (`brain-edits.ts` `normalizeEndpointId`).
+- **Bit or id.** A build gives facet bit 16 and the `cell:tauceti:` id to the same cells:
+  `test_cell_shards` fails a build where they disagree, and `brain-nightly.sh` then
+  publishes nothing, so every case below is about data no release carries. Where a row's
+  `f` is at hand, either one makes it a plan, so a row with one and not the other fails
+  closed: the Worker's labels and filter rows, every atom it fetches (the bridge's exact
+  candidate included, whatever key named it) and its community-edge check;
+  `brain/query.py`'s search and `store.py`'s name resolution; the page's `isPlanRow` and
+  its plan chrome (`hasPlans`). The id alone is read by a synapse partner and a bare id
+  (no `f` is at hand), by `brain/query.py`'s cards and neighborhoods (a card's nested
+  `cell` head carries `f`, but they mark by the atom's id), and by the harvest (it has no
+  labels, so a stored row naming a plan with the bit and another prefix would graduate;
+  the Worker refuses one when it is written). The bit alone is read by the facet filter
+  (`f=65536` on the page and `/api/brain/filter`), which selects by facet bits.
+- **Order.** A synapse whose partner is a plan cell or a `path:Plans` container, read by
+  the partner's id, comes after every library partner, whatever its weight: a card's
+  `synapses_preview`, `/api/brain/neighborhood` and its cursor, `brain/query.py`'s cards,
+  folders and neighborhoods, and the page's card, folder panel and ego view (which seats
+  library partners before its 60-seat cut). Within each group the shard's order (weight,
+  then id) holds. On a roadmap's own card every bond is `plan-*`, and its library partners
+  still come first. A `plan-mentions` weight counts mentions, so by weight alone a
+  roadmap would lead many library cards (752 of 1,910, 39%, in export `42c2a7d1…`).
+- **Community edges.** No `xref`, no `matches` (a statement that IS a Lean theorem) and
+  no `formalizes` may have a plan (a plan cell, one of its ids, or a `path:Plans`
+  container) at either end: the Worker refuses them on both write routes
+  (`brain-edits.ts`; the page's form does not offer them on a plan), and
+  `harvest_community_edges.py` drops any stored one it knows by id. `relates`, `mentions` and `cites`
+  are allowed. `test_acceptance` P18 fails a build whose base-graph or graduated xref
+  rows name a plan. It checks xref rows alone because no other graduated row can carry a
+  plan into a build output. `build_shards.py` folds only xref rows (into
+  `xref_index.json`). The other fold is `bot/brain_queue.py`'s: `build_cells.py` folds
+  its tag queue into cells, and its `parse_pair` admits only a QID ↔ `decl:Mathlib:`
+  pair, which never names a plan. (The release tools and `authority_contracts.py` read
+  the file too, to package and check it.)
+- **Layout.** Outside the core sim, as module discs (layout, "Module bubbles").
+- A dependency between two layers of one roadmap is a bond inside one cell, so it is
+  counted (`intracell_plan-depends`) and shows on no card.
+
 ### Layout is BUILD-TIME, and repulsion must be short-range
 
 `brain/layout.py` runs the force sim once at build time and writes `xy`; the client
@@ -207,6 +309,9 @@ modules (the decl's deepest supercell) becomes a disc of radius k/2·√members,
 near as it can get to the core cells its members bond with, with no disc overlapping
 another or covering a core cell, and the members spiral inside it (`place_bubbles`).
 With all of TauCeti: 13k core cells, 4,116 discs, 300 s for the whole cells stage.
+Plan cells are bubble members too, one disc per `path:Plans/TauCeti/<topic>`, anchored
+near the cells their plans name, in a second pass after the libraries' discs with every
+placed cell fixed: no library cell, core or bubble, moves when plans are added.
 
 ### v3 acceptance datapoints (brain/test_cells.py)
 
@@ -214,7 +319,8 @@ C1. `cell:Q18848` contains organs Q18848, Q125977 **and** `decl:Mathlib:Module`
     (Jack's example: Module and Vector space are one atom).
 C2. Euclidean space is a **separate** cell from `cell:Q18848` (it has its own
     `exact` decl `EuclideanSpace`) — the anti-chaining guarantee.
-C3. No cell exceeds `CELL_MAX_ORGANS` (48) — a blob means the merge rule broke.
+C3. No cell exceeds `CELL_MAX_ORGANS` (48) — a blob means the merge rule broke. Plan
+    cells are exempt: they are built from a roadmap's own layers, never merged.
 C4. Every organ id resolves to exactly one cell via `aliases.json`.
 C5. A page claimed by >1 cell is an organ of a supercell, never of a cell.
 C6. Every synapse carries ≥1 trace, and no synapse duplicates a cell pair.
@@ -295,6 +401,12 @@ Stateability survived the 2026-08-04 shell destruction because the areas view
 tints each frontier bubble by it (`site/build_brain_page.py`); it is orthogonal
 to the destroyed hop tiering. `top` = the area's ≤12 most-connected cells
 (score = total effective synapse weight, same ×3/×1 multipliers).
+
+A synapse with a plan cell at either end ("Plan cells") enters none of these inputs: not
+the vote, the relates round, `mean_stateability`, `top`, the proximity scores or the
+frontier graph. A roadmap is neither formalized nor homeless, so its bond says nothing
+about a homeless cell's formal proximity, and a build with plans gives every library
+cell the frontier it gives without them.
 
 **Formal proximity** (PROXIMITY CONTRACT — the granular replacement for the
 halo hop shells, which were DESTROYED 2026-08-04 on Jack's call: hop counts
@@ -497,7 +609,7 @@ reproduce byte-identically. Status: **56/56 green**.
 
 ---
 
-# (v1/v2) organ-layer schema — one graph, six node types, two edge families
+# (v1/v2) organ-layer schema — one graph, seven node types, two edge families
 
 > The canonical data contract for the WikiLean Math Brain. Everything in `brain/data/` is
 > built to this spec. It instantiates the granularity model + anti-slop doctrine of
@@ -587,6 +699,7 @@ the UI (`/brain#<id>`), the API (`/api/brain/cell?key=<id>`), and by agents.
 | literature | `lit:<arxiv_id>#<ref>` (statement) · `lit:<arxiv_id>` (paper) | `lit:1707.04448#thm1.2`, `lit:1707.04448` | arXiv id + printed label; TheoremGraph UUID kept as session key in payload. The paper node `contains` its statement nodes (derived from the id prefix); an empty-ref statement id IS the paper id and doubles as it. Papers carry `f` bit 7 natively |
 | object | `obj:<db>:<label>` | `obj:lmfdb:11.a2`, `obj:oeis:A000045` | external DB's own never-reused label |
 | ext | `xref:<db>:<value>` | `xref:nlab:abelian+group`, `xref:stacks:0001` | external DB PAGE (v2) — id form is deliberately identical to the historical xref edge dst string, so pre-v2 `xref` edges became node-to-node with zero migration and `xref_index.json` keys are node ids |
+| plan | `tauceti:<folder>` (roadmap) · `tauceti:<folder>#<anchor>` (layer) | `tauceti:TauCetiRoadmap/ModularForms`, `tauceti:Completed/AdicSpaces#layer-0-topological-algebra-huber-rings-and-tate-algebras` | the Tau Ceti plans export's own id, unchanged: a folder of TauCetiProject/TauCetiRoadmap holding a `README.md`, and GitHub's anchor of a layer heading in it. What a library PLANS, never what it contains ("Plans layer" below) |
 
 **`ext` node payload** (v2): `{"id","type":"ext","db","label","url","snippet"?,
 "snippet_license"?,"kind_hint"?,"qid"?,"f"}`. `db` MUST be a key of
@@ -595,6 +708,19 @@ license permits (nlab/stacks/lmfdb/proofwiki/planetmath/oeis); MathWorld/DLMF/Eo
 ext nodes are ids+titles+links only — display deep-links out. Minting policy: anchored
 (xref target of a concept) + ≤1 link-hop frontier, capped per source (default 8,000/db);
 full corpora stay in `catalog/data/external/`.
+
+**`plan` node payload**: `{"id","type":"plan","plan_kind":"roadmap"|"layer","label",
+"source","planned_names"?,"unqualified_names"?,"arxiv_ids"?,"stacks_tags"?,"f"}`, plus `origin` and `topic` on a
+roadmap and `key`, `state`, `ordinal` and `status_source` on a layer, all as the export
+gives them. `source` and `status_source` are pointers `{repo, commit, path, line?}` into the
+pinned TauCetiRoadmap commit. A layer's `state` (`done`, `partial`, `untouched`,
+`unassessed`) is the coverage claim the roadmap makes about itself: it never feeds
+formalization status (`f` bits 4 and 5). `ordinal` is sequence, never a `depends` edge.
+`planned_names` (sorted names that exist in no library yet) and `unqualified_names`
+(`[{name, candidates, candidates_total, candidate_libraries}]`, at most 8 candidates, as the
+export gives them) are attributes, never nodes: neither passes the existence oracle (law 1),
+and a candidate becomes an edge only through a reviewed proposal. No atlas text, evidence
+quote or README prose enters a node.
 
 WikiLean articles/annotations are NOT brain nodes; an article is the `enwiki` sitelink
 of its concept QID and annotations attach through the existing D1 stack. The brain
@@ -635,28 +761,36 @@ the overlay of law 5.
   bit0 gold `@[wikidata]` tag · bit1 `@[stacks]` · bit2 `@[kerodon]` · bit3 any xref ·
   bit4 formalized · bit5 partial · bit6 has WikiLean article · bit7 has literature ·
   bit8 is ext · bit9 lmfdb · bit10 nlab · bit11 mathworld · bit12 proofwiki ·
-  bit13 stacks(xref) · bit14 oeis · bit15 has stored snippet. Omitted when 0.
+  bit13 stacks(xref) · bit14 oeis · bit15 has stored snippet · bit16 is plan. Omitted
+  when 0. Plan nodes' bits aggregate into their `path:Plans` containers' `fa` like a
+  decl's into its library's.
 
 ## Edge families
 
 **Taxonomy (`contains`)** — strict single-parent containment, mechanically derived,
 one tree: `path:Mathlib` → `path:Mathlib/Algebra` → … → `decl:Mathlib:CommGroup`,
-plus the literature forest `lit:<arxiv_id>` → `lit:<arxiv_id>#<ref>` (id-prefix derived).
+plus the literature forest `lit:<arxiv_id>` → `lit:<arxiv_id>#<ref>` (id-prefix derived),
+plus the plans tree `path:Plans` → `path:Plans/<source>` → … ("Plans layer" below).
 Never inferred, never LLM-written. Concepts are NOT in the tree (they attach via
 ontology edges at whatever altitude their evidence supports).
+
+**Reserved root.** `path:Plans` belongs to the plans layer: no library may claim it.
+The build skips a registered repository whose library is `Plans`
+(`RESERVED_LIBRARY_ROOTS`, brain/build_common.py) and refuses a build in which any other
+layer mints a `path:Plans` container.
 
 **Ontology** — many-to-many, typed, weighted, non-transitive:
 
 | kind | src → dst | native evidence | source of truth |
 |---|---|---|---|
 | `formalizes` | concept → decl **or container** | match_kind + confidence + method | agent grounding, @[wikidata] tags, P14534, 1000.yaml, LMFDB `mathlib=` xids |
-| `mentions` | concept → decl | `{"role": "citation"}` (provenance.source `annotations`) | `decl_qid_roles_v2.json` role=citation — annotation-cited decls; EXCLUDED from all formalization-status logic |
-| `depends` | decl → decl (rolled up to file/dir/module grains) | edge_type from kernel extraction | TheoremGraph formal_dependency.csv @ pin |
+| `mentions` | concept → decl; plan → decl | `{"role": "citation"}` (provenance.source `annotations`); `{"role": "plan", "resolution", "via_namespace"?, "resolved_name"?, "occurrences", "pointer"}` (`tauceti_plans`) | `decl_qid_roles_v2.json` role=citation — annotation-cited decls; the plans export's resolved names (method `exact` or `declared-scope`). EXCLUDED from all formalization-status logic: a roadmap naming a declaration claims nothing about it |
+| `depends` | decl → decl (rolled up to file/dir/module grains); plan → plan | edge_type from kernel extraction; `{"evidence", "evidence_public": true, "more_evidence"?, "atlas_kinds"}` | TheoremGraph formal_dependency.csv @ pin; the plans export's `edges.jsonl` (consumer → prerequisite, method `atlas-verified-line`) |
 | `matches` | decl ↔ literature | judge + similarity + license flag | theorem_matching.csv (dual-judge) |
-| `xref` | concept → external DB page; decl → Stacks/Kerodon tag; decl:FormalConjectures → erdos/OEIS page | Wikidata property id; `@[stacks]`/`@[kerodon]` attribute in the mathlib4 source; verbatim reference URL in the FC source / problems.yaml join | P12987 LMFDB, P4215 nLab, P2812 MathWorld, P6781 ProofWiki, P7554 EoM, P7726 PlanetMath, P829 OEIS, P12888 Metamath, P11497 DLMF, P3285 MSC; `mathlib_tag_xrefs.jsonl` (harvest_mathlib_tags.py); `formal_conjectures.jsonl` + `erdos_joins.jsonl` |
+| `xref` | concept → external DB page; decl → Stacks/Kerodon tag; decl:FormalConjectures → erdos/OEIS page | Wikidata property id; `@[stacks]`/`@[kerodon]` attribute in the mathlib4 source; verbatim reference URL in the FC source / problems.yaml join | P12987 LMFDB, P4215 nLab, P2812 MathWorld, P6781 ProofWiki, P7554 EoM, P7726 PlanetMath, P829 OEIS, P12888 Metamath, P11497 DLMF, P3285 MSC; `mathlib_tag_xrefs.jsonl` (harvest_mathlib_tags.py); `formal_conjectures.jsonl` + `erdos_joins.jsonl`. An `xref` says the page is about the SAME object (`xref_index.json`), so a plan never makes one |
 | `relates` | concept ↔ concept | Wikidata P-property (P279, P361, P2579...) | wikidata_edges.jsonl |
 | `links` | ext → ext; concept → concept (projected); literature paper → paper | `{"context": "statement"\|"proof"\|"body"\|"related"\|"bibliography"}`; projected form adds `{"projected": true, "via": "<db>", "src_page", "dst_page"}`; `bibliography` = src paper's bibliography cites dst paper (OpenAlex `referenced_works`, CC0, both endpoints ours) | `catalog/data/external/<db>_links.jsonl` (v2 ingest adapters); projection joins page-level links through xref anchors; `catalog/data/external/arxiv_citations.jsonl` (brain/ingest/openalex_citations.py, provenance `openalex`) |
-| `cites` | concept → literature | lifted via decl (transitive join) | theoremgraph_links.json |
+| `cites` | concept → literature; plan → literature paper or Stacks tag | lifted via decl (transitive join); `{"system": "arxiv"\|"stacks", "occurrences", "pointer"}` | theoremgraph_links.json; the plans export's `xrefs.jsonl` (method `pattern-scan`) |
 | `invocation` | frontier decl → decl:Mathlib:* | `{"name": "<full FQ name>"}`, method `fq-name-in-statement` | deterministic scan of the frontier harvest's statement snippets for whole-token fully-qualified Mathlib names (suffix-proof; universe = current minted Mathlib decls). Synapse-only — NEVER a merge kind (rule 3). |
 | `instance_of` | object → concept | invariant agreement | LMFDB/OEIS joins (future) |
 
@@ -712,6 +846,16 @@ v2 datapoints (active once `catalog/data/external/` is populated):
 10. At least one `links` edge with `evidence.context == "bibliography"` joins two
     literature PAPER nodes (`lit:<arxiv_id>`) — OpenAlex `referenced_works`
     (auto-skips when `catalog/data/external/arxiv_citations.jsonl` is absent).
+11. (P17) The staged plans export is the one the build read (`logical_root`), every
+    roadmap and layer is a plan node, and every held edge is accounted for against the
+    previous build: `previous − emitted − gone + newly held = current` by kind and reason
+    ("Plans layer" below; skips when no export is staged).
+12. (P18) No base-graph or graduated community xref row names a plan (type `plan`,
+    `tauceti:*`, `cell:tauceti:*`, `path:Plans` or `path:Plans/*`) or carries a plan's
+    provenance, so
+    `xref_index.json` can name none ("Plan cells", "Community edges"). The index on disk
+    is the previous build's (`build_shards.py` runs after this gate), so it is reported,
+    never gated.
 
 ## Provenance & licensing
 
@@ -824,6 +968,89 @@ In the v3 cell layer each conjecture decl is its own atom (or fuses into its
 concept's atom via rule 1), its erdos page attaches as a single-claimant organ,
 and `path:FormalConjectures/ErdosProblems` renders as a supercell.
 
+## Plans layer (Tau Ceti roadmaps)
+
+What Tau Ceti plans to formalize, beside what the libraries contain. Code
+`brain/plans_layer.py`; the producer and its export are `docs/BRAIN-PLANS.md`.
+
+**Input.** The sealed export of `scripts/tauceti_plans` (`wikilean.brain.plans/v1`: six
+JSONL files and `manifest.json`), staged at `brain/data/tauceti_plans/` by
+`site/ops/brain_producers.py` (weekly, from `site/ops/brain-nightly.sh`) and never
+committed. Before reading a row the build checks that the directory holds exactly those
+seven files (hidden entries such as a Finder `.DS_Store` are ignored and bound by no
+release), that each file's size and sha256 match the manifest, that the manifest's
+`logical_root` recomputes (canonical JSON without `logical_root` and every `fetched_at`),
+and that rows are sorted by unique `id` and resolve to each other; any failure refuses the
+build. No export, no plan nodes: the build says so and goes on. The nodes `_meta` records
+`plans: {state, logical_root, counts, held}`, and a release binds the export's bytes through
+`reducer-inputs-v1.json`. **Live builds only**: the replay inventories (v2, v3, v3-folded)
+do not declare the export, so a replay has no plan nodes and its bytes are unchanged. A
+replay carries plans only after four changes: `build_common.py`'s guard, which skips this
+layer whenever a replay's `source_set` is set (a pinned file, so a new git-harvest
+generation for Jack to accept, coordinated with any other change to it); `plans_layer.py`
+in the inventory's reducer scope (only v1 lists it); the export declared in that
+inventory; and a `tauceti_plans` family in provenance coverage, without which
+`private_replay_gate` refuses the release.
+
+**Nodes and containment.** One `plan` node per roadmap and per layer. Containers:
+`path:Plans` (the root; one child per planning source) → `path:Plans/TauCeti` →
+`path:Plans/TauCeti/<topic>`, where `<topic>` is a top-level roadmap's `topic` (an arXiv
+category such as `math.NT`) or `unclassified` when it has none or it is not a category
+token. A top-level roadmap sits in its topic container, a nested roadmap in its export
+`parent` (never its own `topic`, which is not inherited), a layer in its roadmap. Layers
+have no children.
+
+**Edges.** Every edge has `provenance {"source": "tauceti_plans", "method", "pin": <the
+export's logical_root>}` and confidence `high`; the source is a node's export `layer`, or its
+`roadmap` for a roadmap-level row.
+
+| kind | from | becomes an edge when | method |
+|---|---|---|---|
+| `contains` | the tree above | always | `plans export tree (roadmaps.jsonl)` / `(layers.jsonl)` |
+| `depends` | `edges.jsonl`, consumer → prerequisite, never flipped | `evidence_public` is `true` and both ends are plan nodes | `atlas-verified-line` |
+| `mentions` | `decl_refs.jsonl` rows resolved `mathlib`/`tauceti`; dst `decl:Mathlib:<n>` or `decl:TauCeti:<n>`, `<n>` the `resolved_name` else the `name` | the decl node exists | `exact` or `declared-scope` |
+| `cites` | `xrefs.jsonl` rows: system `stacks`, dst `xref:stacks:<TAG>`; system `arxiv`, dst the paper `lit:<id>` (never a statement) | the ext or literature node exists | `pattern-scan` |
+
+A plan's Stacks citation is a `cites`, never an `xref`: an xref says the page is about the
+same object, and `xref_index.json` (build_shards) lists every xref source as the page's
+partner, so a roadmap would read as the same object as the declarations sharing the tag.
+
+Two names of one source that resolve to one declaration make one `mentions` edge (the
+exact resolution kept).
+
+**The held-edge rule.** An edge that does not become an edge is held, never dropped:
+`brain/data/held_edges.jsonl` (gitignored, rebuilt every build), a `_meta` line
+`{schema: wikilean.brain.held-edges/v1, logical_root, snapshot_id, rows, counts, sha256}`
+and then one canonical row `{edge, reason, missing?, logical_root, row}` per held edge,
+where `row` is the export row it came from and `sha256` covers the rows. Reasons:
+`endpoint_missing` (`missing` names the endpoint this build did not mint) and
+`evidence_not_public` (a `depends` row resting only on the atlas's README copies, which no
+reader can follow to a public commit). Every build retries every held edge and emits it as
+soon as its reason no longer holds; holding is per build, so no state carries over except
+through the inputs. The held list's counts by kind and reason and its digest are in the
+nodes `_meta` (`plans.held`), which every release carries.
+
+**Accounting** (`test_acceptance` P17). *Completeness*, every build: every edge the
+staged export proposes, derived again from its rows alone, is either emitted or held,
+and no other plan edge is emitted. So no build can drop one, whatever it wrote.
+*Across builds*: `build_snapshot` keeps the held list it replaces as
+`held_edges.previous.jsonl`, and by kind and reason
+`previous − emitted − gone + newly held = current`, where a previously held edge is
+still held, was emitted this build, or is gone because the current export no longer
+proposes it (its row went, or the name now resolves to another declaration). The build
+also fails on a held edge that is also emitted or held twice, a held list whose digest or
+counts disagree with the nodes `_meta`, and a staged export that is not the one the
+build read.
+
+On `/brain` each roadmap is a cell (v3 "Plan cells" above). Plan nodes also carry
+`arxiv_ids` and `stacks_tags`: every arXiv id and Stacks tag the roadmap or layer cites,
+held or not, so the card can list them.
+
+**Not yet** (later, separate changes): serving the held list or a `plan_kind`/`state`
+column on D1 (a later `wikilean-brain` migration, numbered when it is written: 0002 to
+0004 are taken, docs/BRAIN-D1.md); a deep link into the Tau Ceti atlas,
+which needs the atlas's own roadmap and stage ids in the export.
+
 ## Build pipeline (brain/*.py, all deterministic, no LLM on the build path)
 
 ```
@@ -831,6 +1058,7 @@ catalog/data/{rebuild_grounding,wikidata_universe,wikidata_crossrefs,hierarchy,.
 catalog/data/external/<db>_{pages,links}.jsonl        (v2: brain/ingest/*.py)
 catalog/data/wikidata_descriptions.json               (v2: brain/ingest/wikidata_descriptions.py)
 catalog/.cache/{statement_formal,formal_dependency,theorem_matching}.csv
+brain/data/tauceti_plans/                             (plans export, staged; gitignored)
         │
         ▼
 brain/build_snapshot.py   → brain/data/nodes.jsonl     (v2: + ext nodes, unit, f bits)
@@ -839,6 +1067,7 @@ brain/build_snapshot.py   → brain/data/nodes.jsonl     (v2: + ext nodes, unit,
                             joint file over GitHub's 100MB limit; gitignored, rebuilt from
                             the committed external inputs; readers merge both files)
                           + brain/data/brain.sqlite3   (gitignored local query index)
+                          + brain/data/held_edges{,.previous}.jsonl (plans layer; gitignored)
 brain/build_rollups.py    → brain/data/rollup_edges.*.jsonl
 brain/build_shards.py     → site/assets/brain/{xref_index,sources}.json (via wiki
                             build-public; the v2 per-node shard layer is retired —

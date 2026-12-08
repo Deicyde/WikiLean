@@ -147,7 +147,7 @@ def main() -> int:
     cells_meta, cell_rows = load_jsonl(CELLS)
     cells = {c["id"]: c for c in cell_rows}
     homeless = {cid for cid, c in cells.items()
-                if not any(o.get("kind") == "decl" for o in c["organs"])}
+                if not any(o.get("kind") in ("decl", "plan") for o in c["organs"])}
     print(f"{len(rows)} areas over {len(homeless)} homeless cells "
           f"(of {len(cells)})\n")
 
@@ -228,7 +228,11 @@ def main() -> int:
 
     # ---- F4: the assignment rule, re-derived from the SPEC ------------------
     assigned = {c: r["id"] for r in rows for c in r["cells"]}
-    decl_cells = set(cells) - homeless
+    # formalized = holds a decl organ; a Tau Ceti plan cell is neither formalized nor
+    # homeless (SCHEMA "Plan cells"), and its bonds are no frontier evidence
+    plan_cells = {cid for cid, c in cells.items()
+                  if any(o.get("kind") == "plan" for o in c["organs"])}
+    decl_cells = set(cells) - homeless - plan_cells
 
     def areas_of(cid: str) -> list[str]:
         out = set()
@@ -241,6 +245,11 @@ def main() -> int:
 
     nbrs: dict[str, list] = defaultdict(list)
     syn_rows = load_jsonl(SYNAPSES)[1]   # kept raw: F9/F10 re-derive from them
+    # build_frontier skips every synapse touching a plan cell; so does every check here
+    _plan_ids = {cid for cid, c in cells.items()
+                 if any(o.get("kind") == "plan" for o in c["organs"])}
+    syn_rows = [r for r in syn_rows
+                if r["src"] not in _plan_ids and r["dst"] not in _plan_ids]
     for row in syn_rows:
         kinds = row.get("kinds", {})
         eff = sum(n * KIND_MULT.get(k, 1) for k, n in kinds.items())

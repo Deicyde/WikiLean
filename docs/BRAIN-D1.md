@@ -4,8 +4,12 @@ Design, 2026-11-07, revised 2026-11-08. Part of [`docs/BRAIN-TAUCETI.md`](BRAIN-
 tracking issue #152. Step 1 (the serving database builder) is PR #153 and step 2 (the D1 schema
 and importer) is PR #156; everything after them is design, not code.
 
-**References.** `path:line` is at main `596aa7bb92e89c1f7a44f768392c3b895b049c47`. A bare
-number after a reference is a line in the same file. Bare file names:
+**References.** `path:line` is at main `596aa7bb92e89c1f7a44f768392c3b895b049c47`, except
+references into `build_serving_db.py`, `site/ops/brain_d1_import.py`,
+`site/ops/test_brain_d1_import.py` and `scripts/brain_measure/analyze.py`, which are at main
+`f13712b1552249c397e9d223e5fabdc1005a2525` (those files came after `596aa7bb`), and
+references into a closed PR's branch, which name the branch and its commit. A bare number
+after a reference is a line in the same file. Bare file names:
 
 | Files | Directory |
 |---|---|
@@ -15,7 +19,8 @@ number after a reference is a line in the same file. Bare file names:
 | `build_brain_page.py` | `site/` |
 | `build_cell_shards.py`, `build_serving_db.py`, `build_shards.py`, `build_common.py`, `build_context.py`, `stage_io.py`, `store.py`, `query.py`, `layout.py` | `brain/` |
 
-`build_serving_db.py` exists only in PR #153 and is cited by name. Wrangler behavior is as of
+`build_serving_db.py` came with PR #153, which has merged; its references are at `f13712b1`
+(above). Wrangler behavior is as of
 wrangler 4.151.3, the version `wiki/package.json:46` pins. Limits marked "(unchecked)" are
 taken from Cloudflare's D1 limits documentation and have not been re-checked against it. Issue
 #150 (trigram support, row sizes, reads during an import) has no results yet.
@@ -73,8 +78,8 @@ is his (2026-11-08); the others are the design's own:
    - Each row carries a small integer `ds`. The `datasets` table maps it one-to-one to the
      dataset id, which is the logical root of `brain/data/serving-tables.json`. That root
      hashes the whole sidecar (shape in section 4): its schema name and version, each table's
-     row count, digest and delete bounds, `longest_name`, `sup_names_from` and
-     `aliases_counts`. Every FTS input is a digested column, so the id also binds what the
+     row count, digest and delete bounds, `longest_name`, `sup_names_from`,
+     `plan_names_from` and `aliases_counts`. Every FTS input is a digested column, so the id also binds what the
      search indexes are built from.
    - `releases` maps each `release_id` to a dataset. The importer imports a dataset only if
      the database doesn't hold it yet. Pruning deletes a dataset only when no protected
@@ -91,7 +96,8 @@ is his (2026-11-08); the others are the design's own:
    Worker.
 3. **Search in tiers**: exact, then prefix, then fragment matches; 2-character queries get no
    fragments, because the trigram index can't match fewer than 3 characters; text hits follow
-   name hits and say which index matched (section 1, Search).
+   name hits and say which index matched, and Tau Ceti plan cells come after both (section 1,
+   Search).
 4. **Bind the tables through a sidecar.** `release.json` gains two artifacts:
    `brain/data/serving.sqlite3` (opaque, `authority_contracts.py:187-188`) and
    `brain/data/serving-tables.json` (JSON, so it gets a logical root under the existing
@@ -139,12 +145,20 @@ is his (2026-11-08); the others are the design's own:
   `BRAIN_DB.batch`. A batch runs as one transaction (unchecked), so the check and the reads
   see the same state. The check is:
 
-  `SELECT schema_version, names_mode, longest_name, sup_names_from FROM datasets WHERE dataset_id = ?1 AND state = 'ready'`
+  `SELECT schema_version, names_mode, longest_name, sup_names_from, plan_names_from FROM datasets WHERE dataset_id = ?1 AND state = 'ready'`
 
   It throws `BrainReleaseUnavailableError(release_id, "BRAIN_DB", reason)`
-  (`brain.ts:558-568`) in three cases: no row comes back, `schema_version` isn't one this
-  Worker can read, or D1 raises an exception. The last three columns never change for a given
-  dataset, so the Worker memoizes them by dataset id.
+  (`brain.ts:558-568`) in four cases: no row comes back, `schema_version` isn't one this
+  Worker can read, `plan_names_from` is NULL, or D1 raises an exception. `plan_names_from` is
+  a nullable column added after `0001` (section 4, Schema rule), so a `schema_version` 1 row
+  has none. Refusing NULL keeps such a row from being served at all. Served, it would not
+  fail cleanly: the statements that compare `seq < plan_names_from` would return nothing
+  (`seq < NULL` is never true), while `exactName` (bounded by `sup_names_from`), the hot-prefix
+  rows and the bridge chunk would still answer, the bridge chunk with `plan` NULL on every row
+  (`min(seq) >= NULL`), so a roadmap would rank as a library atom. The refusal holds even
+  though no Worker that reads the column accepts version 1 (section 8, step 3b). The
+  last four columns never change for a given dataset, so the Worker memoizes them by dataset
+  id.
 - **Error handling stays as it is.** `withRelease` and MCP already turn that error into a 503
   carrying `release_id` (`brain-api.ts:2485-2491`, `mcp.ts:476-486`). Any other exception
   would become a 500, or "internal error" in MCP (`mcp.ts:487-497`).
@@ -178,12 +192,19 @@ supercell(path) -> {row, breadcrumb}                                [1 + 64 rows
 aliasHits(key, bare, allowSlug), JS keeps organ > decl > slug       [3 rows]
   SELECT kind, owner FROM aliases WHERE ds = $DS AND ((kind = 'organ' AND key = ?2)
     OR (kind = 'decl' AND key = ?3) OR (?4 = 1 AND kind = 'slug' AND key = ?2))
-exactName(keyLc, slugLc), cells first, then supercell organ labels  [1 row]
-  SELECT owner FROM name_keys WHERE ds = $DS AND ((kind IN ('label', 'aka') AND name_lc = ?2)
-    OR (kind = 'sorgan' AND name_lc IN (?2, ?3))) ORDER BY seq LIMIT 1
-organPages(ids, at most 100); organOwners is the same without joins [100 rows]
-  SELECT a.key, a.owner, json_extract(cp.json, '$.organs') AS cell_organs,
+exactName(keyLc, slugLc), cells first, then supercell organ labels  [2 rows]
+  -- ?4 = sup_names_from: library cells' names lie below it and plan cells' names past
+  -- plan_names_from, so a plan cell never answers an exact name (Search, "Plan cells").
+  -- Both parts name their index (section 4), as #165's D1 store wrote them.
+  SELECT owner, seq FROM name_keys INDEXED BY name_keys_exact WHERE ds = $DS
+    AND name_lc = ?2 AND seq < ?4 ORDER BY seq LIMIT 1;
+  SELECT owner, min(seq) FROM name_keys INDEXED BY sqlite_autoindex_name_keys_2
+    WHERE ds = $DS AND kind = 'sorgan' AND name_lc IN (?2, ?3)
+organPages(ids, at most 100), with each cell owner's labels.f (the plan check, section 2,
+  Community edits); organOwners is the same without the page joins     [100 rows]
+  SELECT a.key, a.owner, l.f AS owner_f, json_extract(cp.json, '$.organs') AS cell_organs,
          json_extract(s.json, '$.organs') AS sup_organs FROM aliases a
+    LEFT JOIN labels l ON l.ds = a.ds AND l.id = a.owner
     LEFT JOIN cell_pages cp ON cp.ds = a.ds AND cp.id = a.owner
     LEFT JOIN supercells s ON s.ds = a.ds AND s.path = a.owner
   WHERE a.ds = $DS AND a.kind = 'organ' AND a.key IN (SELECT value FROM json_each(?2))
@@ -192,7 +213,8 @@ partnerRows(id), label rows of one page's synapse partners          [200 rows, `
     JOIN labels l ON l.ds = cp.ds AND l.id = json_extract(j.value, '$.id')
   WHERE cp.ds = $DS AND cp.id = ?2   (and the same join to supercells for path: partners)
 atomsExist(ids, at most 200)                                        [200 rows]
-  SELECT id FROM cell_pages WHERE ds = $DS AND id IN (SELECT value FROM json_each(?2));
+  SELECT cp.id, l.f FROM cell_pages cp LEFT JOIN labels l ON l.ds = cp.ds AND l.id = cp.id
+    WHERE cp.ds = $DS AND cp.id IN (SELECT value FROM json_each(?2));
   SELECT path FROM supercells WHERE ds = $DS AND path IN (SELECT value FROM json_each(?2))
 labelRows(ids, at most 500)                                         [500 rows]
   SELECT id, label, f, aka, p FROM labels WHERE ds = $DS AND id IN (SELECT value FROM json_each(?2));
@@ -214,7 +236,11 @@ search, bridge, filter, level, explorer: below
 Round trips per route:
 - a card by atom id: 1; by organ key: 2;
 - search: 2; filter: 1; neighborhood: 2;
-- bridge: 2 or 3, and at most 6 when the statement pass needs all of its chunks;
+- bridge: 2 or 3, and at most 6 when the statement pass needs all of its chunks. Since PR
+  #231 the bridge reads the exact candidate's atom before its passes, and that atom decides
+  whether they run (a plan's own id skips them). So `bridgeCandidates` either runs the passes
+  in the batch with `keyHits` and drops them for a plan's own id, or the bridge takes one more
+  round trip;
 - quickstatements: 1 before its first write;
 - every page endpoint: 1 or 2.
 
@@ -230,32 +256,72 @@ The names index is `name_keys`. It holds one row per distinct (lowercased name, 
 It also keeps each name in its original case (`name`), the input the parts tokenizer needs.
 That column is digested in the local file but not copied to D1 (section 4).
 
-Its `seq` column follows the result order within a tier: cells in labels order, then
-supercells in file order. Supercell names start at `datasets.sup_names_from`.
+Its `seq` column follows the result order within a tier: library cells in labels order, then
+supercells in file order, then Tau Ceti plan cells in labels order. Supercell names start at
+`datasets.sup_names_from` and plan cells' names at `datasets.plan_names_from`, which is one
+past the last `seq` when the dataset has no plans.
+
+**Plan cells.** A plan cell is a labels row whose `f` has bit 16 or whose id starts with
+`cell:tauceti:`. Either one is enough, as in the Worker's `isPlanRow` (`brain.ts`), so a row
+that carries only one of the two still counts as a plan; on a build the two name the same
+cells (`brain/test_cell_shards.py`). A roadmap is titled like the topic it plans and carries
+its layer titles as aka, up to the 16 aliases a cell keeps (`AKA_CAP`,
+`build_cell_shards.py:102`). The plan figures in this section were counted in PR #231's review
+on a build of Tau Ceti export root `42c2a7d1…` (465 roadmaps, 3,717 layers), not the later
+`eea7834b…` that `docs/BRAIN-PLANS.md` calls current (466 roadmaps). On it 102 layer titles on
+12 roadmaps fall past that cap; they are
+counted in `caps.aka_labels_dropped` and are in no names index, here or in the static store.
+Labels order puts plans first (87 of the first 100 rows of `labels.json`), and in that order
+they would fill every row cap below before a library cell was read. With their names last,
+each library statement adds `seq < plan_names_from` (`rowid <` in an FTS statement), and one
+statement of their own reads the plans. The builder on main doesn't do this yet: step 3b
+changes `name_rows`, `hot_prefix_rows`, the sidecar and `datasets` together and raises
+`schema_version` (section 8). A dataset built before that has `schema_version` 1 and no
+`plan_names_from`; if its release has plans, their names sit in labels order among the
+library cells'. No Worker that reads plan names serves such a dataset (section 1, Readiness
+check).
 
 For a query q of 2 to 200 characters, lowercased with `toLowerCase`, one batch runs these
 statements:
 
-1. **Exact:** `name_lc = q`, `ORDER BY seq LIMIT 200`.
+1. **Exact:** `name_lc = q AND seq < plan_names_from`, `ORDER BY seq LIMIT 200`, read
+   `INDEXED BY name_keys_exact` (section 4), so it stops at its limit.
 2. **Prefix.** The builder lists every hot prefix, meaning one of 2 to 200 UTF-16 units that
    starts more than 1,000 names, in `hot_prefixes`, with three owner lists of up to 100 each:
-   cells, supercells, and supercells whose subtree holds a cell (`live_sups`).
+   cells, supercells, and supercells whose subtree holds a cell (`live_sups`). Plan names
+   count toward the 1,000 but appear in no list. They have to count: the range below reads
+   them too, so a prefix that starts few library names and many plan names would otherwise be
+   a range over all of its plan names, with no bound. 3,023 of the 4,034 plan names in
+   `labels.json` start with "layer", so uncounted, a prefix from 'la' to 'layer ' that starts
+   too few library names to be hot would be a range over thousands of plan names.
    - If q is a hot prefix, the Worker reads that one row. The page's search uses `live_sups`,
      because the page hides areas whose subtree is empty (`build_brain_page.py:4518`); the
      agent search uses `sups`.
-   - Otherwise it reads `name_lc > q AND name_lc < q || char(0x10FFFF)` in index order with
-     `LIMIT 1001`. The builder guarantees that is the whole set, and the Worker sorts it by
-     seq.
+   - Otherwise it reads `name_lc > q AND name_lc < q || char(0x10FFFF) AND
+     seq < plan_names_from` in index order with `LIMIT 1001`. The builder guarantees that is
+     the whole set, and the Worker sorts it by seq. The range reads the plan names in it and
+     drops them by `seq`; since a prefix that isn't hot starts at most 1,000 names, plans
+     included, that is at most 1,000 index rows.
    - Without the hot list, a prefix range would be unbounded. 80% of a sample of TauCeti
      declarations start with `TauCeti.` (33,957 of 42,461), and decl labels are full names
      (`brain/build_common.py:1039`). So every `tau` keystroke would read and sort about 250k
      index rows.
 3. **Fragment**, for q of 3 or more characters:
 
-   `SELECT rowid FROM names_<hex> WHERE names_<hex> MATCH ?q ORDER BY rowid LIMIT ?k`
+   `SELECT rowid FROM names_<hex> WHERE names_<hex> MATCH ?q AND rowid < ?plan_names_from ORDER BY rowid LIMIT ?k`
 
    Here k = 20 × limit, at most 2,000; rowid = seq; and q is passed as one quoted phrase. A
-   type filter adds `rowid < sup_names_from` or `rowid >= sup_names_from`.
+   type filter adds `rowid < sup_names_from` (`cell`) or `rowid >= sup_names_from`
+   (`supercell`).
+
+   **Plans**, for q of 3 or more characters: the same statement with
+   `rowid >= ?plan_names_from` in place of `rowid < ?plan_names_from`. It is the only statement
+   that reads a plan's name. It takes no type-filter clause: plan cells are cells, and their
+   names lie past `sup_names_from`, so the `cell` clause would drop every one. With the `cell`
+   filter it is sent unchanged, and with `supercell` it isn't sent, as the static store's
+   `searchNames` skips cells, plans among them, for that kind. (The type is the `kind` argument
+   of `searchNames`; `searchLabels`' own `type` argument is `""` at both of its callers,
+   `brain-store-static.ts`.)
 4. **Text.** The query keeps up to 8 words after dropping a fixed stopword list. It first
    requires all words (AND), then fills the remaining slots with any word (OR). Each statement
    is:
@@ -273,7 +339,16 @@ Order of the hits:
    `matched`;
 2. name hits: exact, then prefix, then fragment, each tier with cells before supercells,
    deduplicated by owner, tagged `index: "names"` plus `tier`;
-3. text hits, tagged `index: "texts"` plus `node` and `score`, up to `text_limit`.
+3. text hits, tagged `index: "texts"` plus `node` and `score`, up to `text_limit`;
+4. the plan cells, tagged `index: "names"` and tier `plan`, in labels order, filling only the
+   name slots of `limit` that library names leave, as `searchNames` does. A plan comes after
+   every other hit, name or text, as in the static store since PR #231 (`brain/SCHEMA.md`,
+   "Plan cells": after every atom and every supercell), and because no library statement
+   reads one, it never takes a library cell's place in a row cap or among the 5 hits the
+   transfer fallback and the bridge read. No text hit names a plan: plan nodes carry no
+   docstring or description today (`brain/SCHEMA.md`, the `plan` node payload), so `text_ids`
+   lists none. Nothing enforces that yet, so step 3b makes it a verifier invariant (section 5):
+   no `text_ids` owner is a plan cell. A 2-character query finds no plan.
 
 Page hits also carry the matched name, plus `f` and `libs` for cells, or `type` (`area` or
 `frontier`), `n_sub` and `fhist` for supercells.
@@ -294,14 +369,34 @@ D1 version works like this:
 2. **Queries.** Candidates are sent longest first, one length class after another, in chunks
    of at most 2,000, each chunk as one JSON parameter:
 
-   `SELECT owner, max(len16) AS len FROM name_keys WHERE ds = $DS AND kind IN ('label', 'aka') AND name_lc IN (SELECT value FROM json_each(?2)) GROUP BY owner ORDER BY len DESC, owner LIMIT 5`
+   `SELECT owner, max(len16) AS len, min(seq) >= ?3 AS plan FROM json_each(?2) j CROSS JOIN (SELECT 'label' AS kind UNION ALL SELECT 'aka') t CROSS JOIN name_keys k INDEXED BY sqlite_autoindex_name_keys_2 WHERE k.ds = $DS AND k.name_lc = j.value AND k.kind = t.kind GROUP BY owner ORDER BY plan, len DESC, owner LIMIT 5`
 
-3. **Stopping.** The Worker keeps each atom's longest match. It stops once it holds 5 hits and
-   the next unqueried candidate is shorter than the 5th hit, so a tie class is always
-   finished. Taking only the top 5 per chunk loses nothing: an atom that belongs in the final
+   with `?3 = plan_names_from` (item 5). This is #165's `statementChunkStmt` (`b286deeb`,
+   `brain-store-d1.ts:422-440`) with the plan flag added. Each candidate, then each of the two
+   cell kinds, probes the UNIQUE `(ds, name_lc, kind, owner)` key on all three columns, so the
+   statement reads only the label and aka rows that match. The `IN` form it replaces switches
+   to `name_keys_exact` once `sqlite_stat1` has rows (`ANALYZE` or `PRAGMA optimize`) and reads
+   every kind's rows of each candidate: 2,992 rows instead of 220 for the 200 most repeated
+   names (PR #231's review).
+
+3. **Stopping.** The Worker keeps each atom's longest match. It stops once it holds 5 library
+   hits (`plan = 0`) and the next unqueried candidate is shorter than the 5th of them, so a
+   tie class is always finished. Taking only the top 5 per chunk loses nothing: an atom that belongs in the final
    top 5 can have at most four atoms ranked above it in any chunk.
 4. **Bounds.** Only the first 2,000 characters of q are scanned, and at most 4 chunks are
    sent. A call that stops at either bound reports `statement_scan: "truncated"`.
+5. **Plan cells.** A Tau Ceti plan cell (Search, "Plan cells") ranks after every library
+   atom, whatever its length, as `atomsInStatement` does since PR #231 (`brain/SCHEMA.md`,
+   "Plan cells"): a roadmap is titled like the topic it plans, and the bridge reads its
+   `depends` from the first atom. The query tells a plan by its names' `seq`, with no join
+   to `labels` (whose `f` is NULL for most library cells, and `NULL & 65536` sorts before
+   0); the builder put a name past `plan_names_from` by the same rule `isPlanRow` applies.
+   The query selects the flag, so the Worker merges the chunks in the same order and applies
+   the stopping rule. `statementAtoms` returns a boolean `plan` on every row, true on a plan
+   cell's, as `StaticStore.statementAtoms` does; the store interface requires it
+   (`brain-store.ts`), so the D1 store maps the query's 0 or 1 to `false` or `true`. The
+   bridge's check that only plans matched reads that flag. A plan fills only the slots no
+   library atom takes.
 
 `len16` is the lowercased name's length in UTF-16 units, stored by the builder, so lengths
 match what JS computes for the lowercased candidates. Within these bounds the results equal
@@ -500,20 +595,21 @@ explorerScope(scope, part) -> {nodes, edges, bubbles, universe} or one precomput
 
 | Reader | Replacement | Change |
 |---|---|---|
-| `searchLabels`, `suggestionsFor`, the free-text fallback, `brain.ts:696-712`, `brain-api.ts:683-688`, `846-854` | The name tiers. | exact matches rank above prefix matches; 2-character queries lose substring matches (`brain.ts:708`) |
+| `searchLabels`, `suggestionsFor`, the free-text fallback, `brain.ts:696-712`, `brain-api.ts:683-688`, `846-854` | The name tiers. | exact matches rank above prefix matches; 2-character queries lose substring matches (`brain.ts:708`) and find no plan; plan cells stay after every other hit, the new text hits included |
 | `searchFor`, `brain-api.ts:1512-1586` | The single search endpoint. | Text hits and index tags are new. A supercell prefix hit now ranks above a cell fragment hit; today all supercell hits come after all cell hits (`1574-1584`). Supercells also match on their whole path after `path:`, as the page's area search does (`build_brain_page.py:4524`). |
 | `filterFor` cells, `brain-api.ts:1438-1442`, `1478-1489` | `filterCells`, paging on `labels.ord`. | short pages (decision 7) |
 | `filterFor` `under=`, `1443-1476` | `cell_under`, read in ord order. | none |
 | `filterFor` supercells, `1424-1437` | `filterSupercells`, paging on `supercells.ord`. | short pages |
 | `partnerLabels`, `2238-2245` | `labelRows` for at most 12 ids (`2233`). | none |
-| `bridgeFor` candidates, `atomsInStatement`, `2321-2338`, `2288-2300` | The name tiers limited to 5, then the statement pass. | same results within its bounds; `statement_scan` reports when it stops at one |
+| `bridgeFor` candidates, `atomsInStatement`, `2321-2338`, `2288-2300` | The name tiers limited to 5, then the statement pass. | same results within its bounds, plans last as today, each statement candidate carrying `plan`; `statement_scan` reports when it stops at one |
 
 **Community edits** (the overlay itself stays in `wikilean`)
 
 | Reader | Replacement | Change |
 |---|---|---|
 | `resolveNodeEndpoint`, `POST /api/brain/node`, `brain-edits.ts:264-276`, `1375-1405` | `atomsExist` and `organOwners`, behind the readiness check. | fails closed |
-| quickstatements, `brain-edits.ts:692-733`, row loop `1169-1178` | One batch resolves every endpoint id (`organPages`, `atomsExist`) before the first write. | Required: row by row, a 100-row submit (`brain-edits.ts:50`) would go over the per-invocation cap. Side effect: an outage no longer leaves earlier rows written. |
+| quickstatements, `brain-edits.ts:692-733`, row loop `1169-1178` | One batch resolves every endpoint id (`organPages`, `atomsExist`) before the first write; `organPages` carries the owner's `labels.f` for the plan refusal below. | Required: row by row, a 100-row submit (`brain-edits.ts:50`) would go over the per-invocation cap. Side effect: an outage no longer leaves earlier rows written. |
+| The plan refusal, `isPlanEndpoint` and `planEdgeRefusal` (`brain-edits.ts`, PR #231), on both write routes | The same batch: `organPages` (quickstatements) or `organOwners` (the edge route) and `atomsExist` return each cell owner's `labels.f`, and the Worker applies `isPlanRow` to the owner's row (a `path:Plans` owner is a plan by its id). | Required. Today each endpoint costs an owner lookup and then a `labelRows` call of its own, which took one quickstatements submit from about 800 to 9,300 store calls on the static store (measured at PR #231's commit `bee20698`). On D1 each of those would be a round trip, so the endpoint batch has to carry the owner's facet bits for a submit to stay one batch. |
 | `getXrefIndex`, `getXrefPagesByNode`, `brain-edits.ts:92-174` | `xrefPages` and `xrefNodes`. | the two isolate caches and their evictor go away |
 
 Unchanged, because they aren't Brain release data: the decl, suffix and premise indexes
@@ -608,17 +704,19 @@ Behavior:
 ## 4. Serving database
 
 The builder (`build_serving_db.py`, PR #153) writes these tables, without `ds`, into
-`serving.sqlite3`, and the importer adds `ds`. The D1 schema is one migration,
-`wiki/migrations-brain/0001_brain.sql`, applied by hand. It is applied with `--command`
-carrying the file's text, never `--file`: on a remote database, `--file` goes through the
-import API, the one wrangler warns makes the database "unavailable to serve queries".
+`serving.sqlite3`, and the importer adds `ds`. The D1 schema is
+`wiki/migrations-brain/0001_brain.sql` plus the numbered migrations of section 8 (step 3b
+brings `0002_name_keys_exact.sql` and `0004_plan_names.sql`), each applied by hand. Each is
+applied with `--command` carrying the file's text, never `--file`: on a remote database,
+`--file` goes through the import API, the one wrangler warns makes the database "unavailable
+to serve queries".
 
 ```sql
 CREATE TABLE datasets(ds INTEGER PRIMARY KEY AUTOINCREMENT,
   dataset_id TEXT NOT NULL UNIQUE,     -- logical_root of brain/data/serving-tables.json
   schema_version INTEGER NOT NULL,     -- from the sidecar
   tables_json TEXT NOT NULL,           -- the sidecar's {table: {rows, digest, delete_bounds}}
-  longest_name INTEGER NOT NULL,       -- longest label or aka, UTF-16 units (bridge)
+  longest_name INTEGER NOT NULL,       -- longest library cell's label or aka, UTF-16 units (bridge)
   sup_names_from INTEGER NOT NULL,     -- first name_keys.seq that names a supercell
   names_mode TEXT,                     -- 'trigram' or 'parts', chosen by the importer
   state TEXT NOT NULL CHECK (state IN ('importing', 'ready', 'deleting')),
@@ -631,6 +729,12 @@ CREATE TABLE releases(release_id TEXT PRIMARY KEY,
   registered_at TEXT NOT NULL);
 CREATE TABLE import_ranges(ds INTEGER NOT NULL, tbl TEXT NOT NULL, lo INTEGER NOT NULL,
   hi INTEGER NOT NULL, digest TEXT NOT NULL, verified_at TEXT NOT NULL, UNIQUE(ds, tbl, lo));
+-- Step 3b, wiki/migrations-brain/0004_plan_names.sql (section 8). An ADD COLUMN, so it is not
+-- idempotent: it runs once, and the operator verifies it after
+-- (SELECT name FROM pragma_table_info('datasets') lists plan_names_from).
+ALTER TABLE datasets ADD COLUMN plan_names_from INTEGER;
+  -- first name_keys.seq that names a plan cell, one past the last when none;
+  -- NULL on a schema_version 1 row, which the readiness check refuses
 
 -- Every data table: ds, then seq = 1..N in the table's key order, UNIQUE(ds, seq).
 CREATE TABLE cell_pages(ds INTEGER NOT NULL, seq INTEGER NOT NULL, id TEXT NOT NULL,
@@ -661,6 +765,14 @@ CREATE TABLE name_keys(ds INTEGER NOT NULL, seq INTEGER NOT NULL, name_lc TEXT N
   len16 INTEGER NOT NULL,  -- length of name_lc in UTF-16 units
   -- serving.sqlite3 also has name TEXT NOT NULL (original case, for the FTS fill); D1 omits it
   UNIQUE(ds, seq), UNIQUE(ds, name_lc, kind, owner));
+-- Step 3b, wiki/migrations-brain/0002_name_keys_exact.sql (from #165; section 8). The exact
+-- tier and exactName name it with INDEXED BY, so on a database without it those statements
+-- don't prepare and the D1 store answers 503, instead of a plan that, without statistics,
+-- walks the dataset's (ds, seq) key (235,436 VM steps on an exact-tier miss; PR #231's review).
+-- With it, an exactName miss takes 35 + 51 SQLite VM steps (its two parts) and an exact-tier
+-- miss 34 (measured in PR #231's review of 5b8d1b97, on its build). The one index 3b adds,
+-- applied only while no dataset is present (Schema rule).
+CREATE INDEX IF NOT EXISTS name_keys_exact ON name_keys(ds, name_lc, seq);
 CREATE TABLE hot_prefixes(ds INTEGER NOT NULL, seq INTEGER NOT NULL, prefix TEXT NOT NULL,
   cells TEXT NOT NULL, sups TEXT NOT NULL,  -- JSON arrays of up to 100 name_keys.seq each
   live_sups TEXT NOT NULL,                  -- the same for supercells whose subtree holds a cell
@@ -679,7 +791,10 @@ CREATE TABLE text_ids(ds INTEGER NOT NULL, seq INTEGER NOT NULL, node TEXT NOT N
   -- serving.sqlite3 also has body TEXT NOT NULL: label, docstring and description from
   -- nodes.jsonl, for the FTS fill; D1 omits it
   UNIQUE(ds, seq), UNIQUE(ds, node));
--- Step 1b, after PR #137:
+-- Step 1b as first designed, after PR #137. The closed #167 (claude/brain-explorer-tables,
+-- 4f0843a7) wrote it as 0003_explorer.sql with explorer_edges and explorer_scopes only: its
+-- scope payload carries the bubbles, so it has no bubbles table. Whichever 1b lands follows
+-- that file, not this block.
 CREATE TABLE explorer_edges(ds INTEGER NOT NULL, seq INTEGER NOT NULL, a TEXT NOT NULL,
   b TEXT NOT NULL, w INTEGER NOT NULL, UNIQUE(ds, seq), UNIQUE(ds, a, b));
 CREATE INDEX explorer_edges_b ON explorer_edges(ds, b);
@@ -774,7 +889,10 @@ Notes on the tables:
 - **Unicode.** `name_lc` is Python's `str.lower()`, so the digests hold only under one version
   of Python's Unicode database. `meta` records it, and step 4's verification checks it.
 - **Sidecar.** Its shape is `{"schema", "schema_version", "tables": {name: {"rows", "digest",
-  "delete_bounds"}}, "longest_name", "sup_names_from", "aliases_counts"}`.
+  "delete_bounds"}}, "longest_name", "sup_names_from", "plan_names_from", "aliases_counts"}`,
+  where `plan_names_from` is new in version 3 (step 3b); a version-1 sidecar has no such key.
+  `schema` stays `wikilean.brain-serving-tables/v1` in version 3: `schema_version` names the
+  shape, and the importer's key-set check refuses a sidecar of the other shape first.
   - Every table is digested over every column of the local table.
   - `delete_bounds` lists the `seq` values at which the table's cumulative row bytes cross
     each multiple of 4 MB. `datasets.tables_json` carries them, so the pruner sizes every
@@ -794,8 +912,18 @@ Notes on the tables:
   `ALTER TABLE ... ADD COLUMN` changes only the schema, so it runs immediately whatever the
   table size. Such a migration runs once and is verified afterwards, as `CLAUDE.md:134-137`
   requires.
+- `datasets.plan_names_from` is the first such column (step 3b). It can't be `NOT NULL`:
+  SQLite refuses `ADD COLUMN ... NOT NULL` without a default once the table holds a row
+  (SQLite 3.43.2 adds it to an empty table), nothing keeps `datasets` empty when `0004` is
+  applied, and a default would claim a plan boundary no dataset of version 1 has. Nor can it
+  go into `0001_brain.sql`, which is on main (PR #156) and which step 2 has the operator apply
+  to the remote database, so it is never edited. So `0004_plan_names.sql` adds it nullable, the importer writes it on every version-3
+  dataset and refuses a version-3 sidecar without it, and the readiness check refuses a NULL
+  (section 1).
 - A migration never creates an index on a populated table, changes or drops a column in use,
   or backfills data. Each of those is one long statement on a shared database.
+  `0002_name_keys_exact.sql` creates an index, so it is applied only while no dataset is
+  present (section 8, step 3b, "Its numbers").
 - A change that needs one of those adds a new table instead, together with a new
   `schema_version` whose datasets use it. The old table is dropped once no dataset of the old
   version remains, when it's already empty.
@@ -891,15 +1019,23 @@ way it opens `brain.sqlite3` (`authority_contracts.py:4916-4942`). Then it:
   `text_ids` and the explorer tables) by digest plus these invariants, so it doesn't carry a
   second copy of the builder's newest logic:
   - `name_keys`: every owner is a label id or a supercell path, `name_lc` is the lowercase of
-    `name`, `len16` is the length of `name_lc` in UTF-16 units, and every label, aka and
-    supercell label has its row;
-  - `hot_prefixes`: every listed seq is a `name_keys` row starting with the prefix, in seq
-    order, at most 100 per list, and every `live_sups` owner's subtree holds a cell;
+    `name`, `len16` is the length of `name_lc` in UTF-16 units, every label, aka and
+    supercell label has its row, `plan_names_from` is set and at most one past the last
+    `seq`, and a row's `seq` is at or past `plan_names_from` exactly when its owner is a plan
+    cell: its `labels.f` has bit 16 or its id starts with `cell:tauceti:` (section 1, Search,
+    "Plan cells"), and a row's `seq` is in [`sup_names_from`, `plan_names_from`) exactly when
+    its kind is `slabel`, `spath` or `sorgan`. Without that last one a builder that kept
+    main's `sup_names_from` (`build_serving_db.py:447-448`, which counts plan names too) would
+    pass every other check: on the review build of PR #231 it gives 31,657 instead of 27,623,
+    and every `rowid < sup_names_from` cell filter would then return supercell names as cells;
+  - `hot_prefixes`: every listed seq is a `name_keys` row starting with the prefix and below
+    `plan_names_from`, in seq order, at most 100 per list, and every `live_sups` owner's
+    subtree holds a cell;
   - `cell_under`: every `anc` is a `/`-prefix of a folder that lists the cell, or of its `p`;
   - `fhist` and `kids`: a supercell's `fhist` counts sum to its `n_sub`, and every `kids`
     entry is one of its children, with that child's `n_sub` and `fhist`, at most 64 of them;
   - `text_ids`: every node exists in `brain.sqlite3` and every owner in `cell_pages` or
-    `supercells`;
+    `supercells`, and no owner is a plan cell (section 1, Search, the order of the hits);
   - explorer tables: every edge endpoint and scope node is a label id, every `bub` is a
     `bubbles` path, and every part parses, is at most 1 MB, and its scope is at most 8 MB.
 - refuses a manifest whose traces carry their own `prov`;
@@ -1311,13 +1447,14 @@ After step 4, step 6 and the cutover (with 6c) are merged:
 
 **Worker tests.**
 - **Fixture.** `installBrainFixture` (`brain-fixture.ts:757-801`) adds
-  `env.BRAIN_DB = makeD1(new DatabaseSync(":memory:"))` (`d1shim.ts:121`), created from the
-  migration file and seeded with `datasets` and `releases` rows plus the fixture's cells,
-  labels, aliases and supercells. A second install adds a second release to the same database,
+  `env.BRAIN_DB = makeD1(new DatabaseSync(":memory:"))` (`d1shim.ts:121`), created from every
+  migration of the version it serves (`0001`, `0002` and `0004` for version 3) and seeded
+  with `datasets` and `releases` rows plus the fixture's cells, labels, aliases and
+  supercells. A second install adds a second release to the same database,
   sometimes sharing its dataset, for rollover, cursor-rejection and rollback tests.
 - **Fault knobs** become D1 faults: a dataset stuck in `importing`, an unknown
-  `schema_version`, a dataset id that differs from `release.json`, and a hook that throws on
-  statements touching one table.
+  `schema_version`, a NULL `plan_names_from`, a dataset id that differs from `release.json`,
+  and a hook that throws on statements touching one table.
 - **Shim fix.** `_batchExec` decides by `columns()`, and a test runs a CTE inside a batch.
 - **New tests:**
   - no query crosses datasets;
@@ -1332,6 +1469,14 @@ After step 4, step 6 and the cutover (with 6c) are merged:
     send and fails on a full `SCAN` of a shared table (`json_each`, CTEs and FTS MATCH are
     allowed). It also flags every `USE TEMP B-TREE` whose input has no bound (a LIMIT under
     it, a capped `json_each` list or a builder ceiling the test names);
+  - the index plans, as #165's `NAME_KEYS` pins do: for each name statement (the exact
+    tier, both parts of `exactName`, the bridge chunk), `EXPLAIN QUERY PLAN` on the fixture
+    database built from the version's migrations shows the index it must use and the probe
+    it searches on, both with no statistics and with hand-written `sqlite_stat1` rows. So a
+    statement rewritten into a form that names no index (the `IN` chunk) fails it. SQLite numbers a
+    UNIQUE constraint's index by its position in the table (`name_keys`' second UNIQUE is
+    `sqlite_autoindex_name_keys_2`), so the test also lists `pragma_index_list('name_keys')`
+    and fails if a reordered `CREATE TABLE` renames it;
   - a current-release response is cached `immutable`, a previous-release response
     `max-age=300`, and the Cache API key carries the Worker version id;
   - the concurrency gate counts agent API and MCP calls with page misses, and the agent
@@ -1457,7 +1602,90 @@ be promoted. [neutral] PRs can land any time.
      (`mcp.ts:14`, `129-145`, `201-203`; `brain-api.ts:2769-2771`), and the shim fix with the
      new tests.
      - Releasable: it stays dormant until a release lists the sidecar.
-     - Needs the database id from #150, and the migration must be applied before deploy.
+     - Needs the database id from #150, and its migrations must be applied before deploy.
+     - **Plan names last** (section 1, Search, "Plan cells"), in the same PR, because the
+       Worker's statements assume them:
+       - the builder (`build_serving_db.py`): `name_rows` writes plan cells' names after the
+         supercells' names, deciding a plan as `isPlanRow` does (bit 16 of `f` or a
+         `cell:tauceti:` id); `sup_names_from` counts only library cells' label and aka rows;
+         `plan_names_from` is the first plan name's `seq`, or one past the last `seq` when
+         there is none; `hot_prefix_rows` counts plan names toward `HOT_PREFIX_NAMES` and
+         `owner_lists` lists none of them; the sidecar gains `plan_names_from`;
+         `SCHEMA_VERSION` becomes 3; `longest_name` (`build_serving_db.py:502-503`) counts
+         library cells' names only (`seq < plan_names_from`). Its test covers each, with
+         hot-prefix completeness counting plan names. `SIDECAR_SCHEMA`
+         (`build_serving_db.py:59`, `wikilean.brain-serving-tables/v1`) stays `/v1`: its only
+         reader is the importer's equality check (`brain_d1_import.py:353-354`), which runs
+         after the key-set check (`:350-352`) that already refuses a sidecar without
+         `plan_names_from`, and `schema_version` 3 names the shape;
+       - two orderings that follow from plan names last:
+         - `longest_name` is the bridge's candidate bound (Bridge candidates, item 1). Counting
+           plan names in it would let a long roadmap or layer title lengthen every q's
+           candidate list, and candidates go longest first, so a long q could reach the
+           4-chunk bound sooner and drop library matches. Library names only keep the bound
+           as it is without plans. The cost: a plan whose name is longer than every library
+           name and that only the statement pass would find (its name inside q) is missing
+           from the bridge's 404 list, which the static store's `atomsInStatement` would list;
+         - a `path:Plans` container is a supercell, so its names lie in [`sup_names_from`,
+           `plan_names_from`) and the name tiers read it (Search, the order of the hits: each
+           tier lists cells before supercells, so a container in the exact tier ranks ahead
+           of a library cell in the prefix tier). The static store lists every supercell
+           after every cell, and the agent text promises roadmaps after library atoms. So the
+           D1 store's `searchNames` moves a `path:Plans` or `path:Plans/…` hit, told by its id
+           (`isPlansPath`), after every library hit and before the plan cells, and its test
+           pins that order;
+       - the migrations `0002_name_keys_exact.sql`, from #165 (`claude/brain-d1-store`, last
+         commit `b286deeb`), with that PR's importer check for its index (`REQUIRED_INDEXES`,
+         `b286deeb:site/ops/brain_d1_import.py:180`, keyed by schema version, so it gains an
+         entry 3), and `0004_plan_names.sql` (section 4, Schema rule). `0004` is applied before
+         the 3b importer's first command: every command reads `remote_state`, whose select
+         names `plan_names_from`, so without the column the importer can't even prune;
+       - the importer (`brain_d1_import.py`): `SUPPORTED_SCHEMA_VERSIONS` becomes `(3,)`, as
+         #167 set it to `(2,)`, and `REQUIRED_COLUMNS` gains its own frozen entry 3, which has
+         `datasets.plan_names_from`. Version 1's entry stays as it is, so the pruner can still
+         delete a version-1 dataset (step 2's scratch import, say), but the importer no longer
+         imports one. It reads `plan_names_from` from the sidecar, refuses a version-3 sidecar
+         without it or with a value below `sup_names_from` or more than one past the last
+         `name_keys` seq, and registers it with the dataset row. The same change reaches:
+         `CONTROL_COLUMNS` (`:141-145`), which gains `plan_names_from` because the assert at
+         `:178-180` holds the newest `REQUIRED_COLUMNS` entry equal to it; `validate_sidecar`'s
+         expected keys (`:350`); `remote_state`'s select and `DatasetRow` (`:966-982`, `:712`),
+         where `plan_names_from` is optional (`int | None`), because version-1 and version-2
+         rows hold NULL and `int(None)` would raise in `remote_state` and so block the prune of
+         those datasets;
+         `_check_same_dataset`'s tuple (`:1222-1225`), which compares it too; and the refusal
+         text that names only `0001_brain.sql` (`:962-964`), which names every migration the
+         version needs, as #167's does. `test_refuses_an_unsupported_schema_version`
+         (`site/ops/test_brain_d1_import.py:754-762`) takes 2 and 3 as unsupported versions,
+         so it moves to versions 3b does not support;
+       - the test stand-ins, which apply every migration of the version, not `0001_brain.sql`
+         alone: `site/ops/test_brain_d1_import.py:37`, the Worker fixture (section 7; #165's
+         `MIGRATIONS_BRAIN` in `wiki/test/helpers/brain-fixture.ts`), and
+         `scripts/brain_measure/analyze.py:231`, whose name statements (`:302-321`) also take
+         the plan cut;
+       - the readiness select (section 1) reads `plan_names_from` and refuses a NULL, and the
+         Worker reads version 3 only;
+       - the verifier's `name_keys`, `hot_prefixes` and `text_ids` invariants (section 5): the
+         plan range, the supercell range [`sup_names_from`, `plan_names_from`), and no plan
+         among the text owners, which holds today only because plan nodes carry no text.
+         Step 4 writes the serving verification, so whichever of 3b and 4 merges second adds
+         them.
+     - **Its numbers.** `0002_name_keys_exact.sql` is #165's file (the closed first 3b PR),
+       and 3b takes it as it is. The closed step 1b branch (#167,
+       `claude/brain-explorer-tables`), stacked on #165, adds `0003_explorer.sql` and uses
+       serving `schema_version` 2. So 3b takes `schema_version` 3 and `0004_plan_names.sql`,
+       and no number means two things, whichever of the two lands first: a scratch dataset or
+       a hand-applied file made from that branch can't be mistaken for 3b's. The builder
+       writes one version, its newest, so whichever of 1b and 3b merges second writes a
+       version with both changes, each with its own frozen `REQUIRED_COLUMNS` entry, and moves
+       the Worker's readable version with it: 3 if 3b is second, 4 if 1b is.
+       - `0002_name_keys_exact.sql` creates an index, so it is applied while no dataset is
+         present: after step 2's scratch dataset is pruned, and before 3b's first import. Its
+         header allows that, and #165's importer refuses to import without the index.
+       - A version-2 scratch dataset made from #167 would block every 3b import: import step
+         4 is a prune, and the pruner refuses a dataset whose version has no
+         `REQUIRED_COLUMNS` entry (`brain_d1_import.py:1013-1016`). Prune one with #167's
+         importer first.
 4. **Release contract** [affecting, except the canary and bundle parts, which are neutral].
    Section 5 has the details. Releasable, since the static layout is unchanged.
    - One layout function in `authority_contracts.py` for both profiles, a D1 required set,

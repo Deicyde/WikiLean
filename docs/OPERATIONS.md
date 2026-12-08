@@ -76,6 +76,12 @@ not served publicly. Read them from a D1 backup or with
 `wrangler d1 execute <db> --remote --command "SELECT run_id, started_at, errors, notes FROM pipeline_runs WHERE kind='review' ORDER BY created_at DESC LIMIT 5"`,
 or read the error text on the host in `site/cache/.moderate_run.log`.
 
+A review run that crashes outside the per-article code, in the checkpoint flush or
+around the articles (a failed `/api/work` read, say), shows up as review runs +1,
+articles +0, errors +1, and `manage/status.py` reports a run with more errors than
+articles as a crash. Its notes start with `crashed in <mode>:` and the exception, where
+`<mode>` is `flush` for a crash in the flush.
+
 ## Diagnosis checklist for the nightly host
 
 Run these in Terminal inside the host's logged-in desktop session, not over SSH. Claude

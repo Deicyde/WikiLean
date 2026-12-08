@@ -63,6 +63,7 @@ import urllib.parse
 from pathlib import Path
 
 import native_annotations as native
+import native_review
 from types import SimpleNamespace
 
 HERE = Path(__file__).resolve().parent
@@ -303,7 +304,7 @@ def finalize_for_post(existing: list[dict], produced: list[dict],
         counted as veto_adjacent_dropped (F6: shifted-anchor and repinned
         resurrections of human vetoes don't reach the wire).
     """
-    produced = native.preserve_native_items(existing, produced)
+    produced = native_review.check_native_output(existing, produced)
     humans = [a for a in existing if a.get("provenance") == "human"]
     tombs = [a for a in existing if a.get("status") == "rejected"]
     h_by_id = {a["id"]: i for i, a in enumerate(humans)
@@ -379,6 +380,27 @@ def finalize_for_post(existing: list[dict], produced: list[dict],
     return out, stats
 
 
+def drop_deleted_carried(slug: str, current: list[dict], body: dict) -> list[dict]:
+    """A checkpointed payload's annotations, minus the carried items D1 lost.
+
+    The 409 rebase and the checkpoint flush re-finalize a payload built
+    against an older snapshot. A review item in it that the native merge only
+    carried forward — the agent said nothing about it, so none of it is the
+    agent's — and that the article no longer has was deleted by a person in
+    between; re-posting it gives the deletion a fresh id and brings it back.
+    Nothing the agent authored is dropped; the ids come from the merge
+    report's own record, which build_meta put in meta.native_carried.
+    """
+    meta = body.get("meta")
+    carried = meta.get("native_carried") if isinstance(meta, dict) else None
+    annotations, dropped = native_review.drop_deleted_carried(
+        current, body.get("annotations") or [], carried)
+    for name in dropped:
+        print(f"  {slug}: carried review item [{name}] is gone from the article — "
+              f"deleted since this payload was built; not re-posting it", flush=True)
+    return annotations
+
+
 def resolve_token() -> str | None:
     """WIKILEAN_API_TOKEN env var, else PIPELINE_TOKEN from wiki/.dev.vars."""
     tok = os.environ.get("WIKILEAN_API_TOKEN")
@@ -402,6 +424,11 @@ def build_meta(ctx, rec: dict, wire_stats: dict) -> dict:
     ladder = {"restored": 0, "reinserted": 0, "downgrades_blocked": 0,
               "moderation_flags": []}  # F14 dissent (+ step-2 proposals when present) ride meta
     ladder.update(rec.get("ladder") or {})
+    # The native review items this payload only carried forward. It rides with
+    # the payload (and so into the checkpoint) because the 409 rebase and the
+    # flush re-finalize it against a newer article and must not resurrect one a
+    # person deleted in between — see native_review.drop_deleted_carried.
+    carried = (rec.get("native_merge") or {}).get("carried_ids") or []
     return {
         "run_id": ctx.run_id,
         "mode": ctx.mode,
@@ -414,6 +441,7 @@ def build_meta(ctx, rec: dict, wire_stats: dict) -> dict:
         "auth_mode": ctx.auth,
         "ladder": ladder,
         "ids": wire_stats,
+        **({"native_carried": sorted(set(carried))} if carried else {}),
     }
 
 
@@ -648,12 +676,25 @@ def error_sample(jobs: list[dict], token: str | None = None) -> str:
     return f"{len(failed)}/{len(jobs)} errors: " + " | ".join(parts)
 
 
-def build_run_notes(modes: list[str], aborted: bool, sample: str = "") -> str:
-    """pipeline_runs.notes: the mode list, the abort marker, then the error
-    sample, cut to the Worker's cap."""
+CRASH_NOTE_MAX = 600
+
+
+def crash_note(mode: str, exc: BaseException, token: str | None = None) -> str:
+    """'crashed in review: TimeoutExpired: …': the exception that ended a run
+    outside run_jobs' per-job guard, sanitized like a per-article error."""
+    return (f"crashed in {mode}: "
+            + sanitize_error(f"{type(exc).__name__}: {exc}", token, CRASH_NOTE_MAX))
+
+
+def build_run_notes(modes: list[str], aborted: bool, sample: str = "",
+                    crash: str = "") -> str:
+    """pipeline_runs.notes: the mode list, the abort marker, the crash (see
+    crash_note), then the error sample, cut to the Worker's cap. The crash
+    goes before the sample so the cut never reaches it."""
     notes = "modes=" + "+".join(modes) + (" aborted" if aborted else "")
-    if sample:
-        notes += "; " + sample
+    for part in (crash, sample):
+        if part:
+            notes += "; " + part
     return _fit_utf16(notes, RUN_NOTES_MAX)
 
 
@@ -809,18 +850,28 @@ def get_mathlib_sha() -> str | None:
         proc = subprocess.run(["git", "-C", mlib, "rev-parse", "--short", "HEAD"],
                               capture_output=True, text=True, timeout=10)
         return proc.stdout.strip() or None if proc.returncode == 0 else None
-    except OSError:
+    except (OSError, subprocess.SubprocessError):
+        # A hung git raises TimeoutExpired, a SubprocessError and not an
+        # OSError; on 2026-11-09 one escaped make_ctx and ended the night's
+        # review. The sha only labels revisions.meta, so it never stops a run.
         return None
 
 
 def get_prompt_sha(ba_mod, mode: str) -> str:
-    """First 12 hex of sha256 over the system prompts the mode uses (Agent 1's
-    mode-specific prompt + the shared Agent 2 prompt) and the agents' sandbox
-    version (site/agent_sandbox.py SANDBOX_VERSION)."""
+    """First 12 hex of sha256 over everything that decides what the agents see:
+    Agent 1's mode-specific prompt, the shared Agent 2 prompt, both native
+    prompts, the review-mode proposal guidance when it is on, the agents'
+    sandbox version (site/agent_sandbox.py SANDBOX_VERSION) and the
+    agent-facing view of stored review items (site/native_review.py
+    VIEW_VERSION)."""
     if ba_mod is None:
         return "unavailable"
     a1 = ba_mod.MODERATE_AGENT1_SYSTEM if mode == "review" else ba_mod.AGENT1_SYSTEM
     parts = a1 + "\n" + ba_mod.AGENT2_SYSTEM
+    # Native articles run the native prompts instead; they are the live cohort
+    # boundary for every converted article, so they must move the sha too.
+    for native_prompt in ("NATIVE_AGENT1_SYSTEM", "NATIVE_AGENT2_SYSTEM"):
+        parts += "\n" + getattr(ba_mod, native_prompt, "")
     # Step 2: the proposal guidance changes Agent 2's review-mode prompt, so it must
     # move prompt_sha when enabled (else the two cohorts look identical in research).
     if mode == "review" and getattr(ba_mod, "_PROPOSALS", False):
@@ -830,6 +881,11 @@ def get_prompt_sha(ba_mod, mode: str) -> str:
     sandbox = getattr(ba_mod, "SANDBOX_VERSION", "")
     if sandbox:
         parts += "\n" + sandbox
+    # The native review runs on a projection of the stored items, not the
+    # items: review_view hands the agents reference stubs in place of the
+    # selections. That is the same kind of cohort boundary as the sandbox —
+    # the agents saw something different with no prompt text moving.
+    parts += "\n" + native_review.VIEW_VERSION
     return hashlib.sha256(parts.encode("utf-8")).hexdigest()[:12]
 
 
@@ -1038,9 +1094,10 @@ async def _write_article(ctx, slug: str, body: dict, method: str,
             rebased = True
             art, status = await get_article(ctx.api_base, slug, ctx.token)
             if art is not None:
+                current = art.get("annotations") or []
+                annotations = drop_deleted_carried(slug, current, body)
                 try:
-                    posted, wire = finalize_for_post(
-                        art.get("annotations") or [], body.get("annotations") or [])
+                    posted, wire = finalize_for_post(current, annotations)
                 except native.NativeAnnotationError as exc:
                     print(f"  {slug}: native rebase needs review ({exc}); checkpoint kept", flush=True)
                     return 409, {"error": "native_rebase_needs_review"}, rebased
@@ -1118,9 +1175,10 @@ async def flush_pending(ctx, pending_dir: Path | None = None) -> dict:
             stats["failed"] += 1
             print(f"  {slug}: re-GET failed ({st}) — keeping checkpoint", flush=True)
             continue
+        current = art.get("annotations") or []
         try:
             posted, wire = finalize_for_post(
-                art.get("annotations") or [], body.get("annotations") or [])
+                current, drop_deleted_carried(slug, current, body))
         except native.NativeAnnotationError as exc:
             stats["failed"] += 1
             print(f"  {slug}: native checkpoint needs review ({exc}); kept", flush=True)
@@ -1183,7 +1241,13 @@ async def process_review(job: dict, ctx, sem: "_AbortingSem | asyncio.Semaphore"
               f"the legacy/live HTML", flush=True)
 
     if ctx.dry_run:
-        posted, wire = finalize_for_post(existing, existing)
+        # The same guard the live path has: a stored article the tripwire
+        # cannot pass is one article's error, not an aborted run.
+        try:
+            posted, wire = finalize_for_post(existing, existing)
+        except native.NativeAnnotationError as exc:
+            rec["error"] = f"native_output_needs_review: {exc}"
+            return rec
         meta = build_meta(ctx, {}, wire)
         print(f"  DRY-RUN {slug}: would POST base_version={base_version} "
               f"annotations={len(posted)} revid_reviewed={target_revid} "
@@ -1200,6 +1264,18 @@ async def process_review(job: dict, ctx, sem: "_AbortingSem | asyncio.Semaphore"
         return rec
     # F14: surface harvested agent dissent on human annotations in the run log
     # (it also rides meta.ladder.moderation_flags via build_meta).
+    # The native merge carries stored selections and items forward itself; say
+    # what it carried, so a silently unreviewed item is visible in the run log.
+    merged = arec.get("native_merge") or {}
+    if merged:
+        counts = {key: value for key, value in merged.items() if not isinstance(value, list)}
+        print(f"  ~ {slug}: native merge {json.dumps(counts, ensure_ascii=False)}", flush=True)
+        for entry in merged.get("rejections") or []:
+            print(f"  ⚑ {slug}: agent disputes selection {entry.get('ref')} of "
+                  f"[{entry.get('item')}]: {entry.get('reason')}", flush=True)
+        for entry in merged.get("skipped_items") or []:
+            print(f"  ! {slug}: review item [{entry.get('item')}] kept unchanged: "
+                  f"{entry.get('reason')}", flush=True)
     for pair in (arec.get("ladder") or {}).get("moderation_flags") or []:
         fid, flag = (pair + [None, None])[:2] if isinstance(pair, list) else (None, pair)
         print(f"  ⚑ {slug}: moderation_flag on human annotation "
@@ -1674,57 +1750,80 @@ def main() -> int:
         st = asyncio.run(flush_pending(args))
         return 0 if st["failed"] == 0 else 2
 
-    # Before any real run, flush prior checkpoints first — recovered articles
-    # update last_reviewed_version, so /api/work won't re-pick them and burn
-    # agent tokens re-doing work that's already finalized on disk.
-    if not args.dry_run:
-        asyncio.run(flush_pending(args))
-
     # F3: wp-update FIRST (zero-token stage-0 re-pins clear wp_drifted), then
     # review (job list fetched fresh afterwards — see module docstring), then new.
     modes = (["wp-update", "review", "new"] if args.command == "all"
              else [args.command])
-    print(f"moderate run {args.run_id}: modes={modes} limit={args.limit} "
-          f"auth={args.auth}{' DRY-RUN' if args.dry_run else ''} "
-          f"api={args.api_base}")
 
     rc = 0
     budget_left = args.budget_tokens
+    # Taken again after the flush below; only a run that crashes in the flush
+    # keeps this earlier start, so its row spans the flush.
     started_at = int(time.time() * 1000)
     totals = zero_stats()
     job_results: list[dict] = []
-    for mode in modes:
-        if mode in ("review", "new") and not args.dry_run:
-            # Mathlib seed-decl leads for Agent 2 (cheap disk read, load once).
-            if not args.seed_decls:
-                _import_ba(args.auth)
-                _, args.seed_decls = ba.load_articles()
-        args.budget_tokens = budget_left
-        mode_rc, stats = run_mode(mode, args, token)
-        for k in totals:
-            totals[k] += stats.get(k) or 0
-        job_results += stats.get("jobs") or []
-        if budget_left is not None:
-            budget_left = max(0, budget_left - stats.get("tokens", 0))
-        rc = max(rc, mode_rc)
-        if mode_rc == 3:
-            print(f"aborted during {mode} — skipping remaining modes")
-            break
 
-    # P2c: register the run in pipeline_runs (REAL runs only — a dry run makes
-    # no writes anywhere, telemetry included). register_run only ever warns;
-    # a 404 from a not-yet-deployed /api/runs cannot fail the runner.
-    agent_mode = ("review" if args.command in ("review", "all")
-                  else "new" if args.command == "new" else None)
-    # The error text otherwise lives only in this host's site/cache logs;
-    # carrying a sanitized sample in notes makes a failing night diagnosable
-    # from D1 (wrangler d1 execute --remote) without access to the host.
-    sample = error_sample(job_results, token)
-    maybe_register_run(
-        args, token, started_at, totals,
-        model=ba.MODEL if ba is not None else None,
-        prompt_sha=get_prompt_sha(ba, agent_mode) if agent_mode else None,
-        notes=build_run_notes(modes, rc == 3, sample))
+    def register(crash: str = "") -> None:
+        # P2c: register the run in pipeline_runs (REAL runs only — a dry run
+        # makes no writes anywhere, telemetry included). register_run only ever
+        # warns; a 404 from a not-yet-deployed /api/runs cannot fail the runner.
+        agent_mode = ("review" if args.command in ("review", "all")
+                      else "new" if args.command == "new" else None)
+        # The error text otherwise lives only in this host's site/cache logs;
+        # carrying a sanitized sample in notes makes a failing night diagnosable
+        # from D1 (wrangler d1 execute --remote) without access to the host.
+        sample = error_sample(job_results, token)
+        maybe_register_run(
+            args, token, started_at, totals,
+            model=ba.MODEL if ba is not None else None,
+            prompt_sha=get_prompt_sha(ba, agent_mode) if agent_mode else None,
+            notes=build_run_notes(modes, rc == 3, sample, crash))
+
+    mode = "flush"
+    try:
+        # Before any real run, flush prior checkpoints first — recovered
+        # articles update last_reviewed_version, so /api/work won't re-pick
+        # them and burn agent tokens re-doing work that's already finalized
+        # on disk.
+        if not args.dry_run:
+            asyncio.run(flush_pending(args))
+        print(f"moderate run {args.run_id}: modes={modes} limit={args.limit} "
+              f"auth={args.auth}{' DRY-RUN' if args.dry_run else ''} "
+              f"api={args.api_base}")
+        started_at = int(time.time() * 1000)
+        for mode in modes:
+            if mode in ("review", "new") and not args.dry_run:
+                # Mathlib seed-decl leads for Agent 2 (cheap disk read, load once).
+                if not args.seed_decls:
+                    _import_ba(args.auth)
+                    _, args.seed_decls = ba.load_articles()
+            args.budget_tokens = budget_left
+            mode_rc, stats = run_mode(mode, args, token)
+            for k in totals:
+                totals[k] += stats.get(k) or 0
+            job_results += stats.get("jobs") or []
+            if budget_left is not None:
+                budget_left = max(0, budget_left - stats.get("tokens", 0))
+            rc = max(rc, mode_rc)
+            if mode_rc == 3:
+                print(f"aborted during {mode} — skipping remaining modes")
+                break
+    except (Exception, SystemExit) as e:
+        # run_jobs confines an article's crash to that article. A crash around
+        # it (2026-11-09: a git timeout in make_ctx), a failed checkpoint read
+        # in the flush, or fetch_work's exit on a failed /api/work ends the
+        # run before the registration below, which left that night without a
+        # pipeline_runs row. Register it here, with the error in notes, then
+        # re-raise: the traceback and the exit status the nightly wrapper logs
+        # stay as they were, and the call below never runs, so a run
+        # registers once. GET /api/runs serves counts and no notes, so the
+        # crash also counts as one error that no article accounts for:
+        # article errors never outnumber articles, and manage/status.py reads
+        # more errors than articles as a crash, not a night with no work.
+        totals["errors"] += 1
+        register(crash_note(mode, e, token))
+        raise
+    register()
     return rc
 
 

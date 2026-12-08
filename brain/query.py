@@ -208,6 +208,39 @@ def atom(key: str, args=None) -> tuple[str, dict] | None:
     return (aid, e) if e is not None else None
 
 
+def plan_mark(aid: object) -> dict:
+    """`plan: true` for a Tau Ceti plan cell or a `path:Plans` container, as the API marks
+    one (brain/SCHEMA.md "Plan cells"); nothing for a library atom."""
+    plan = isinstance(aid, str) and (aid.startswith(("cell:tauceti:", "path:Plans/"))
+                                     or aid == "path:Plans")
+    return {"plan": True} if plan else {}
+
+
+def _plan_first(row: dict) -> dict:
+    """`row` with `plan: true` as its first key, so a window that cuts the text anywhere
+    (site/search_tools.py's 6,000 characters) never shows a roadmap's id without it."""
+    return {"plan": True, **{k: v for k, v in row.items() if k != "plan"}}
+
+
+def marked(row: object) -> object:
+    """A synapse row, marked first when its partner is a plan (by the id: a partner row
+    carries no `f`). A library row, or anything that is no row, comes back as it was."""
+    if not isinstance(row, dict) or not plan_mark(row.get("id")):
+        return row
+    return _plan_first(row)
+
+
+def partners(rows: object) -> object:
+    """A card's synapse rows as the API lists them: each marked, library partners before
+    roadmaps (SCHEMA "Order"), shard order (heaviest first) kept within each group. A
+    release without plans prints the rows it printed before, and so does a `syn` that is
+    no list (null, say)."""
+    if not isinstance(rows, list):
+        return rows
+    return sorted((marked(s) for s in rows),
+                  key=lambda s: isinstance(s, dict) and s.get("plan") is True)
+
+
 def _fail(msg: str, **kw) -> int:
     print(json.dumps({"ok": False, "error": msg, **kw}))
     return 1
@@ -218,7 +251,9 @@ def cmd_cell(args) -> int:
     if got is None:
         return _fail("unresolvable key (no atom owns it)", key=args.key)
     aid, e = got
-    print(json.dumps({"ok": True, "key": args.key, "id": aid, **e}, ensure_ascii=False))
+    print(json.dumps({"ok": True, "key": args.key, "id": aid, **plan_mark(aid), **e,
+                      **({"syn": partners(e["syn"])} if "syn" in e else {})},
+                     ensure_ascii=False))
     return 0
 
 
@@ -230,7 +265,7 @@ def cmd_organs(args) -> int:
     organs = e.get("organs", [])
     if args.kind:
         organs = [o for o in organs if o["kind"] == args.kind]
-    print(json.dumps({"ok": True, "key": args.key, "id": aid, "organs": organs,
+    print(json.dumps({"ok": True, "key": args.key, "id": aid, **plan_mark(aid), "organs": organs,
                       "counts": e.get("counts")}, ensure_ascii=False))
     return 0
 
@@ -243,12 +278,16 @@ def cmd_neighborhood(args) -> int:
     aid, e = got
 
     if not args.full:
-        syn = [s for s in e.get("syn", [])
-               if not kinds or (set(s.get("kinds", {})) & kinds)]
+        # a `syn` that is no list (malformed shard data) lists no synapses, rather than
+        # each of its characters or keys as one
+        raw = e.get("syn", [])
+        syn = [s for s in (raw if isinstance(raw, list) else [])
+               if not kinds or (isinstance(s, dict) and set(s.get("kinds", {})) & kinds)]
         if kinds:  # filter the traces too — asking for `depends` must not dump `links`
             syn = [{**s, "traces": [t for t in s.get("traces", []) if t["kind"] in kinds]}
                    for s in syn]
-        print(json.dumps({"ok": True, "id": aid, "synapses": syn,
+        syn = partners(syn)
+        print(json.dumps({"ok": True, "id": aid, **plan_mark(aid), "synapses": syn,
                           "returned": len(syn),
                           "counts": e.get("counts"),
                           # the shard trims traces per synapse (`tt` = the true
@@ -277,16 +316,16 @@ def cmd_neighborhood(args) -> int:
         weight = s.get("w", s.get("weight"))
         if neighbor is None or weight is None or "kinds" not in s:
             raise ValueError("brain store returned a malformed synapse")
-        row = {"id": neighbor, "w": weight,
-               "kinds": s["kinds"], "traces": traces}
+        row = {**plan_mark(neighbor), "id": neighbor, "w": weight, "kinds": s["kinds"],
+               "traces": traces}
         if s.get("truncated"):
             row["truncated"] = s["truncated"]
         out.append(row)
-    out.sort(key=lambda s: (-s["w"], s["id"]))
+    out.sort(key=lambda s: ("plan" in s, -s["w"], s["id"]))  # library partners first
     if not out:
-        return _fail("no synapses (or unknown atom)", id=aid)
-    print(json.dumps({"ok": True, "id": aid, "synapses": out, "returned": len(out),
-                      "full": True,
+        return _fail("no synapses (or unknown atom)", id=aid, **plan_mark(aid))
+    print(json.dumps({"ok": True, "id": aid, **plan_mark(aid), "synapses": out,
+                      "returned": len(out), "full": True,
                       "_prov_table": _metadata(store, "synapses").get("prov")},
                      ensure_ascii=False))
     return 0
@@ -297,7 +336,7 @@ def cmd_path(args) -> int:
     if got is None:
         return _fail("unresolvable key (no atom owns it)", key=args.key)
     aid, e = got
-    print(json.dumps({"ok": True, "id": aid, "breadcrumb": e.get("breadcrumb", []),
+    print(json.dumps({"ok": True, "id": aid, **plan_mark(aid), "breadcrumb": e.get("breadcrumb", []),
                       "supercells": e.get("cell", {}).get("supercells")},
                      ensure_ascii=False))
     return 0
@@ -308,7 +347,8 @@ def cmd_supercell(args) -> int:
     e = supercell_entry(path)
     if e is None:
         return _fail("unknown supercell", path=path)
-    print(json.dumps({"ok": True, **e}, ensure_ascii=False))
+    print(json.dumps({"ok": True, **plan_mark(path), **e,
+                      **({"syn": partners(e["syn"])} if "syn" in e else {})}, ensure_ascii=False))
     return 0
 
 
@@ -320,6 +360,9 @@ def cmd_search(args) -> int:
     exact match loses to whatever mentions the phrase first."""
     q = args.text.casefold()
     starts, contains = [], []
+    # A Tau Ceti plan cell (facet bit 16) ranks after every atom and supercell: a
+    # roadmap is titled like the topic it plans (brain/SCHEMA.md "Plan cells").
+    plans: list[dict] = []
 
     def add(row: dict, names: list[str]) -> None:
         names = [n.casefold() for n in names if n]
@@ -330,13 +373,19 @@ def cmd_search(args) -> int:
 
     if args.type != "supercell":
         for r in _load("labels.json") or []:
-            add(r, [r.get("label") or ""] + list(r.get("aka") or []))
+            names = [r.get("label") or ""] + list(r.get("aka") or [])
+            # the bit or the id, as the Worker reads a labels row (brain.ts isPlanRow)
+            if r.get("f", 0) & (1 << 16) or plan_mark(r.get("id")):
+                if any(q in n.casefold() for n in names if n):
+                    plans.append(_plan_first(r))
+                continue
+            add(r, names)
     if args.type == "supercell" or not args.type:
         f = _load("supercells.json") or {}
         for path, e in (f.get("supercells") or {}).items():
-            add({"id": path, "label": e.get("label"), "kind": "supercell"},
+            add({**plan_mark(path), "id": path, "label": e.get("label"), "kind": "supercell"},
                 [e.get("label") or ""] + [o.get("label") or "" for o in e.get("organs") or []])
-    hits = (starts + contains)[: args.limit]
+    hits = (starts + contains + plans)[: args.limit]
     print(json.dumps({"ok": True, "query": args.text, "hits": hits}, ensure_ascii=False))
     return 0
 
@@ -364,7 +413,8 @@ def main() -> int:
         p.set_defaults(fn=cmd_cell)
     p = sub.add_parser("organs"); p.add_argument("key")
     _add_backend_argument(p)
-    p.add_argument("--kind", choices=["concept", "decl", "page", "article", "statement"])
+    p.add_argument("--kind", choices=["concept", "decl", "page", "article", "statement",
+                                      "plan"])
     p.set_defaults(fn=cmd_organs)
     p = sub.add_parser("neighborhood"); p.add_argument("key")
     _add_backend_argument(p)

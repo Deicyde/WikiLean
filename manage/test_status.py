@@ -216,6 +216,29 @@ def test_review_from_runs_healthy_stale_empty_and_zero_article():
     assert status.review_from_runs([], now)[1] == ["no review run has been reported"]
 
 
+def test_review_from_runs_flags_crashed_runs():
+    """site/moderate.py registers a run that crashed outside the per-article
+    code with 0 articles and 1 error. Such a night used to register nothing,
+    which the staleness alert caught after 36 h; its fresh row must not read
+    as a night with no work."""
+    now = time.time()
+    runs = json.loads(_api_runs((3, 0, 1, 0, None), (5, 0, 1, 0, None),
+                                (27, 15, 2, 400000, None)))["runs"]
+    lines, alerts = status.review_from_runs(runs, now)
+    assert lines[0].startswith("  review     last run 3h ago: 0 articles · 1 errors · 0 tokens"), lines
+    assert alerts == ["nightly review failing: the last 2 run(s) had errors exceed articles "
+                      "(1/0), so a run crashed; see docs/OPERATIONS.md"], alerts
+    with tempfile.TemporaryDirectory() as td:   # the /stats fallback sees the totals
+        state = Path(td) / "s.json"
+        t0 = time.time() - 30 * HOUR
+        status.review_health(_stats_html((118, 1776, 858, 26345645)), t0, state)
+        _, alerts = status.review_health(_stats_html((120, 1776, 860, 26345645)),
+                                         t0 + 24 * HOUR, state)
+    assert len(alerts) == 1 and alerts[0].startswith("nightly review failing: 2 run(s) since "), alerts
+    assert alerts[0].endswith(", errors exceed articles (2/0), so a run crashed; "
+                              "see docs/OPERATIONS.md"), alerts
+
+
 def test_review_health_delta_alerts_persists_and_clears():
     with tempfile.TemporaryDirectory() as td:
         state = Path(td) / "s.json"
@@ -280,6 +303,10 @@ def test_review_alerts_each_condition_alone():
     assert "tokens unchanged" in a and "errors equal" not in a, a
     (a,) = status.review_alerts(prev, {"runs": 12, "articles": 180, "errors": 35, "tokens": 9000})
     assert "errors equal articles (30/30)" in a and "tokens unchanged" not in a, a
+    assert "exceed" not in a, a
+    (a,) = status.review_alerts(prev, {"runs": 11, "articles": 150, "errors": 6, "tokens": 1000})
+    assert "errors exceed articles (1/0), so a run crashed" in a, a
+    assert "errors equal" not in a and "tokens unchanged" not in a, a
     assert status.review_alerts(prev, {"runs": 11, "articles": 150, "errors": 5,
                                        "tokens": 1000}) == [], "zero-article run"
     assert status.review_alerts(prev, {**prev}) == []

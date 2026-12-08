@@ -43,16 +43,26 @@ export const SEARCHBOX_CSS = `
    input, so left-anchoring can never overflow the right edge. */
 @media (max-width:640px){
 /* iOS zooms the page when a focused input's font-size is < 16px (same fix as
-   the flag comment box in style.css). */
-.wl-search{width:130px;font-size:16px}
+   the flag comment box in style.css). The box takes a row of its own rather
+   than the 130px left over beside the nav, which showed "Search artic" and
+   could not be read while it was typed in (the UX audit of 2026-12-02, B8).
+   That row is the nav's first, above the links, because the box is the nav's
+   first child: no order property, so what is drawn first is also reached first by Tab
+   (WCAG 2.4.3; with order:10 it was drawn last and focused first). */
+.wl-searchbox{flex:1 1 100%}
+.wl-search{width:100%;max-width:none;font-size:16px}
 .wl-search-list{max-width:calc(100vw - 40px)}
 }
 `;
 
+// The box searches the OLD annotation plane (GET /api/articles), not the formalization
+// reader, so it says which: on /articles it sat 300px from a box that searched the other
+// plane under the same word (the UX audit of 2026-12-02, item 7). That page no longer
+// renders it at all — a page with its own search gets one box.
 export const SEARCHBOX_HTML =
   `<span class="wl-searchbox">` +
-  `<input id="wl-search" class="wl-search" type="search" placeholder="Search articles" ` +
-  `aria-label="Search articles" autocomplete="off" role="combobox" ` +
+  `<input id="wl-search" class="wl-search" type="search" placeholder="Search annotated articles" ` +
+  `aria-label="Search annotated articles" autocomplete="off" role="combobox" ` +
   `aria-expanded="false" aria-controls="wl-search-list" aria-autocomplete="list">` +
   `<div id="wl-search-list" class="wl-search-list" role="listbox" aria-label="Article matches" hidden></div>` +
   `</span>`;

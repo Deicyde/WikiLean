@@ -303,8 +303,12 @@ machine. It exports, encrypts to the same recipients, and keeps only
 `wikilean-<ts>.sql.age`. The plaintext lives in a private temp directory and is
 deleted as soon as it is encrypted. Like the workflow, it refuses to export if
 age or the recipients are missing or invalid, or if age would skip a line (such
-as an unsupported SSH key type). Run it from the repository root; it writes
-`wiki/backups/wikilean-<ts>.sql.age`:
+as an unsupported SSH key type). In a terminal it then asks before exporting,
+since Wrangler warns that the database cannot serve queries until the export
+finishes: Enter, `y` or `yes` goes ahead, and any other answer stops it with
+exit status 1 and nothing exported. Without a terminal, as under cron, it
+exports without asking, as the workflow does. Run it from the repository root;
+it writes `wiki/backups/wikilean-<ts>.sql.age`:
 
 ```bash
 cd wiki

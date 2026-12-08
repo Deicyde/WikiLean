@@ -24,6 +24,7 @@ import { getUser, requireRole, registerAuthRoutes } from "./auth.js";
 import { scheduled } from "./drift.js";
 import {
   injectArticlesSummary,
+  injectSlugRobots,
   injectAuthAndEditor,
   historyPage,
   recentChangesPage,
@@ -37,7 +38,7 @@ import {
   type StatsEventCell,
   type UserProfileRow,
 } from "./pages.js";
-import { aboutPage, contributePage, landingPage, sitemapXml } from "./home.js";
+import { aboutPage, contributePage, landingPage, SITEMAP_MAX_READER_PAGES, sitemapXml } from "./home.js";
 import { wikifunctionsPage } from "./wikifunctions.js";
 import { wikifunctionsVerifyPage } from "./wikifunctions-verify.js";
 import { registerReviewRoutes } from "./review.js";
@@ -50,7 +51,7 @@ import { registerRepoRoutes } from "./repos.js";
 import { AGENT_MODEL_MAX, AGENT_PENDING_PER_ARTICLE, AGENT_PENDING_TOTAL, editLimitKey, registerAgentRoutes } from "./agents.js";
 import { registerNativeMigrationRoutes } from "./native-migration-api.js";
 import { registerCompanionRoutes } from "./companion.js";
-import { articlesExample, articlesHref, articlesSummaryFor, registerArticlesRoutes } from "./articles.js";
+import { articlesExample, articlesHref, articlesSitemapPages, articlesSummaryFor, registerArticlesRoutes } from "./articles.js";
 import { articlesSummaryBox } from "./articles-render.js";
 import {
   NATIVE_SCHEMA_VERSION, isNativeItem, validateNativeItems,
@@ -229,7 +230,15 @@ async function renderArticleBase(env: Env, row: ArticleRow): Promise<string> {
   // on the dark surface).
   // v22: the Ledger restyle — the page template carries the shared site header
   // (src/site-shell.ts) instead of its own copy, and links style.css?v=12.
-  const cacheKey = `render:v22:${slug}:${row.version}`;
+  // v23: style.css?v=13 (the /articles key is a closed fold and the sortable column
+  // heads carry a mark), from the UX-audit pass of 2026-12-02.
+  // v24: the revision's own markup is repaired for accessibility as it is served
+  // (engine/a11y.ts), and script.js?v=9 makes one control of an annotation that wraps
+  // the article's links instead of two (the same pass, B12).
+  // v25: script.js?v=10, whose Alt+ArrowDown takes the keyboard into the tooltip of an
+  // annotation that wraps links, and the header search box drawn above the nav links
+  // on a narrow screen, where Tab reaches it first (engine/searchbox.ts).
+  const cacheKey = `render:v25:${slug}:${row.version}`;
   const cached = await env.RENDER_CACHE.get(cacheKey);
   if (cached) return cached;
 
@@ -239,7 +248,7 @@ async function renderArticleBase(env: Env, row: ArticleRow): Promise<string> {
   // all 709 rows carry a non-null revid, so this log line firing means a
   // create/seed path regressed.
   if (row.revid === null) {
-    console.log(JSON.stringify({ event: "render-null-revid", slug, resolved_revid: wp.revid }));
+    console.error(JSON.stringify({ event: "render-null-revid", slug, resolved_revid: wp.revid }));
   }
 
   const annotations = JSON.parse(row.annotations) as Annotation[];
@@ -588,7 +597,10 @@ async function runGuardedArticleBatch(
 // beside the Lean declaration that formalizes it, plus the published build's totals.
 // It never throws, and an unbound or unpublished store simply leaves the block out.
 app.get("/", async (c) => {
-  const cacheKey = "page:home:v15"; // v15: the Ledger restyle — the shared header and style.css?v=12
+  // v16: the home page's one example is the whole sentence the store carries, not the
+  // quote, which the record format caps at twelve words (the UX audit of 2026-12-02, B1).
+  // v17: style.css?v=13.
+  const cacheKey = "page:home:v17";
   const cached = await c.env.RENDER_CACHE.get(cacheKey);
   if (cached) return c.html(cached);
   const html = landingPage(await articlesExample(c.env));
@@ -634,7 +646,7 @@ app.get("/api/articles", async (c) => {
 
 // About describes the current workflow; counts stay with their corpus.
 app.get("/about", async (c) => {
-  const cacheKey = "page:about:v6";  // v6: the Ledger restyle — the shared header and style.css?v=12
+  const cacheKey = "page:about:v7";  // v7: style.css?v=13 (the UX-audit pass of 2026-12-02)
   const cached = await c.env.RENDER_CACHE.get(cacheKey);
   if (cached) return c.html(cached);
   const html = aboutPage();
@@ -643,7 +655,10 @@ app.get("/about", async (c) => {
 });
 
 app.get("/sitemap.xml", async (c) => {
-  const cacheKey = "page:sitemap:v5";  // v5: − /articles, which is now noindex
+  // v6: + /articles and every reader page, − the 778 old /:slug pages (Jack's
+  // decision of 2026-12-02; the UX audit's item 8). v7: the reader section is capped
+  // at the sitemap protocol's 50,000 URLs (home.ts SITEMAP_MAX_URLS).
+  const cacheKey = "page:sitemap:v7";
   const headers = { "Content-Type": "application/xml; charset=utf-8" };
   const cached = await c.env.RENDER_CACHE.get(cacheKey);
   if (cached) return c.body(cached, 200, headers);
@@ -652,7 +667,15 @@ app.get("/sitemap.xml", async (c) => {
     .select({ slug: articles.slug, updatedAt: articles.updatedAt })
     .from(articles)
     .orderBy(articles.slug);
-  const xml = sitemapXml(rows);
+  const readerPages = (await articlesSitemapPages(c.env)).map((page) => ({
+    href: articlesHref(page.pageid, page.title),
+  }));
+  if (readerPages.length > SITEMAP_MAX_READER_PAGES) {
+    console.log(JSON.stringify({
+      event: "sitemap-capped", reader_pages: readerPages.length, listed: SITEMAP_MAX_READER_PAGES,
+    }));
+  }
+  const xml = sitemapXml(rows, readerPages);
   await c.env.RENDER_CACHE.put(cacheKey, xml, { expirationTtl: 3600 });
   return c.body(xml, 200, headers);
 });
@@ -683,11 +706,10 @@ app.get("/favicon.ico", (c) =>
 // is KV-cached with a long TTL; bump the cache key suffix when the page or the
 // embedded data changes.
 app.get("/wikifunctions", async (c) => {
-  // v5: bumped with the Ledger restyle. This page is NOT restyled — wikifunctions.ts
-  // still defines its own .wl-header and palette and links no stylesheet — so its bytes
-  // did not change; the bump only costs one miss. Restyling it onto src/site-shell.ts
-  // and /assets/style.css needs another bump.
-  const cacheKey = "page:wikifunctions:v5";
+  // v6: the page IS on src/site-shell.ts and /assets/style.css now — the shared header,
+  // one <main>, the shared footer and the shared token set (the UX audit of 2026-12-02,
+  // item 10), so its bytes did change.
+  const cacheKey = "page:wikifunctions:v6";
   const cached = await c.env.RENDER_CACHE.get(cacheKey);
   if (cached) return c.html(cached);
   const html = wikifunctionsPage();
@@ -701,9 +723,9 @@ app.get("/wikifunctions", async (c) => {
 // cache pattern; bump the suffix when the page copy changes. Registered before
 // the /:slug catch-all (which only matches a single path segment anyway).
 app.get("/wikifunctions/verify", async (c) => {
-  // v5: bumped with the Ledger restyle, which this page did not get either
-  // (wikifunctions-verify.ts keeps its own header and palette). Its bytes are unchanged.
-  const cacheKey = "page:wikifunctions-verify:v5";
+  // v6: the page is on src/site-shell.ts and /assets/style.css now, with its sibling
+  // (the UX audit of 2026-12-02, item 10).
+  const cacheKey = "page:wikifunctions-verify:v6";
   const cached = await c.env.RENDER_CACHE.get(cacheKey);
   if (cached) return c.html(cached);
   const html = wikifunctionsVerifyPage();
@@ -717,7 +739,8 @@ app.get("/wikifunctions/verify", async (c) => {
 // Annotation blobs are never parsed here. KV-cached with TTL-only
 // invalidation (a write can be up to 5 minutes stale — fine for a dashboard).
 app.get("/stats", async (c) => {
-  const cacheKey = "page:stats:v9"; // v9: the Ledger restyle — the shared header and style.css?v=12
+  // v12: the header search box is drawn above the nav links on a narrow screen (engine/searchbox.ts).
+  const cacheKey = "page:stats:v12"; // v11: a link in a grey paragraph is underlined (quick win 11), and the two planes are not called disjoint
   const cached = await c.env.RENDER_CACHE.get(cacheKey);
   if (cached) return c.html(cached);
   const db = drizzle(c.env.DB);
@@ -3242,7 +3265,7 @@ async function serveArticle(c: Context<{ Bindings: Env }>, slug: string) {
   const formalizationBox = entry ? articlesSummaryBox(entry, articlesPage as string, row.revid) : null;
   // latestRevid/revid feed the per-request staleness banner (rendered by
   // injectAuthAndEditor — never baked into the cached base page).
-  const page = injectArticlesSummary(injectAuthAndEditor(base, {
+  const page = injectSlugRobots(injectArticlesSummary(injectAuthAndEditor(base, {
     slug,
     user,
     annotations: editorItems(annotations as unknown as AnnRecord[]) as unknown as Annotation[],
@@ -3254,7 +3277,7 @@ async function serveArticle(c: Context<{ Bindings: Env }>, slug: string) {
     isWatching,
     proposals,
     ...(slugEditing ? {} : { editingOff: { articlesHref: articlesPage } }),
-  }), formalizationBox);
+  }), formalizationBox), articlesPage);
   return c.html(page);
 }
 

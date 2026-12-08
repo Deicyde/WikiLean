@@ -32,16 +32,22 @@ export const THEME_BOOTSTRAP =
   `(window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light");` +
   `document.documentElement.dataset.theme=t;}catch(e){}})();</script>`;
 
+// aria-pressed says whether dark mode is ON. The server cannot know — the theme is
+// decided in the browser by THEME_BOOTSTRAP — so the markup ships "false" and whatever
+// script owns the toggle sets it from [data-theme] at once (themeToggleScript below, and
+// site/assets/articles.js on the articles plane, whose policy runs no inline script).
 export const THEME_TOGGLE_BUTTON =
-  `<button id="wl-theme-toggle" class="wl-theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">🌓</button>`;
+  `<button id="wl-theme-toggle" class="wl-theme-toggle" type="button" aria-pressed="false" aria-label="Dark mode" title="Toggle dark mode">🌓</button>`;
 
 // The toggle's behaviour, for a page that is not already loading a script that
 // does it. `nonce` is for /agents, whose policy runs inline scripts by nonce.
 export function themeToggleScript(nonce = ""): string {
   const attrs = nonce ? ` nonce="${attr(nonce)}"` : "";
   return `<script${attrs}>(function(){var b=document.getElementById("wl-theme-toggle");if(!b)return;` +
-    `b.addEventListener("click",function(){var r=document.documentElement;` +
-    `var n=r.dataset.theme==="dark"?"light":"dark";r.dataset.theme=n;` +
+    `var r=document.documentElement;` +
+    `var mark=function(){b.setAttribute("aria-pressed",r.dataset.theme==="dark"?"true":"false");};mark();` +
+    `b.addEventListener("click",function(){` +
+    `var n=r.dataset.theme==="dark"?"light":"dark";r.dataset.theme=n;mark();` +
     `try{localStorage.setItem("wl-theme",n);}catch(e){}});})();</script>`;
 }
 

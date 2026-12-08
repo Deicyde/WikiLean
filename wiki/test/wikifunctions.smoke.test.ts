@@ -32,8 +32,8 @@ describe("wikifunctions tracker page", () => {
     // The toggle button.
     expect(html).toContain('id="wl-theme-toggle"');
     expect(html).toContain('class="wl-theme-toggle"');
-    // At least one dark-theme rule, and the shared dark palette anchor color.
+    // The dark palette itself is the shared layer's now, linked rather than restated.
     expect(html).toContain('[data-theme="dark"]');
-    expect(html).toContain("--paper:#1a1816");
+    expect(html).toContain('href="/assets/style.css?v=13"');
   });
 });
