@@ -72,7 +72,11 @@ full source-layer files are excluded.
 **The spend cap is recorded, not enforced.** No watchdog runs on a contributor machine,
 so a person watches the cost and stops the run.
 
-Exit codes: 0 done, 2 refused (the reason on stderr), 3 the command failed.
+Exit codes: 0 done, 2 refused (the reason on stderr), 3 the command failed. Claims mode
+adds two, so a program driving it (the ``wikilean`` CLI's locate unit) can tell a wait
+from a failure (:data:`EXIT_HELP`): 4, the run stage stopped before any task ran, so
+nothing was paid for; 75, try again later (the network, the site's write brake, a rate
+limit, claims closed, or intake still deciding before ``release --reason done``).
 """
 from __future__ import annotations
 
@@ -121,6 +125,42 @@ CLAIM_SCHEMA = "wikilean.contribute.claim/1"
 
 class RunProblem(ValueError):
     """Something a contributor must fix before this machine runs or sends anything."""
+
+
+class RetryLater(RunProblem):
+    """Claims mode: nothing is wrong with the work, and the same command later may go on."""
+
+
+class NotRun(RunProblem):
+    """Claims mode: the run stage stopped before any task ran, so nothing was paid for."""
+
+
+#: Claims mode's exit codes. 0, 2 and 3 mean what they mean in git mode; 4 and 75 are
+#: two kinds of 2 and 3 that a caller must not count as a failure of the work.
+EXIT_DONE, EXIT_REFUSED, EXIT_FAILED, EXIT_NOT_RUN = 0, 2, 3, 4
+#: sysexits.h's EX_TEMPFAIL: "a temporary failure; the user is invited to retry later".
+EXIT_RETRY = 75
+#: The claims API's refusals that say "not now" rather than "no" (wiki/src/claims.ts and
+#: the write brake's answer, which contrib_transport names ``brake``). ``access_changed``
+#: is the Worker's answer to a race with a change of access, and to a renewal at the
+#: claim's seven-day ``expires_at``, which a caller bounds by that time.
+RETRY_CODES = ("brake", "rate_limit", "claims_closed", "claim_quota", "claim_limit",
+               "access_changed")
+EXIT_HELP = """\
+exit codes:
+  0   done
+  2   refused: the reason is on stderr, and it is something to fix
+  3   the command failed
+  claims mode (--claims) adds:
+  4   --stage run stopped before any task ran, because an input is missing, an
+      input is not what its pins say, or a prompt names a path staging did not put
+      there: nothing was paid for
+  75  try again later: the network, the site's write brake, a rate limit, claims
+      closed, another run_package.py --claims in this workdir, or (release --reason
+      done) intake has not decided yet. Nothing is wrong with the work
+"""
+#: The lock that keeps two claims-mode commands out of one working directory.
+LOCK_NAME = ".run_package.lock"
 
 
 #: What exit 2 means: something a contributor can read and fix. Every one of these is
@@ -340,7 +380,8 @@ def staged_notice(log=print) -> None:
 def run_stage(*, repo: Path, workdir: Path, package: str, worker_command: str = "",
               execute: bool = False, model: str | None = None,
               max_cost: float | None = None, reviewer: bool = True,
-              max_attempts: int | None = None, after_task=None, log=print) -> dict:
+              max_attempts: int | None = None, after_task=None, resume: bool = False,
+              log=print) -> dict:
     """``--stage run``: the middle (:mod:`work`). A dry run unless ``--execute``.
 
     A dry run materialises the package, stages every task's working directory, says
@@ -356,7 +397,7 @@ def run_stage(*, repo: Path, workdir: Path, package: str, worker_command: str = 
         run_id=str(manifest.get("run_id") or package), worker_command=worker_command,
         execute=execute, model=model, reviewer=reviewer,
         max_cost=manifest.get("max_cost") if max_cost is None else max_cost, log=log,
-        after_task=after_task, **extra)
+        after_task=after_task, resume=resume, **extra)
 
 
 def seal_stage(*, repo: Path, workdir: Path, package: str, set_id: str, campaign: str,
@@ -430,7 +471,7 @@ def accepted_receipt(*, workdir: Path, base: str, token: str, log=print) -> str:
         try:
             result = submit_mod.status(path.stem, base_url=base, token=token)
         except submission_transport.TransportError as exc:
-            raise RunProblem(f"could not ask intake about {path.stem}: {exc}") from exc
+            raise RetryLater(f"could not ask intake about {path.stem}: {exc}") from exc
         states[path.stem] = (result.get("submission") or {}).get("state")
         if states[path.stem] == "accepted":
             log(f"  accepted : {path.stem}")
@@ -440,7 +481,7 @@ def accepted_receipt(*, workdir: Path, base: str, token: str, log=print) -> str:
                          "sends the sealed set first")
     waiting = [sub for sub, state in states.items() if state in ("queued", "validating")]
     if waiting:
-        raise RunProblem(f"intake has not decided on {', '.join(sorted(waiting))} yet; "
+        raise RetryLater(f"intake has not decided on {', '.join(sorted(waiting))} yet; "
                          "release as done once it accepts one")
     raise RunProblem("intake accepted none of this claim's sets ("
                      + ", ".join(f"{sub[:16]}… {state}" for sub, state in sorted(states.items()))
@@ -463,8 +504,9 @@ def submit_and_link(*, workdir: Path, record_set: Path, base: str, token: str,
     try:
         receipt = submit_set(record_set, base_url=base, execute=execute, token=token,
                              wait_seconds=wait if execute else 0)
-    except (submission_transport.TransportError,
-            submission_transport.intake.build_store.ArticlesError) as exc:
+    except submission_transport.TransportError as exc:
+        raise RetryLater(str(exc)) from exc
+    except submission_transport.intake.build_store.ArticlesError as exc:
         raise RunProblem(str(exc)) from exc
     log(json.dumps(receipt, indent=2))
     if not execute:
@@ -483,19 +525,80 @@ def submit_and_link(*, workdir: Path, record_set: Path, base: str, token: str,
     return receipt
 
 
+def retry_later(exc: BaseException) -> bool:
+    """Whether a claims-mode failure says "not now" rather than "no" (exit 75)."""
+    import submission_transport  # noqa: PLC0415 — contrib_transport's errors are its
+
+    if isinstance(exc, RetryLater):
+        return True
+    code = getattr(exc, "code", None)
+    if isinstance(code, str):
+        status = getattr(exc, "status", None)
+        return code in RETRY_CODES or (isinstance(status, int) and status >= 500)
+    # a TransportError that is no refusal: the site could not be reached, or the answer
+    # was cut off
+    return isinstance(exc, submission_transport.TransportError)
+
+
+def claims_exit(exc: BaseException) -> int:
+    """Claims mode's exit code for what stopped it (:data:`EXIT_HELP`), said on stderr."""
+    if retry_later(exc):
+        print(f"{exc}\n# try again later: nothing is wrong with the work", file=sys.stderr)
+        return EXIT_RETRY
+    if isinstance(exc, NotRun):
+        print(str(exc), file=sys.stderr)
+        return EXIT_NOT_RUN
+    if isinstance(exc, REFUSALS):
+        print(str(exc), file=sys.stderr)
+        return EXIT_REFUSED
+    print(f"the run failed: {exc!r}", file=sys.stderr)
+    return EXIT_FAILED
+
+
+def lock_workdir(workdir: Path):
+    """An exclusive, non-blocking lock on the working directory, or RetryLater.
+
+    Held for the whole command: two commands in one workdir would renew, run and write
+    the same tasks' attempts and documents over each other, and pay for them twice.
+    """
+    import fcntl  # noqa: PLC0415 — POSIX; the contributor machines are macOS and Linux
+
+    workdir.mkdir(parents=True, exist_ok=True)
+    handle = open(workdir / LOCK_NAME, "a+", encoding="utf-8")  # noqa: SIM115
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        raise RetryLater(f"another run_package.py --claims is running in {workdir}; let it "
+                         "finish, or use another --workdir") from None
+    return handle
+
+
 def run_claims(args, stages: tuple[str, ...], machine: str) -> int:
     """Claims mode (``--claims``): every stage against WikiLean's claims API, no work repo.
 
     The working directory stands in for the clone: the claimed package unpacks to
     ``<workdir>/packages/<run id>/``, where ``run_stage`` and ``seal_stage`` read it.
+    A command that may write there holds :func:`lock_workdir` while it runs.
     """
     workdir = Path(args.workdir).expanduser()
-    base = args.base_url
     # read once and taken out of the environment, so no stage's child process inherits it
     token = os.environ.pop(claims_mod.TOKEN_ENV, "")
     if not token:
         raise RunProblem(f"claims mode needs an agent token in ${claims_mod.TOKEN_ENV}: mint "
                          "one at /agents, then read -s it into the environment")
+    # a dry run in a workdir that is not there yet writes nothing, so there is nothing to lock
+    lock = lock_workdir(workdir) if args.execute or workdir.exists() else None
+    try:
+        return _run_claims(args, stages, machine, workdir, token)
+    finally:
+        if lock is not None:
+            lock.close()
+
+
+def _run_claims(args, stages: tuple[str, ...], machine: str, workdir: Path,
+                token: str) -> int:
+    base = args.base_url
     package = None
     for number, stage in enumerate(stages):
         if stage == "claim":
@@ -533,33 +636,8 @@ def run_claims(args, stages: tuple[str, ...], machine: str) -> int:
                                      cache=Path(args.index_cache).expanduser(),
                                      execute=args.execute)
         elif stage == "run":
-            if not claims_mod.live(mine):
-                raise RunProblem(f"the claim on {package} has ended ({mine.get('state')}); "
-                                 "a run of it would not be taken")
-            after_task = None
-            if args.execute:
-                mine = claims_mod.renew(base=base, token=token, workdir=workdir)
-                after_task = claims_mod.renewer(base=base, token=token, workdir=workdir)
-            # the gate code runs on this machine: checked against its commit every time,
-            # and the root it runs in for code the package did not bring
-            target, manifest = claims_mod.fetch_package(base=base, token=token,
-                                                        workdir=workdir, record=mine,
-                                                        execute=args.execute)
-            claims_mod.checked_root(workdir, target, manifest)
-            done = run_stage(repo=workdir, workdir=workdir, package=package,
-                             worker_command=args.worker_command or "", execute=args.execute,
-                             model=args.model, reviewer=not args.no_reviewer,
-                             max_attempts=args.max_attempts, max_cost=args.max_cost,
-                             after_task=after_task)
-            # git mode's run stops and says so; here a stopped run is a failure, so that
-            # nothing driving these stages takes it for a run and goes on to seal it
-            unready = [task for task, got in (done.get("prompts") or {}).items()
-                       if not got.get("ok")]
-            if done.get("missing_inputs") or done.get("refused") or unready:
-                raise RunProblem("the run stopped before any task ran (said above): fill "
-                                 "what is missing and run again, or release the claim "
-                                 "with --stage release --reason sources_mismatch when an "
-                                 "input does not render to its pins")
+            claims_run(args, workdir=workdir, base=base, token=token, package=package,
+                       mine=mine)
         elif stage == "seal":
             pins = package_mod.read(package_mod.package_dir(workdir, package)).get("seal") or {}
             campaign = args.campaign or pins.get("campaign")
@@ -595,8 +673,42 @@ def run_claims(args, stages: tuple[str, ...], machine: str) -> int:
     return 0
 
 
+def claims_run(args, *, workdir: Path, base: str, token: str, package: str,
+               mine: dict) -> dict:
+    """Claims mode's ``--stage run``: checked, renewed, then run, resuming a run cut short."""
+    if not claims_mod.live(mine):
+        raise RunProblem(f"the claim on {package} has ended ({mine.get('state')}); "
+                         "a run of it would not be taken")
+    # the gate code runs on this machine: checked against its commit every time, and
+    # the root it runs in for code the package did not bring, before a renewal spends
+    # the agent's write budget on a run that would be refused
+    target, manifest = claims_mod.fetch_package(base=base, token=token, workdir=workdir,
+                                                record=mine, execute=args.execute)
+    claims_mod.checked_root(workdir, target, manifest)
+    after_task = None
+    if args.execute:
+        claims_mod.renew(base=base, token=token, workdir=workdir)
+        after_task = claims_mod.renewer(base=base, token=token, workdir=workdir)
+    # resume: a task an earlier run finished is not run, or paid for, again
+    done = run_stage(repo=workdir, workdir=workdir, package=package,
+                     worker_command=args.worker_command or "", execute=args.execute,
+                     model=args.model, reviewer=not args.no_reviewer,
+                     max_attempts=args.max_attempts, max_cost=args.max_cost,
+                     after_task=after_task, resume=True)
+    # git mode's run stops and says so; here a stopped run is a failure, so that
+    # nothing driving these stages takes it for a run and goes on to seal it
+    unready = [task for task, got in (done.get("prompts") or {}).items()
+               if not got.get("ok")]
+    if done.get("missing_inputs") or done.get("refused") or unready:
+        raise NotRun("the run stopped before any task ran (said above): fill what is "
+                     "missing and run again, or release the claim with --stage release "
+                     "--reason sources_mismatch when an input does not render to its pins")
+    return done
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0], epilog=EXIT_HELP,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--repo", type=Path,
                         help="a clone of the work repo (git mode; or --claims)")
     parser.add_argument("--claims", action="store_true",
@@ -726,7 +838,10 @@ def main(argv: list[str] | None = None) -> int:
             print("# --stage seal writes a record set and pushes nothing, with or "
                   "without --execute.\n# `--stage results` is what sends it.")
         if args.claims:
-            return run_claims(args, stages, machine)
+            try:
+                return run_claims(args, stages, machine)
+            except (OSError, ValueError, KeyError) as exc:
+                return claims_exit(exc)
         repo = workrepo.check_clone(args.repo)
         if "claim" in stages:
             package = claim(repo=repo, workdir=args.workdir, machine=machine,
