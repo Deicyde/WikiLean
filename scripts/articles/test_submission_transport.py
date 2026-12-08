@@ -94,6 +94,27 @@ class TransportTests(unittest.TestCase):
                     submit.submit(FIXTURE, execute=True, token="fixture-token")
                 self.assertEqual(request.call_count, 1)
 
+    def test_a_refusal_carries_its_status_and_code_and_only_the_network_is_a_failure(self):
+        for status, data, code in ((422, b'{"ok":false,"code":"invalid","error":"no"}', "invalid"),
+                                   (503, b'{"ok":false,"error":"paused","write_mode":"closed"}', "brake"),
+                                   (500, b'{"ok":false,"error":"x"}', "http_error"),
+                                   (502, b"<html>", None)):
+            with self.subTest(status=status), self.assertRaises(transport.TransportError) as caught:
+                transport.response_json(status, data)
+            self.assertEqual((caught.exception.status, caught.exception.code), (status, code))
+            self.assertNotIsInstance(caught.exception, transport.TransportFailure)
+        # a refusal made here, before any request, has no status
+        with self.assertRaises(transport.TransportError) as caught:
+            transport.origin("http://example.com")
+        self.assertIsNone(caught.exception.status)
+
+        class Down:
+            def open(self, *_a, **_k):
+                raise OSError("connection refused")
+        with patch.object(transport.urllib.request, "build_opener", lambda *_a: Down()), \
+                self.assertRaises(transport.TransportFailure):
+            transport.request("https://example.com", "/api/submissions", "fixture-token", body=b"{}")
+
     def test_malformed_successes_are_refused_as_receipts_or_claims(self):
         for result in ({"ok": True}, {"ok": True, "submission": None},
                        {"ok": True, "submission": {"id": "wrong", "state": "accepted"}}):

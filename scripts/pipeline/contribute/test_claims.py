@@ -97,7 +97,7 @@ class FakeApi:
         self.calls.append((path, payload))
         if path in self.unreachable:
             import submission_transport  # noqa: PLC0415 — contrib_transport's error
-            raise submission_transport.TransportError(
+            raise submission_transport.TransportFailure(
                 "could not reach https://wikilean.example (URLError); run again")
         if path == "/api/packages":
             return {"ok": True, "packages": [{
@@ -957,6 +957,121 @@ class ExitCodeTests(ClaimsCase):
             holder.stdin.close()
             holder.wait(timeout=30)
             holder.stdout.close()
+
+
+class SubmissionCauseTests(ClaimsCase):
+    """Finding A: a submission failure is a wait only when its cause is one."""
+
+    def setUp(self):
+        super().setUp()
+        import submission_transport  # noqa: PLC0415
+
+        self.transport = submission_transport
+        self.main("--stage", "claim", "--execute")
+        self.set_dir = self.workdir / run_package.SET_DIR
+        self.set_dir.mkdir()
+        (self.set_dir / "SEAL.json").write_text("{}\n", encoding="utf-8")
+        patcher = patch.object(submission_transport.intake.build_store,
+                               "interpreter_problem", lambda: None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def results(self, *flags: str) -> tuple[int, str]:
+        code, _out, err = self.main("--stage", "results", *flags)
+        return code, err
+
+    def answering(self, status: int, body: dict | bytes):
+        """The real submit client and transport, with the service answering ``status``."""
+        data = body if isinstance(body, bytes) else json.dumps(body).encode("utf-8")
+        return (patch.object(self.transport, "prepare", lambda _d, received_at: (b"{}", "a" * 64)),
+                patch.object(self.transport, "request", lambda *a, **k: (status, data)))
+
+    def test_a_set_the_preflight_refuses_is_a_refusal(self):
+        # the real prepare over a set whose upload is over 4 MiB (intake.verify's envelope)
+        big = {"SEAL.json": b"{}", "records/enwiki-1-1.jsonl": b"x" * (5 * 1024 * 1024)}
+        with patch.object(self.transport.intake.build_store, "read_record_set",
+                          lambda _d: (None, "a" * 64, dict(big))):
+            for flags in ((), ("--execute",)):
+                with self.subTest(flags=flags):
+                    code, err = self.results(*flags)
+                    self.assertEqual(code, run_package.EXIT_REFUSED, err)
+                    self.assertIn("exceeds 4 MiB", err)
+                    self.assertNotIn("try again later", err)
+        self.assertEqual(self.api.links, [])
+
+    def test_a_4xx_from_intake_is_a_refusal(self):
+        for status, body in ((422, {"ok": False, "code": "invalid", "error": "no"}),
+                             (403, {"ok": False, "code": "forbidden", "error": "no"}),
+                             (409, {"ok": False, "code": "conflict", "error": "no"}),
+                             (404, b"not json")):
+            with self.subTest(status=status):
+                first, second = self.answering(status, body)
+                with first, second:
+                    code, err = self.results("--execute")
+                self.assertEqual(code, run_package.EXIT_REFUSED, err)
+                self.assertIn(f"HTTP {status}", err)
+                self.assertNotIn("try again later", err)
+
+    def test_a_5xx_a_429_the_brake_and_the_network_are_retry_later(self):
+        for status, body in ((503, {"ok": False, "code": "unavailable", "error": "later"}),
+                             (502, b"<html>bad gateway</html>"),
+                             (429, {"ok": False, "code": "rate_limit", "error": "slow"}),
+                             (503, {"ok": False, "error": "paused", "write_mode": "closed"})):
+            with self.subTest(status=status, body=body):
+                first, second = self.answering(status, body)
+                with first, second:
+                    code, err = self.results("--execute")
+                self.assertEqual(code, run_package.EXIT_RETRY, err)
+                self.assertIn("try again later", err)
+        # a connection failure, through the real request()
+        import urllib.error  # noqa: PLC0415
+
+        class Down:
+            def open(self, *_a, **_k):
+                raise urllib.error.URLError("connection refused")
+        with patch.object(self.transport, "prepare", lambda _d, received_at: (b"{}", "a" * 64)), \
+                patch.object(self.transport.urllib.request, "build_opener", lambda *_a: Down()):
+            code, err = self.results("--execute")
+        self.assertEqual(code, run_package.EXIT_RETRY, err)
+        self.assertIn("connection failed", err)
+        self.assertTrue(claims_mod.live(claims_mod.held(self.workdir)))
+
+    def test_asking_intake_about_a_receipt_is_classified_by_cause(self):
+        claims_mod.save_receipt(self.workdir, CLAIM_ID,
+                                {"submission": {"id": SUBMISSION_ID, "state": "queued"}})
+        for status, expected in ((404, run_package.EXIT_REFUSED), (500, run_package.EXIT_RETRY)):
+            with self.subTest(status=status), patch.object(
+                    self.transport, "request",
+                    lambda *a, **k: (status, b'{"ok": false, "code": "x", "error": "y"}')):
+                code, _out, err = self.main("--stage", "release", "--reason", "done",
+                                            "--execute")
+            self.assertEqual(code, expected, err)
+            self.assertIn("could not ask intake", err)
+
+    def test_refusals_the_client_makes_itself_are_not_waits(self):
+        import contrib_transport  # noqa: PLC0415
+
+        for call in (lambda: contrib_transport.call("https://wikilean.example", "/api/claims",
+                                                    "bad token\n"),
+                     lambda: contrib_transport.call("https://wikilean.example",
+                                                    "/api/elsewhere", TOKEN)):
+            with self.assertRaises(contrib_transport.TransportError) as caught:
+                call()
+            with self.subTest(error=str(caught.exception)), redirect_stderr(io.StringIO()):
+                self.assertEqual(run_package.claims_exit(caught.exception),
+                                 run_package.EXIT_REFUSED)
+        # the real transport, unreachable: a wait
+        import urllib.error  # noqa: PLC0415
+
+        class Down:
+            def open(self, *_a, **_k):
+                raise urllib.error.URLError("connection refused")
+        with patch.object(contrib_transport.urllib.request, "build_opener", lambda *_a: Down()):
+            with self.assertRaises(contrib_transport.TransportError) as caught:
+                contrib_transport.call("https://wikilean.example", "/api/claims", TOKEN)
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(run_package.claims_exit(caught.exception), run_package.EXIT_RETRY)
+
 
 
 class LeaseEdgeTests(ClaimsCase):

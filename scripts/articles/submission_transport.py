@@ -24,7 +24,18 @@ PATH_RE = re.compile(r"(?:SEAL\.json|universe\.json|sources\.jsonl|records/enwik
 
 
 class TransportError(ValueError):
-    pass
+    """A submission that did not go through; ``status`` and ``code`` are the service's
+    answer when there was one (None for a refusal made here, before any request)."""
+
+    def __init__(self, message: str = "", *, status: int | None = None,
+                 code: str | None = None):
+        super().__init__(message)
+        self.status, self.code = status, code
+
+
+class TransportFailure(TransportError):
+    """The service could not be reached, or its answer was cut off: the same request
+    later may go through, which no other TransportError says."""
 
 
 def sha(data: bytes) -> str:
@@ -115,12 +126,12 @@ def request(base: str, path: str, token: str, *, body: bytes | None = None,
         response = exc
     except (OSError, urllib.error.URLError) as exc:
         # No request/header repr: it may carry the contributor's token.
-        raise TransportError("submission connection failed; reuse the same sealed set to retry") from exc
+        raise TransportFailure("submission connection failed; reuse the same sealed set to retry") from exc
     with response:
         try:
             data = response.read(MAX_BYTES + 1)
         except OSError as exc:
-            raise TransportError("submission response interrupted; reuse the same sealed set to retry") from exc
+            raise TransportFailure("submission response interrupted; reuse the same sealed set to retry") from exc
         if len(data) > MAX_BYTES:
             raise TransportError("submission response exceeds its byte limit")
         return response.code, data
@@ -130,11 +141,15 @@ def response_json(status: int, data: bytes) -> dict:
     try:
         result = json.loads(data)
     except (ValueError, UnicodeError) as exc:
-        raise TransportError(f"submission service returned HTTP {status} without a JSON receipt") from exc
+        raise TransportError(f"submission service returned HTTP {status} without a JSON receipt",
+                             status=status) from exc
     if not isinstance(result, dict) or not result.get("ok") or status not in (200, 202):
-        code = result.get("code", "http_error") if isinstance(result, dict) else "http_error"
-        error = result.get("error", "request refused") if isinstance(result, dict) else "request refused"
-        raise TransportError(f"HTTP {status} ({code}): {str(error)[:1000]}")
+        body = result if isinstance(result, dict) else {}
+        # The write brake answers {ok, error, write_mode} with no code (site-settings.ts).
+        code = body.get("code") or ("brake" if "write_mode" in body else "http_error")
+        error = body.get("error", "request refused")
+        raise TransportError(f"HTTP {status} ({code}): {str(error)[:1000]}", status=status,
+                             code=str(code))
     return result
 
 

@@ -175,7 +175,7 @@ REFUSALS = (RunProblem, package_mod.PackageProblem, results_mod.ResultProblem,
             workdir_mod.WorkdirProblem, task_mod.TaskProblem,
             seal_mod.tally_mod.TallyProblem, seal_mod.corpus_mod.CorpusProblem,
             seal_mod.export_records.ExportProblem, seal_mod.index_mod.IndexProblem,
-            claims_mod.ClaimProblem, claims_mod.transport().Refusal)
+            claims_mod.ClaimProblem, claims_mod.transport().TransportError)
 
 
 def now() -> str:
@@ -471,7 +471,7 @@ def accepted_receipt(*, workdir: Path, base: str, token: str, log=print) -> str:
         try:
             result = submit_mod.status(path.stem, base_url=base, token=token)
         except submission_transport.TransportError as exc:
-            raise RetryLater(f"could not ask intake about {path.stem}: {exc}") from exc
+            raise by_cause(exc, f"could not ask intake about {path.stem}: {exc}") from exc
         states[path.stem] = (result.get("submission") or {}).get("state")
         if states[path.stem] == "accepted":
             log(f"  accepted : {path.stem}")
@@ -505,7 +505,10 @@ def submit_and_link(*, workdir: Path, record_set: Path, base: str, token: str,
         receipt = submit_set(record_set, base_url=base, execute=execute, token=token,
                              wait_seconds=wait if execute else 0)
     except submission_transport.TransportError as exc:
-        raise RetryLater(str(exc)) from exc
+        # by cause: the preflight's refusal (over 4 MiB, or a set intake's checks turn
+        # away) and a 4xx are the same answer every time, so a 2; only the network, a
+        # 429, a 5xx and the brake are a wait
+        raise by_cause(exc, str(exc)) from exc
     except submission_transport.intake.build_store.ArticlesError as exc:
         raise RunProblem(str(exc)) from exc
     log(json.dumps(receipt, indent=2))
@@ -526,18 +529,26 @@ def submit_and_link(*, workdir: Path, record_set: Path, base: str, token: str,
 
 
 def retry_later(exc: BaseException) -> bool:
-    """Whether a claims-mode failure says "not now" rather than "no" (exit 75)."""
+    """Whether a claims-mode failure says "not now" rather than "no" (exit 75).
+
+    By cause: the site could not be reached or its answer was cut off (``TransportFailure``,
+    the only TransportErrors that are the network's), or the service answered 429, 5xx or
+    a code that means not now. Any other answer, and any refusal made here (a malformed
+    token, a path this client does not request), is a 2: the same command later would be
+    refused the same way.
+    """
     import submission_transport  # noqa: PLC0415 — contrib_transport's errors are its
 
-    if isinstance(exc, RetryLater):
+    if isinstance(exc, (RetryLater, submission_transport.TransportFailure)):
         return True
-    code = getattr(exc, "code", None)
-    if isinstance(code, str):
-        status = getattr(exc, "status", None)
-        return code in RETRY_CODES or (isinstance(status, int) and status >= 500)
-    # a TransportError that is no refusal: the site could not be reached, or the answer
-    # was cut off
-    return isinstance(exc, submission_transport.TransportError)
+    code, status = getattr(exc, "code", None), getattr(exc, "status", None)
+    return (isinstance(code, str) and code in RETRY_CODES) \
+        or (isinstance(status, int) and (status == 429 or status >= 500))
+
+
+def by_cause(exc: BaseException, message: str) -> RunProblem:
+    """A submission TransportError as RetryLater or RunProblem, by :func:`retry_later`."""
+    return (RetryLater if retry_later(exc) else RunProblem)(message)
 
 
 def claims_exit(exc: BaseException) -> int:
