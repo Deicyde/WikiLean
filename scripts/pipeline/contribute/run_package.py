@@ -142,8 +142,8 @@ EXIT_DONE, EXIT_REFUSED, EXIT_FAILED, EXIT_NOT_RUN = 0, 2, 3, 4
 EXIT_RETRY = 75
 #: The claims API's refusals that say "not now" rather than "no" (wiki/src/claims.ts and
 #: the write brake's answer, which contrib_transport names ``brake``). ``access_changed``
-#: is the Worker's answer to a race with a change of access, and to a renewal at the
-#: claim's seven-day ``expires_at``, which a caller bounds by that time.
+#: is the Worker's answer to a race with a change of access. A renewal at the claim's
+#: seven-day ``expires_at`` is ``claim_expired``, an end: renew caps the lease there.
 RETRY_CODES = ("brake", "rate_limit", "claims_closed", "claim_quota", "claim_limit",
                "access_changed")
 EXIT_HELP = """\

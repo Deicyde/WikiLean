@@ -117,12 +117,11 @@ class FakeApi:
             code = self.renew_refusals.pop(0) if self.renew_refusals else None
             if code:
                 raise Refusal(409, code, "the claim has ended")
-            if self.now >= self.expires_at:
-                # claims.ts: the UPDATE's claimed_at+max>now fails, the lease has not
-                # lapsed, so the answer is access_changed and not an end code
-                raise Refusal(403, "access_changed",
-                              "contributor access changed during the request")
-            self.lease += 1000
+            if self.now >= self.lease:
+                # claims.ts: a lease that has run out is claim_expired, an end code; and
+                # since renew caps lease_until at expires_at, so is every renewal there
+                raise Refusal(409, "claim_expired", "the claim's lease has run out")
+            self.lease = min(self.lease + 1000, self.expires_at)
             self.claim = self.describe()
             return {"ok": True, "claim": self.claim}
         if path == f"/api/claims/{CLAIM_ID}/submissions":
@@ -1188,22 +1187,35 @@ class LockProblemTests(ClaimsCase):
         self.assertIn("another run_package.py --claims is running", err)
 
 
-
 class LeaseEdgeTests(ClaimsCase):
-    def test_renewing_at_expires_at_is_not_an_end_and_the_run_carries_on(self):
+    def test_renewing_at_expires_at_is_the_end_and_it_is_recorded(self):
+        # N-G: claims.ts caps lease_until at expires_at, so a renewal there finds the lease
+        # run out and answers claim_expired, an end code (never access_changed)
         self.main("--stage", "claim", "--execute")
+        for _ in range(3):
+            claims_mod.renew(base="x", token=TOKEN, workdir=self.workdir, log=lambda _l: None)
+        self.api.lease = self.api.expires_at - 10
+        claims_mod.renew(base="x", token=TOKEN, workdir=self.workdir, log=lambda _l: None)
+        self.assertEqual(claims_mod.held(self.workdir)["lease_until"], self.api.expires_at)
         self.api.now = self.api.expires_at
         lines = []
         after = claims_mod.renewer(base="x", token=TOKEN, workdir=self.workdir,
                                    log=lines.append, every=0)
-        self.assertTrue(after({}))
-        self.assertIn("access_changed", lines[-1])
-        self.assertIn("carrying on", lines[-1])
-        self.assertTrue(claims_mod.live(claims_mod.held(self.workdir)))
-        # the stage that renews says try later, and the caller bounds it by expires_at
+        # the run stops after the task in hand, and the end is recorded
+        self.assertFalse(after({}))
+        self.assertIn("claim_expired", lines[-1])
+        self.assertIn("stopped", lines[-1])
+        self.assertEqual(claims_mod.held(self.workdir)["state"], "ended")
+        # a definite end, not a wait: the run stage refuses, and a new claim may be made
+        code, _out, err = self.main("--stage", "run", "--execute")
+        self.assertEqual(code, run_package.EXIT_REFUSED, err)
+        self.assertIn("has ended", err)
+        before = self.posted("/api/claims")
+        self.api.now, self.api.lease = 1, 1_000_000
         code, _out, err = self.main("--stage", "claim", "--execute")
-        self.assertEqual(code, run_package.EXIT_RETRY, err)
-        self.assertEqual(claims_mod.held(self.workdir)["expires_at"], self.api.expires_at)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.posted("/api/claims"), before + 1)
+        self.assertTrue(claims_mod.live(claims_mod.held(self.workdir)))
 
     def test_the_brake_during_a_run_lets_it_go_on(self):
         self.main("--stage", "claim", "--execute")
