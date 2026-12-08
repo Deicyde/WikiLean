@@ -264,6 +264,28 @@ lease at most every 30 minutes; a renewal refused because the claim ended stops
 it after the task in hand, and what passed is still harvested. `--reason done`
 waits until intake has accepted one of the claim's linked sets.
 
+A paid run that was cut short (the machine slept, the process was killed, a task
+failed) is resumed by running `--stage run --execute` again: a task whose
+`root/attempts/<task>.json` says its gate passed, and whose promoted documents are
+all still in `root/findings/<task>/`, is not run or paid for again, and the harvest
+seals the same set an uninterrupted run would have. A task whose gate refused, or
+whose promoted documents are gone, runs again. The runner starts the gate with
+`python3 -I -B`, so it writes no `__pycache__` into the root and reads nothing from
+`PYTHONPATH`; a `__pycache__` left in `root/` or `root/gate/` is deleted before the
+root is checked. The gate also puts directories outside the root on its
+`sys.path` (`<workdir>/../site` among them), so a workdir where one of those exists
+is refused: keep the workdir out of your WikiLean checkout, as in the example. One
+command at a time holds a workdir; a second one exits 75 at once.
+
+Exit codes: `0` done; `2` refused, with the reason on stderr, and it is something
+to fix; `3` the command failed; `4` `--stage run` stopped before any task ran (an
+input is missing, an input is not what its pins say, or a prompt names a path
+staging did not put there), so nothing was paid for; `75` try again later: the
+site could not be reached, the write brake is on, a rate limit or quota answered,
+claims are closed, another command holds the workdir, or `--reason done` found
+intake still deciding. Nothing is wrong with the work after a `75`, and a program
+driving these stages should not count it as a failure.
+
 Operator side: upload the package's transport envelope to
 `packages/v1/<sha256>.json` in the contributor bucket, then publish it with the
 pipeline bearer: `POST /api/packages` with `run_id`, `envelope_sha256`, `bytes`,

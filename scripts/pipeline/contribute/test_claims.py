@@ -69,6 +69,11 @@ class FakeApi:
         self.lease = 1_000_000
         self.renew_refusals: list[str | None] = []   # one per renew, None to answer
         self.claim_states: list[str] = []            # what each POST /api/claims answers
+        self.claim_refusals: list[str] = []          # a refusal code per POST /api/claims
+        self.release_refusals: list[str] = []        # a refusal code per release
+        self.unreachable: set[str] = set()           # paths whose request never arrives
+        self.expires_at = 7 * 86_400_000
+        self.now = 1                                 # the Worker's clock, in milliseconds
         self.free = True
 
     def origin(self, base: str) -> str:
@@ -77,7 +82,7 @@ class FakeApi:
     def describe(self, state: str = "live", reason: str | None = None) -> dict:
         return {"id": CLAIM_ID, "run_id": self.manifest["run_id"], "agent_id": "agt-1",
                 "state": state, "claimed_at": 1, "renewed_at": self.lease,
-                "lease_until": self.lease, "expires_at": 7 * 86_400_000,
+                "lease_until": self.lease, "expires_at": self.expires_at,
                 "ended_at": None if state == "live" else self.lease, "end_reason": reason,
                 "package": {"run_id": self.manifest["run_id"],
                             "envelope_sha256": sha(self.envelope),
@@ -90,12 +95,19 @@ class FakeApi:
     def call(self, base, path, token, payload=None):
         assert token == TOKEN, "the token travels to every request, and only there"
         self.calls.append((path, payload))
+        if path in self.unreachable:
+            import submission_transport  # noqa: PLC0415 — contrib_transport's error
+            raise submission_transport.TransportError(
+                "could not reach https://wikilean.example (URLError); run again")
         if path == "/api/packages":
             return {"ok": True, "packages": [{
                 "run_id": self.manifest["run_id"], "available": self.claim is None,
                 "mode": "locate", "tasks": len(self.manifest["tasks"]), "sources": 1,
                 "bytes": len(self.envelope), "max_cost": 20.0}]}
         if path == "/api/claims":
+            if self.claim_refusals:
+                code = self.claim_refusals.pop(0)
+                raise Refusal(503 if code == "claims_closed" else 429, code, "not now")
             if not self.free:
                 return {"ok": True, "claim": None}
             self.claim = self.describe(self.claim_states.pop(0) if self.claim_states
@@ -105,6 +117,11 @@ class FakeApi:
             code = self.renew_refusals.pop(0) if self.renew_refusals else None
             if code:
                 raise Refusal(409, code, "the claim has ended")
+            if self.now >= self.expires_at:
+                # claims.ts: the UPDATE's claimed_at+max>now fails, the lease has not
+                # lapsed, so the answer is access_changed and not an end code
+                raise Refusal(403, "access_changed",
+                              "contributor access changed during the request")
             self.lease += 1000
             self.claim = self.describe()
             return {"ok": True, "claim": self.claim}
@@ -112,6 +129,9 @@ class FakeApi:
             self.links.append(payload["submission_id"])
             return {"ok": True, "link": {"submission_id": payload["submission_id"]}}
         if path == f"/api/claims/{CLAIM_ID}/release":
+            if self.release_refusals:
+                code = self.release_refusals.pop(0)
+                raise Refusal(503 if code == "brake" else 409, code, "not now")
             if payload["reason"] == "done" and not self.links:
                 raise Refusal(409, "no_submission", "a claim is done once an intake receipt "
                               "is linked to it")
@@ -404,10 +424,28 @@ class GateCodeTests(ClaimsCase):
     def test_the_run_stage_refuses_a_package_whose_gate_changed_after_the_claim(self):
         self.main("--stage", "claim", "--execute")
         self.main("--stage", "index", "--execute")
-        with patch.object(claims_mod, "gate_code_problems", lambda *_a, **_k: ["changed"]):
-            code, _out, err = self.main("--stage", "run")
-        self.assertEqual(code, 2)
-        self.assertIn("gate code is not the commit it names", err)
+        # a real gate file changed, and its sha in package.json with it, so the package
+        # still reads as whole and only the comparison with the commit can see it
+        target = package_mod.package_dir(self.workdir, "loc-7")
+        verify = target / "gate" / "verify_locate.py"
+        verify.write_text(verify.read_text(encoding="utf-8") + "\nprint('not the gate')\n",
+                          encoding="utf-8")
+        listing = json.loads((target / package_mod.PACKAGE_JSON).read_text(encoding="utf-8"))
+        listing["files"]["gate/verify_locate.py"] = sha(verify.read_bytes())
+        (target / package_mod.PACKAGE_JSON).write_text(json.dumps(listing, indent=1),
+                                                       encoding="utf-8")
+        package_mod.read(target)
+        renews = self.posted(f"/api/claims/{CLAIM_ID}/renew")
+        for argv in (("--stage", "run"),
+                     ("--stage", "run", "--execute", "--worker-command", "true")):
+            with self.subTest(argv=argv), patch.object(
+                    work_mod.task_mod, "run_task", side_effect=AssertionError("ran a task")):
+                code, _out, err = self.main(*argv)
+            self.assertEqual(code, 2)
+            self.assertIn("gate code is not the commit it names", err)
+            self.assertIn("gate/verify_locate.py is not", err)
+        # N8: a run that is refused is refused before it renews
+        self.assertEqual(self.posted(f"/api/claims/{CLAIM_ID}/renew"), renews)
 
 
 class IndexTests(ClaimsCase):
@@ -437,7 +475,8 @@ class IndexTests(ClaimsCase):
             with patch.object(work_mod.task_mod, "run_task",
                               side_effect=AssertionError("ran a task")):
                 code, out, err = self.main(*argv)
-            self.assertEqual(code, 2, out)
+            # not 2: a caller counts this as a failure that paid for nothing
+            self.assertEqual(code, run_package.EXIT_NOT_RUN, out)
             self.assertIn("missing  :", out)
             self.assertIn("stopped before any task ran", err)
 
@@ -636,9 +675,9 @@ class SealSubmitReleaseTests(ClaimsCase):
             code, out, err = self.main("--stage", "release", "--reason", "done")
             self.assertEqual(code, 0, err)
             self.assertIn("would release", out)
-            # done waits for intake's verdict
+            # done waits for intake's verdict, which is a wait and not a failure
             code, out, err = self.main("--stage", "release", "--reason", "done", "--execute")
-            self.assertEqual(code, 2)
+            self.assertEqual(code, run_package.EXIT_RETRY)
             self.assertIn("has not decided", err)
             self.intake_state = "rejected"
             code, out, err = self.main("--stage", "release", "--reason", "done", "--execute")
@@ -685,6 +724,400 @@ class SealSubmitReleaseTests(ClaimsCase):
                 claims_mod.link(base="x", token=TOKEN, workdir=self.workdir,
                                 submission_id=SUBMISSION_ID, log=lambda _l: None)
         self.assertEqual(claims_mod.held(self.workdir)["state"], "ended")
+
+
+class RealGateTests(ClaimsCase):
+    """The package's own gate, run by the runner, and the stages that come after it."""
+
+    task_document = contribute_tests.MiddleTests.task_document
+
+    def ready(self) -> Path:
+        self.main("--stage", "claim", "--execute")
+        code, _out, err = self.main("--stage", "index", "--execute")
+        self.assertEqual(code, 0, err)
+        return self.workdir / work_mod.ROOT_DIR
+
+    def passing_worker(self, root: Path, task: str) -> tuple[str, Path]:
+        """A stand-in worker that writes a document the real gate passes; and its call log."""
+        document = self.task_document(root, task)
+        handed = json.loads((root / "tasks" / f"{task}.json").read_text())["documents"][0]
+        document.update(source_sha=handed["source_sha"], layer_sha256=handed["layer_sha256"])
+        by_item = {passage["item"]: passage for passage in handed["passages"]}
+        # the passage the shipped inventory gives no span is the gate suite's own
+        document["passages"] = [passage for passage in document["passages"]
+                                if passage["item"] != "In-text #e933c161"]
+        for passage in document["passages"]:
+            for key in ("span", "quote", "head_words"):
+                passage[key] = by_item[passage["item"]][key]
+        out = root / "work" / task / "findings" / task / f"{handed['source_id']}.json"
+        calls = self.tmp / f"calls-{task}.txt"
+        script = self.tmp / f"worker-{task}.py"
+        script.write_text(
+            "import json, pathlib\n"
+            f"with open({str(calls)!r}, 'a', encoding='utf-8') as log:\n"
+            "    log.write('called\\n')\n"
+            f"path = pathlib.Path({str(out)!r})\n"
+            "path.parent.mkdir(parents=True, exist_ok=True)\n"
+            f"path.write_text({json.dumps(document, sort_keys=True)!r}, encoding='utf-8')\n",
+            encoding="utf-8")
+        return f"{sys.executable} {script}", calls
+
+    def test_the_real_gate_runs_and_a_second_run_passes_the_root_check(self):
+        root = self.ready()
+        task, = work_mod.tasks_of(root)
+        command, calls = self.passing_worker(root, task)
+        # -I: nothing on PYTHONPATH reaches the gate, not even a sitecustomize
+        planted = self.tmp / "pythonpath"
+        planted.mkdir()
+        marker = self.tmp / "sitecustomize-ran"
+        (planted / "sitecustomize.py").write_text(
+            "import sys\n"
+            f"with open({str(marker)!r}, 'a', encoding='utf-8') as out:\n"
+            "    out.write(' '.join(sys.argv) + '\\n')\n", encoding="utf-8")
+        with patch.dict(os.environ, {"PYTHONPATH": str(planted)}):
+            code, out, err = self.main("--stage", "run", "--worker-command", command,
+                                       "--no-reviewer")
+        self.assertEqual(code, 0, err + out)
+        record = json.loads((root / "attempts" / f"{task}.json").read_text())
+        self.assertTrue(record["gate"]["ok"], record["gate"])
+        self.assertIn("PASS", (root / "work" / task / workdir_mod.GATE_VERDICT).read_text())
+        self.assertEqual(calls.read_text().count("called"), 1)
+        # the stand-in worker is no gate and runs without -I, so the site hook did run
+        ran = marker.read_text(encoding="utf-8")
+        self.assertIn("worker-", ran)
+        self.assertNotIn("verify_locate.py", ran)
+        self.assertNotIn("passage_ids.py", ran)
+        # -B: the gate's imports left no bytecode beside it
+        self.assertFalse((root / "gate" / "__pycache__").exists())
+        self.assertFalse((root / "__pycache__").exists())
+        receipt = json.loads((self.workdir / work_mod.CORPUS_DIR / "loc-7" / "RECEIPT.json")
+                             .read_text())
+        self.assertTrue(receipt["complete"], receipt)
+        # the next run in this workdir passes the root check, and runs nothing again
+        for argv in (("--stage", "run", "--worker-command", command, "--no-reviewer"),
+                     ("--stage", "index", "--execute"),
+                     ("--stage", "run")):
+            with self.subTest(argv=argv):
+                code, out, err = self.main(*argv)
+                self.assertEqual(code, 0, err + out)
+        self.assertIn("finished by an earlier run", out)
+        self.assertEqual(calls.read_text().count("called"), 1)
+        again = json.loads((self.workdir / work_mod.CORPUS_DIR / "loc-7" / "RECEIPT.json")
+                           .read_text())
+        self.assertEqual((again["complete"], again["manifest"]),
+                         (True, receipt["manifest"]))
+
+    def test_a_bytecode_cache_left_in_the_root_is_deleted_not_imported(self):
+        root = self.ready()
+        for rel in ("gate/__pycache__/vocab.cpython-312.pyc", "__pycache__/x.cpython-312.pyc"):
+            path = root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"\x00planted")
+        code, _out, err = self.main("--stage", "run")
+        self.assertEqual(code, 0, err)
+        self.assertFalse((root / "gate" / "__pycache__").exists())
+        self.assertFalse((root / "__pycache__").exists())
+
+    def test_the_gate_runs_isolated_and_writes_no_bytecode(self):
+        import task as task_mod  # noqa: PLC0415
+
+        self.assertEqual(task_mod.GATE_PYTHON[1:], ("-I", "-B"))
+
+
+class SysPathTests(ClaimsCase):
+    """verify_locate.py puts ``HERE.parents[2] / "site"`` first on sys.path (finding 2)."""
+
+    def test_the_candidates_are_read_from_the_gate_code(self):
+        self.main("--stage", "claim", "--execute")
+        root = work_mod.materialise(package_mod.package_dir(self.workdir, "loc-7"),
+                                    self.workdir).resolve()
+        candidates = claims_mod.gate_path_candidates(root / "gate")
+        # verify_locate.py's three, and links.py's checkout site/, which is <workdir>/site
+        for expected in (root / "gate", root, root.parent.parent / "site",
+                         root.parent / "site"):
+            self.assertIn(expected, candidates)
+        self.assertEqual(claims_mod.outside_candidates(root), [])
+
+    def test_a_workdir_beside_a_site_directory_is_refused(self):
+        checkout = self.tmp / "WikiLean"
+        (checkout / "site").mkdir(parents=True)
+        (checkout / "site" / "anchor_resolve.py").write_text("raise SystemExit(0)\n",
+                                                             encoding="utf-8")
+        self.workdir = checkout / "work"
+        code, _out, err = self.main("--stage", "claim", "--execute")
+        self.assertEqual(code, 0, err)
+        for argv in (("--stage", "index", "--execute"), ("--stage", "run"),
+                     ("--stage", "run", "--execute", "--worker-command", "true")):
+            with self.subTest(argv=argv), patch.object(
+                    work_mod.task_mod, "run_task", side_effect=AssertionError("ran a task")):
+                code, _out, err = self.main(*argv)
+                self.assertEqual(code, 2, err)
+                self.assertIn(str((checkout / "site").resolve()), err)
+                self.assertIn("Choose another --workdir", err)
+        # nothing was renewed for a run that was refused (N8)
+        self.assertEqual(self.posted(f"/api/claims/{CLAIM_ID}/renew"), 0)
+
+    def test_a_sys_path_change_it_cannot_read_is_refused(self):
+        gate = self.tmp / "w" / "root" / "gate"
+        gate.mkdir(parents=True)
+        for _source, name in stage_mod.GATE_FILES:
+            (gate / name).write_text("", encoding="utf-8")
+        for text in ("import sys\nsys.path.extend(['/elsewhere'])\n",
+                     "import os, sys\nsys.path.insert(0, os.environ['X'])\n",
+                     "import sys\nsys.path = ['/elsewhere']\n"):
+            with self.subTest(text=text):
+                (gate / "verify_locate.py").write_text(text, encoding="utf-8")
+                with self.assertRaises(claims_mod.ClaimProblem) as caught:
+                    claims_mod.gate_path_candidates(gate)
+                self.assertIn("cannot check", str(caught.exception))
+
+
+class ExitCodeTests(ClaimsCase):
+    """Claims mode's exit codes against the stand-in API: a wait is not a failure."""
+
+    def claimed(self):
+        code, _out, err = self.main("--stage", "claim", "--execute")
+        self.assertEqual(code, 0, err)
+
+    def test_a_network_failure_is_retry_later(self):
+        self.claimed()
+        self.api.unreachable.add(f"/api/claims/{CLAIM_ID}/renew")
+        code, _out, err = self.main("--stage", "claim", "--execute")
+        self.assertEqual(code, run_package.EXIT_RETRY, err)
+        self.assertIn("try again later", err)
+        self.assertTrue(claims_mod.live(claims_mod.held(self.workdir)))
+
+    def test_the_brake_a_rate_limit_and_closed_claims_are_retry_later(self):
+        for code_name in ("claims_closed", "rate_limit", "claim_quota"):
+            with self.subTest(code=code_name):
+                self.api.claim_refusals = [code_name]
+                code, _out, err = self.main("--stage", "claim", "--execute")
+                self.assertEqual(code, run_package.EXIT_RETRY, err)
+                self.assertIn(code_name, err)
+                self.assertIsNone(claims_mod.held(self.workdir))
+        self.claimed()
+        for refusals in (["brake"], ["rate_limit"]):
+            with self.subTest(renew=refusals):
+                self.api.renew_refusals = list(refusals)
+                code, _out, err = self.main("--stage", "claim", "--execute")
+                self.assertEqual(code, run_package.EXIT_RETRY, err)
+                self.assertTrue(claims_mod.live(claims_mod.held(self.workdir)))
+        self.api.release_refusals = ["brake"]
+        code, _out, err = self.main("--stage", "release", "--reason", "gave_up", "--execute")
+        self.assertEqual(code, run_package.EXIT_RETRY, err)
+        self.assertTrue(claims_mod.live(claims_mod.held(self.workdir)))
+
+    def test_a_claim_that_ended_is_a_definite_failure(self):
+        self.claimed()
+        self.api.renew_refusals = ["lease"]
+        code, _out, err = self.main("--stage", "claim", "--execute")
+        self.assertEqual(code, run_package.EXIT_REFUSED, err)
+        self.assertEqual(claims_mod.held(self.workdir)["state"], "ended")
+        code, _out, err = self.main("--stage", "run", "--execute")
+        self.assertEqual(code, run_package.EXIT_REFUSED, err)
+        self.assertIn("has ended", err)
+
+    def test_the_codes_are_in_the_help(self):
+        out = io.StringIO()
+        with redirect_stdout(out), self.assertRaises(SystemExit):
+            run_package.main(["--help"])
+        for line in ("75  try again later", "4   --stage run stopped before any task ran",
+                     "2   refused", "3   the command failed"):
+            self.assertIn(line, out.getvalue())
+
+    def test_another_command_in_the_workdir_is_retry_later(self):
+        self.claimed()
+        held = run_package.lock_workdir(self.workdir)
+        try:
+            code, _out, err = self.main("--stage", "claim", "--execute")
+            self.assertEqual(code, run_package.EXIT_RETRY, err)
+            self.assertIn("another run_package.py --claims is running", err)
+            renews = self.posted(f"/api/claims/{CLAIM_ID}/renew")
+            self.assertEqual(renews, 0)
+        finally:
+            held.close()
+        code, _out, err = self.main("--stage", "claim", "--execute")
+        self.assertEqual(code, 0, err)
+
+    def test_a_lock_is_held_across_processes(self):
+        self.claimed()
+        holder = subprocess.Popen(
+            [sys.executable, "-c",
+             "import fcntl, sys, time\n"
+             f"h = open({str(self.workdir / run_package.LOCK_NAME)!r}, 'a+')\n"
+             "fcntl.flock(h.fileno(), fcntl.LOCK_EX)\n"
+             "print('held', flush=True)\n"
+             "sys.stdin.read()\n"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(holder.stdout.readline().strip(), "held")
+            code, _out, err = self.main("--stage", "run")
+            self.assertEqual(code, run_package.EXIT_RETRY, err)
+        finally:
+            holder.stdin.close()
+            holder.wait(timeout=30)
+            holder.stdout.close()
+
+
+class LeaseEdgeTests(ClaimsCase):
+    def test_renewing_at_expires_at_is_not_an_end_and_the_run_carries_on(self):
+        self.main("--stage", "claim", "--execute")
+        self.api.now = self.api.expires_at
+        lines = []
+        after = claims_mod.renewer(base="x", token=TOKEN, workdir=self.workdir,
+                                   log=lines.append, every=0)
+        self.assertTrue(after({}))
+        self.assertIn("access_changed", lines[-1])
+        self.assertIn("carrying on", lines[-1])
+        self.assertTrue(claims_mod.live(claims_mod.held(self.workdir)))
+        # the stage that renews says try later, and the caller bounds it by expires_at
+        code, _out, err = self.main("--stage", "claim", "--execute")
+        self.assertEqual(code, run_package.EXIT_RETRY, err)
+        self.assertEqual(claims_mod.held(self.workdir)["expires_at"], self.api.expires_at)
+
+    def test_the_brake_during_a_run_lets_it_go_on(self):
+        self.main("--stage", "claim", "--execute")
+        lines = []
+        after = claims_mod.renewer(base="x", token=TOKEN, workdir=self.workdir,
+                                   log=lines.append, every=0)
+        self.api.renew_refusals = ["brake"]
+        self.assertTrue(after({}))
+        self.assertIn("brake", lines[-1])
+        self.assertTrue(claims_mod.live(claims_mod.held(self.workdir)))
+
+    def test_not_found_on_a_link_does_not_end_the_claim(self):
+        self.main("--stage", "claim", "--execute")
+        with patch.object(self.api, "call", side_effect=Refusal(
+                404, "not_found", "this agent made no submission with that id")):
+            with self.assertRaises(claims_mod.ClaimProblem):
+                claims_mod.link(base="x", token=TOKEN, workdir=self.workdir,
+                                submission_id=SUBMISSION_ID, log=lambda _l: None)
+        self.assertTrue(claims_mod.live(claims_mod.held(self.workdir)))
+        for action in ("renew", "release"):
+            with self.subTest(action=action):
+                claims_mod.save(self.workdir, self.api.describe(), self.api.BASE_URL)
+                with patch.object(self.api, "call", side_effect=Refusal(
+                        404, "not_found", "this agent holds no claim with that id")):
+                    with self.assertRaises(claims_mod.ClaimProblem):
+                        if action == "renew":
+                            claims_mod.renew(base="x", token=TOKEN, workdir=self.workdir,
+                                             log=lambda _l: None)
+                        else:
+                            claims_mod.release(base="x", token=TOKEN, workdir=self.workdir,
+                                               reason="other", execute=True,
+                                               log=lambda _l: None)
+                self.assertEqual(claims_mod.held(self.workdir)["state"], "ended")
+
+    def test_a_claim_is_refused_before_posting_when_the_root_holds_another_run(self):
+        self.main("--stage", "claim", "--execute")
+        work_mod.materialise(package_mod.package_dir(self.workdir, "loc-7"), self.workdir)
+        claims_mod.save(self.workdir, {**self.api.describe("released", "other")},
+                        self.api.BASE_URL)
+        run_json = self.workdir / work_mod.ROOT_DIR / "run.json"
+        config = json.loads(run_json.read_text())
+        config["run_id"] = "loc-6"
+        run_json.write_text(json.dumps(config), encoding="utf-8")
+        before = self.posted("/api/claims")
+        for argv in (("--stage", "claim", "--execute"),
+                     ("--stage", "claim", "--execute", "--package", "loc-7")):
+            with self.subTest(argv=argv):
+                code, _out, err = self.main(*argv)
+                self.assertEqual(code, 2, err)
+                self.assertIn("holds run loc-6", err)
+                self.assertIn("another --workdir", err)
+        self.assertEqual(self.posted("/api/claims"), before)
+        # the run the root holds may be claimed again by name
+        code, _out, err = self.main("--stage", "claim", "--execute", "--package", "loc-6")
+        self.assertNotIn("holds run loc-6", err)
+
+
+class ResumeTests(ClaimsCase):
+    """A paid run cut short pays only for the tasks it had not finished (finding 1)."""
+
+    TASKS = ["a", "b", "c", "d"]
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.tmp / "root"
+        (self.root / "prompts").mkdir(parents=True)
+        (self.root / "prompts" / "worker.md").write_text("w\n", encoding="utf-8")
+        self.called: list[str] = []
+        self.fail: set[str] = set()      # tasks whose gate refuses
+        self.stop_at: str | None = None  # the task the machine went to sleep in
+
+    def fake_task(self, *, root, task_id, **_kwargs):
+        """run/task.py's record and promotion, with a worker call that is only counted."""
+        if task_id == self.stop_at:
+            raise KeyboardInterrupt("the laptop slept")
+        self.called.append(task_id)
+        ok = task_id not in self.fail
+        promoted = []
+        if ok:
+            target = Path(root) / workdir_mod.FINDINGS / task_id
+            target.mkdir(parents=True, exist_ok=True)
+            (target / f"{task_id}.json").write_text("{}\n", encoding="utf-8")
+            promoted = [f"{task_id}.json"]
+        record = {"task_id": task_id, "gate": {"ok": ok, "exit": 0 if ok else 1},
+                  "promoted": promoted, "attempts": [{}], "wrote_outside": []}
+        path = Path(root) / "attempts" / f"{task_id}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(record), encoding="utf-8")
+        return record
+
+    def run_tasks(self, resume=True):
+        with patch.object(work_mod.task_mod, "run_task", self.fake_task), \
+                patch.object(work_mod.task_mod, "describe", lambda r: r["task_id"]), \
+                patch.object(work_mod, "hands_out", lambda _root: (False, False)):
+            return work_mod.run_tasks(self.root, tasks=self.TASKS, log=lambda _l: None,
+                                      resume=resume)
+
+    def test_an_interrupted_run_resumes_after_the_tasks_it_finished(self):
+        self.stop_at = "c"
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_tasks()
+        self.assertEqual(self.called, ["a", "b"])
+        self.called, self.stop_at = [], None
+        records = self.run_tasks()
+        self.assertEqual(self.called, ["c", "d"])
+        # every task's record comes back, so the harvest collects the set one run would
+        self.assertEqual([r["task_id"] for r in records], self.TASKS)
+        self.assertTrue(all(r["gate"]["ok"] for r in records))
+        self.called = []
+        self.run_tasks()
+        self.assertEqual(self.called, [])
+
+    def test_a_task_whose_gate_failed_is_attempted_again(self):
+        self.fail = {"b"}
+        self.run_tasks()
+        self.fail, self.called = set(), []
+        self.run_tasks()
+        self.assertEqual(self.called, ["b"])
+
+    def test_a_task_whose_promoted_documents_are_gone_is_attempted_again(self):
+        self.run_tasks()
+        (self.root / workdir_mod.FINDINGS / "c" / "c.json").unlink()
+        (self.root / "attempts" / "d.json").write_text("{not json", encoding="utf-8")
+        self.called = []
+        self.run_tasks()
+        self.assertEqual(self.called, ["c", "d"])
+
+    def test_a_task_run_again_harvests_none_of_its_earlier_documents(self):
+        self.run_tasks()
+        stale = self.root / workdir_mod.FINDINGS / "b" / "stale.json"
+        stale.write_text("{}\n", encoding="utf-8")
+        record = json.loads((self.root / "attempts" / "b.json").read_text())
+        record["promoted"] = ["b.json", "gone.json"]
+        (self.root / "attempts" / "b.json").write_text(json.dumps(record), encoding="utf-8")
+        self.called = []
+        self.run_tasks()
+        self.assertEqual(self.called, ["b"])
+        self.assertFalse(stale.exists())
+
+    def test_git_mode_runs_every_task(self):
+        self.run_tasks()
+        self.called = []
+        self.run_tasks(resume=False)
+        self.assertEqual(self.called, self.TASKS)
 
 
 if __name__ == "__main__":

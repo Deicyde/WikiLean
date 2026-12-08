@@ -82,6 +82,13 @@ did not name, and never weaken a judgement to make a refusal go away: an honest
 """
 
 
+#: How the runner starts the package's gate code: ``-I`` (no ``PYTHONPATH``, no user site
+#: directory, no script directory or current directory on ``sys.path``; each gate file
+#: puts its own siblings there) and ``-B`` (no ``__pycache__`` written beside them, which
+#: claims mode's root check would otherwise find and refuse on the next run).
+GATE_PYTHON = (sys.executable, "-I", "-B")
+
+
 class TaskProblem(ValueError):
     """A task that cannot be run as asked, named rather than run another way."""
 
@@ -105,7 +112,7 @@ def run_passage_ids(root: Path, task_id: str) -> dict:
     tool = Path(root) / "gate" / "passage_ids.py"
     if not tool.is_file():
         raise TaskProblem(f"the gate directory has no passage_ids.py at {tool}")
-    argv = [sys.executable, str(tool), "--gate-config", str(root / "gate" / "gate.json"),
+    argv = [*GATE_PYTHON, str(tool), "--gate-config", str(root / "gate" / "gate.json"),
             "--write"]
     for path in documents:
         argv += ["--document", str(path)]
@@ -129,7 +136,7 @@ def run_gate(root: Path, task_id: str) -> dict:
         f"{workdir_mod.FINDINGS}/{task_id}/{path.name}\n" for path in documents),
         encoding="utf-8")
     proc = subprocess.run(
-        [sys.executable, str(Path(root) / "gate" / "verify_locate.py"),
+        [*GATE_PYTHON, str(Path(root) / "gate" / "verify_locate.py"),
          "--gate-config", str(Path(root) / "gate" / "gate.json"),
          "--root", str(work), "--changed-files", str(listing),
          "--task-id", task_id],

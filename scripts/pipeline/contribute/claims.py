@@ -92,7 +92,7 @@ def _call(base: str, path: str, token: str, payload: dict | None = None) -> dict
         return client.call(base, path, token, payload)
     except client.Refusal as exc:
         problem = ClaimProblem(f"the claims API refused {path}: {exc}")
-        problem.code = exc.code
+        problem.code, problem.status = exc.code, getattr(exc, "status", None)
         raise problem from None
 
 
@@ -196,6 +196,16 @@ def claim(*, base: str, token: str, workdir: Path, package: str | None = None,
             fetch_package(base=base, token=token, workdir=workdir, record=mine,
                           execute=True, log=log)
         return mine["run_id"]
+    other = root_run(workdir)
+    if other and package not in (None, other):
+        raise ClaimProblem(f"{workdir / work_mod.ROOT_DIR} holds run {other}, so this workdir "
+                           f"cannot run {package}; use another --workdir")
+    if execute and other and package is None:
+        # the Worker picks the package, and a claim on another run would hold one of the
+        # owner's live slots in a workdir that refuses to run it
+        raise ClaimProblem(f"{workdir / work_mod.ROOT_DIR} holds run {other}, and a new claim "
+                           "may be on another package, which this workdir could not run; "
+                           f"claim with --package {other}, or use another --workdir")
     if not execute:
         listed = _call(base, "/api/packages", token).get("packages") or []
         free = [p for p in listed if p.get("available") and package in (None, p.get("run_id"))]
@@ -231,6 +241,17 @@ def claim(*, base: str, token: str, workdir: Path, package: str | None = None,
     fetch_package(base=base, token=token, workdir=workdir, record=record, execute=True,
                   log=log)
     return record["run_id"]
+
+
+def root_run(workdir: Path) -> str | None:
+    """The run ``<workdir>/root/run.json`` names, which is the only one this workdir can run."""
+    try:
+        value = json.loads((Path(workdir) / work_mod.ROOT_DIR / "run.json")
+                           .read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    run = value.get("run_id") if isinstance(value, dict) else None
+    return run if isinstance(run, str) and run else None
 
 
 def stamp(millis) -> str:
@@ -370,14 +391,167 @@ def root_problems(root: Path, manifest: dict) -> list[str]:
     return problems
 
 
+#: The bytecode caches of the two ``sys.path`` directories. ``run/task.py`` runs the gate
+#: with ``-B``, so it writes none; one left by an older runner or by hand is deleted
+#: rather than ignored, because Python loads an unchecked-hash ``.pyc`` without reading
+#: the source beside it.
+PYCACHES = ("__pycache__", "gate/__pycache__")
+
+
+class _PathOf(ValueError):
+    """A ``sys.path`` change in the gate code that :func:`gate_path_candidates` cannot read."""
+
+
+def _path_of(node, env: dict[str, Path], here: Path) -> Path:
+    """The path an expression of the gate's ``sys.path`` setup names, or _PathOf."""
+    import ast  # noqa: PLC0415
+
+    if isinstance(node, ast.Call) and not node.keywords and len(node.args) == 1:
+        func = node.func
+        named = func.id if isinstance(func, ast.Name) else \
+            func.attr if isinstance(func, ast.Attribute) else None
+        if named in ("Path", "PurePath"):
+            arg = node.args[0]
+            if isinstance(arg, ast.Name) and arg.id == "__file__":
+                return here
+            return _path_of(arg, env, here)
+        if named == "str":
+            return _path_of(node.args[0], env, here)
+    if isinstance(node, ast.Call) and not node.args and not node.keywords \
+            and isinstance(node.func, ast.Attribute) \
+            and node.func.attr in ("resolve", "absolute", "expanduser"):
+        return _path_of(node.func.value, env, here)
+    if isinstance(node, ast.Attribute) and node.attr == "parent":
+        return _path_of(node.value, env, here).parent
+    if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Attribute) \
+            and node.value.attr == "parents" and isinstance(node.slice, ast.Constant) \
+            and isinstance(node.slice.value, int):
+        base = _path_of(node.value.value, env, here)
+        if not 0 <= node.slice.value < len(base.parents):
+            raise _PathOf(f"parents[{node.slice.value}] of {base}")
+        return base.parents[node.slice.value]
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+        right = node.right
+        if not (isinstance(right, ast.Constant) and isinstance(right.value, str)):
+            raise _PathOf(ast.unparse(node))
+        return _path_of(node.left, env, here) / right.value
+    if isinstance(node, ast.Name) and node.id in env:
+        return env[node.id]
+    raise _PathOf(ast.unparse(node))
+
+
+def gate_path_candidates(gate_dir: Path) -> list[Path]:
+    """Every directory the gate's own code puts on ``sys.path`` when it runs from ``gate_dir``.
+
+    Read from the gate files themselves (the ``HERE = Path(__file__).resolve().parent``
+    names, and the ``for _candidate in (...)`` loops and ``sys.path.insert`` calls that
+    use them), so a gate revision that adds a directory is checked without a change
+    here. Anything that changes ``sys.path`` in a way this cannot evaluate raises
+    ClaimProblem: an unread candidate is not a checked one.
+    """
+    import ast  # noqa: PLC0415
+
+    gate_dir = Path(gate_dir).resolve()
+    found: list[Path] = []
+    names = sorted(name for _source, name in stage_mod.GATE_FILES if name.endswith(".py"))
+    for name in names:
+        path = gate_dir / name
+        here = path
+        try:
+            tree = ast.parse(path.read_bytes(), filename=str(path))
+        except (OSError, SyntaxError, ValueError) as exc:
+            raise ClaimProblem(f"cannot read the gate's {name} ({exc})") from None
+        env: dict[str, Path] = {}
+
+        def is_sys_path(node) -> bool:
+            return isinstance(node, ast.Attribute) and node.attr == "path" \
+                and isinstance(node.value, ast.Name) and node.value.id == "sys"
+
+        def visit(node, env) -> None:
+            if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                if any(is_sys_path(t) or (isinstance(t, ast.Subscript) and is_sys_path(t.value))
+                       for t in targets):
+                    raise _PathOf("an assignment to sys.path")
+                for target in targets:
+                    if isinstance(target, ast.Name):
+                        try:
+                            env[target.id] = _path_of(node.value, env, here)
+                        except _PathOf:
+                            env.pop(target.id, None)
+            if isinstance(node, ast.For) and isinstance(node.target, ast.Name) \
+                    and isinstance(node.iter, (ast.Tuple, ast.List)) and any(
+                        is_sys_path(sub.func.value) for sub in ast.walk(node)
+                        if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute)):
+                for element in node.iter.elts:
+                    inner = {**env, node.target.id: _path_of(element, env, here)}
+                    for child in node.body + node.orelse:
+                        visit(child, inner)
+                return
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+                    and is_sys_path(node.func.value):
+                if node.func.attr == "insert" and len(node.args) == 2:
+                    found.append(_path_of(node.args[1], env, here))
+                elif node.func.attr == "append" and len(node.args) == 1:
+                    found.append(_path_of(node.args[0], env, here))
+                elif node.func.attr not in ("pop", "remove", "index", "count"):
+                    raise _PathOf(f"sys.path.{node.func.attr}")
+            for child in ast.iter_child_nodes(node):
+                visit(child, env)
+
+        try:
+            visit(tree, env)
+        except _PathOf as exc:
+            raise ClaimProblem(f"the gate's {name} changes sys.path in a way this client "
+                               f"cannot check ({str(exc)[:200]}), so it would not know what "
+                               "the gate imports; update this checkout") from None
+    out: list[Path] = []
+    for candidate in found:
+        if candidate not in out:
+            out.append(candidate)
+    return out
+
+
+def outside_candidates(root: Path) -> list[str]:
+    """The gate's ``sys.path`` directories that lie outside the root and exist.
+
+    ``verify_locate.py`` puts ``HERE.parents[2] / "site"`` first on ``sys.path``; in a
+    package root that is ``<workdir>/../site``, which is a WikiLean checkout's own
+    ``site/`` when the workdir sits inside one, and the gate would import that tree's
+    ``anchor_resolve.py`` (or anything else there) instead of the pinned one.
+    """
+    root = Path(root).resolve()
+    problems = []
+    for candidate in gate_path_candidates(root / "gate"):
+        resolved = candidate.resolve()
+        if (resolved == root or root in resolved.parents):
+            continue
+        if resolved.exists() or candidate.is_symlink():
+            problems.append(str(resolved))
+    return problems
+
+
 def checked_root(workdir: Path, target: Path, manifest: dict) -> Path:
     """The package materialised into ``<workdir>/root``, holding no code it did not carry."""
     root = work_mod.materialise(Path(target), Path(workdir))
+    for rel in PYCACHES:
+        cache = root / rel
+        if cache.is_symlink() or cache.is_file():
+            cache.unlink()
+        elif cache.is_dir():
+            shutil.rmtree(cache)
     problems = root_problems(root, manifest)
     if problems:
         raise ClaimProblem(f"{root} holds code the package did not bring, and the gate would "
                            "import it: " + "; ".join(problems[:5]) + ". Remove it, or use a "
                            "fresh --workdir")
+    outside = outside_candidates(root)
+    if outside:
+        raise ClaimProblem(f"the gate puts {', '.join(outside[:3])} on its sys.path, outside "
+                           f"{root}, and it exists here: the gate would import code from "
+                           "there instead of the pinned files. Choose another --workdir, one "
+                           "that is not inside a WikiLean checkout (e.g. ~/wikilean-work/"
+                           "<name>)")
     return root
 
 
@@ -496,7 +670,10 @@ def _on_claim(base: str, token: str, workdir: Path, mine: dict, action: str,
     try:
         return _call(base, f"/api/claims/{mine['claim_id']}/{action}", token, payload)
     except ClaimProblem as exc:
-        if getattr(exc, "code", "") in ENDED_CODES:
+        # ``not_found`` from ``/submissions`` can mean "this agent made no submission with
+        # that id" of a claim that is still live (claims.ts), so only renew and release
+        # read it as the end
+        if ended(exc) and (exc.code != "not_found" or action in ("renew", "release")):
             save(workdir, {**_as_claim(mine), "state": "ended"}, base)
         raise
 

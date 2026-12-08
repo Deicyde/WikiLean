@@ -409,16 +409,50 @@ def check_prompts(root: Path, *, tasks: Iterable[str] | None = None,
 # ---- the run ----------------------------------------------------------------------------
 
 
+def finished_task(root: Path, task_id: str) -> dict | None:
+    """The record of a task an earlier run finished, or None when it has to run (again).
+
+    Finished is what ``run/task.py`` and the harvest mean by it: ``attempts/<task>.json``
+    says the gate passed, and every document it promoted is in ``findings/<task>/``, which
+    is where :func:`collect` reads it from. A gate that refused, a record that cannot be
+    read, or a promoted document that is not there any more is a task to run.
+    """
+    path = Path(root) / "attempts" / f"{task_id}.json"
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(record, dict) or record.get("task_id") != task_id:
+        return None
+    gate, promoted = record.get("gate"), record.get("promoted")
+    if not (isinstance(gate, dict) and gate.get("ok") is True and isinstance(promoted, list)
+            and promoted and all(isinstance(name, str) for name in promoted)):
+        return None
+    findings = Path(root) / workdir_mod.FINDINGS / task_id
+    if not all(name not in ("", ".", "..") and "/" not in name and "\\" not in name
+               and (findings / name).is_file() for name in promoted):
+        return None
+    return record
+
+
 def run_tasks(root: Path, *, tasks: Iterable[str] | None = None,
               worker_command: str = "", execute: bool = False,
               model: str | None = None, reviewer: bool = True,
               max_attempts: int = task_mod.MAX_ATTEMPTS, log=print,
-              after_task: Callable[[dict], bool] | None = None) -> list[dict]:
+              after_task: Callable[[dict], bool] | None = None,
+              resume: bool = False) -> list[dict]:
     """One ``run/task.py`` task per task: call, gate, retry, promote. Returns the records.
 
     ``after_task``, when given, is called with each task's record once it is done; a
     false answer stops the run before the next task (claims mode renews its lease here,
     and stops once the claim has ended).
+
+    ``resume`` (claims mode's) skips a task an earlier run finished
+    (:func:`finished_task`) and hands its record on as if it had just run, so a paid run
+    that was interrupted pays only for the tasks it had not finished, and the harvest
+    seals the same set one uninterrupted run would have. The promoted documents of a
+    task that runs again are cleared first, so none of an earlier attempt's is harvested
+    beside the new ones.
     """
     root = Path(root)
     if not (root / "prompts" / "worker.md").is_file():
@@ -429,6 +463,16 @@ def run_tasks(root: Path, *, tasks: Iterable[str] | None = None,
     use_candidates, use_search = hands_out(root)
     out = []
     for task in (list(tasks) if tasks is not None else tasks_of(root)):
+        done = finished_task(root, task) if resume else None
+        if done is not None:
+            log(f"  {task}: finished by an earlier run (its gate passed and its "
+                f"{len(done['promoted'])} document(s) are promoted); not run again")
+            out.append(done)
+            continue
+        if resume:
+            promoted = root / workdir_mod.FINDINGS / task
+            if promoted.is_dir() and not promoted.is_symlink():
+                shutil.rmtree(promoted)
         record = task_mod.run_task(
             root=root, task_id=task, sources=sources_dir(root),
             candidates=candidates_dir(root) if use_candidates else None,
@@ -507,7 +551,8 @@ def run_middle(*, package_dir: Path, workdir: Path, run_id: str, worker_command:
                execute: bool = False, model: str | None = None,
                max_cost: float | None = None, reviewer: bool = True,
                max_attempts: int = task_mod.MAX_ATTEMPTS, log=print,
-               after_task: Callable[[dict], bool] | None = None) -> dict:
+               after_task: Callable[[dict], bool] | None = None,
+               resume: bool = False) -> dict:
     """materialise, stage, check, run, harvest — and say what came of each.
 
     Returns ``{"root", "tasks", "staged", "prompts", "records", "passed", "rejected",
@@ -574,7 +619,7 @@ def run_middle(*, package_dir: Path, workdir: Path, run_id: str, worker_command:
             records = run_tasks(root, tasks=tasks, worker_command=worker_command,
                                 execute=execute, model=model, reviewer=reviewer,
                                 max_attempts=max_attempts, log=log,
-                                after_task=after_task)
+                                after_task=after_task, resume=resume)
             passed = [r["task_id"] for r in records if (r.get("gate") or {}).get("ok")]
             rejected = [r["task_id"] for r in records
                         if not (r.get("gate") or {}).get("ok")]
