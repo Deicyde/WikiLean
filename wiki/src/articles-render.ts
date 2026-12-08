@@ -41,7 +41,8 @@
 // outside that fold are plain: "libraries searched", "pinned revision", never "universe",
 // "frozen", "central", "campaign" or "coverage claim".
 
-import { siteNav, SITE_TOOLS } from "./site-nav.js";
+import { SITE_TOOLS } from "./site-nav.js";
+import { contextStrip, siteHeader, THEME_BOOTSTRAP } from "./site-shell.js";
 import { htmlEscape } from "./engine/html.js";
 import { passageTextHtml, quoteFragment, quoteSegments, renderQuote } from "./articles-math.js";
 import { SEARCHBOX_CSS, SEARCHBOX_HTML, SEARCHBOX_SCRIPT } from "./engine/searchbox.js";
@@ -56,13 +57,15 @@ import {
 import type { MergedArticle, MergedBundle, MergedLocation } from "./articles-overlay.js";
 
 // Asset versions: bump with any change to site/assets/articles.{css,js}.
-export const ARTICLES_CSS = "/assets/articles.css?v=14";
-export const ARTICLES_JS = "/assets/articles.js?v=9";
+export const ARTICLES_CSS = "/assets/articles.css?v=18";
+export const ARTICLES_JS = "/assets/articles.js?v=13";
 // The article reader (articlesReaderPage) and the view switch on its card list: bump with any
 // change to site/assets/articles-reader.{css,js}.
-export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=7";
-export const ARTICLES_READER_JS = "/assets/articles-reader.js?v=6";
-const STYLE_CSS = "/assets/style.css?v=11";
+export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=15";
+export const ARTICLES_READER_JS = "/assets/articles-reader.js?v=11";
+// The shared layer (the restyle of 2026-11-19): the token set, the one site header and
+// the status token. home.ts and pages.ts pin the same version.
+const STYLE_CSS = "/assets/style.css?v=13";
 
 const text = (s: string) => htmlEscape(String(s ?? ""), false);
 const attr = (s: string) => htmlEscape(String(s ?? ""), true);
@@ -91,18 +94,27 @@ export type DashboardRow = IndexEntry & { href: string };
 
 // ---- vocabulary ------------------------------------------------------------
 
-const STATUS: Record<SummaryStatus, { label: string; icon: string; plural: string }> = {
-  formalized: { label: "Formalized", icon: "✓", plural: "formalized" },
-  statement_only: { label: "Statement only", icon: "◐", plural: "statement only" },
-  partial: { label: "Partial", icon: "◔", plural: "partial" },
-  not_formalized: { label: "Not formalized", icon: "✕", plural: "not formalized" },
+// `short` is the status in ONE compact form, for a surface too narrow for the pill: the
+// reader index's row, where the status used to be spelled a third way ("not found", which
+// reads as a lookup error rather than as the claim the site is making; the UX audit of
+// 2026-12-02, item 4). It is part of this table and travels with it to the scripts in
+// <body data-wl-status>, so there is still exactly one definition of each status's words.
+const STATUS: Record<SummaryStatus, { label: string; icon: string; plural: string; short: string }> = {
+  formalized: { label: "Formalized", icon: "✓", plural: "formalized", short: "formalized" },
+  statement_only: { label: "Statement only", icon: "◐", plural: "statement only", short: "statement only" },
+  partial: { label: "Partial", icon: "◔", plural: "partial", short: "partial" },
+  // The glyph is the empty set, not a cross (the Ledger restyle, 2026-11-19). A cross
+  // reads as "wrong" or "failed"; the status claims that the set of formalizations found
+  // is empty, which is what the empty set says, and it is at home on this site. The word
+  // is unchanged, and so is the meaning.
+  not_formalized: { label: "Not formalized", icon: "∅", plural: "not formalized", short: "not formalized" },
   // Phase 1 (the statement-set design, section 3): the statement was cut and no library has
   // been searched for it. Shown only where there is one (shownStatuses), and never counted,
   // coloured or worded as "not formalized", which is the opposite claim.
-  not_checked: { label: "Not checked yet", icon: "○", plural: "not checked yet" },
+  not_checked: { label: "Not checked yet", icon: "○", plural: "not checked yet", short: "not checked yet" },
   // Never shown: a passage with no status is set aside (ARTICLE_STATUSES, below), so it gets no
   // status word, icon or count anywhere; this entry only completes the record.
-  unresolved: { label: "No status yet", icon: "", plural: "with no status yet" },
+  unresolved: { label: "No status yet", icon: "", plural: "with no status yet", short: "no status yet" },
 };
 const STATUS_ORDER: SummaryStatus[] = ["formalized", "statement_only", "partial", "not_formalized", "not_checked", "unresolved"];
 // The statuses the pages show. A passage with no status ("unresolved" in the store) gets no
@@ -114,6 +126,22 @@ const ARTICLE_STATUSES: SummaryStatus[] = STATUS_ORDER.filter((s) => s !== "unre
 // counts. A statement nothing has searched for is in neither — it is not a shade of
 // "not formalized", so it never takes a share of the bar.
 const CHECKED_STATUSES: SummaryStatus[] = ARTICLE_STATUSES.filter((s) => s !== "not_checked");
+
+// The table above, as the page's own data, for the two scripts that draw a status after
+// load: articles.js rebuilds the list's rows from the index shards, and articles-reader.js
+// names a passage and writes the hover peek. They read this instead of keeping a second
+// copy of the glyphs and the words, so STATUS is the one definition of both and a script
+// cannot drift from the HTML around it (the ✕ → ∅ change of 2026-11-19 left two such
+// copies behind). It rides a data attribute rather than a <script type="application/json">
+// block because the plane's policy (security.ts articlesCsp) admits inline script by hash
+// alone: a data block would be reported as a violation on every page of the plane.
+//
+// A page carries exactly the statuses it shows (shownStatuses), never the whole table: a
+// build with nothing unchecked must not say "not checked yet" anywhere, in text or in
+// data, and "no status yet" is never a status a page offers at all.
+export function statusData(statuses: SummaryStatus[] = CHECKED_STATUSES): string {
+  return JSON.stringify(Object.fromEntries(statuses.map((s) => [s, STATUS[s]])));
+}
 
 // The statuses a page's legend, columns and chips offer, given its counts: the four a check can
 // give, always, and "not checked yet" only where something is not checked (a page of checked
@@ -750,14 +778,31 @@ function declName(name: string): string {
 // The status word with its icon. The sentence that explains it is visible
 // text beside it (passageBlock), so the pill carries no hover-only title.
 function pill(status: SummaryStatus): string {
-  const meta = STATUS[status];
-  return `<span class="articles-pill" data-status="${status}">` +
-    `<span class="articles-ico" aria-hidden="true">${meta.icon}</span>${text(meta.label)}</span>`;
+  return `<span class="articles-pill" data-status="${status}">${tok(status)}${text(STATUS[status].label)}</span>`;
 }
 
 // A small sample of a status's coverage-bar fill: the bar's legend.
 function swatch(status: SummaryStatus): string {
   return `<span class="articles-swatch" data-status="${status}" aria-hidden="true"></span>`;
+}
+
+// The 18px status token (the Ledger restyle, 2026-11-19; style.css .wl-tok): the
+// status's glyph in a box with its own fill, so a column of them scans straight down.
+// It is always beside the status's word or count — never the only mark.
+function tok(status: SummaryStatus): string {
+  return `<span class="wl-tok" data-status="${status}" aria-hidden="true">${STATUS[status].icon}</span>`;
+}
+
+// The map Key (the Terrain direction's one idea, transplanted): on every page that
+// shows a coverage bar, what each fill means, in words. Nobody has to guess a colour,
+// and "not checked yet" says plainly that it is not a kind of "not formalized".
+function mapKey(byStatus: Record<SummaryStatus, number>): string {
+  const rows = shownStatuses(byStatus).map((s) =>
+    `<li data-status="${s}">${swatch(s)}${tok(s)}<span><b>${text(STATUS[s].label)}</b>` +
+    `<span class="wl-key-mean">${text(READER_LEGEND[s])}</span></span></li>`).join("");
+  // Closed: the words are in every chip's title and in the "About this page" fold, and
+  // open it costs the list page 160px of first screen (the UX audit of 2026-12-02, item 3).
+  return `<details class="wl-key"><summary>Key</summary><ul>${rows}</ul></details>`;
 }
 
 // ---- quotes ----------------------------------------------------------------
@@ -953,9 +998,10 @@ function shell(opts: {
   // The page shows passages in full, so its JSON download carries their text.
   fullText?: boolean;
   // A page that has the article reader (articlesReaderPage, and its card list's view switch):
-  // its stylesheet, a class on the body, a skip link before the header, a second header
-  // row, its own footer and its script. Absent, the shell is what it always was.
-  readerCss?: boolean; bodyClass?: string; skip?: string; headerRow?: string; footer?: string; readerJs?: boolean;
+  // its stylesheet, a class on the body, a skip link before the header, the context strip
+  // under it, its own footer and its script. Absent, the shell is what it always was.
+  // `contextStrip` is site-shell.ts's one-row strip — NEVER a second header row.
+  readerCss?: boolean; bodyClass?: string; skip?: string; contextStrip?: string; footer?: string; readerJs?: boolean;
   // The page puts the notice line at the top of its own main column (the reader: under the
   // header still, but beside the sticky panel rather than above it, so the panel keeps the
   // viewport's height).
@@ -965,6 +1011,16 @@ function shell(opts: {
   // plane loads, and only on this one page state. articlesCsp(origin, true)
   // widens script-src, frame-src and connect-src by exactly that origin.
   turnstile?: boolean;
+  // The statuses this page shows, for the scripts that redraw one (statusData).
+  statuses?: SummaryStatus[];
+  // False on a page that carries a search box of its own (the dashboard's #articles-q):
+  // one search box per page, so no reader is offered two boxes over two corpora under
+  // the same word (the UX audit of 2026-12-02, item 7).
+  search?: boolean;
+  // True on the two pages search engines may index: /articles and a reader page
+  // (Jack's decision of 2026-12-02; articles.ts articlesIndexable, which sets the
+  // matching X-Robots-Tag). Everything else of the plane keeps the robots meta.
+  indexable?: boolean;
 }): string {
   // aria-current="page" only on /articles itself: an article or universe page is
   // inside the plane but is not the page the nav link opens.
@@ -974,27 +1030,19 @@ function shell(opts: {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>WikiLean · ${text(opts.title)}</title>
-<meta name="robots" content="noindex">
-<meta name="description" content="${attr(opts.description)}">
-${opts.canonical ? `<link rel="canonical" href="${attr(opts.canonical)}">\n` : ""}<script>(function(){try{var s=localStorage.getItem("wl-theme");var t=s==="dark"||s==="light"?s:(window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light");document.documentElement.dataset.theme=t;}catch(e){}})();</script>
+${opts.indexable ? "" : `<meta name="robots" content="noindex">\n`}<meta name="description" content="${attr(opts.description)}">
+${opts.canonical ? `<link rel="canonical" href="${attr(opts.canonical)}">\n` : ""}${THEME_BOOTSTRAP}
 <link rel="stylesheet" href="${STYLE_CSS}">
 <link rel="stylesheet" href="${ARTICLES_CSS}">
 ${opts.readerCss ? `<link rel="stylesheet" href="${ARTICLES_READER_CSS}">\n` : ""}<style>${SEARCHBOX_CSS}</style>
 </head>
-<body class="articles-body${opts.bodyClass ? ` ${attr(opts.bodyClass)}` : ""}">
-${opts.skip ? `${opts.skip}\n` : ""}<header class="wl-header">
-  <div class="wl-title">
-    <a class="wl-brand" href="/">WikiLean</a>
-    <span class="wl-sep">·</span>
-    <a class="wl-article articles-home" href="/articles">Articles</a>
-    <span class="wl-nav">
-      ${SEARCHBOX_HTML}
-      ${siteNav(opts.dashboard ? "/articles" : "")}
-      <button id="wl-theme-toggle" class="wl-theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">🌓</button>
-    </span>
-  </div>
-${opts.headerRow ? `${opts.headerRow}\n` : ""}</header>
-${opts.noticeInMain ? "" : `${NOTICE_LINE}\n`}${opts.main}
+<body class="articles-body${opts.bodyClass ? ` ${attr(opts.bodyClass)}` : ""}" data-wl-status="${attr(statusData(opts.statuses))}">
+${opts.skip ? `${opts.skip}\n` : ""}${siteHeader({
+    current: opts.dashboard ? "/articles" : "",
+    context: { label: "Articles", href: "/articles", cls: "articles-home" },
+    search: opts.search === false ? "" : SEARCHBOX_HTML,
+  })}
+${opts.contextStrip ? `${opts.contextStrip}\n` : ""}${opts.noticeInMain ? "" : `${NOTICE_LINE}\n`}${opts.main}
 ${opts.footer ?? `<footer class="articles-foot">
   <p>Wikipedia text: ${CC_BY_SA}. WikiLean mappings: CC0. Lean code keeps its library’s licence.</p>
   <details class="articles-about"><summary>Sources, licences, and data</summary>
@@ -1003,8 +1051,7 @@ ${opts.footer ?? `<footer class="articles-foot">
   </details>
   <p>${SITE_TOOLS}</p>
 </footer>`}
-${SEARCHBOX_SCRIPT}
-${opts.turnstile ? `<script src="${TURNSTILE_SCRIPT}" async defer></script>\n` : ""}${opts.script === false ? "" : `<script src="${ARTICLES_JS}"></script>\n`}${opts.readerJs ? `<script src="${ARTICLES_READER_JS}"></script>\n` : ""}</body>
+${opts.search === false ? "" : `${SEARCHBOX_SCRIPT}\n`}${opts.turnstile ? `<script src="${TURNSTILE_SCRIPT}" async defer></script>\n` : ""}${opts.script === false ? "" : `<script src="${ARTICLES_JS}"></script>\n`}${opts.readerJs ? `<script src="${ARTICLES_READER_JS}"></script>\n` : ""}</body>
 </html>
 `;
 }
@@ -1361,11 +1408,17 @@ function sigCode(sig: string): string {
 // the colon, no proof), monospace and flowed at the card's width; a header
 // shortened to fit keeps the whole type, as Lean prints it, under a fold, and a
 // deprecated name says what replaced it.
+//
+// The block never breaks a Lean name inside itself (articles.css .articles-sig): where a
+// unit does not fit it scrolls sideways, so the <pre> is a keyboard-reachable scroll
+// region (axe scrollable-region-focusable), as a wide table on these pages already is.
+const SIG_PRE = `<pre class="articles-sig" tabindex="0">`;
+
 function signatureBlock(loc: ArticlesLocation): string {
   const sig = signatureOf(loc);
   if (!sig) return "";
-  return `<pre class="articles-sig">${sigCode(sig.text)}</pre>\n` +
-    (sig.full ? `<details class="articles-sig-full"><summary>Full type, as Lean prints it</summary><pre class="articles-sig">${sigCode(sig.full)}</pre></details>\n` : "") +
+  return `${SIG_PRE}${sigCode(sig.text)}</pre>\n` +
+    (sig.full ? `<details class="articles-sig-full"><summary>Full type, as Lean prints it</summary>${SIG_PRE}${sigCode(sig.full)}</pre></details>\n` : "") +
     (sig.deprecatedTo ? `<p class="articles-deprecated">Deprecated at this commit, in favour of ${declName(sig.deprecatedTo)}.</p>\n` : "");
 }
 
@@ -1575,10 +1628,18 @@ function bundleForm(passage: ArticlesPassage, parts: MergedLocation[], ctx: Card
 // "Tag this passage": the one new write of release R1. The form is server
 // rendered and inert until the page's script wires it, and it carries no inline
 // handler and no inline script (articlesCsp lists neither).
+// Whether the passage carries the Tag surface at all: the overlay is shown and the
+// producer gave the passage a key. tagForm's own guard, named so the panel's
+// contribution ask (passageBlock) cannot promise a form the page does not render.
+function taggable(passage: ArticlesPassage, ctx: CardContext): boolean {
+  const key = typeof passage.passage_key === "string" ? passage.passage_key : "";
+  return ctx.overlay?.show === true && key !== "";
+}
+
 function tagForm(passage: ArticlesPassage, ctx: CardContext): string {
   const overlay = ctx.overlay;
   const key = typeof passage.passage_key === "string" ? passage.passage_key : "";
-  if (!overlay?.show || key === "") return "";
+  if (!taggable(passage, ctx) || !overlay) return "";
   const hex = passageHex(passage) || key.slice(0, 8);
   if (!overlay.canEdit) {
     return `<p class="articles-tag-signin"><a href="${attr(ctx.loginHref)}">Sign in to tag this passage</a></p>`;
@@ -1795,15 +1856,52 @@ function leadOf(passage: ArticlesPassage, status: SummaryStatus, ctx: CardContex
   return loc ? { loc, more: strong.length - 1 } : null;
 }
 
-// A passage's first words as plain text, each formula as its TeX: the label a highlight's
-// screen-reader name and the peek use. The quote is the passage's head, in the layer's form.
-export function plainHead(passage: Pick<ArticlesPassage, "quote">, max = 90): string {
-  const words = quoteSegments(String(passage.quote?.exact ?? ""))
-    .map((seg) => (seg.kind === "text" ? seg.text : seg.tex ?? seg.tokens))
-    .join("").replace(/[\s\u200b-\u200d\u2060\ufeff]+/g, " ").trim();
+// A passage's own text as plain words, each formula as its TeX, or "" when the store
+// carries none (--passage-text absent, or a corrupt segment list). This is the WHOLE
+// passage — the sentence the record is of — not the quote, which the record format caps
+// at twelve words (QUOTE_MAX_WORDS) and so usually cuts mid-clause.
+function passagePlain(passage: Pick<ArticlesPassage, "text">): string {
+  const segments = passage.text?.segments;
+  if (!Array.isArray(segments) || segments.length === 0) return "";
+  let out = "";
+  for (const raw of segments) {
+    if (!raw || typeof raw !== "object") return "";
+    const seg = raw as Record<string, unknown>;
+    if (typeof seg.tex === "string") { out += typeof seg.cut === "string" ? seg.cut : seg.tex; continue; }
+    // A citation marker is not part of the sentence; the quote's plain form drops it too.
+    if (typeof seg.ref === "string") continue;
+    if (typeof seg.text !== "string") return "";
+    out += seg.text;
+  }
+  return out;
+}
+
+// THE ellipsis rule, wherever a passage is shown as plain text (a highlight's accessible
+// name, the peek, an index row's title, the home page's example): the words are shown
+// whole when they fit and otherwise cut at the last word boundary with ONE trailing "…".
+// So an ellipsis appears exactly when something was cut and never otherwise, and a reader
+// can tell a complete sentence from a cut one. An index row's visible text follows the
+// same rule, with the stylesheet's two-line clamp doing the cutting.
+const ELLIPSIS = "…";
+function clip(words: string, max: number): string {
   if (words.length <= max) return words;
   const cut = words.slice(0, max);
-  return `${cut.slice(0, Math.max(cut.lastIndexOf(" "), max - 20)).trim()}…`;
+  return `${cut.slice(0, Math.max(cut.lastIndexOf(" "), max - 20)).trim()}${ELLIPSIS}`;
+}
+
+// A passage as plain text, each formula as its TeX: the label a highlight's screen-reader
+// name and the peek use, an index row's title, and the home page's one example. The
+// store's own full passage text when it has one, and otherwise the quote — which is the
+// passage's capped head, so it ends mid-clause and says so with the same ellipsis.
+export function plainHead(passage: Pick<ArticlesPassage, "quote" | "text" | "quote_capped">, max = 90): string {
+  const space = (s: string) => s.replace(/[\s\u200b-\u200d\u2060\ufeff]+/g, " ").trim();
+  const full = space(passagePlain(passage));
+  if (full !== "") return clip(full, max);
+  const words = space(quoteSegments(String(passage.quote?.exact ?? ""))
+    .map((seg) => (seg.kind === "text" ? seg.text : seg.tex ?? seg.tokens)).join(""));
+  // No full text in the store: a capped quote is a head, so it is cut whether or not it is long.
+  const head = clip(words, max);
+  return words !== "" && quoteCapped(passage) && !head.endsWith(ELLIPSIS) ? `${head}${ELLIPSIS}` : head;
 }
 
 // What the reader's script reads off a panel passage (data attributes, so it never parses
@@ -1816,6 +1914,26 @@ function readerData(passage: ArticlesPassage, status: SummaryStatus, ctx: CardCo
       ` data-more="${int(lead.more)}" data-rel="${attr(RELATION_WORD[lead.loc.relation] ?? lead.loc.relation)}"` : "") +
     (passage.absence ? ` data-searched="${int(passage.absence.libraries)}"` : "") +
     ` data-first="${attr(plainHead(passage))}"`;
+}
+
+// The panel's contribution ask, under the status pill: the one action the site wants,
+// where a reader on a 900px window sees it (the UX audit of 2026-12-02, B6). It is a
+// function of what the card below it actually carries, and nothing else — `verdict` is a
+// sealed location to confirm or report, `tag` the overlay's Tag form, `unsearched` a
+// statement no locate run has looked for. null where the card offers neither action.
+export function contributionAsk(verdict: boolean, tag: boolean, unsearched: boolean):
+  { said: string; signIn: string } | null {
+  // "this search missed" is a claim that a search ran; an unchecked statement makes none.
+  const add = unsearched ? "add the first one" : "add one this search missed";
+  if (verdict && tag) {
+    return { said: `Confirm or report a link below, or ${add}.`, signIn: "Sign in to confirm, report or add a link" };
+  }
+  if (verdict) return { said: "Confirm or report a link below.", signIn: "Sign in to confirm or report a link" };
+  if (!tag) return null;
+  return unsearched
+    ? { said: "No library has been searched for this statement: add the first Lean declaration.",
+        signIn: "Sign in to add the first Lean declaration for this statement" }
+    : { said: "Add a link this search missed.", signIn: "Sign in to add a link this search missed" };
 }
 
 // One passage: an item of the card list (`panel` false), or the reader's panel for it, a
@@ -1857,6 +1975,27 @@ function passageBlock(passage: ArticlesPassage, article: ArticlesArticle, ctx: C
     section ? `<span class="articles-section">${text(section)}</span>` : "",
   ].filter(Boolean).join(HEADING_SEPARATOR);
   parts.push(`<div class="articles-p-head"><h3 class="articles-p-h"${panel ? ` id="atlr-pp-h-${hex}" tabindex="-1"` : ""}>${heading}</h3>${pill(status)}</div>`);
+  // In the panel the contribution ask rides directly under the status pill, not at the
+  // foot of the first card: on a 900px window that foot opened below the fold of a column
+  // the reader had to scroll (the UX audit of 2026-12-02, B6), so the one action the site
+  // asks for was never seen on first contact. The card list, which is wide and already
+  // reads well, keeps its own ordering.
+  // It names only what THIS card offers. Confirm and Report are a verdict on a sealed
+  // location (locationCard: a community card carries neither, and a passage with no
+  // location has no card at all); the Tag form is the overlay's (tagForm/taggable). And
+  // a statement nothing has searched for has no search that missed it: saying so would
+  // contradict the "no library has been searched" box directly under it
+  // (docs/ARTICLES.md §9a) and fold not_checked into not_formalized, which are opposite
+  // claims. With neither action on offer the panel says nothing.
+  if (panel) {
+    const cta = contributionAsk(liveShown.some((m) => m.origin !== "community"),
+      taggable(passage, ctx), sealedStatus === "not_checked");
+    if (cta) {
+      parts.push(ctx.user
+        ? `<p class="atlr-cta articles-muted">${text(cta.said)}</p>`
+        : `<p class="atlr-cta"><a href="${attr(ctx.loginHref)}">${text(cta.signIn)}</a></p>`);
+    }
+  }
   // The merged status is labelled as merged, and the published one is said
   // beside it, so a reader always knows which they are looking at (§2.8).
   if (status !== sealedStatus) {
@@ -1933,7 +2072,10 @@ function passageBlock(passage: ArticlesPassage, article: ArticlesArticle, ctx: C
   // it, and the community card beside it says who disagreed.
   if (passage.absence) {
     const a = passage.absence;
-    parts.push(`<p class="articles-absence"><span class="articles-ico" aria-hidden="true">✕</span>` +
+    // The glyph is the status's own (∅, the Ledger restyle): "searched and not found" is
+    // exactly the not-formalized claim, so the notice is marked as that status is, never
+    // with a cross that would read as "this is wrong".
+    parts.push(`<p class="articles-absence"><span class="articles-ico" aria-hidden="true">${STATUS.not_formalized.icon}</span>` +
       `Searched ${int(a.libraries)} libraries — not found. ` +
       `<a href="/articles/universe/${attr(a.universe_sha256)}">Which libraries, at which commits</a> ` +
       `(pinned ${text(article.universe.frozen)}).</p>`);
@@ -2038,7 +2180,9 @@ function countsLine(byStatus: Record<SummaryStatus, number>, nUnread: number, le
 // gains no fifth, always-empty chip.
 function statusKey(byStatus: Record<SummaryStatus, number>): string {
   const chips = shownStatuses(byStatus).map((s) => {
-    const mark = `${swatch(s)}<span class="articles-ico" aria-hidden="true">${STATUS[s].icon}</span>`;
+    // The swatch is the coverage bar's fill; the token is the status's sign. Both, so
+    // the chip is the bar's legend and reads at a glance.
+    const mark = `${swatch(s)}${tok(s)}`;
     if (count(byStatus[s]) === 0) {
       return `<span class="articles-chip is-static is-zero" data-status="${s}">${mark}${text(STATUS[s].label)}</span>`;
     }
@@ -2202,12 +2346,17 @@ function articleParts(input: ArticlePageInput) {
   const searched = unchecked
     ? `No library has been searched for these ${text(noun.many)}. A tag may name any of the ${librariesLink}, ${pinned}.`
     : `Searched ${librariesLink}, ${pinned}.`;
-  // The article's subject passages, named in the About fold with a link to each.
-  // A capped head's ellipsis follows the closing quotation mark, outside the quote.
+  // The article's subject passages, named in the About fold with a link to each: the
+  // passage in full where the store has its text, else the quote, whose capped head ends
+  // with the ellipsis after the closing quotation mark, outside the quote.
   const subjects = passages.filter(isSubject).map((passage) => {
     const hex = passageHex(passage);
-    const exact = renderQuote({ exact: String(passage.quote?.exact ?? "") }, quoteCapped(passage)).exact;
-    const label = `${text(capital(String(passage.kind ?? "")))}: “${exact}”` + (quoteCapped(passage) ? QUOTE_CONTINUES : "");
+    const whole = texts.get(passage) ?? null;
+    const exact = whole !== null
+      ? whole.html
+      : renderQuote({ exact: String(passage.quote?.exact ?? "") }, quoteCapped(passage)).exact;
+    const label = `${text(capital(String(passage.kind ?? "")))}: “${exact}”` +
+      (whole === null && quoteCapped(passage) ? QUOTE_CONTINUES : "");
     return `<li>${hex ? `<a href="#p-${hex}">${label}</a>` : label} ${pill(shownStatus(passage, ctx))}</li>`;
   });
   const subjectRow = subjects.length
@@ -2272,7 +2421,7 @@ function articleParts(input: ArticlePageInput) {
   // `key` and `about` above, so neither page can say one of them a second time.
   return {
     ctx, n, counts, key, libraryChips, nText, about, description, readerHref, passages, nUnread,
-    overlayRow, agreement, unchecked, noun,
+    overlayRow, agreement, unchecked, noun, statuses: shownStatuses(byStatus),
   };
 }
 
@@ -2306,7 +2455,7 @@ export function articlesArticlePage(input: ArticlePageInput): string {
   const { article, user, selfHref } = input;
   const {
     ctx, counts, key, libraryChips, nText, about, description, readerHref, passages, nUnread,
-    overlayRow, agreement, unchecked, noun,
+    overlayRow, agreement, unchecked, noun, statuses,
   } = articleParts(input);
   // A page of statements nothing has searched for calls them statements, here as in its
   // counts line; every other page is a page of passages, as it always was. With no card on
@@ -2342,8 +2491,21 @@ ${user ? `<p class="articles-muted articles-fb-help">Confirm says the link is ri
 </footer>`;
   return shell({
     title: `Articles · ${article.title}`, description, canonical: `https://wikilean.jackmccarthy.org${selfHref}`, main, fullText: nText > 0, footer,
-    turnstile: pageNeedsTurnstile(ctx.overlay),
-    ...(readerHref ? { readerCss: true, readerJs: true, headerRow: `<div class="atlr-bar">${viewSwitch(readerHref, "cards")}</div>` } : {}),
+    // With a marked revision this is ?view=cards — the same passages as the reader
+    // page, which the canonical above already names — so it is not indexed. Without
+    // one it IS the article's page and is.
+    indexable: readerHref === null,
+    turnstile: pageNeedsTurnstile(ctx.overlay), statuses,
+    ...(readerHref
+      ? {
+        readerCss: true,
+        readerJs: true,
+        // The view switch rides the context strip, not a second header row. The
+        // card list keeps its own breadcrumb and title in the page body, where
+        // the counts line and the legend follow them.
+        contextStrip: contextStrip({ right: viewSwitch(readerHref, "cards") }),
+      }
+      : {}),
   });
 }
 
@@ -2374,14 +2536,33 @@ function readerIndex(passages: ArticlesPassage[], placed: Set<string>, ctx: Card
     const status = shownStatus(passage, ctx);
     const hex = passageHex(passage);
     const head = leadOf(passage, status, ctx);
-    const exact = renderQuote({ exact: String(passage.quote?.exact ?? "") }, quoteCapped(passage)).exact;
+    // The passage as the store holds it — the whole sentence (--passage-text) — and only
+    // where the store has none the quote, which the record format caps at twelve words and
+    // so cuts mid-clause; a cut quote says so with the same ellipsis the card gives it.
+    // The row itself is clamped to two lines by the stylesheet, which is where a long
+    // sentence's ellipsis comes from: a mark is shown exactly where text was cut.
+    const full = ctx.texts.get(passage) ?? null;
+    const rowText = full !== null
+      ? full.html
+      : renderQuote({ exact: String(passage.quote?.exact ?? "") }, quoteCapped(passage)).exact +
+        (quoteCapped(passage) ? QUOTE_CONTINUES : "");
+    // The declaration with its namespace, dimmed before the emphasised final segment, as
+    // the card renders it: the namespace is what tells a mathematician what a declaration
+    // is about, and two declarations with the same final segment used to read alike.
+    // An absence says the status's own word and the scope of the claim, never "not found".
+    const searched = count(passage.absence?.libraries);
     const leadHtml = head
-      ? `<code>${text(String(head.loc.declaration ?? "").split(".").pop() ?? "")}</code>${head.more ? ` +${int(head.more)}` : ""}`
-      : status === "not_formalized" ? "not found" : "";
+      ? `${declName(String(head.loc.declaration ?? ""))}${head.more ? ` +${int(head.more)}` : ""}`
+      : status === "not_formalized"
+      ? `<span class="atlr-row-st" data-status="${status}">${text(STATUS[status].short)}` +
+        `${searched ? ` · ${int(searched)} libraries searched` : ""}</span>`
+      // A statement nothing has searched for says neither: its lead is empty, because
+      // there is no claim to make about it. It is never shown as an absence.
+      : "";
     groups[groups.length - 1].rows.push(`<li><a class="atlr-row" href="#p-${hex}" data-p="${hex}" data-status="${status}"` +
       ` title="${attr(plainHead(passage, 220))}">` +
       `<span class="atlr-swatch" data-status="${status}" aria-hidden="true"></span>` +
-      `<span class="atlr-row-text"><span class="articles-sr">${text(STATUS[status].label)}: </span>${exact}</span>` +
+      `<span class="atlr-row-text"><span class="articles-sr">${text(STATUS[status].label)}: </span>${rowText}</span>` +
       `<span class="atlr-row-lead">${leadHtml}${placed.has(hex) ? "" : ` <span class="atlr-row-note">not marked in the text</span>`}</span></a></li>`);
   }
   return `<ol class="atlr-groups">${groups.map((group) =>
@@ -2397,7 +2578,7 @@ function readerIndex(passages: ArticlesPassage[], placed: Set<string>, ctx: Card
 export function articlesReaderPage(input: ArticlePageInput & { html: string }): string {
   const { article, user, selfHref, html } = input;
   const parts = articleParts({ ...input, readerHref: selfHref });
-  const { ctx, n, counts, key, libraryChips, about, description, overlayRow, agreement, unchecked, noun } = parts;
+  const { ctx, n, counts, key, libraryChips, about, description, overlayRow, agreement, unchecked, noun, statuses } = parts;
   const passages = readingOrder(parts.passages, html);
   const placed = new Set<string>();
   for (const m of html.matchAll(/<mark class="atl" data-p="([0-9a-f]{8,16})"/g)) placed.add(m[1]);
@@ -2406,24 +2587,46 @@ export function articlesReaderPage(input: ArticlePageInput & { html: string }): 
   const extraChips = chip("central", "The article's own statements", nCentral,
     "Show only the passages that state the article's subject or a named result or definition") +
     `<button type="button" class="articles-chip atlr-dim-chip" data-filter="dim" aria-pressed="false" title="Fade the article text outside the passages">Dim the rest of the text</button>`;
-  const headerRow = `<div class="atlr-bar">${viewSwitch(selfHref, "article")}` +
-    `<button type="button" class="atlr-panel-toggle" id="atlr-panel-toggle" aria-controls="atlr-panel" aria-expanded="true">Hide the passage list</button></div>`;
+  // One head, not three: the breadcrumb, the article's name, the view switch and the
+  // panel toggle all ride the context strip on the header's own surface. The reader
+  // used to stack the site header, a second bar and the notice banner above the
+  // article; now the notice is one quiet line inside the article column (below).
+  const strip = contextStrip({
+    crumb: `<a href="/articles">Articles</a> <span aria-hidden="true">›</span>`,
+    title: text(article.title),
+    right: `${viewSwitch(selfHref, "article")}` +
+      `<button type="button" class="atlr-panel-toggle" id="atlr-panel-toggle" aria-controls="atlr-panel" aria-expanded="true">Hide the passage list</button>`,
+  });
   const unplaced = passages.filter((p) => !placed.has(passageHex(p))).length;
+  // An article where every search came back empty is the most actionable page the project
+  // has, and it used to say only "Select a highlighted passage to see where Lean
+  // formalizes it" over 27 identical red underlines (the UX audit of 2026-12-02, item 6).
+  // It now says what the absence IS, with its scope, and asks for the thing that would
+  // fix it. A page nothing has searched for is NOT this: it makes no claim of absence.
+  const nLocated = passages.filter((p) => {
+    const status = shownStatus(p, ctx);
+    return status === "formalized" || status === "statement_only" || status === "partial";
+  }).length;
+  const gap = !unchecked && nLocated === 0 && passages.some((p) => shownStatus(p, ctx) === "not_formalized")
+    ? `No library we searched states anything in this article — ${int(article.universe.libraries)} libraries, ` +
+      `pinned ${text(article.universe.frozen)}. If you know a declaration that matches one of these ` +
+      `${text(noun.many)}, <a href="/contribute">add it</a>.`
+    : "";
   // With no card in the panel there is nothing for the relation legend to explain.
   const readerRelations = !unchecked || passages.some((p) => shownLocations(p, ctx).length > 0)
     ? relationLegend() : "";
   const main = `<div class="atlr-layout" id="articles-reader" data-pageid="${int(article.pageid)}" data-self="${attr(selfHref)}" data-passages="${int(n)}">
 <main class="atlr-main" id="atlr-main">
 <div class="atlr-head">
-${NOTICE_LINE}
-<nav class="articles-crumbs" aria-label="Breadcrumb"><a href="/articles">Articles</a> <span aria-hidden="true">›</span> <span>${text(article.title)}</span></nav>
 <h1 class="articles-h1">${text(article.title)}</h1>
 ${counts}
 ${key}
 ${filterNote(true, noun)}
 ${moreFilters(libraryChips, extraChips)}
 ${about}
-<p class="atlr-hint">${unchecked ? "Select a highlighted statement to read it on its own; no library has been searched for it yet" : "Select a highlighted passage to see where Lean formalizes it"}${unplaced ? `. ${plural(unplaced, `${noun.one} is`, `${noun.many} are`)} listed in the panel only` : ""}.</p>
+<p class="atlr-hint${gap ? " is-gap" : ""}">${gap || `${unchecked ? "Select a highlighted statement to read it on its own; no library has been searched for it yet" : "Select a highlighted passage to see where Lean formalizes it"}${unplaced ? `. ${plural(unplaced, `${noun.one} is`, `${noun.many} are`)} listed in the panel only` : ""}.`}</p>
+<p class="atlr-to-panel"><a href="#atlr-panel" id="atlr-to-panel">${text(`See the ${n} ${n === 1 ? noun.one : noun.many} as a list`)}<span aria-hidden="true"> ↓</span></a></p>
+${NOTICE_LINE}
 </div>
 <article class="wl-article-body atlr-article" id="atlr-article" lang="en" aria-label="${attr(article.title)}, Wikipedia revision ${int(article.revision)}">
 <div class="atlr-mbar" id="atlr-mbar" aria-hidden="true" hidden></div>
@@ -2435,12 +2638,12 @@ ${html}
 <div class="atlr-nav" id="atlr-nav" hidden><button type="button" class="atlr-back" id="atlr-back">← All passages</button><span class="atlr-step"><button type="button" class="atlr-stepbtn" id="atlr-prev" aria-label="Previous passage">‹</button><span class="atlr-pos" id="atlr-pos" aria-live="polite"></span><button type="button" class="atlr-stepbtn" id="atlr-next" aria-label="Next passage">›</button></span></div>
 <div class="atlr-index" id="atlr-index">
 <h2 class="articles-h2 atlr-h2" id="atlr-h-index">${unchecked ? "Statements" : "Passages"}</h2>
+<p class="atlr-keys"><kbd>←</kbd> <kbd>→</kbd> previous and next passage · <kbd>Esc</kbd> back to this list</p>
 <p class="atlr-missing" id="atlr-missing" role="status" hidden></p>
 <nav class="atlr-toc" aria-labelledby="atlr-h-index">${readerIndex(passages, placed, ctx)}</nav>
 ${overlayRow}${agreement ? `${agreement}\n` : ""}${readerRelations}
 <p class="articles-data">Data: ${dataLinks(article)} · <a href="${attr(selfHref)}?view=cards">card list</a></p>
 ${user ? `<p class="articles-muted articles-fb-help">Confirm says the link is right as stated (library, declaration and relation); Report says it is wrong. A report can carry a short note, which the WikiLean maintainers read when they audit the locate and challenge runs.</p>` : ""}
-<p class="atlr-keys"><kbd>←</kbd> <kbd>→</kbd> previous and next passage · <kbd>Esc</kbd> back to this list</p>
 </div>
 <div class="atlr-slot" id="articles-article" data-pageid="${int(article.pageid)}" data-campaign="${attr(article.campaign)}">
 ${passages.map((p) => passageBlock(p, article, ctx, true)).join("\n")}
@@ -2448,7 +2651,7 @@ ${passages.map((p) => passageBlock(p, article, ctx, true)).join("\n")}
 </aside>
 </div>
 <div class="atlr-peek" id="atlr-peek" aria-hidden="true" hidden></div>
-<button type="button" class="atlr-fab" id="atlr-fab" aria-controls="atlr-panel" aria-expanded="false" hidden>${plural(n, noun.one, noun.many)} <span aria-hidden="true">▴</span></button>`;
+<button type="button" class="atlr-fab" id="atlr-fab" aria-controls="atlr-panel" aria-expanded="false" hidden aria-label="${attr(`Show the list of ${n} ${n === 1 ? noun.one : noun.many}`)}">${plural(n, noun.one, noun.many)} <span aria-hidden="true">▴</span></button>`;
   const images = readerImages(article);
   const footer = `<footer class="articles-foot atlr-foot">
   <p>This page is an adaptation of ${articleCredit(article)}, and is shared under ${textLicence(article, true)}, the revision&#x27;s licence. ${downloadsLine(true)}</p>
@@ -2460,8 +2663,9 @@ ${passages.map((p) => passageBlock(p, article, ctx, true)).join("\n")}
 </footer>`;
   return shell({
     title: `Articles · ${article.title}`, description, canonical: `https://wikilean.jackmccarthy.org${selfHref}`, main,
-    readerCss: true, readerJs: true, bodyClass: "atlr-body", headerRow, footer, noticeInMain: true,
-    turnstile: pageNeedsTurnstile(ctx.overlay),
+    indexable: true,
+    readerCss: true, readerJs: true, bodyClass: "atlr-body", contextStrip: strip, footer, noticeInMain: true,
+    turnstile: pageNeedsTurnstile(ctx.overlay), statuses,
     skip: `<a class="atlr-skip" href="#atlr-panel">Skip to the passage panel</a>`,
   });
 }
@@ -2515,9 +2719,44 @@ function listHeads(): string {
     ` data-sort="${col.key}" data-sort-title="${attr(col.title)}">${text(col.label)}</th>`).join("");
 }
 
+// Under a row's bar: its counts in words, each with its status token, so the row says
+// what the fills mean without the reader looking anything up (the Ledger list). A
+// status the article has none of is left out; "not checked yet" is counted apart from
+// every other status, because nothing has searched for those statements.
+function covWords(byStatus: Record<SummaryStatus, number>, notChecked: number): string {
+  const parts = CHECKED_STATUSES.filter((s) => count(byStatus[s]) > 0)
+    .map((s) => `<span class="articles-cov-n" data-status="${s}">${tok(s)}` +
+      `<span class="articles-n">${int(byStatus[s])}</span> ${text(STATUS[s].plural)}</span>`);
+  if (notChecked > 0) {
+    parts.push(`<span class="articles-cov-n" data-status="not_checked">${tok("not_checked")}` +
+      `<span class="articles-n">${int(notChecked)}</span> ${text(STATUS.not_checked.plural)}</span>`);
+  }
+  return parts.length ? `<span class="articles-cov-words">${parts.join("")}</span>` : "";
+}
+
+// The LIBRARIES cell of an article no library holds a match in. "none" read as "nothing
+// was searched", which is the opposite of what the reader says about the same article
+// ("Searched 48 libraries — not found"; the UX audit of 2026-12-02, B4). The two pages now
+// agree: a searched article says how many libraries came back empty, and an article whose
+// statements no locate run has looked for says that instead.
+// An article with nothing to search for — every passage still without a status, the row
+// whose coverage column says "no status yet" — has had no search either, and must not
+// claim one: it is neither "not searched YET" (nothing is waiting on a locate run) nor
+// "0 of N searched" (no library was asked).
+function emptyLibraryCell(checked: number, notChecked: number, universeLibraries: number): string {
+  if (checked === 0 && notChecked === 0) {
+    return `<span class="articles-muted" title="This article has no passage with a status yet">—</span>`;
+  }
+  if (checked === 0) return `<span class="articles-muted">not searched yet</span>`;
+  return `<span class="articles-muted" title="Every library of the set was searched and none states a passage of this article">` +
+    `0 of ${int(universeLibraries)} searched</span>`;
+}
+
 // One row of that list. Every key the script sorts by is a data attribute, so sorting
 // never re-reads a cell, and the library names a row counts are its cell's title.
-function listRow(row: DashboardRow, libs: Map<string, LibraryView>): string {
+// data-has lists the statuses the article has at least one passage of, which is what the
+// list's status chips filter on.
+function listRow(row: DashboardRow, libs: Map<string, LibraryView>, universeLibraries: number): string {
   const byStatus = shownStatusCounts(row as unknown as Partial<Record<SummaryStatus, number>>);
   const shown = passagesShown(row.passages, row.unresolved);
   const notChecked = count(byStatus.not_checked);
@@ -2529,14 +2768,39 @@ function listRow(row: DashboardRow, libs: Map<string, LibraryView>): string {
   // track when there are none (the statement-set design, section 3).
   const bar = statusBar(byStatus, notChecked ? "checked passage" : "passage", notChecked ? "checked passages" : "passages")
     || (notChecked > 0 ? emptyStatusBar(notChecked) : `<span class="articles-muted">no status yet</span>`);
+  const has = ARTICLE_STATUSES.filter((s) => count(byStatus[s]) > 0);
   return `<tr data-title="${attr(foldTitle(row.title))}" data-passages="${int(checked)}" data-formalized="${int(byStatus.formalized)}"` +
     `${notChecked ? ` data-not-checked="${int(notChecked)}"` : ""}` +
+    ` data-has="${attr(has.join(" "))}"` +
     ` data-libraries="${int(ids.length)}" data-importance="${attr(String(row.importance ?? ""))}">` +
     `<th scope="row"><a href="${attr(row.href)}">${text(row.title)}</a></th>` +
-    `<td class="articles-cov">${bar}</td>` +
+    `<td class="articles-cov">${bar}${covWords(byStatus, notChecked)}</td>` +
     `<td class="num">${notChecked > 0 ? `${int(checked)} of ${int(shown)} checked` : int(checked)}</td>` +
     `<td class="num">${ids.length ? `<span title="${attr(names)}">${plural(ids.length, "library", "libraries")}</span>`
-      : `<span class="articles-muted">none</span>`}</td></tr>`;
+      : emptyLibraryCell(checked, notChecked, universeLibraries)}</td></tr>`;
+}
+
+// The list's own filters (the UX audit of 2026-12-02, item 3): one status facet and one
+// library facet, combined with AND, exactly as an article page's chips are (articles.js
+// reads data-list and sets aria-pressed). Progressive enhancement — without the script
+// the list is still the whole list, in title order, so the chips do nothing and the page
+// is not broken by them; the script is what makes them filter.
+function listFilters(statuses: SummaryStatus[]): string {
+  const chips = statuses.map((s) =>
+    `<button type="button" class="articles-chip" data-list="status:${s}" data-status="${s}" aria-pressed="false"` +
+    ` title="${attr(`Show only articles with at least one passage that is ${STATUS[s].label.toLowerCase()}: ${READER_LEGEND[s]}`)}">` +
+    `${swatch(s)}${tok(s)}${text(STATUS[s].label)}</button>`).join("");
+  const libraries =
+    `<button type="button" class="articles-chip" data-list="library:some" aria-pressed="false"` +
+    ` title="Show only articles at least one Lean library holds a match in">In a library</button>` +
+    `<button type="button" class="articles-chip" data-list="library:none" aria-pressed="false"` +
+    ` title="Show only articles no searched library holds a match in — where a contribution is most useful">No library yet</button>`;
+  return `<div class="articles-list-filters">` +
+    `<div class="articles-strip-row"><span class="articles-strip-h" id="articles-h-fstatus">Status</span>` +
+    `<div class="articles-chips" role="group" aria-labelledby="articles-h-fstatus">${chips}</div></div>` +
+    `<div class="articles-strip-row"><span class="articles-strip-h" id="articles-h-flib">Library</span>` +
+    `<div class="articles-chips" role="group" aria-labelledby="articles-h-flib">${libraries}` +
+    `<button type="button" class="articles-clear" id="articles-list-clear" hidden>Show all articles</button></div></div></div>`;
 }
 
 // The dashboard's "About this build": the build's campaign and date, then each
@@ -2646,7 +2910,7 @@ export function articlesDashboardPage(input: DashboardInput): string {
     .map(([key, bucket]) => `<tr><th scope="row">${text(importanceLabel(key))}</th><td class="num">${int(bucket?.articles)}</td><td class="num">${int(passagesShown(bucket?.passages, bucket?.by_status?.unresolved))}</td>${statusCells(bucket?.by_status, buildStatuses)}</tr>`)
     .join("");
   const hasImportance = Object.keys(counts.by_importance ?? {}).some((key) => key !== "unknown");
-  const list = rows.map((row) => listRow(row, libs)).join("\n");
+  const list = rows.map((row) => listRow(row, libs, count(current.universe.libraries))).join("\n");
   const shown = rows.length;
   const showing = q
     ? `${matched} of ${total} articles match “${text(q)}”${matched > shown ? `; showing the first ${shown}` : ""}.`
@@ -2680,9 +2944,11 @@ ${countsLine(byStatus, nUnread, [`<b>${plural(count(counts.articles), "article",
   plural(nPassages, buildNoun.one, buildNoun.many)])}
 ${about}
 <section aria-labelledby="articles-h-list">
-<form class="articles-search" method="get" action="/articles" role="search"><label for="articles-q">Search covered articles</label> <input id="articles-q" name="q" type="search" value="${attr(q)}" maxlength="200" autocomplete="off"> <button type="submit">Search</button></form>
+<form class="articles-search" method="get" action="/articles" role="search"><label for="articles-q">Search covered articles</label> <input id="articles-q" name="q" type="search" value="${attr(q)}" maxlength="200" autocomplete="off" placeholder="e.g. prime number"> <button type="submit">Search</button></form>
+${listFilters(buildStatuses)}
 <p class="articles-count" id="articles-count" role="status">${showing}</p>
-${tableWrap("Articles", `<table class="articles-table articles-list" id="articles-list" data-total="${int(total)}" data-shards="${attr(shards.join(" "))}" data-library-names="${attr(libraryNames)}"><thead><tr>${listHeads()}</tr></thead><tbody>
+${mapKey(byStatus)}
+${tableWrap("Articles", `<table class="articles-table articles-list" id="articles-list" data-total="${int(total)}" data-shards="${attr(shards.join(" "))}" data-universe-libraries="${int(current.universe.libraries)}" data-library-names="${attr(libraryNames)}"><thead><tr>${listHeads()}</tr></thead><tbody>
 ${list}
 </tbody></table>`)}
 </section>
@@ -2693,7 +2959,10 @@ ${list}
     description: `Which WikiProject Mathematics statements are formalized in Lean, and where: ${plural(count(counts.articles), "article", "articles")}, ${plural(nPassages, buildNoun.one, buildNoun.many)}.`,
     canonical: "https://wikilean.jackmccarthy.org/articles",
     main,
+    indexable: true,
     dashboard: true,
+    statuses: buildStatuses,
+    search: false,
   });
 }
 

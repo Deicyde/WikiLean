@@ -13,7 +13,16 @@
     // longer ship. The Brain shards serve asset-first as before.)
   },
   "observability": {
-    "enabled": true
+    "enabled": true,
+    // Workers Issues (roadmap 1.4). The handled errors that still answer 200
+    // log with console.error, at error level rather than log level
+    // (test/worker-errors.test.ts pins the five). Wrangler applies this block
+    // in a separate call after the deploy, and a failed call only warns, so a
+    // clean promotion does not show it took effect: check it as
+    // docs/BRAIN-RELEASE-RUNBOOK.md, "Deploy", says.
+    "issues": {
+      "enabled": true
+    }
   },
   // Worker Version id/tag/upload time at runtime, served by GET /api/version
   // (src/version.ts) so the live deploy can be identified without Wrangler.

@@ -57,18 +57,28 @@
   var noteBox = document.querySelector(".articles-filter-note");
   var noun = (noteBox && noteBox.getAttribute("data-noun")) || "passages";
   var header = document.querySelector(".wl-header");
+  var ctx = document.querySelector(".wl-ctx");
   var self = root.getAttribute("data-self") || location.pathname;
 
   // The statuses a passage can be shown with. A passage with no status is set aside by the page and
   // never reaches the panel; a section without one of these is ignored, never labelled.
   // not_checked is phase 1's: the statement was cut and no library has been searched for it.
-  var STATUS = {
-    formalized: ["\u2713", "Formalized"],
-    statement_only: ["\u25d0", "Statement only"],
-    partial: ["\u25d4", "Partial"],
-    not_formalized: ["\u2715", "Not formalized"],
-    not_checked: ["\u25cb", "Not checked yet"]
-  };
+  // The glyph and the word of each are the server's own, read from <body data-wl-status>
+  // (articles-render.ts STATUS_DATA), so this script and the HTML around it cannot say
+  // different things about one status; they are two readings of one table. A page without
+  // the attribute keeps the five statuses and loses only their glyphs.
+  var STATUS_IDS = ["formalized", "statement_only", "partial", "not_formalized", "not_checked"];
+  var STATUS = (function () {
+    var data = {};
+    try { data = JSON.parse((document.body && document.body.getAttribute("data-wl-status")) || "{}") || {}; }
+    catch (e) { data = {}; }
+    var out = {};
+    STATUS_IDS.forEach(function (s) {
+      var d = data[s] && typeof data[s] === "object" ? data[s] : {};
+      out[s] = [typeof d.icon === "string" ? d.icon : "", d.label ? String(d.label) : s.replace(/_/g, " ")];
+    });
+    return out;
+  })();
   var phone = window.matchMedia ? window.matchMedia("(max-width: 999px)") : { matches: false };
   var finePointer = window.matchMedia ? window.matchMedia("(hover: hover) and (pointer: fine)") : { matches: true };
   var calm = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : { matches: false };
@@ -251,6 +261,19 @@
     });
   }
 
+  // ---- the revision's own tables: a header cell with nothing in it ----
+  // A pinned Wikipedia table often opens with a blank corner cell above the column of
+  // row headings, which is a <th> a screen reader reads as an unnamed column (axe
+  // empty-table-header; the UX audit of 2026-12-02, quick win 4). The revision's bytes
+  // are the builder's and stay that way, so the name is added here, in the browser, and
+  // says what the cell is rather than inventing a heading the article never wrote.
+  each(art.querySelectorAll("th"), function (cell) {
+    if (cell.textContent.trim() || cell.getAttribute("aria-label") || cell.getAttribute("aria-labelledby")) return;
+    var row = cell.parentNode;
+    var first = row && row.firstElementChild === cell;
+    cell.setAttribute("aria-label", first ? "Row heading" : "Column heading");
+  });
+
   // ---- the passages, in reading order ----
   var info = {};
   var order = [];
@@ -289,31 +312,36 @@
     if (p) p.row = row;
   });
 
-  // The highlight's own words, for its accessible name: the text of every mark of the
-  // passage, in document order. A mark covers the WHOLE passage while data-first is the
-  // store's quote, which the record format caps at twelve words, so a name built from the
-  // quote would leave out text the button shows: WCAG 2.5.3 (Label in Name), which axe
-  // reports as label-content-name-mismatch. The quote is the fallback for a passage the
-  // revision leaves unmarked (no button, so nothing to contain).
-  function marked(p) {
-    var words = "";
-    for (var i = 0; i < p.marks.length; i++) {
-      var mark = p.marks[i];
-      // innerText, not textContent: the stored revision keeps each formula's TeX
-      // annotation, which MathML never draws (articles-reader.css), and a name must be
-      // the words the highlight SHOWS. textContent would read the TeX source aloud.
-      var shown = typeof mark.innerText === "string" ? mark.innerText : mark.textContent;
-      words += shown || "";
-    }
-    return words.replace(/\s+/g, " ").trim();
-  }
-
-  function label(p) {
+  // A highlight's accessible NAME is its own words -- the text the reader can see and a
+  // speech-input user can say (WCAG 2.5.3, Label in Name; axe
+  // label-content-name-mismatch). It used to be an aria-label that began with those
+  // words and went on with the status, which is a name that contains text the button
+  // does not show and, where the mark holds a formula, dropped text it does. So the
+  // mark carries NO aria-label at all: the name falls out of its contents, and the
+  // status sentence rides aria-describedby instead, read after the words
+  // (the UX audit of 2026-12-02, B11).
+  //
+  // The descriptions live in one container outside the article, so the sentence is
+  // never read twice by a screen reader going through the prose. A description target
+  // may be display:none -- accname resolves it anyway -- and keeping it out of the flow
+  // keeps the revision's own text exactly as the builder wrote it.
+  var descBox = null;
+  function describedBy(p, mark) {
     var st = STATUS[p.status];
-    var shown = marked(p) || p.first;
-    var words = (shown ? shown + ": " : "") + st[1].toLowerCase();
+    var words = st[1].toLowerCase();
     if (p.lead) words += ", " + (p.leadLib ? p.leadLib + " " : "") + p.lead + (p.more ? " (+" + p.more + ")" : "");
-    return words;
+    if (!descBox) {
+      descBox = document.createElement("div");
+      descBox.id = "atlr-mark-desc";
+      descBox.hidden = true;
+      document.body.appendChild(descBox);
+    }
+    var id = "atlr-d-" + p.hex;
+    var box = document.createElement("span");
+    box.id = id;
+    box.textContent = words;
+    descBox.appendChild(box);
+    mark.setAttribute("aria-describedby", id);
   }
   // One keyboard stop per passage: its first highlight that is not inside a link (a button
   // inside a link would be two controls in one). A passage whose every run is link text is
@@ -327,7 +355,7 @@
       if (!mark.closest("a")) {
         mark.setAttribute("tabindex", "0");
         mark.setAttribute("role", "button");
-        mark.setAttribute("aria-label", label(p));
+        describedBy(p, mark);
         p.stop = mark;
         break;
       }
@@ -359,9 +387,16 @@
   // ---- geometry ----
   var headerH = 0;
   function measure() {
-    headerH = header ? header.getBoundingClientRect().height : 0;
-    // The panel sticks under the header (the body's --atlr-top), and every in-page jump,
-    // Wikipedia's own [1] and back and section links among them, stops below it.
+    // The sticky chrome is two elements now (the Ledger restyle, 2026-11-19): the one
+    // site header and the context strip under it, which carries this page's breadcrumb,
+    // title, view switch and panel toggle. --atlr-hdr is where the strip sticks;
+    // --atlr-top is the whole chrome's height, which is where the panel sticks and where
+    // every in-page jump stops (Wikipedia's own [1] and back and section links among
+    // them).
+    var hdr = header ? header.getBoundingClientRect().height : 0;
+    var strip = ctx ? ctx.getBoundingClientRect().height : 0;
+    headerH = hdr + strip;
+    document.body.style.setProperty("--atlr-hdr", Math.round(hdr) + "px");
     document.body.style.setProperty("--atlr-top", Math.round(headerH) + "px");
     html.style.scrollPaddingTop = Math.round(headerH + 12) + "px";
   }
@@ -549,6 +584,20 @@
     fab.setAttribute("aria-expanded", "false");
     measure();
   }
+  // The head's "See the N passages as a list" link (articles-reader.css .atlr-to-panel):
+  // without this script it jumps to the panel, which is a block under the article; with
+  // it the panel is a sheet, so the link opens the sheet instead of jumping nowhere.
+  var toPanel = document.getElementById("atlr-to-panel");
+  if (toPanel) {
+    toPanel.addEventListener("click", function (e) {
+      if (!phone.matches) return;
+      e.preventDefault();
+      if (current) showIndex();
+      openSheet();
+      panel.scrollTop = 0;
+      panel.focus({ preventScroll: true });
+    });
+  }
   fab.hidden = false;
   fab.addEventListener("click", function () {
     if (current) showIndex();
@@ -706,7 +755,7 @@
   function showPeek(p, mark) {
     var st = STATUS[p.status];
     peek.textContent = "";
-    var word = el("span", "atlr-peek-st", st[0] + " " + st[1]);
+    var word = el("span", "atlr-peek-st", (st[0] ? st[0] + " " : "") + st[1]);
     word.setAttribute("data-status", p.status);
     peek.appendChild(word);
     if (p.lead) {

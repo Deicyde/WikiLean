@@ -57,6 +57,33 @@ export function scriptSafeJson(value: string): string {
     .replace(/\u2029/g, "\\u2029");
 }
 
+// Sign-in keeps no OAuth token. The login only says who a person is (the
+// identity-only scope below), nothing on the site uses a sign-in token (/review
+// reads GitHub with the server's own token, review.ts), and stored sign-in tokens
+// were the root of a past leak (issue #130). So every account row better-auth
+// writes, at a first sign-in (create) and at each later one (update), has its
+// tokens and their expiry times set to null first (databaseHooks below).
+// better-auth 1.7 spreads a before hook's `data` over the row it was about to
+// write (db/with-hooks); the hooks return the whole row, so a version that
+// replaced the row with `data` would still get all of it. Rows written before
+// this keep their tokens until the operator clears them, or until the person
+// signs in again, and no route hands one back meanwhile (TOKEN_ROUTES).
+const NO_OAUTH_TOKENS = {
+  accessToken: null,
+  refreshToken: null,
+  idToken: null,
+  accessTokenExpiresAt: null,
+  refreshTokenExpiresAt: null,
+} as const;
+
+// better-auth's own routes that give a signed-in session its account's stored
+// provider token, or spend it: /get-access-token returns the access token,
+// /refresh-token trades the refresh token at GitHub and returns the new pair, and
+// /account-info calls GitHub with the access token. Nothing on the site calls
+// them, and a row from before NO_OAUTH_TOKENS still holds its tokens, so they
+// answer 404 (disabledPaths: better-auth refuses them before routing).
+const TOKEN_ROUTES = ["/get-access-token", "/refresh-token", "/account-info"];
+
 // Per-request better-auth instance (Workers bindings are only available per request).
 export function makeAuth(env: Env) {
   const db = drizzle(env.DB);
@@ -68,8 +95,8 @@ export function makeAuth(env: Env) {
     // IDENTITY ONLY. The wiki login exists to attribute edits to a GitHub
     // user — nothing more. It must NOT request `public_repo` (read+write to
     // all of a user's public repos): that scope alarms contributors signing
-    // in just to edit an article, and storing such tokens in D1 is a real
-    // liability. The Wikidata-tags PR review tool (src/review.ts, POST
+    // in just to edit an article. Its token is not stored either
+    // (NO_OAUTH_TOKENS). The Wikidata-tags PR review tool (src/review.ts, POST
     // /api/review) needs repo-write, but that belongs to a SEPARATE GitHub
     // OAuth app + flow, not this shared login. See review.ts for that path.
     socialProviders.github = {
@@ -89,9 +116,16 @@ export function makeAuth(env: Env) {
       schema: { user: users, session: sessions, account: accounts, verification: verifications },
     }),
     socialProviders,
+    disabledPaths: TOKEN_ROUTES,
     user: {
       additionalFields: {
         role: { type: "string", required: false, defaultValue: "user", input: false },
+      },
+    },
+    databaseHooks: {
+      account: {
+        create: { before: async (account) => ({ data: { ...account, ...NO_OAUTH_TOKENS } }) },
+        update: { before: async (account) => ({ data: { ...account, ...NO_OAUTH_TOKENS } }) },
       },
     },
     // Explicit session-cookie hardening (CSRF/secure-transport defense-in-depth).
@@ -328,11 +362,11 @@ export function registerAuthRoutes(app: Hono<{ Bindings: Env }>): void {
   app.get("/api/auth/me", async (c) => c.json({ user: await getUser(c) }));
 
   // better-auth owns the rest of /api/auth/* in oauth mode (sign-in, callback,
-  // sign-out, session). Registered after the specific routes above. Anonymous
-  // callers reach it, so a POST body is read here through readBodyCapped
-  // (MAX_AUTH_BODY_BYTES) and better-auth gets a copy of the request carrying
-  // the read text (withReadBody): a declared or streamed body past the cap is a
-  // 413 and is never buffered.
+  // sign-out, session), less the TOKEN_ROUTES it answers 404 to. Registered
+  // after the specific routes above. Anonymous callers reach it, so a POST body
+  // is read here through readBodyCapped (MAX_AUTH_BODY_BYTES) and better-auth
+  // gets a copy of the request carrying the read text (withReadBody): a declared
+  // or streamed body past the cap is a 413 and is never buffered.
   app.on(["GET", "POST"], "/api/auth/*", async (c) => {
     if (c.env.AUTH_MODE !== "oauth") return c.notFound();
     const req = c.req.raw;

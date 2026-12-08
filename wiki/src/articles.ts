@@ -577,7 +577,7 @@ export async function loadReaderHtml(reader: ArticlesReader, article: ArticlesAr
   const html = await reader.text(`reader/${pageid}.html`);
   if (html === null) return null;
   if ((await sha256Hex(html)) !== info.sha256) {
-    console.log(JSON.stringify({ event: "articles-reader-mismatch", pageid }));
+    console.error(JSON.stringify({ event: "articles-reader-mismatch", pageid }));
     return null;
   }
   return html;
@@ -667,6 +667,27 @@ export function articlesHref(pageid: number, title: string): string {
 // The article page's compact summary box (pages.ts injectArticlesSummary). Never
 // throws: an unbound, unpublished (no current.json), empty or broken store
 // simply means no box.
+// Every reader page there is, for the sitemap (index.ts): the published index shards
+// are the list of articles the plane covers, which is the same list /articles renders.
+// A store that is unbound, unpublished or damaged yields nothing and the sitemap keeps
+// its other URLs — a sitemap is never worth a 500.
+export async function articlesSitemapPages(env: Env): Promise<Array<{ pageid: number; title: string }>> {
+  const reader = articlesReader(env);
+  if (!reader) return [];
+  try {
+    const current = await loadCurrent(reader);
+    if (!current) return [];
+    const loaded = await Promise.all(publishedShards(current).map((shard) => loadIndexShard(reader, shard)));
+    return loaded
+      .flatMap((entries) => entries ?? [])
+      .map((entry) => ({ pageid: entry.pageid, title: entry.title }))
+      .sort((a, b) => a.pageid - b.pageid);
+  } catch (error) {
+    console.log(JSON.stringify({ event: "articles-sitemap-error", msg: String(error) }));
+    return [];
+  }
+}
+
 export async function articlesSummaryFor(env: Env, wikipediaTitle: string): Promise<IndexEntry | null> {
   const reader = articlesReader(env);
   if (!reader) return null;
@@ -674,7 +695,7 @@ export async function articlesSummaryFor(env: Env, wikipediaTitle: string): Prom
     if (!(await loadCurrent(reader))) return null;
     return await lookupTitle(reader, wikipediaTitle);
   } catch (error) {
-    console.log(JSON.stringify({ event: "articles-box-error", msg: String(error) }));
+    console.error(JSON.stringify({ event: "articles-box-error", msg: String(error) }));
     return null;
   }
 }
@@ -743,7 +764,7 @@ export async function articlesExample(env: Env): Promise<ArticlesExample | null>
     const article = await loadArticle(reader, best.pageid);
     return article ? exampleFrom(current, best, article) : null;
   } catch (error) {
-    console.log(JSON.stringify({ event: "articles-example-error", msg: String(error) }));
+    console.error(JSON.stringify({ event: "articles-example-error", msg: String(error) }));
     return null;
   }
 }
@@ -1158,25 +1179,40 @@ function coverageMissingTable(c: Ctx, error: unknown): Response | null {
 
 // ---- routes ----------------------------------------------------------------
 
-// Search engines are asked to index nothing of the articles plane: a reader page copies a
-// whole pinned Wikipedia revision, a card list its passages, and the JSON views
-// the same text. Every answer under /articles and /api/articles/ carries X-Robots-Tag,
-// whatever its status (the site's 404 for a path the plane does not route among
-// them), and every articles page also says so in a robots meta tag (articles-render.ts
-// shell). Links on the pages are still followed. /api/articles itself is NOT this
-// plane's — it is the header search box's index of WikiLean's own articles
-// (index.ts) — so it is left exactly as it was, whatever a trailing wildcard
-// matches.
+// What search engines may index of the articles plane (Jack's decision, 2026-12-02;
+// the UX audit's item 8). The reader IS the project's public face and is indexed:
+// /articles, the list, and every /articles/<pageid>/<slug> reader page. Each one
+// keeps the "preliminary" notice that says what the links are and are not.
+//
+// Everything else of the plane still asks not to be indexed, and for the same reasons
+// as before: /api/articles/* serves the revision's own text as JSON, /articles/universe/*
+// is a build's machinery, and ?view=cards is the SAME passages as the reader page it
+// belongs to, so it is noindex with a canonical pointing there (articles-render.ts
+// shell). A path the plane does not route — its 404 — is noindex too.
+//
+// /api/articles itself is NOT this plane's: it is the header search box's index of
+// WikiLean's own articles (index.ts), and is left exactly as it was.
 export const ARTICLES_ROBOTS = "noindex";
 export const ARTICLES_ROBOTS_PATHS: readonly string[] = ["/articles", "/articles/*", "/api/articles/*"];
 export const ARTICLE_INDEX_PATH = "/api/articles";
+
+// /articles, and /articles/<pageid> or /articles/<pageid>/<slug> with no ?view=cards.
+const READER_PATH_RE = /^\/articles\/[0-9]+(?:\/[^/]*)?$/;
+export function articlesIndexable(pathname: string, view: string | null): boolean {
+  if (pathname === "/articles") return true;
+  return READER_PATH_RE.test(pathname) && view !== "cards";
+}
 
 export function registerArticlesRoutes(app: Hono<{ Bindings: Env }>): void {
   // First, so it wraps every articles route below.
   for (const path of ARTICLES_ROBOTS_PATHS) {
     app.use(path, async (c, next) => {
       await next();
-      if (new URL(c.req.url).pathname === ARTICLE_INDEX_PATH) return;
+      const url = new URL(c.req.url);
+      if (url.pathname === ARTICLE_INDEX_PATH) return;
+      // An indexable page sends no header at all — but only when it IS the page: a
+      // reader URL that answered 404 or 503 is not something to index.
+      if (c.res.status === 200 && articlesIndexable(url.pathname, url.searchParams.get("view"))) return;
       try {
         c.res.headers.set("X-Robots-Tag", ARTICLES_ROBOTS);
       } catch {

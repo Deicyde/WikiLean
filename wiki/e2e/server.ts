@@ -100,6 +100,53 @@ await harness.wpHtml.put(`wp:Widget_lemma:${REVID}`, WP_FIXTURE);
 harness.db.prepare("INSERT INTO articles (slug,wikipedia_title,display_title,revid,annotations,schema_version,version,created_at,updated_at) VALUES (?,?,?,?,?,3,1,?,?)")
   .run(FORMULA_SLUG, "Formula article", "Formula article", REVID, "[]", Date.now(), Date.now());
 await harness.wpHtml.put(`wp:${FORMULA_SLUG}:${REVID}`, WP_FORMULA_FIXTURE);
+// An article whose pinned revision carries the shapes the UX audit of 2026-12-02 found
+// on /Abelian_group (B12): an image with no alt inside a link with no text of its own,
+// Wikipedia's indentation <dl> of <dd>s with no <dt>, and an annotated range that
+// covers the article's own links. e2e/wiki.spec.ts runs axe over it.
+const A11Y_SLUG = "A11y_Article";
+const A11Y_FIXTURE = [
+  '<p>An <b>a11y group</b> is a <a href="/wiki/Group_(mathematics)">group</a> whose operation is commutative,',
+  ' named after <a href="/wiki/Niels_Henrik_Abel">Abel</a>.</p>',
+  '<p><a href="/wiki/File:Cyclic_group.svg"><img src="data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==" width="1" height="1"></a></p>',
+  "<h2>Properties</h2>",
+  "<dl><dd>Every subgroup of an abelian group is normal.</dd></dl>",
+  "<ul><li>one</li><li>two</li></ul>",
+  "<p>The fundamental theorem of finite abelian groups classifies them completely.</p>",
+].join("\n");
+const A11Y_ANNOTATIONS = [
+  {
+    id: "cccccccccccc",
+    status: "formalized",
+    kind: "definition",
+    label: "A11y group",
+    provenance: "ai",
+    anchor: { section: "(lead)", snippet: "group whose operation is commutative" },
+    mathlib: { decl: "AddCommGroup", module: "Mathlib.Algebra.Group.Defs", match_kind: "exact" },
+  },
+];
+harness.db.prepare("INSERT INTO articles (slug,wikipedia_title,display_title,revid,annotations,schema_version,version,created_at,updated_at) VALUES (?,?,?,?,?,3,1,?,?)")
+  .run(A11Y_SLUG, "A11y group", "A11y group", REVID, JSON.stringify(A11Y_ANNOTATIONS), Date.now(), Date.now());
+await harness.wpHtml.put(`wp:${A11Y_SLUG}:${REVID}`, A11Y_FIXTURE);
+
+// The 404 page is a static asset the build copies from site/build_static_pages.py, so the
+// Worker reaches it through the ASSETS binding and the harness serves the generator's own
+// bytes (e2e/public-pages.spec.ts checks its shared header).
+const notFoundPage = execFileSync(
+  "python3",
+  ["-I", "-B", "-c",
+   "import sys; sys.path.insert(0, sys.argv[1]); import build_static_pages as b;"
+   + " sys.stdout.buffer.write(b.NOT_FOUND_TEMPLATE.encode('utf-8'))",
+   resolve(ROOT, "../site")],
+  { encoding: "utf8", maxBuffer: 4 * 1024 * 1024 },
+);
+harness.env.ASSETS = {
+  fetch: async (request: Request) =>
+    new URL(request.url).pathname === "/404.html"
+      ? new Response(notFoundPage, { headers: { "Content-Type": "text/html; charset=utf-8" } })
+      : new Response("not found", { status: 404 }),
+} as unknown as Env["ASSETS"];
+
 const runtimeFetch = globalThis.fetch;
 globalThis.fetch = (async (input: RequestInfo | URL) => {
   throw new Error(`browser harness attempted an external fetch: ${String(input)}`);

@@ -373,7 +373,8 @@ class TestLicenceTexts(BundleCase):
 
     def full(self) -> Path:
         return self.write_texts({
-            "alpha": {"LICENSE": "Apache License 2.0\n", "NOTICE": "alpha notice\n"},
+            "alpha": {"LICENSE": "Apache License 2.0\n", "NOTICE": "alpha notice\n",
+                      "LICENSES": "third-party licences\n"},
             "beta": {"COPYING": "GPL text\n"},
             "gamma": {"LICENSE.md": "CC BY-NC 4.0\n", "README.md": "not a licence\n"}})
 
@@ -381,7 +382,8 @@ class TestLicenceTexts(BundleCase):
         manifest = self.package(licences=self.full())
         out = self.tmp / "bundle"
         self.assertEqual(manifest["licences"]["texts"], {
-            "alpha": ["licences/alpha/LICENSE", "licences/alpha/NOTICE"],
+            "alpha": ["licences/alpha/LICENSE", "licences/alpha/LICENSES",
+                      "licences/alpha/NOTICE"],
             "beta": ["licences/beta/COPYING"],
             "gamma": ["licences/gamma/LICENSE.md"]})
         for paths in manifest["licences"]["texts"].values():
@@ -402,6 +404,16 @@ class TestLicenceTexts(BundleCase):
             self.package(out="nolicence", licences=root)
         self.assertIn("beta", str(caught.exception))
         self.assertFalse((self.tmp / "nolicence").exists())
+
+    def test_a_third_party_licences_file_alone_is_not_the_library_s_licence(self):
+        # lean4 keeps the licences of the code it carries in LICENSES, beside its LICENSE:
+        # that file rides along like a NOTICE, and is no licence of the library's own
+        root = self.write_texts({"alpha": {"LICENSE": "x"}, "beta": {"LICENSES": "third party"},
+                                 "gamma": {"COPYING": "y"}})
+        with self.assertRaises(package_index.PackageProblem) as caught:
+            self.package(out="thirdpartyonly", licences=root)
+        self.assertIn("beta", str(caught.exception))
+        self.assertFalse((self.tmp / "thirdpartyonly").exists())
 
     def test_a_folder_that_names_no_library_is_refused(self):
         root = self.full()

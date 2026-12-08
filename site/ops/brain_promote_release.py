@@ -81,6 +81,9 @@ DRY_RUN_SCHEMA = "wikilean.brain-promotion-dry-run/v2"
 DRY_RUN_ARTIFACT_SCHEMA = "wikilean.brain-promotion-dry-run-artifacts/v1"
 DRY_RUN_ARTIFACT_DOMAIN = "wikilean.brain-promotion-dry-run-artifacts.v1"
 RESULT_SCHEMA = "wikilean.brain-promotion-result/v1"
+# Code-only policies whose open attempts reconcile still accepts. When the code-only POLICY is
+# bumped, keep every value an open attempt may carry, or that attempt cannot be reconciled.
+RECONCILABLE_CODE_ONLY_POLICIES = frozenset({"wikilean.code-only-release-paths/v1", CODE_ONLY_POLICY})
 MAX_COMMAND_EVIDENCE_BYTES = 4 * 1024 * 1024
 MAX_NODE_MODULE_OBJECTS = 100_000
 MAX_NODE_MODULE_BYTES = 2 * 1024 * 1024 * 1024
@@ -181,6 +184,22 @@ D1_REQUIRED_COLUMNS: dict[str, tuple[str, tuple[str, ...]]] = {
 
 class PromotionError(RuntimeError):
     """A fail-closed promotion or reconciliation error."""
+
+
+class SupersededDeploymentRead(PromotionError):
+    """A Wrangler status read showed exactly the deployment the attempt replaced.
+
+    Wrangler's control plane can answer with the predeploy deployment for a moment after it
+    has answered with the candidate. Only the post-canary observation retries this read;
+    to any other caller it is a PromotionError like the rest.
+    """
+
+    def __init__(self, state: DeploymentState) -> None:
+        super().__init__(
+            f"Wrangler status shows the superseded predeploy deployment {state.deployment_id} "
+            f"(version {state.version_id})"
+        )
+        self.state = state
 
 
 @dataclass(frozen=True)
@@ -1964,13 +1983,15 @@ class BrainPromoter:
         return tuple(changes)
 
     def _check_recovery_checkout(self, authority_commit: str) -> str:
+        """authority_commit is the commit the attempt's public baseline names: the Brain's
+        commit for a full promotion, the promotion commit for a code-only one."""
         head, main, branch = self._clean_checkout_state()
         current_reviewed_main = head == main and branch in {"", "main"}
         detached_authority = head == authority_commit and branch == ""
         if not current_reviewed_main and not detached_authority:
             raise PromotionError(
                 "reconciliation requires either clean current main or a clean detached "
-                f"checkout of release authority {authority_commit} "
+                f"checkout of the attempt's authority commit {authority_commit} "
                 f"(HEAD={head}, main={main}, branch={branch or 'detached'})"
             )
         return head
@@ -3482,13 +3503,55 @@ class BrainPromoter:
         expected_trust_source: str,
         expected_attempt_tag: str | None = None,
         expected_attempt_message: str | None = None,
+        expected_deployment_id: str | None = None,
+        superseded: DeploymentState | None = None,
+        status_reads: list[dict[str, object]] | None = None,
         require_new_deployment_from: str | None = None,
         config: Path | None = None,
     ) -> dict[str, object]:
-        before, before_result = self._wrangler_status(config)
+        """One status, version view, selector, status sandwich of the expected release.
+
+        ``expected_deployment_id`` pins the deployment as well as the version. A status
+        read that is not the expected deployment but shows exactly ``superseded`` (the
+        same deployment and version ID) raises SupersededDeploymentRead; every other
+        mismatch raises PromotionError. Each status read is appended to ``status_reads``.
+        """
+
+        def read_status(read: str) -> tuple[DeploymentState, RunResult]:
+            state, result = self._wrangler_status(config)
+            if status_reads is not None:
+                status_reads.append(
+                    {
+                        "read": read,
+                        "deployment_id": state.deployment_id,
+                        "version_id": state.version_id,
+                        "status_sha256": sha256_bytes(result.stdout),
+                    }
+                )
+            expected = state.version_id == expected_version_id and (
+                expected_deployment_id is None
+                or state.deployment_id == expected_deployment_id
+            )
+            if (
+                not expected
+                and superseded is not None
+                and self._same_deployment(state, superseded)
+            ):
+                raise SupersededDeploymentRead(state)
+            return state, result
+
+        before, before_result = read_status("before")
         if before.version_id != expected_version_id:
             raise PromotionError(
                 f"live Worker version {before.version_id} does not equal expected {expected_version_id}"
+            )
+        if (
+            expected_deployment_id is not None
+            and before.deployment_id != expected_deployment_id
+        ):
+            raise PromotionError(
+                f"live Worker deployment {before.deployment_id} is not the candidate "
+                f"deployment {expected_deployment_id} seen after the deploy"
             )
         if require_new_deployment_from is not None and before.deployment_id == require_new_deployment_from:
             raise PromotionError("expected a new Wrangler deployment ID but production did not change")
@@ -3533,7 +3596,7 @@ class BrainPromoter:
             raise PromotionError("live selector bytes differ from the staged selector")
         if selector.audited_at != expected_audited_at:
             raise PromotionError("live selector audited_at differs from the staged selector")
-        after, after_result = self._wrangler_status(config)
+        after, after_result = read_status("after")
         if not self._same_deployment(before, after):
             raise PromotionError("Worker deployment changed during final observation sandwich")
         return {
@@ -3550,6 +3613,77 @@ class BrainPromoter:
             "version_view_sha256": version_view_sha,
             "trust_source": trust_source,
         }
+
+    def _observe_post_canary(
+        self,
+        prepared: PreparedPromotion,
+        live_candidate: DeploymentState,
+        polls: list[dict[str, object]],
+    ) -> dict[str, object]:
+        """The final observation after the canary, retried only past a stale status read.
+
+        Wrangler's deployment status can lag production: on 2026-11-20 it showed the
+        replaced deployment 0.8 s after it had shown the candidate, while production served
+        the candidate. A try whose status read shows exactly the attempt's predeploy
+        deployment is retried within the post-deploy wait's budget, status_attempts tries
+        status_interval seconds apart; any other mismatch fails at once. Only a full
+        sandwich that matches the deployment and version seen after the deploy returns.
+        Each try is appended to ``polls`` with the last status read it made.
+        """
+
+        def record(
+            attempt: int,
+            reads: list[dict[str, object]],
+            *,
+            superseded: bool,
+            error: str | None = None,
+        ) -> None:
+            poll: dict[str, object] = {
+                "attempt": attempt,
+                **(reads[-1] if reads else {}),
+                "superseded_predeploy": superseded,
+            }
+            if error is not None:
+                poll["error"] = error
+            polls.append(poll)
+
+        for attempt in range(1, self.status_attempts + 1):
+            reads: list[dict[str, object]] = []
+            try:
+                observation = self._observe_expected_release(
+                    expected_release_id=prepared.candidate.release_id,
+                    expected_manifest_sha256=prepared.candidate.manifest_sha256,
+                    expected_version_id=live_candidate.version_id,
+                    expected_previous_release_id=prepared.staged_selector.previous_release_id,
+                    expected_previous_manifest_sha256=(
+                        prepared.staged_selector.previous_manifest_sha256
+                    ),
+                    expected_selector_sha256=prepared.staged_selector.body_sha256,
+                    expected_audited_at=prepared.staged_selector.audited_at,
+                    expected_trust_source=prepared.trust_source,
+                    expected_attempt_tag=prepared.tag,
+                    expected_attempt_message=prepared.message,
+                    expected_deployment_id=live_candidate.deployment_id,
+                    superseded=prepared.predeploy,
+                    status_reads=reads,
+                    config=prepared.deploy_config,
+                )
+            except SupersededDeploymentRead:
+                record(attempt, reads, superseded=True)
+                if attempt < self.status_attempts:
+                    self.sleep(self.status_interval)
+                continue
+            except PromotionError as exc:
+                record(attempt, reads, superseded=False, error=str(exc))
+                raise
+            record(attempt, reads, superseded=False)
+            return observation
+        tries = "try" if self.status_attempts == 1 else "tries"
+        raise PromotionError(
+            "Wrangler status still showed the superseded predeploy deployment "
+            f"{prepared.predeploy.deployment_id} (version {prepared.predeploy.version_id}) "
+            f"after {self.status_attempts} {tries}"
+        )
 
     def _intent_payload(self, prepared: PreparedPromotion) -> dict[str, object]:
         payload: dict[str, object] = {
@@ -3989,31 +4123,20 @@ class BrainPromoter:
         append_event(journal, "canary_result", canary_payload)
 
         if live_candidate is not None and canary_ok:
+            polls: list[dict[str, object]] = []
             try:
-                final_observation = self._observe_expected_release(
-                    expected_release_id=prepared.candidate.release_id,
-                    expected_manifest_sha256=prepared.candidate.manifest_sha256,
-                    expected_version_id=live_candidate.version_id,
-                    expected_previous_release_id=prepared.staged_selector.previous_release_id,
-                    expected_previous_manifest_sha256=(
-                        prepared.staged_selector.previous_manifest_sha256
-                    ),
-                    expected_selector_sha256=prepared.staged_selector.body_sha256,
-                    expected_audited_at=prepared.staged_selector.audited_at,
-                    expected_trust_source=prepared.trust_source,
-                    expected_attempt_tag=prepared.tag,
-                    expected_attempt_message=prepared.message,
-                    config=prepared.deploy_config,
+                final_observation = self._observe_post_canary(
+                    prepared, live_candidate, polls
                 )
             except PromotionError as exc:
                 append_event(journal,
                     "observation",
-                    {"phase": "post_canary", "ok": False, "error": str(exc)},
+                    {"phase": "post_canary", "ok": False, "error": str(exc), "polls": polls},
                 )
             else:
                 append_event(journal,
                     "observation",
-                    {"phase": "post_canary", "ok": True, **final_observation},
+                    {"phase": "post_canary", "ok": True, **final_observation, "polls": polls},
                 )
                 outcome = "deployed" if deploy_result.ok else "deployed_after_uncertain_command"
                 final = append_event(journal,
@@ -4080,6 +4203,40 @@ class BrainPromoter:
         if not isinstance(payload, dict):
             raise PromotionError("journal intent payload is malformed")
         return payload
+
+    @staticmethod
+    def _journal_baseline_authority(
+        intent: Mapping[str, object],
+        *,
+        requested_release: str,
+        release_manifest_sha256: str,
+        authority_commit: str,
+    ) -> str:
+        """The commit an attempt's public baseline was frozen at.
+
+        A full promotion freezes the baseline at the commit that built the Brain. A
+        code-only promotion reuses that Brain but freezes the baseline at the promotion
+        commit, as prepare, _prepare_reviewed_activation and _final_predeploy_fence do.
+        The baseline itself stays pinned by its ID and manifest digest; this only selects
+        the commit it must name. The code-only block is accepted only when it agrees with
+        the intent's promotion commit, this Brain and the requested release.
+        """
+        code_only = intent.get("code_only")
+        if code_only is None:
+            return authority_commit
+        promotion_commit = intent.get("promotion_commit")
+        if (
+            not isinstance(code_only, dict)
+            or code_only.get("policy") not in RECONCILABLE_CODE_ONLY_POLICIES
+            or not isinstance(promotion_commit, str)
+            or GIT_COMMIT_RE.fullmatch(promotion_commit) is None
+            or code_only.get("code_git_commit") != promotion_commit
+            or code_only.get("brain_authority_commit") != authority_commit
+            or code_only.get("reused_release_id") != requested_release
+            or code_only.get("reused_manifest_sha256") != release_manifest_sha256
+        ):
+            raise PromotionError("journal code-only identity is malformed")
+        return promotion_commit
 
     def _stable_reconciliation_observation(
         self,
@@ -4251,6 +4408,12 @@ class BrainPromoter:
             or not isinstance(predeploy, dict)
         ):
             raise PromotionError("journal intent lacks verified release/deployment state")
+        baseline_authority = self._journal_baseline_authority(
+            intent,
+            requested_release=requested_release,
+            release_manifest_sha256=release_manifest_sha256,
+            authority_commit=authority_commit,
+        )
         candidate = self._verify_release(
             requested_release,
             Path(release_root),
@@ -4279,14 +4442,14 @@ class BrainPromoter:
                 Path(baseline_root),
                 self.repo.resolve(strict=True),
                 expected_baseline_id=baseline_id,
-                expected_authority_git_commit=authority_commit,
+                expected_authority_git_commit=baseline_authority,
             )
         except BaselineValidationError as exc:
             raise PromotionError(f"journal public baseline no longer verifies: {exc}") from exc
         if (
             sha256_bytes(verified_baseline.manifest_path.read_bytes())
             != baseline_manifest_sha256
-            or public_baseline.get("authority_commit") != authority_commit
+            or public_baseline.get("authority_commit") != baseline_authority
             or public_baseline.get("files") != len(verified_baseline.files)
             or public_baseline.get("bytes") != verified_baseline.total_bytes
         ):
@@ -4318,7 +4481,7 @@ class BrainPromoter:
                 reducer_commit=retained_reducer,
             ):
                 raise PromotionError("retained release no longer matches the durable intent")
-        self._check_recovery_checkout(authority_commit)
+        self._check_recovery_checkout(baseline_authority)
         reviewed_installation = worker_bundle.get("installation")
         if (
             reviewed_installation is not None
