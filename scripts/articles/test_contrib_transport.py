@@ -99,8 +99,9 @@ class PathsAndTokens(unittest.TestCase):
             self.assertTrue(transport.PATHS.fullmatch(path), path)
         for path in ("/api/agents", "/api/packages?x=1", "/api/claims/clm-x/package", f"/api/index/bundles/{sha}/files/../x",
                      f"/api/index/bundles/{sha}/files/a b", f"/api/index/bundles/{sha}/files/.hidden", "/api/articles/tag"):
-            with self.assertRaises(transport.TransportError, msg=path):
+            with self.assertRaises(transport.TransportError, msg=path) as caught:
                 transport.call("https://wikilean.example", path, TOKEN)
+            self.assertNotIsInstance(caught.exception, transport.TransportFailure)
 
     def test_the_token_never_appears_in_an_error(self):
         with Server(lambda handler, body: None) as server:
@@ -110,6 +111,8 @@ class PathsAndTokens(unittest.TestCase):
             transport.call(base, "/api/index/bundles", TOKEN)
         self.assertNotIn(TOKEN, str(caught.exception))
         self.assertIsNone(caught.exception.__cause__)
+        # the network's failure, the one a caller may retry as it is
+        self.assertIsInstance(caught.exception, transport.TransportFailure)
         # A pasted zero-width space, byte-order mark or curly quote would reach http.client,
         # whose Latin-1 encoding error quotes the whole header; it is refused before that.
         for token in ("", "two words", "s3cret\u200btoken", "\ufeffs3cret", "\u201cs3cret\u201d"):
@@ -117,6 +120,7 @@ class PathsAndTokens(unittest.TestCase):
                 transport.call(base, "/api/index/bundles", token)
             self.assertIn("WIKILEAN_AGENT_TOKEN", str(caught.exception))
             self.assertNotIn("s3cret", repr(caught.exception))
+            self.assertNotIsInstance(caught.exception, transport.TransportFailure)
 
     def test_only_https_or_loopback_origins(self):
         for base in ("http://wikilean.example", "https://user:pw@wikilean.example", "https://wikilean.example/x"):
