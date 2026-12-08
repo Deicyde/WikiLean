@@ -4,9 +4,11 @@
 // the annotation wrapping in <main> is byte-identical to the static site.
 
 import { isNativeItem, legacyAnchorOccurrences } from "../native-companion.js";
+import { accessibleArticleBody } from "./a11y.js";
 import { formalLinks } from "./formal-links.js";
 import { htmlEscape } from "./html.js";
 import { SEARCHBOX_CSS, SEARCHBOX_HTML, SEARCHBOX_SCRIPT } from "./searchbox.js";
+import { siteHeader } from "../site-shell.js";
 import type { Annotation } from "./types.js";
 
 export const BASE_URL = "https://wikilean.jackmccarthy.org";
@@ -186,7 +188,7 @@ export function renderArticlePage(input: PageInput): string {
 var t=s==="dark"||s==="light"?s:(window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light");
 document.documentElement.dataset.theme=t;}catch(e){}})();
 </script>
-<link rel="stylesheet" href="/assets/style.css?v=11">
+<link rel="stylesheet" href="/assets/style.css?v=13">
 <style>
 /* Use the article-stylesheet's tokens so the attribution footer recolors in
    dark mode along with the rest of the chrome. */
@@ -215,24 +217,17 @@ document.documentElement.dataset.theme=t;}catch(e){}})();
 ${SEARCHBOX_CSS}</style>
 </head>
 <body class="show-all">
-<header class="wl-header">
-  <div class="wl-title">
-    <a class="wl-brand" href="/">WikiLean</a>
-    <span class="wl-sep">·</span>
-    <span class="wl-article">${title}</span>
-    <span class="wl-nav">
-      ${SEARCHBOX_HTML}
-      <a class="wl-navlink" href="/articles">Articles</a>
-      <a class="wl-navlink" href="/brain">Brain</a>
-      <a class="wl-navlink" href="/recent-changes">Recent changes</a>
-      <a class="wl-navlink" href="/stats">Stats</a>
-      <a class="wl-navlink" href="/about">About</a>
-      <a class="wl-navlink" href="/${encodeURIComponent(slug)}/history">History</a>
-      <a class="wl-wikilink" href="https://en.wikipedia.org/wiki/${wpLink}" target="_blank" rel="noopener">view on Wikipedia ↗</a>
-      <button id="wl-theme-toggle" class="wl-theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">🌓</button>
-    </span>
-  </div>
-  <div class="wl-controls">
+${siteHeader({
+  // Plain text: siteHeader escapes it. `title` above is already escaped for the
+  // <title> element, so passing that here would show the entities through.
+  context: { label: displayTitle },
+  search: SEARCHBOX_HTML,
+  extraNav:
+    `<a class="wl-navlink" href="/recent-changes">Recent changes</a>\n` +
+    `      <a class="wl-navlink" href="/stats">Stats</a>\n` +
+    `      <a class="wl-navlink" href="/${encodeURIComponent(slug)}/history">History</a>\n` +
+    `      <a class="wl-wikilink" href="https://en.wikipedia.org/wiki/${wpLink}" target="_blank" rel="noopener">view on Wikipedia ↗</a>`,
+}, `  <div class="wl-controls">
     <span class="wl-coverage">
       <span class="wl-badge wl-formalized">${counts.formalized} formalized</span>
       <span class="wl-badge wl-partial">${counts.partial} partial</span>
@@ -259,10 +254,9 @@ ${SEARCHBOX_CSS}</style>
       <button data-mode="not_formalized" aria-pressed="false">Not-formalized only</button>
       <button data-mode="dim" aria-pressed="false">Dim unannotated</button>
     </span>
-  </div>
-</header>
+  </div>`)}
 <main class="wl-article-body">
-${body}
+${accessibleArticleBody(body)}
 </main>
 ${unresolvedPanel}
 <footer class="wl-attribution">
@@ -284,8 +278,10 @@ window.__WL_MATCHED__ = ${JSON.stringify(matched)};
 /* Theme toggle. Flips between explicit "dark" / "light" and persists in
    localStorage so the choice survives across articles. */
 (function(){var b=document.getElementById("wl-theme-toggle");if(!b)return;
-b.addEventListener("click",function(){var r=document.documentElement;
-var n=r.dataset.theme==="dark"?"light":"dark";r.dataset.theme=n;
+var r=document.documentElement;
+var mark=function(){b.setAttribute("aria-pressed",r.dataset.theme==="dark"?"true":"false");};mark();
+b.addEventListener("click",function(){
+var n=r.dataset.theme==="dark"?"light":"dark";r.dataset.theme=n;mark();
 try{localStorage.setItem("wl-theme",n);}catch(e){}});})();
 </script>
 <script>
@@ -306,7 +302,7 @@ document.addEventListener("click",function(e){if(!p.hidden&&!p.contains(e.target
 document.addEventListener("keydown",function(e){if(e.key==="Escape"&&!p.hidden){set(false);b.focus();}});})();
 </script>
 ${SEARCHBOX_SCRIPT}
-<script src="/assets/script.js?v=8"></script>
+<script src="/assets/script.js?v=10"></script>
 </body>
 </html>
 `;

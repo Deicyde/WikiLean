@@ -10,6 +10,13 @@
 // constant, with a local `esc` twin (same as home.ts).
 
 import { WF_FUNCTIONS, type WfFunction, type Tier, type Faithfulness, type Computable } from "./wikifunctions-data.js";
+import { SITE_TOOLS } from "./site-nav.js";
+import { siteHeader, themeToggleScript, THEME_BOOTSTRAP } from "./site-shell.js";
+
+// The shared layer. Bump with any change to site/assets/style.css, in step with
+// home.ts and pages.ts, which link the same file.
+const STYLE_CSS = "/assets/style.css?v=13";
+
 
 // Local twin of engine/html.ts htmlEscape — keeps this module's only import the
 // data constant (matches home.ts).
@@ -137,31 +144,19 @@ export function wikifunctionsPage(): string {
 <meta name="twitter:card" content="summary">
 <meta name="twitter:title" content="Wikifunctions formalization — WikiLean">
 <meta name="twitter:description" content="25 Wikifunctions pinned to a computable Mathlib oracle and a verified Lean spec.">
-<script>
-/* Set the theme attr BEFORE the stylesheet parses so dark mode applies on first
-   paint (no flash). Priority: localStorage > OS preference > light default. The
-   toggle in the header (script at the bottom of body) flips dark/light. */
-(function(){try{var s=localStorage.getItem("wl-theme");
-var t=s==="dark"||s==="light"?s:(window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light");
-document.documentElement.dataset.theme=t;}catch(e){}})();
-</script>
+${THEME_BOOTSTRAP}
+<link rel="stylesheet" href="${STYLE_CSS}">
 <style>
+/* The palette, the type scale, the spacing, the header and the theme toggle come
+   from the shared layer (site/assets/style.css), linked above: this page is on the
+   one site chrome now, not on a copy of it (the UX audit of 2026-12-02, item 10).
+   Only the three tracker colours, which the shared layer has no name for, and this
+   page's own components are below. */
 :root {
-  --paper:#f7f4ee; --surface:#fffdf9; --ink:#1f1d1a; --muted:#5f594e;
-  --line:#e6e0d2; --line-strong:#d8d0bd;
-  --accent:#1a4b8c; --accent-dark:#163e74;
-  --green:#2f7d4f; --yellow:#b08020; --red:#b3372f;
-  --serif:Charter,'Bitstream Charter','Iowan Old Style',Georgia,'Times New Roman',serif;
-  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --accent-dark:#163e74;
+  --green:var(--c-formalized); --yellow:var(--c-statement_only); --red:var(--c-not_formalized);
 }
-/* Dark mode — remap the warm-light token palette to the shared dark scheme
-   (matches pages.ts / style.css). One override block recolors everything that
-   uses the vars; the few hardcoded colors below get explicit dark overrides. */
-[data-theme="dark"] :root {
-  --paper:#1a1816; --surface:#232020; --ink:#ebe5d8; --muted:#9a9081;
-  --line:#3a3530; --line-strong:#4d4742; --accent:#6e9adf; --accent-dark:#8fb4e8;
-  --green:#8fd4ad; --yellow:#e2bf78; --red:#f08e85;
-}
+[data-theme="dark"] :root { --accent-dark:#8fb4e8; }
 /* Hardcoded-color overrides for dark mode (inline code, tier tags, chips,
    row-hover tints) so they stay legible on the dark surface. */
 [data-theme="dark"] .lede code { background:#2e2a2f; }
@@ -173,11 +168,6 @@ document.documentElement.dataset.theme=t;}catch(e){}})();
 [data-theme="dark"] .chip.warn { color:#f08e85; background:rgba(226,104,95,.16); border-color:#6a3a36; }
 [data-theme="dark"] .chip.info { color:#e2bf78; background:rgba(212,160,66,.16); border-color:#5c4f31; }
 [data-theme="dark"] .crosscheck code { background:#2e2a2f; }
-/* Theme-toggle button (matches the article-page version in style.css). */
-.wl-theme-toggle { background:transparent; border:1px solid var(--line-strong); color:var(--muted);
-  border-radius:50%; width:28px; height:28px; padding:0; line-height:1; font-size:14px; cursor:pointer;
-  display:inline-flex; align-items:center; justify-content:center; }
-.wl-theme-toggle:hover { color:var(--ink); border-color:var(--accent); }
 * { box-sizing:border-box; }
 html { scroll-behavior:smooth; }
 body { margin:0; background:var(--paper); color:var(--ink); line-height:1.55;
@@ -185,14 +175,6 @@ body { margin:0; background:var(--paper); color:var(--ink); line-height:1.55;
 :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 .sr { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden;
   clip:rect(0 0 0 0); white-space:nowrap; border:0; }
-.wl-header { display:flex; align-items:baseline; justify-content:space-between;
-  gap:8px 20px; flex-wrap:wrap; max-width:880px; margin:0 auto; padding:22px 20px 0; }
-.wl-brand { font-family:var(--serif); font-weight:700; font-size:1.15rem;
-  color:var(--ink); text-decoration:none; }
-.wl-brand:hover { color:var(--accent); }
-.wl-nav { display:flex; gap:6px 18px; flex-wrap:wrap; }
-.wl-nav a { color:var(--accent); text-decoration:none; font-size:.88rem; }
-.wl-nav a:hover { text-decoration:underline; }
 .wrap { max-width:880px; margin:0 auto; padding:0 20px 56px; }
 .hero { padding:42px 0 6px; }
 h1 { font-family:var(--serif); font-size:2.4rem; line-height:1.12; letter-spacing:-.01em; margin:0 0 14px; }
@@ -284,22 +266,18 @@ footer a:hover { text-decoration:underline; }
   .stats { gap:14px 26px; margin-top:24px; }
   .hero { padding-top:30px; }
 }
+/* A link in a grey paragraph is told apart from the text around it by colour alone,
+   and the accent on --muted measures 1.2:1 -- far under the 3:1 WCAG 1.4.1 asks of a
+   link that carries no underline (axe link-in-text-block, the UX audit of 2026-12-02,
+   quick win 11). */
+.lede a, .sect-intro a, .tier-blurb a, .next a, .verify-pointer a, .backlink a,
+.prose.muted a, .crosscheck p a, footer a { text-decoration:underline; text-underline-offset:2px; }
 </style>
 </head>
 <body>
-<header class="wl-header">
-  <a class="wl-brand" href="/">WikiLean</a>
-  <nav class="wl-nav" aria-label="Site">
-    <a href="/concepts">Concepts</a>
-    <a href="/wikifunctions">Wikifunctions</a>
-    <a href="/wikifunctions/verify">How we verify</a>
-    <a href="/articles">Articles</a>
-    <a href="/brain">Brain</a>
-    <a href="/about">About &amp; method</a>
-    <button id="wl-theme-toggle" class="wl-theme-toggle" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">🌓</button>
-  </nav>
-</header>
-<main class="wrap">
+<a class="wl-skip" href="#main">Skip to content</a>
+${siteHeader({ current: "/wikifunctions" })}
+<main class="wrap" id="main">
   <section class="hero">
     <h1>Wikifunctions formalization</h1>
     <p class="tagline">Giving <a href="https://www.wikifunctions.org">Wikifunctions</a>&#x27; executable
@@ -380,15 +358,10 @@ ${sections}
       <a href="https://creativecommons.org/publicdomain/zero/1.0/">CC0</a>.</p>
     <p><a href="https://github.com/Deicyde/WikiLean">Source on GitHub</a> &middot;
       a project by <a href="https://jackmccarthy.org">Jack McCarthy</a></p>
+    <p>${SITE_TOOLS}</p>
   </footer>
 </main>
-<script>
-/* Theme toggle — flips dark/light and persists in localStorage. */
-(function(){var b=document.getElementById("wl-theme-toggle");if(!b)return;
-b.addEventListener("click",function(){var r=document.documentElement;
-var n=r.dataset.theme==="dark"?"light":"dark";r.dataset.theme=n;
-try{localStorage.setItem("wl-theme",n);}catch(e){}});})();
-</script>
+${themeToggleScript()}
 </body>
 </html>
 `;

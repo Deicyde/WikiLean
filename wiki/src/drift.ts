@@ -187,7 +187,7 @@ export async function scheduled(
       // Stop the sweep but still persist what this run learned; the cursor
       // only advances past fully-processed batches, so the next run retries
       // the failed batch.
-      console.log(JSON.stringify({ event: "drift_error", msg: String(err), cursor: lastProcessed }));
+      console.error(JSON.stringify({ event: "drift_error", msg: String(err), cursor: lastProcessed }));
       break;
     }
   }

@@ -194,6 +194,21 @@ def selector_probe(release_id: str = RELEASE_A, *, status: int = 200, body: byte
     )
 
 
+def wrangler_status_body(state: promote.DeploymentState) -> bytes:
+    """`wrangler deployments status --json` bytes for one version at 100%, as make_prepared
+    records the predeploy status."""
+    return (
+        json.dumps(
+            {
+                "id": state.deployment_id,
+                "versions": [{"version_id": state.version_id, "percentage": 100}],
+            },
+            sort_keys=True,
+        )
+        + "\n"
+    ).encode()
+
+
 def make_prepared(base: Path) -> promote.PreparedPromotion:
     candidate = make_release(base, RELEASE_A)
     prior = make_release(base, RELEASE_B)
@@ -450,7 +465,16 @@ class ResultRunner(promote.CommandRunner):
 
 
 class DeployScenario(promote.BrainPromoter):
-    def __init__(self, repo: Path, receipt: Path, runner: ResultRunner, **kwargs):
+    def __init__(
+        self,
+        repo: Path,
+        receipt: Path,
+        runner: ResultRunner,
+        *,
+        status_attempts: int = 1,
+        status_interval: float = 0,
+        **kwargs,
+    ):
         super().__init__(
             repo_root=repo,
             python=Path(sys.executable),
@@ -466,8 +490,8 @@ class DeployScenario(promote.BrainPromoter):
             runner=runner,
             attempt_id="attempt-fixture",
             audited_at="2030-01-01T00:00:00Z",
-            status_attempts=1,
-            status_interval=0,
+            status_attempts=status_attempts,
+            status_interval=status_interval,
             **kwargs,
         )
         self.candidate_state = promote.DeploymentState(DEPLOYMENT_B, VERSION_B, "3" * 64)
@@ -624,6 +648,94 @@ class FenceScenario(DeployScenario):
         return state, promote.RunResult(("wrangler", "deployments", "status"), 0, body, b"")
 
 
+class PostCanaryScenario(DeployScenario):
+    """A deploy whose post-canary observation runs for real against scripted reads.
+
+    The fences and the canary are DeployScenario's stand-ins. The real
+    _observe_expected_release and its retry loop parse each Wrangler status read from the
+    next entry of ``statuses`` (a DeploymentState, or a PromotionError the read raises),
+    view each version's ``annotations`` and read the selector from ``probes``, then the
+    staged selector once those run out. With ``real_wait`` the post-deploy wait runs for
+    real as well and takes its status reads from the same script.
+    """
+
+    def __init__(
+        self,
+        repo: Path,
+        receipt: Path,
+        runner: ResultRunner,
+        prepared: promote.PreparedPromotion,
+        *,
+        statuses: list[promote.DeploymentState | promote.PromotionError],
+        status_attempts: int = 4,
+        status_interval: float = 5,
+        annotations: dict[str, dict[str, str]] | None = None,
+        probes: list[tuple[SelectorProbe, str]] | None = None,
+        real_wait: bool = False,
+    ) -> None:
+        self.sleeps: list[float] = []
+        super().__init__(
+            repo,
+            receipt,
+            runner,
+            status_attempts=status_attempts,
+            status_interval=status_interval,
+            sleeper=self.sleeps.append,
+        )
+        self.statuses = list(statuses)
+        self.annotations = (
+            annotations
+            if annotations is not None
+            else {VERSION_B: {"workers/tag": prepared.tag, "workers/message": prepared.message}}
+        )
+        self.probes = list(probes or [])
+        self.staged_probe = (
+            SelectorProbe(
+                body=prepared.staged_selector.body,
+                body_sha256=prepared.staged_selector.body_sha256,
+                content_type="application/json",
+                status=200,
+                trust_source=prepared.trust_source,
+                url="https://example.test/assets/brain/current.json?observe=1",
+            ),
+            prepared.trust_source,
+        )
+        self.real_wait = real_wait
+        self.version_views: list[str] = []
+        self.selector_phases: list[str] = []
+
+    def _wait_for_attempt_version(self, **kwargs):
+        if self.real_wait:
+            return promote.BrainPromoter._wait_for_attempt_version(self, **kwargs)
+        return super()._wait_for_attempt_version(**kwargs)
+
+    def _observe_expected_release(self, **kwargs):
+        return promote.BrainPromoter._observe_expected_release(self, **kwargs)
+
+    def _wrangler_status(self, config=None):
+        del config
+        if not self.statuses:
+            raise AssertionError("unexpected Wrangler status read")
+        state = self.statuses.pop(0)
+        if isinstance(state, promote.PromotionError):
+            raise state
+        body = wrangler_status_body(state)
+        return promote.parse_deployment_status(body), promote.RunResult(
+            ("wrangler", "deployments", "status"), 0, body, b""
+        )
+
+    def _wrangler_version_annotations(self, version_id, config=None):
+        del config
+        self.version_views.append(version_id)
+        annotations = dict(self.annotations.get(version_id, {}))
+        body = json.dumps({"id": version_id, "annotations": annotations}, sort_keys=True).encode()
+        return annotations, promote.RunResult(("wrangler", "versions", "view"), 0, body, b"")
+
+    def _probe_selector(self, phase):
+        self.selector_phases.append(phase)
+        return self.probes.pop(0) if self.probes else self.staged_probe
+
+
 class ReconcileScenario(promote.BrainPromoter):
     def __init__(
         self,
@@ -648,6 +760,9 @@ class ReconcileScenario(promote.BrainPromoter):
         self.prepared_value = prepared
         self.observations = list(observations)
         self.observation_calls = 0
+        self.verify_release_calls = 0
+        self.recovery_checkout_commits: list[str] = []
+        self.canary_baselines: list[promote.PublicAssetBaseline | None] = []
         self.canary_releases: list[tuple[str, str, str]] = []
         self.sleeps: list[float] = []
         self.canary_ok = True
@@ -683,6 +798,7 @@ class ReconcileScenario(promote.BrainPromoter):
         self, expected_release_id, root_input, *, allow_legacy_release_id_root=False
     ):
         del root_input, allow_legacy_release_id_root
+        self.verify_release_calls += 1
         if expected_release_id == self.prepared_value.candidate.release_id:
             return self.prepared_value.candidate
         if (
@@ -702,6 +818,7 @@ class ReconcileScenario(promote.BrainPromoter):
         return expected_commit
 
     def _check_recovery_checkout(self, authority_commit):
+        self.recovery_checkout_commits.append(authority_commit)
         return authority_commit
 
     def _verify_toolchain(self):
@@ -748,7 +865,8 @@ class ReconcileScenario(promote.BrainPromoter):
         expected_trust_source,
         public_baseline=None,
     ):
-        del journal, public_baseline
+        del journal
+        self.canary_baselines.append(public_baseline)
         self.canary_releases.append((release_id, prefix, expected_trust_source))
         result = promote.RunResult(("canary",), 0 if self.canary_ok else 1, b"", b"")
         return self.canary_ok, {
@@ -1892,8 +2010,10 @@ class BrainPromotionJournalFlowTest(unittest.TestCase):
                 attempt_id,
                 promote.journal_safe(promoter_instance._intent_payload(prepared)),
             )
-            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
                 result = promoter_instance._deploy(prepared, journal)
+            self.deploy_output = (stdout.getvalue(), stderr.getvalue())
             return result, EventJournal.load(journal.attempt_dir)
 
     def run_reconciliation(
@@ -1903,6 +2023,8 @@ class BrainPromotionJournalFlowTest(unittest.TestCase):
         *,
         prepared: promote.PreparedPromotion | None = None,
         legacy_selector_intent: bool = False,
+        baseline_verifier=None,
+        edit_intent=None,
     ):
         prepared = prepared or self.prepared
         intent = scenario._intent_payload(prepared)
@@ -1911,6 +2033,8 @@ class BrainPromotionJournalFlowTest(unittest.TestCase):
             intent["staged_selector"].pop("previous_manifest_sha256")
             intent["predeploy"].pop("manifest_sha256")
             intent["predeploy"].pop("previous_manifest_sha256")
+        if edit_intent is not None:
+            edit_intent(intent)
         with PromotionLock(self.receipt):
             journal = EventJournal.create_with_intent(
                 self.receipt,
@@ -1922,16 +2046,296 @@ class BrainPromotionJournalFlowTest(unittest.TestCase):
                     "deploy_invocation",
                     {"production_mutation_possible_after_this_event": True},
                 )
-            with mock.patch.object(
-                promote,
-                "verify_public_baseline",
-                return_value=prepared.public_baseline,
-            ):
+            baseline_patch = (
+                mock.patch.object(promote, "verify_public_baseline", baseline_verifier)
+                if baseline_verifier is not None
+                else mock.patch.object(
+                    promote,
+                    "verify_public_baseline",
+                    return_value=prepared.public_baseline,
+                )
+            )
+            with baseline_patch:
                 with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(
                     io.StringIO()
                 ):
                     result = scenario.reconcile(journal)
             return result, EventJournal.load(journal.attempt_dir)
+
+    @staticmethod
+    def recording_baseline_verifier(baseline: promote.PublicAssetBaseline, calls: list[str]):
+        """A verify_public_baseline stand-in that, like the real one, refuses any
+        expected authority other than the commit the baseline was frozen at."""
+
+        def verify(root, repo, **kwargs):
+            del root, repo
+            calls.append(kwargs["expected_authority_git_commit"])
+            if kwargs["expected_baseline_id"] != baseline.baseline_id:
+                raise promote.BaselineValidationError("baseline ID mismatch")
+            if kwargs["expected_authority_git_commit"] != baseline.authority_git_commit:
+                raise promote.BaselineValidationError(
+                    "baseline authority mismatch: expected "
+                    f"{kwargs['expected_authority_git_commit']}, "
+                    f"got {baseline.authority_git_commit}"
+                )
+            return baseline
+
+        return verify
+
+    def code_only_prepared(self) -> promote.PreparedPromotion:
+        """A code-only promotion as the writer produces one: production already serves the
+        reused release, built at COMMIT, and the public baseline is frozen at the website
+        commit being promoted."""
+        website_commit = "d" * 40
+        candidate = self.prepared.candidate
+        prior = self.prepared.prior
+        assert prior is not None
+        staged = json.loads(self.prepared.staged_selector.body)
+        live_body = (
+            json.dumps({**staged, "audited_at": "2029-12-31T00:00:00Z"}, sort_keys=True) + "\n"
+        ).encode()
+        live_selector = promote.selector_from_probe(
+            selector_probe(candidate.release_id, body=live_body),
+            candidate.release_id,
+            candidate_manifest_sha256=candidate.manifest_sha256,
+            allow_first_deploy=False,
+        )
+        record = code_only_policy.CodeOnlyRelease(
+            record_id="sha256:" + "7" * 64,
+            brain_release_id=candidate.release_id,
+            brain_manifest_sha256=candidate.manifest_sha256,
+            brain_authority_commit=candidate.authority_commit,
+            brain_reducer_commit=candidate.reducer_commit,
+            previous_release_id=prior.release_id,
+            previous_manifest_sha256=prior.manifest_sha256,
+            code_commit=website_commit,
+            selector_sha256=live_selector.body_sha256,
+            classification=code_only_policy.classify_changes(["wiki/src/index.ts"]),
+            review_required=("wiki/src/index.ts",),
+        )
+        return replace(
+            self.prepared,
+            initial_selector=live_selector,
+            predeploy_release=candidate,
+            public_baseline=replace(
+                self.prepared.public_baseline, authority_git_commit=website_commit
+            ),
+            promotion_commit=website_commit,
+            code_only=record,
+            code_only_fence={"checked": []},
+        )
+
+    def candidate_observation(self, prepared: promote.PreparedPromotion):
+        return make_observation(
+            prepared.staged_selector,
+            annotations={
+                "workers/tag": prepared.tag,
+                "workers/message": prepared.message,
+            },
+        )
+
+    def test_code_only_reconciliation_verifies_the_baseline_at_the_promotion_commit(self):
+        prepared = self.code_only_prepared()
+        self.assertNotEqual(prepared.promotion_commit, prepared.candidate.authority_commit)
+        exact = self.candidate_observation(prepared)
+        # The production shape: the deploy was invoked before the attempt was left open.
+        scenario = ReconcileScenario(
+            self.repo,
+            self.receipt,
+            prepared,
+            [exact, exact],
+            reconcile_attempt="code-only-candidate",
+            deploy_invocation_started=True,
+        )
+        calls: list[str] = []
+        exit_code, journal = self.run_reconciliation(
+            scenario,
+            "code-only-candidate",
+            prepared=prepared,
+            baseline_verifier=self.recording_baseline_verifier(prepared.public_baseline, calls),
+        )
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(calls, [prepared.promotion_commit])
+        self.assertEqual(scenario.recovery_checkout_commits, [prepared.promotion_commit])
+        # The reconciliation canary checks the live assets against the baseline verified
+        # at the promotion commit.
+        self.assertEqual(scenario.canary_baselines, [prepared.public_baseline])
+        self.assertEqual(
+            [event["kind"] for event in journal.events][:2], ["intent", "deploy_invocation"]
+        )
+        final = journal.events[-1]
+        self.assertEqual(final["kind"], "final_state")
+        self.assertEqual(final["payload"]["outcome"], "deployed_reconciled")
+        self.assertEqual(final["payload"]["release_id"], prepared.candidate.release_id)
+
+    def test_full_reconciliation_still_verifies_the_baseline_at_the_brain_commit(self):
+        cases = {
+            # A release-neutral promotion commit differs from the Brain's, but the baseline
+            # stays frozen at the Brain's commit.
+            "release-neutral": (replace(self.prepared, promotion_commit="d" * 40), None),
+            # Intents written before promotion_commit existed (2026-10-08) still reconcile.
+            "no-promotion-commit": (
+                self.prepared,
+                lambda intent: (intent.pop("promotion_commit"), intent.pop("neutral_changes")),
+            ),
+        }
+        for label, (prepared, edit) in cases.items():
+            attempt_id = f"full-candidate-{label}"
+            exact = self.candidate_observation(prepared)
+            scenario = ReconcileScenario(
+                self.repo,
+                self.receipt,
+                prepared,
+                [exact, exact],
+                reconcile_attempt=attempt_id,
+            )
+            calls: list[str] = []
+            with self.subTest(label=label):
+                exit_code, journal = self.run_reconciliation(
+                    scenario,
+                    attempt_id,
+                    prepared=prepared,
+                    baseline_verifier=self.recording_baseline_verifier(
+                        prepared.public_baseline, calls
+                    ),
+                    edit_intent=edit,
+                )
+                self.assertEqual(exit_code, 0)
+                self.assertEqual(calls, [COMMIT])
+                self.assertEqual(scenario.recovery_checkout_commits, [COMMIT])
+                self.assertEqual(journal.events[-1]["payload"]["outcome"], "deployed_reconciled")
+
+    def test_reconcile_keeps_accepting_the_v1_code_only_policy(self):
+        # An open code-only attempt carries the policy it was written with.
+        self.assertIn(
+            "wikilean.code-only-release-paths/v1", promote.RECONCILABLE_CODE_ONLY_POLICIES
+        )
+        self.assertIn(promote.CODE_ONLY_POLICY, promote.RECONCILABLE_CODE_ONLY_POLICIES)
+
+    def test_code_only_reconciliation_refuses_a_code_only_block_that_disagrees(self):
+        prepared = self.code_only_prepared()
+
+        def set_code_only(key, value):
+            return lambda intent: intent["code_only"].__setitem__(key, value)
+
+        def set_both_commits(value):
+            # Both commits agree but neither is a commit, so only the shape guard refuses.
+            def edit(intent):
+                if value is None:
+                    intent.pop("promotion_commit")
+                    intent["code_only"].pop("code_git_commit")
+                else:
+                    intent["promotion_commit"] = value
+                    intent["code_only"]["code_git_commit"] = value
+
+            return edit
+
+        edits = {
+            "policy": set_code_only("policy", promote.NEUTRAL_POLICY),
+            "unknown-policy": set_code_only("policy", "wikilean.code-only-release-paths/v0"),
+            "code-commit": set_code_only("code_git_commit", "e" * 40),
+            "brain-authority": set_code_only("brain_authority_commit", PRIOR_COMMIT),
+            "reused-release": set_code_only("reused_release_id", RELEASE_C),
+            "reused-manifest": set_code_only("reused_manifest_sha256", "9" * 64),
+            "promotion-commit": lambda intent: intent.__setitem__("promotion_commit", "main"),
+            "no-promotion-commit": lambda intent: intent.pop("promotion_commit"),
+            "both-commits-a-branch-name": set_both_commits("main"),
+            "both-commits-uppercase": set_both_commits("D" * 40),
+            "both-commits-short": set_both_commits("d" * 39),
+            "both-commits-absent": set_both_commits(None),
+            "not-a-mapping": lambda intent: intent.__setitem__("code_only", ["code-only"]),
+            "empty-mapping": lambda intent: intent.__setitem__("code_only", {}),
+            "empty-list": lambda intent: intent.__setitem__("code_only", []),
+        }
+        for label, edit in edits.items():
+            attempt_id = f"code-only-malformed-{label}"
+            exact = self.candidate_observation(prepared)
+            scenario = ReconcileScenario(
+                self.repo,
+                self.receipt,
+                prepared,
+                [exact, exact],
+                reconcile_attempt=attempt_id,
+            )
+            calls: list[str] = []
+            with self.subTest(label=label):
+                with self.assertRaisesRegex(
+                    promote.PromotionError, "journal code-only identity is malformed"
+                ):
+                    self.run_reconciliation(
+                        scenario,
+                        attempt_id,
+                        prepared=prepared,
+                        baseline_verifier=self.recording_baseline_verifier(
+                            prepared.public_baseline, calls
+                        ),
+                        edit_intent=edit,
+                    )
+                self.assertEqual(calls, [])
+                self.assertEqual(scenario.observation_calls, 0)
+                # It refuses before the slow release verification.
+                self.assertEqual(scenario.verify_release_calls, 0)
+                loaded = EventJournal.load(self.receipt / "attempts" / attempt_id)
+                self.assertTrue(loaded.incomplete)
+                self.assertEqual([event["kind"] for event in loaded.events], ["intent"])
+
+    def test_code_only_reconciliation_refuses_a_baseline_bound_to_another_commit(self):
+        code_only = self.code_only_prepared()
+        cases = {
+            # The intent says the baseline was frozen at the Brain's commit, which a
+            # code-only promotion never does.
+            "intent-names-brain-commit": (
+                code_only,
+                lambda intent: intent["public_baseline"].__setitem__(
+                    "authority_commit", code_only.candidate.authority_commit
+                ),
+                "journal public baseline differs from its durable intent",
+                [code_only.promotion_commit],
+            ),
+            # Without its code-only block the attempt would be checked as a full one,
+            # and a baseline frozen at the website commit does not verify at the Brain's.
+            "code-only-block-dropped": (
+                code_only,
+                lambda intent: intent.pop("code_only"),
+                "journal public baseline no longer verifies: baseline authority mismatch",
+                [COMMIT],
+            ),
+            # A consistent code-only intent whose frozen baseline names the Brain's commit:
+            # only the verifier, asked for the promotion commit, can refuse it.
+            "baseline-frozen-at-brain-commit": (
+                replace(code_only, public_baseline=self.prepared.public_baseline),
+                None,
+                "journal public baseline no longer verifies: baseline authority mismatch",
+                [code_only.promotion_commit],
+            ),
+        }
+        for label, (prepared, edit, message, expected_calls) in cases.items():
+            attempt_id = f"code-only-baseline-{label}"
+            exact = self.candidate_observation(prepared)
+            scenario = ReconcileScenario(
+                self.repo,
+                self.receipt,
+                prepared,
+                [exact, exact],
+                reconcile_attempt=attempt_id,
+            )
+            calls: list[str] = []
+            with self.subTest(label=label):
+                with self.assertRaisesRegex(promote.PromotionError, message):
+                    self.run_reconciliation(
+                        scenario,
+                        attempt_id,
+                        prepared=prepared,
+                        baseline_verifier=self.recording_baseline_verifier(
+                            prepared.public_baseline, calls
+                        ),
+                        edit_intent=edit,
+                    )
+                self.assertEqual(calls, expected_calls)
+                self.assertEqual(scenario.observation_calls, 0)
+                loaded = EventJournal.load(self.receipt / "attempts" / attempt_id)
+                self.assertTrue(loaded.incomplete)
+                self.assertNotIn("final_state", [event["kind"] for event in loaded.events])
 
     def test_legacy_v1_intent_remains_reconcilable(self):
         legacy_body = (
@@ -2684,6 +3088,376 @@ class BrainPromotionJournalFlowTest(unittest.TestCase):
         self.assertEqual(exit_code, 1)
         self.assertTrue(journal.incomplete)
         self.assertNotIn("final_state", [event["kind"] for event in journal.events])
+
+    CANDIDATE = promote.DeploymentState(DEPLOYMENT_B, VERSION_B, "3" * 64)
+    UNPROVEN = "candidate ownership/final state could not be proven"
+
+    def run_post_canary(self, statuses, *, attempt_id: str = "attempt-fixture", **options):
+        runner = ResultRunner(
+            promote.RunResult(
+                ("wrangler", "deploy"),
+                0,
+                b"Current Version ID: " + VERSION_B.encode() + b"\n",
+                b"",
+            )
+        )
+        scenario = PostCanaryScenario(
+            self.repo, self.receipt, runner, self.prepared, statuses=statuses, **options
+        )
+        exit_code, journal = self.run_with_journal(scenario, attempt_id=attempt_id)
+        return scenario, exit_code, journal
+
+    @staticmethod
+    def observation(journal: EventJournal, phase: str) -> dict[str, object]:
+        (payload,) = [
+            event["payload"]
+            for event in journal.events
+            if event["kind"] == "observation" and event["payload"].get("phase") == phase
+        ]
+        return payload
+
+    @staticmethod
+    def poll(
+        attempt: int,
+        read: str,
+        state: promote.DeploymentState,
+        *,
+        superseded: bool,
+        error: str | None = None,
+    ) -> dict[str, object]:
+        poll: dict[str, object] = {
+            "attempt": attempt,
+            "read": read,
+            "deployment_id": state.deployment_id,
+            "version_id": state.version_id,
+            "status_sha256": hashlib.sha256(wrangler_status_body(state)).hexdigest(),
+            "superseded_predeploy": superseded,
+        }
+        if error is not None:
+            poll["error"] = error
+        return poll
+
+    def assert_left_open(self, journal: EventJournal) -> None:
+        self.assertTrue(journal.incomplete)
+        self.assertNotIn("final_state", [event["kind"] for event in journal.events])
+        self.assertEqual(
+            journal.events[-1]["payload"],
+            {
+                "phase": "manual_intervention_required",
+                "reason": self.UNPROVEN,
+                "candidate_version": VERSION_B,
+            },
+        )
+        printed = json.loads(self.deploy_output[1])
+        self.assertEqual(printed["outcome"], "manual_intervention_required")
+        self.assertEqual(
+            printed["error"], "promotion remains incomplete; reconcile it before another mutation"
+        )
+
+    def test_post_canary_retries_a_lagging_predeploy_read_and_closes_as_deployed(self):
+        predeploy, candidate = self.prepared.predeploy, self.CANDIDATE
+        scenario, exit_code, journal = self.run_post_canary([predeploy, candidate, candidate])
+        self.assertEqual(exit_code, 0)
+        self.assertTrue(journal.terminal)
+        self.assertEqual(
+            journal.events[-1]["payload"],
+            {
+                "outcome": "deployed",
+                "release_id": RELEASE_A,
+                "deployment_id": DEPLOYMENT_B,
+                "version_id": VERSION_B,
+            },
+        )
+        self.assertEqual(json.loads(self.deploy_output[0])["outcome"], "deployed")
+        observed = self.observation(journal, "post_canary")
+        self.assertTrue(observed["ok"])
+        self.assertEqual(
+            (observed["deployment_id"], observed["version_id"]), (DEPLOYMENT_B, VERSION_B)
+        )
+        self.assertEqual(
+            observed["polls"],
+            [
+                self.poll(1, "before", predeploy, superseded=True),
+                self.poll(2, "after", candidate, superseded=False),
+            ],
+        )
+        # The lagging read is byte for byte the status the attempt recorded before its deploy.
+        self.assertEqual(observed["polls"][0]["status_sha256"], predeploy.raw_sha256)
+        self.assertEqual(scenario.sleeps, [5])
+        self.assertEqual(scenario.statuses, [])
+        self.assertEqual(scenario.version_views, [VERSION_B])
+        self.assertEqual(scenario.selector_phases, ["observe"])
+
+    def test_post_canary_lag_inside_the_sandwich_retries_a_full_sandwich(self):
+        predeploy, candidate = self.prepared.predeploy, self.CANDIDATE
+        # Try 1 reads the candidate, its version and the selector, then the predeploy
+        # deployment; try 2 is a whole new sandwich of the candidate.
+        scenario, exit_code, journal = self.run_post_canary(
+            [candidate, predeploy, candidate, candidate]
+        )
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(journal.events[-1]["payload"]["outcome"], "deployed")
+        self.assertEqual(
+            self.observation(journal, "post_canary")["polls"],
+            [
+                self.poll(1, "after", predeploy, superseded=True),
+                self.poll(2, "after", candidate, superseded=False),
+            ],
+        )
+        self.assertEqual(scenario.sleeps, [5])
+        self.assertEqual(scenario.statuses, [])
+        self.assertEqual(scenario.version_views, [VERSION_B, VERSION_B])
+        self.assertEqual(scenario.selector_phases, ["observe", "observe"])
+
+    def test_post_canary_closes_the_2026_11_20_sequence_as_deployed(self):
+        # The post-deploy polls read the predeploy deployment twice, then the candidate; the
+        # canary passed; the next read showed the predeploy deployment again while production
+        # served the candidate.
+        predeploy, candidate = self.prepared.predeploy, self.CANDIDATE
+        scenario, exit_code, journal = self.run_post_canary(
+            [predeploy, predeploy, candidate, predeploy, candidate, candidate],
+            real_wait=True,
+        )
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(journal.events[-1]["payload"]["outcome"], "deployed")
+        waited = self.observation(journal, "post_deploy_control_plane")
+        self.assertEqual(
+            [(poll["deployment_id"], poll["belongs_to_attempt"]) for poll in waited["polls"]],
+            [(DEPLOYMENT_A, False), (DEPLOYMENT_A, False), (DEPLOYMENT_B, True)],
+        )
+        self.assertEqual(
+            self.observation(journal, "post_canary")["polls"],
+            [
+                self.poll(1, "before", predeploy, superseded=True),
+                self.poll(2, "after", candidate, superseded=False),
+            ],
+        )
+        self.assertEqual(scenario.sleeps, [5, 5, 5])
+        self.assertEqual(scenario.statuses, [])
+
+    def test_post_canary_unknown_deployment_needs_manual_intervention_at_once(self):
+        candidate = self.CANDIDATE
+        unknown = promote.DeploymentState(DEPLOYMENT_C, VERSION_C, "8" * 64)
+        # A retry would find the candidate; an unknown deployment is never retried.
+        scenario, exit_code, journal = self.run_post_canary([unknown, candidate, candidate])
+        self.assertEqual(exit_code, 1)
+        self.assert_left_open(journal)
+        error = f"live Worker version {VERSION_C} does not equal expected {VERSION_B}"
+        self.assertEqual(
+            self.observation(journal, "post_canary"),
+            {
+                "phase": "post_canary",
+                "ok": False,
+                "error": error,
+                "polls": [self.poll(1, "before", unknown, superseded=False, error=error)],
+            },
+        )
+        self.assertEqual(scenario.sleeps, [])
+        self.assertEqual(scenario.statuses, [candidate, candidate])
+        self.assertEqual(scenario.version_views, [])
+
+    def test_post_canary_fails_at_once_on_every_other_mismatch(self):
+        candidate = self.CANDIDATE
+        staged = self.prepared.staged_selector
+        trust = self.prepared.trust_source
+
+        def probe(body: bytes, *, source: str = trust, digest: str | None = None):
+            return (
+                SelectorProbe(
+                    body=body,
+                    body_sha256=digest or hashlib.sha256(body).hexdigest(),
+                    content_type="application/json",
+                    status=200,
+                    trust_source=source,
+                    url="https://example.test/assets/brain/current.json?observe=1",
+                ),
+                source,
+            )
+
+        restamped = (
+            json.dumps(
+                {**json.loads(staged.body), "audited_at": "2031-01-01T00:00:00Z"}, sort_keys=True
+            )
+            + "\n"
+        ).encode()
+        redeployed = promote.DeploymentState(DEPLOYMENT_C, VERSION_B, "8" * 64)
+        rolled_back = promote.DeploymentState(DEPLOYMENT_C, VERSION_A, "8" * 64)
+        reversioned = promote.DeploymentState(DEPLOYMENT_A, VERSION_C, "8" * 64)
+        unknown = promote.DeploymentState(DEPLOYMENT_C, VERSION_C, "8" * 64)
+        cases = [
+            (
+                "the candidate version on another deployment",
+                [redeployed],
+                {},
+                ("before", redeployed),
+                f"live Worker deployment {DEPLOYMENT_C} is not the candidate deployment "
+                f"{DEPLOYMENT_B} seen after the deploy",
+            ),
+            (
+                "the predeploy version on a new deployment, as a rollback leaves it",
+                [rolled_back],
+                {},
+                ("before", rolled_back),
+                f"live Worker version {VERSION_A} does not equal expected {VERSION_B}",
+            ),
+            (
+                "the predeploy deployment ID with another version",
+                [reversioned],
+                {},
+                ("before", reversioned),
+                f"live Worker version {VERSION_C} does not equal expected {VERSION_B}",
+            ),
+            (
+                "a version without this attempt's annotations",
+                [candidate],
+                {"annotations": {VERSION_B: {"workers/tag": "another-attempt"}}},
+                ("before", candidate),
+                "live Worker version is not annotated for this promotion attempt",
+            ),
+            (
+                "the predeploy selector",
+                [candidate],
+                {"probes": [probe(self.prepared.initial_selector.body)]},
+                ("before", candidate),
+                f"live selector names {RELEASE_B}, expected {RELEASE_A}",
+            ),
+            (
+                # The digest matches, so only the audited_at check can refuse it.
+                "another audited_at",
+                [candidate],
+                {"probes": [probe(restamped, digest=staged.body_sha256)]},
+                ("before", candidate),
+                "live selector audited_at differs from the staged selector",
+            ),
+            (
+                "another trust configuration",
+                [candidate],
+                {"probes": [probe(staged.body, source="other-ca")]},
+                ("before", candidate),
+                "live selector used a different TLS trust configuration",
+            ),
+            (
+                "an unknown deployment inside the sandwich",
+                [candidate, unknown],
+                {},
+                ("after", unknown),
+                "Worker deployment changed during final observation sandwich",
+            ),
+        ]
+        for index, (label, statuses, options, (read, last), error) in enumerate(cases):
+            with self.subTest(label):
+                scenario, exit_code, journal = self.run_post_canary(
+                    [*statuses, candidate, candidate],
+                    attempt_id=f"mismatch-{index}",
+                    **options,
+                )
+                self.assertEqual(exit_code, 1)
+                self.assert_left_open(journal)
+                self.assertEqual(
+                    self.observation(journal, "post_canary"),
+                    {
+                        "phase": "post_canary",
+                        "ok": False,
+                        "error": error,
+                        "polls": [self.poll(1, read, last, superseded=False, error=error)],
+                    },
+                )
+                self.assertEqual(scenario.sleeps, [])
+                self.assertEqual(scenario.statuses, [candidate, candidate])
+
+    def test_post_canary_predeploy_for_the_whole_budget_leaves_the_journal_open(self):
+        predeploy = self.prepared.predeploy
+        scenario, exit_code, journal = self.run_post_canary(
+            [predeploy, predeploy, predeploy], status_attempts=3
+        )
+        self.assertEqual(exit_code, 1)
+        self.assert_left_open(journal)
+        observed = self.observation(journal, "post_canary")
+        self.assertFalse(observed["ok"])
+        self.assertEqual(
+            observed["error"],
+            "Wrangler status still showed the superseded predeploy deployment "
+            f"{DEPLOYMENT_A} (version {VERSION_A}) after 3 tries",
+        )
+        self.assertEqual(
+            observed["polls"],
+            [self.poll(attempt, "before", predeploy, superseded=True) for attempt in (1, 2, 3)],
+        )
+        self.assertEqual(scenario.sleeps, [5, 5])
+        self.assertEqual(scenario.statuses, [])
+        self.assertEqual(scenario.version_views, [])
+
+    def test_post_canary_rollback_on_a_retried_try_fails_at_once(self):
+        # A stale read earns one retry; the retry then sees the predeploy version on a new
+        # deployment, as a rollback leaves it, and that fails at once like on try 1.
+        predeploy, candidate = self.prepared.predeploy, self.CANDIDATE
+        rolled_back = promote.DeploymentState(DEPLOYMENT_C, VERSION_A, "8" * 64)
+        scenario, exit_code, journal = self.run_post_canary(
+            [predeploy, rolled_back, candidate, candidate]
+        )
+        self.assertEqual(exit_code, 1)
+        self.assert_left_open(journal)
+        error = f"live Worker version {VERSION_A} does not equal expected {VERSION_B}"
+        self.assertEqual(
+            self.observation(journal, "post_canary"),
+            {
+                "phase": "post_canary",
+                "ok": False,
+                "error": error,
+                "polls": [
+                    self.poll(1, "before", predeploy, superseded=True),
+                    self.poll(2, "before", rolled_back, superseded=False, error=error),
+                ],
+            },
+        )
+        self.assertEqual(scenario.sleeps, [5])
+        self.assertEqual(scenario.statuses, [candidate, candidate])
+        self.assertEqual(scenario.version_views, [])
+
+    def test_post_canary_stale_after_reads_for_the_whole_budget_leave_the_journal_open(self):
+        # Every try matches the candidate until its closing status read, which shows the
+        # superseded predeploy deployment; the budget runs out with the journal open.
+        predeploy, candidate = self.prepared.predeploy, self.CANDIDATE
+        scenario, exit_code, journal = self.run_post_canary(
+            [candidate, predeploy] * 3, status_attempts=3
+        )
+        self.assertEqual(exit_code, 1)
+        self.assert_left_open(journal)
+        observed = self.observation(journal, "post_canary")
+        self.assertEqual(
+            observed["error"],
+            "Wrangler status still showed the superseded predeploy deployment "
+            f"{DEPLOYMENT_A} (version {VERSION_A}) after 3 tries",
+        )
+        self.assertEqual(
+            observed["polls"],
+            [self.poll(attempt, "after", predeploy, superseded=True) for attempt in (1, 2, 3)],
+        )
+        self.assertEqual(scenario.sleeps, [5, 5])
+        self.assertEqual(scenario.statuses, [])
+        self.assertEqual(scenario.version_views, [VERSION_B, VERSION_B, VERSION_B])
+
+    def test_post_canary_observe_error_keeps_todays_reason(self):
+        failure = promote.PromotionError("Wrangler deployment status returned 1: fetch failed")
+        scenario, exit_code, journal = self.run_post_canary(
+            [failure, self.CANDIDATE, self.CANDIDATE]
+        )
+        self.assertEqual(exit_code, 1)
+        self.assert_left_open(journal)
+        self.assertEqual(
+            self.observation(journal, "post_canary"),
+            {
+                "phase": "post_canary",
+                "ok": False,
+                "error": str(failure),
+                "polls": [
+                    {"attempt": 1, "superseded_predeploy": False, "error": str(failure)}
+                ],
+            },
+        )
+        self.assertEqual(scenario.sleeps, [])
+        self.assertEqual(scenario.statuses, [self.CANDIDATE, self.CANDIDATE])
+
 
 class BrainPromotionDryRunTest(unittest.TestCase):
     def test_reviewed_activation_reuses_exact_retained_deployment_inputs(self):
