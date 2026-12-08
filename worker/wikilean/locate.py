@@ -570,6 +570,9 @@ def _run_locate(config: Config, checkout: str, top: Path, *, log=print):
         else:
             resumed = True
             claim = live_claim(current)
+            # only a run of definite failures in a row gives a claim up
+            if progress.get("failures", {}).pop("renew", None) is not None:
+                save_progress(top, progress)
             log(f"  resuming claim {claim['claim_id']} on {claim['run_id']} after "
                 f"{progress['done'][-1]}")
     if not resumed:

@@ -605,6 +605,17 @@ class LocateRoundTest(LocateCase):
         self.assertEqual(outcome.code, EX_WAIT)
         self.assertIn("another locate round is running", outcome.summary)
 
+    def test_a_renewal_that_succeeds_clears_its_failures(self):
+        # renewals that fail now and then, never GIVE_UP_AFTER in a row, give nothing up
+        self.round(FakeRunPackage(fail={"index": locate.RP_RETRY}))
+        for _ in range(locate.GIVE_UP_AFTER + 1):
+            failing = FakeRunPackage(fail={"renew": 2})
+            self.assertEqual(self.round(failing).code, EX_FAILED)
+            self.assertEqual(self.progress()["failures"].get("renew"), 1)
+            self.assertNotIn("give-up", failing.calls)
+            self.assertEqual(self.round(FakeRunPackage(fail={"index": locate.RP_RETRY})).code, EX_WAIT)
+            self.assertNotIn("renew", self.progress()["failures"])
+
     # ---- the checkout (N5) and the children's environment (N7) ------------------------
 
     def fetch_head(self, days_old: float) -> None:
