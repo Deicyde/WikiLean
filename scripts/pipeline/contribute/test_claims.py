@@ -1081,14 +1081,14 @@ class SubmissionCauseTests(ClaimsCase):
                     code, err = self.results("--execute")
                 self.assertEqual(code, run_package.EXIT_RETRY, err)
                 self.assertIn("try again later", err)
-        # a connection failure, through the real request()
-        import urllib.error  # noqa: PLC0415
+        # a connection failure: what request() raises for one (test_submission_transport.py)
+        failure = self.transport.TransportFailure(
+            "submission connection failed; reuse the same sealed set to retry")
 
-        class Down:
-            def open(self, *_a, **_k):
-                raise urllib.error.URLError("connection refused")
+        def unreachable(*_a, **_k):
+            raise failure
         with patch.object(self.transport, "prepare", lambda _d, received_at: (b"{}", "a" * 64)), \
-                patch.object(self.transport.urllib.request, "build_opener", lambda *_a: Down()):
+                patch.object(self.transport, "request", unreachable):
             code, err = self.results("--execute")
         self.assertEqual(code, run_package.EXIT_RETRY, err)
         self.assertIn("connection failed", err)
@@ -1118,17 +1118,11 @@ class SubmissionCauseTests(ClaimsCase):
             with self.subTest(error=str(caught.exception)), redirect_stderr(io.StringIO()):
                 self.assertEqual(run_package.claims_exit(caught.exception),
                                  run_package.EXIT_REFUSED)
-        # the real transport, unreachable: a wait
-        import urllib.error  # noqa: PLC0415
-
-        class Down:
-            def open(self, *_a, **_k):
-                raise urllib.error.URLError("connection refused")
-        with patch.object(contrib_transport.urllib.request, "build_opener", lambda *_a: Down()):
-            with self.assertRaises(contrib_transport.TransportError) as caught:
-                contrib_transport.call("https://wikilean.example", "/api/claims", TOKEN)
+        # unreachable, as contrib_transport says it (test_contrib_transport.py): a wait
+        unreachable = contrib_transport.TransportFailure(
+            "could not reach https://wikilean.example (URLError); run again")
         with redirect_stderr(io.StringIO()):
-            self.assertEqual(run_package.claims_exit(caught.exception), run_package.EXIT_RETRY)
+            self.assertEqual(run_package.claims_exit(unreachable), run_package.EXIT_RETRY)
 
 
 class StoppedRunTests(ClaimsCase):
