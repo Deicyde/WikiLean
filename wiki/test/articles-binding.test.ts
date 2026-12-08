@@ -62,6 +62,7 @@ function parseJsonc(text: string): unknown {
 
 interface WranglerConfig {
   vars: Record<string, string>;
+  observability?: unknown;
   assets?: { binding?: string };
   version_metadata?: { binding?: string };
   d1_databases?: Array<{ binding: string }>;
@@ -118,6 +119,12 @@ describe("wrangler.jsonc", () => {
     expect(bucket.gets).toContain(`articles/v1/articles/${WIDGET_PAGEID}.json`);
     expect(bucket.gets.every((key) => key.startsWith("articles/v1/"))).toBe(true);
   });
+
+  // Roadmap 1.4, beside the handled errors that log at error level (worker-errors.test.ts).
+  // observability.issues takes one key, enabled, in the pinned Wrangler (4.151.3).
+  it("keeps observability on and turns Workers Issues on", () => {
+    expect(config.observability).toEqual({ enabled: true, issues: { enabled: true } });
+  });
 });
 
 // One request path for each GET route pattern with parameters. A new route with
@@ -172,12 +179,14 @@ function getPaths(): string[] {
 }
 
 // A page from each shell that carries the site's navigation (/flags and /proposals send an
-// anonymous reader to sign in), and beside them the sitemap and the article index. The home
-// page is not here: it shows one real example from the store when there is one (home.ts
-// landingPage), so its bytes are allowed to differ — the test below pins exactly how.
+// anonymous reader to sign in), and beside them the article index. The home page is not here:
+// it shows one real example from the store when there is one (home.ts landingPage), so its
+// bytes are allowed to differ — the test below pins exactly how. Nor is the sitemap: since
+// Jack's decision of 2026-12-02 it lists every reader page the store holds (index.ts), and
+// its own test below pins that.
 const SHELL_PATHS = [
   "/about", "/stats", "/recent-changes", "/flags", "/proposals", `/${SLUG}`,
-  `/${SLUG}/history`, "/u/u-human", "/wikifunctions", "/wikifunctions/verify", "/sitemap.xml",
+  `/${SLUG}/history`, "/u/u-human", "/wikifunctions", "/wikifunctions/verify",
   "/api/articles",
 ];
 
@@ -226,6 +235,25 @@ describe("without the ARTICLES binding", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  // The sitemap reads the store too: it lists every reader page (Jack's decision of
+  // 2026-12-02, the UX audit's item 8). Without the binding it lists /articles and none.
+  it("the sitemap lists /articles either way, and the store's reader pages only with the binding", async () => {
+    const absent = setup();
+    const present = setup();
+    bindArticles(present.env);
+    const without = await get(absent.env, "/sitemap.xml");
+    const withIt = await get(present.env, "/sitemap.xml");
+    expect(without.status).toBe(200);
+    expect(withIt.status).toBe(200);
+    const withoutXml = await without.text();
+    const withXml = await withIt.text();
+    for (const xml of [withoutXml, withXml]) {
+      expect(xml).toContain("<loc>https://wikilean.jackmccarthy.org/articles</loc>");
+    }
+    expect(withoutXml).not.toContain(`/articles/${WIDGET_PAGEID}/`);
+    expect(withXml).toContain(`/articles/${WIDGET_PAGEID}/`);
   });
 
   // The one page outside the plane that reads the store: the home page's example.
