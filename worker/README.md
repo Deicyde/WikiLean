@@ -277,7 +277,8 @@ machine slept, the process was killed, a task failed) is resumed: `--stage run
 there, so you pay again only for the task it was in the middle of, and for any
 task the gate refused. If the progress file is lost or unreadable, the unit
 finds the live claim in `claims/` and carries on with it rather than claiming
-another. A resumed round first renews the claim (`--stage claim --execute
+another; a set already sealed in its `set/`, and a receipt already kept for it,
+are taken as done, so nothing is sealed or sent twice. A resumed round first renews the claim (`--stage claim --execute
 --package <run>`), so a claim that has ended (its lease ran out, or the
 coordinator withdrew the package) is not resumed, and the round claims afresh.
 

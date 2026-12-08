@@ -91,8 +91,12 @@ RETRY_WAIT = 600.0
 LOCK_NAME = ".lock"
 # A claim directory's name: new_claim_dir's UTC time, and a number when two collide.
 CLAIM_DIR_RE = re.compile(r"[0-9]{8}T[0-9]{6}Z(?:-[0-9]+)?")
-# How old the last fetch of origin/main may be when this round cannot fetch it.
+# How old origin/main may be when this round cannot fetch it.
 STALE_AFTER_DAYS = 7
+# run_package.py's sealed set and the receipts it links (run_package.SET_DIR,
+# claims.SUBMISSIONS_DIR), read when a claim is adopted without its progress.
+SET_DIR = "set"
+SUBMISSIONS_DIR = "submissions"
 # The interpreter --stage results needs, asked of the checkout's own rule.
 INTERPRETER_CHECK = ("import sys; sys.path.insert(0, sys.argv[1]); import build_store; "
                      "print(build_store.interpreter_problem() or '')")
@@ -341,6 +345,40 @@ def seal_values(claim: dict, producer_commit: str, moment: _dt.datetime | None =
             "producer_commit": producer_commit}
 
 
+def adopted_progress(directory: Path, claim: dict, producer_commit: str) -> dict:
+    """The progress of a live claim found with none recorded (:func:`orphaned_claim`).
+
+    What the directory already holds decides it, so nothing is sealed or sent twice:
+    a sealed set (``set/SEAL.json``) gives the seal's values and marks every step up to
+    the seal done, and a receipt kept for this claim (``submissions/<claim>/``) that
+    intake did not turn away marks the results done too. Without a set, the seal's
+    creation time is the claim's ``claimed_at``, so the values do not depend on when
+    the progress was lost.
+    """
+    keys = [step.key for step in steps(Config())]
+    done = list(CLAIM_KEYS)
+    sealed = _read(directory / SET_DIR / "SEAL.json")
+    commit_ok = re.compile(r"[0-9a-f]{40}")
+    if sealed and isinstance(sealed.get("set_id"), str) and isinstance(sealed.get("created"), str) \
+            and isinstance(sealed.get("skill_commit"), str) and commit_ok.fullmatch(sealed["skill_commit"]):
+        seal = {"set_id": sealed["set_id"], "created": sealed["created"],
+                "producer_commit": sealed["skill_commit"]}
+        done = keys[:keys.index("seal") + 1]
+        receipts = directory / SUBMISSIONS_DIR / str(claim["claim_id"])
+        kept = [_read(path) for path in sorted(receipts.glob("sub-*.json"))] \
+            if receipts.is_dir() and not receipts.is_symlink() else []
+        if any(((record or {}).get("submission") or {}).get("state") not in (None, "rejected", "failed")
+               for record in kept):
+            done = keys[:keys.index("results") + 1]
+    else:
+        claimed = claim.get("claimed_at")
+        moment = _dt.datetime.fromtimestamp(claimed / 1000, _dt.timezone.utc) \
+            if isinstance(claimed, (int, float)) and claimed > 0 else None
+        seal = seal_values(claim, producer_commit, moment)
+    return {"schema": PROGRESS_SCHEMA, "workdir": str(directory), "claim_id": claim["claim_id"],
+            "run_id": claim["run_id"], "seal": seal, "done": done, "failures": {}}
+
+
 def interpreter_problem(checkout: str) -> str | None:
     """Why `python3` cannot send a sealed set (--stage results refuses it), or None."""
     done = subprocess.run(["python3", "-I", "-c", INTERPRETER_CHECK,
@@ -551,10 +589,7 @@ def _run_locate(config: Config, checkout: str, top: Path, *, log=print):
                                summary=f"{checkout} has no commit to record as the set's producer")
             log(f"  found claim {claim['claim_id']} on {claim['run_id']} live in {current} "
                 "with no progress recorded; carrying on with it")
-            progress = {"schema": PROGRESS_SCHEMA, "workdir": str(current),
-                        "claim_id": claim["claim_id"], "run_id": claim["run_id"],
-                        "seal": seal_values(claim, commit), "done": list(CLAIM_KEYS),
-                        "failures": {}}
+            progress = adopted_progress(current, claim, commit)
             save_progress(top, progress)
     resumed = False
     if progress and claim and progress.get("claim_id") == claim["claim_id"] and progress.get("seal"):

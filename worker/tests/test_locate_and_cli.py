@@ -224,7 +224,7 @@ class FakeRunPackage:
                 now = time.time()
                 (self.workdir / locate.CLAIM_JSON).write_text(json.dumps(
                     {"schema": locate.CLAIM_SCHEMA, "claim_id": f"clm-{len(self.calls)}",
-                     "run_id": "loc-7", "state": "live",
+                     "run_id": "loc-7", "state": "live", "claimed_at": now * 1000,
                      "lease_until": (now + min(86400, self.expires_in)) * 1000,
                      "expires_at": (now + self.expires_in) * 1000}), encoding="utf-8")
         if key in ("release", "give-up"):
@@ -587,6 +587,66 @@ class LocateRoundTest(LocateCase):
             self.assertNotIn("give-up", fake.calls)
             self.assertEqual(self.progress()["started"], "run")
             self.assertEqual(self.progress()["failures"], {"run": number})
+
+    def adopt(self, sealed: bool, receipt: str | None) -> FakeRunPackage:
+        """A claim whose progress is lost after the seal (and perhaps the results)."""
+        self.round(FakeRunPackage(fail={"release": locate.RP_RETRY}))
+        progress = self.progress()
+        held = Path(progress["workdir"])
+        if sealed:
+            (held / locate.SET_DIR).mkdir()
+            (held / locate.SET_DIR / "SEAL.json").write_text(json.dumps(
+                {"schema": "cf-locate-recordset/2", "set_id": "loc-7.20261201T000000Z",
+                 "created": "2026-12-01T00:00:00Z", "skill_commit": "d" * 40}), encoding="utf-8")
+        if receipt:
+            kept = held / locate.SUBMISSIONS_DIR / progress["claim_id"]
+            kept.mkdir(parents=True)
+            (kept / ("sub-" + "2" * 64 + ".json")).write_text(json.dumps(
+                {"submission": {"id": "sub-" + "2" * 64, "state": receipt}}), encoding="utf-8")
+        (self.workdir / locate.PROGRESS_JSON).unlink()
+        fake = FakeRunPackage()
+        self.assertEqual(self.round(fake).code, EX_OK)
+        self.assertEqual(set(fake.workdirs), {held})
+        return fake
+
+    def test_an_adopted_claim_keeps_its_sealed_set_and_its_receipt(self):
+        fake = self.adopt(sealed=True, receipt="queued")
+        self.assertEqual(fake.calls, ["interpreter", "renew", "release"])
+        self.assertEqual(self.progress()["seal"], {"set_id": "loc-7.20261201T000000Z",
+                                                   "created": "2026-12-01T00:00:00Z",
+                                                   "producer_commit": "d" * 40})
+
+    def test_an_adopted_claim_with_a_set_and_no_receipt_sends_that_set(self):
+        for receipt in (None, "rejected"):
+            with self.subTest(receipt=receipt):
+                self.fresh_workdir()
+                fake = self.adopt(sealed=True, receipt=receipt)
+                self.assertEqual(fake.calls, ["interpreter", "renew", "results-preview",
+                                              "results", "release"])
+                self.assertEqual(self.progress()["seal"]["set_id"], "loc-7.20261201T000000Z")
+
+    def fresh_workdir(self):
+        """Start the next subtest from an empty locate_workdir."""
+        import shutil
+        shutil.rmtree(self.workdir, ignore_errors=True)
+
+    def test_an_adopted_claim_with_no_set_seals_as_of_its_claim(self):
+        self.round(FakeRunPackage(fail="seal"))
+        held = Path(self.progress()["workdir"])
+        claim = json.loads((held / locate.CLAIM_JSON).read_text())
+        claim["claimed_at"] = 1_796_000_000_000
+        (held / locate.CLAIM_JSON).write_text(json.dumps(claim), encoding="utf-8")
+        (self.workdir / locate.PROGRESS_JSON).unlink()
+        fake = FakeRunPackage(fail="seal")
+        self.round(fake)
+        self.assertEqual(fake.calls[:3], ["interpreter", "renew", "index"])
+        seal = self.progress()["seal"]
+        self.assertEqual(seal["created"], "2026-11-30T00:53:20Z")
+        self.assertEqual(seal["set_id"], "loc-7.20261130T005320Z")
+        # and the next adoption chooses the very same values
+        (self.workdir / locate.PROGRESS_JSON).unlink()
+        self.round(FakeRunPackage(fail="seal"))
+        self.assertEqual(self.progress()["seal"], seal)
 
     def test_a_filesystem_that_cannot_lock_is_a_failure_that_says_so(self):
         import errno
