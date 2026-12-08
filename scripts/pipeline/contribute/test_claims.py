@@ -1074,6 +1074,27 @@ class SubmissionCauseTests(ClaimsCase):
 
 
 
+class LockProblemTests(ClaimsCase):
+    def test_a_filesystem_without_locks_is_a_refusal_that_names_it(self):
+        import errno  # noqa: PLC0415
+        import fcntl  # noqa: PLC0415
+
+        self.workdir.mkdir(parents=True)
+        for number in (errno.ENOLCK, errno.EOPNOTSUPP):
+            with self.subTest(errno=number), patch.object(
+                    fcntl, "flock", side_effect=OSError(number, os.strerror(number))):
+                code, _out, err = self.main("--stage", "claim", "--execute")
+            self.assertEqual(code, run_package.EXIT_REFUSED, err)
+            self.assertIn("does not support file locks", err)
+            self.assertIn(os.strerror(number), err)
+            self.assertNotIn("another run_package.py", err)
+        with patch.object(fcntl, "flock", side_effect=BlockingIOError(errno.EAGAIN, "held")):
+            code, _out, err = self.main("--stage", "claim", "--execute")
+        self.assertEqual(code, run_package.EXIT_RETRY, err)
+        self.assertIn("another run_package.py --claims is running", err)
+
+
+
 class LeaseEdgeTests(ClaimsCase):
     def test_renewing_at_expires_at_is_not_an_end_and_the_run_carries_on(self):
         self.main("--stage", "claim", "--execute")
