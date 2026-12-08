@@ -74,8 +74,8 @@ so a person watches the cost and stops the run.
 
 Exit codes: 0 done, 2 refused (the reason on stderr), 3 the command failed. Claims mode
 adds two, so a program driving it (the ``wikilean`` CLI's locate unit) can tell a wait
-from a failure (:data:`EXIT_HELP`): 4, the run stage stopped before any task ran, so
-nothing was paid for; 75, try again later (the network, the site's write brake, a rate
+from a failure (:data:`EXIT_HELP`): 4, the run stage stopped before any task ran and no
+earlier run in the workdir paid for one, so nothing was paid for; 75, try again later (the network, the site's write brake, a rate
 limit, claims closed, or intake still deciding before ``release --reason done``).
 """
 from __future__ import annotations
@@ -142,8 +142,8 @@ EXIT_DONE, EXIT_REFUSED, EXIT_FAILED, EXIT_NOT_RUN = 0, 2, 3, 4
 EXIT_RETRY = 75
 #: The claims API's refusals that say "not now" rather than "no" (wiki/src/claims.ts and
 #: the write brake's answer, which contrib_transport names ``brake``). ``access_changed``
-#: is the Worker's answer to a race with a change of access, and to a renewal at the
-#: claim's seven-day ``expires_at``, which a caller bounds by that time.
+#: is the Worker's answer to a race with a change of access. A renewal at the claim's
+#: seven-day ``expires_at`` is ``claim_expired``, an end: renew caps the lease there.
 RETRY_CODES = ("brake", "rate_limit", "claims_closed", "claim_quota", "claim_limit",
                "access_changed")
 EXIT_HELP = """\
@@ -154,7 +154,8 @@ exit codes:
   claims mode (--claims) adds:
   4   --stage run stopped before any task ran, because an input is missing, an
       input is not what its pins say, or a prompt names a path staging did not put
-      there: nothing was paid for
+      there, and no earlier run in this workdir paid for a task: nothing was paid
+      for (after a paid run it is 2)
   75  try again later: the network, the site's write brake, a rate limit, claims
       closed, another run_package.py --claims in this workdir, or (release --reason
       done) intake has not decided yet. Nothing is wrong with the work
@@ -175,7 +176,7 @@ REFUSALS = (RunProblem, package_mod.PackageProblem, results_mod.ResultProblem,
             workdir_mod.WorkdirProblem, task_mod.TaskProblem,
             seal_mod.tally_mod.TallyProblem, seal_mod.corpus_mod.CorpusProblem,
             seal_mod.export_records.ExportProblem, seal_mod.index_mod.IndexProblem,
-            claims_mod.ClaimProblem, claims_mod.transport().Refusal)
+            claims_mod.ClaimProblem, claims_mod.transport().TransportError)
 
 
 def now() -> str:
@@ -471,7 +472,7 @@ def accepted_receipt(*, workdir: Path, base: str, token: str, log=print) -> str:
         try:
             result = submit_mod.status(path.stem, base_url=base, token=token)
         except submission_transport.TransportError as exc:
-            raise RetryLater(f"could not ask intake about {path.stem}: {exc}") from exc
+            raise by_cause(exc, f"could not ask intake about {path.stem}: {exc}") from exc
         states[path.stem] = (result.get("submission") or {}).get("state")
         if states[path.stem] == "accepted":
             log(f"  accepted : {path.stem}")
@@ -505,7 +506,10 @@ def submit_and_link(*, workdir: Path, record_set: Path, base: str, token: str,
         receipt = submit_set(record_set, base_url=base, execute=execute, token=token,
                              wait_seconds=wait if execute else 0)
     except submission_transport.TransportError as exc:
-        raise RetryLater(str(exc)) from exc
+        # by cause: the preflight's refusal (over 4 MiB, or a set intake's checks turn
+        # away) and a 4xx are the same answer every time, so a 2; only the network, a
+        # 429, a 5xx and the brake are a wait
+        raise by_cause(exc, str(exc)) from exc
     except submission_transport.intake.build_store.ArticlesError as exc:
         raise RunProblem(str(exc)) from exc
     log(json.dumps(receipt, indent=2))
@@ -526,18 +530,26 @@ def submit_and_link(*, workdir: Path, record_set: Path, base: str, token: str,
 
 
 def retry_later(exc: BaseException) -> bool:
-    """Whether a claims-mode failure says "not now" rather than "no" (exit 75)."""
+    """Whether a claims-mode failure says "not now" rather than "no" (exit 75).
+
+    By cause: the site could not be reached or its answer was cut off (``TransportFailure``,
+    the only TransportErrors that are the network's), or the service answered 429, 5xx or
+    a code that means not now. Any other answer, and any refusal made here (a malformed
+    token, a path this client does not request), is a 2: the same command later would be
+    refused the same way.
+    """
     import submission_transport  # noqa: PLC0415 — contrib_transport's errors are its
 
-    if isinstance(exc, RetryLater):
+    if isinstance(exc, (RetryLater, submission_transport.TransportFailure)):
         return True
-    code = getattr(exc, "code", None)
-    if isinstance(code, str):
-        status = getattr(exc, "status", None)
-        return code in RETRY_CODES or (isinstance(status, int) and status >= 500)
-    # a TransportError that is no refusal: the site could not be reached, or the answer
-    # was cut off
-    return isinstance(exc, submission_transport.TransportError)
+    code, status = getattr(exc, "code", None), getattr(exc, "status", None)
+    return (isinstance(code, str) and code in RETRY_CODES) \
+        or (isinstance(status, int) and (status == 429 or status >= 500))
+
+
+def by_cause(exc: BaseException, message: str) -> RunProblem:
+    """A submission TransportError as RetryLater or RunProblem, by :func:`retry_later`."""
+    return (RetryLater if retry_later(exc) else RunProblem)(message)
 
 
 def claims_exit(exc: BaseException) -> int:
@@ -567,10 +579,17 @@ def lock_workdir(workdir: Path):
     handle = open(workdir / LOCK_NAME, "a+", encoding="utf-8")  # noqa: SIM115
     try:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+    except BlockingIOError:
+        # EWOULDBLOCK/EAGAIN: the one answer that means another process holds it
         handle.close()
         raise RetryLater(f"another run_package.py --claims is running in {workdir}; let it "
                          "finish, or use another --workdir") from None
+    except OSError as exc:
+        # ENOLCK, EOPNOTSUPP and the like: the filesystem cannot lock, so waiting never helps
+        handle.close()
+        raise RunProblem(f"cannot lock {workdir / LOCK_NAME}: the filesystem it is on does "
+                         f"not support file locks ({exc.strerror or exc}); some network "
+                         "mounts (SMB, NFS) do not. Use a --workdir on a local disk") from None
     return handle
 
 
@@ -700,10 +719,41 @@ def claims_run(args, *, workdir: Path, base: str, token: str, package: str,
     unready = [task for task, got in (done.get("prompts") or {}).items()
                if not got.get("ok")]
     if done.get("missing_inputs") or done.get("refused") or unready:
+        paid = paid_attempts(Path(done["root"]))
+        if paid:
+            # a resumed run: this invocation ran nothing, but an earlier one paid for these,
+            # so the claim is not one to give up as if nothing had been spent on it
+            raise RunProblem(f"the run stopped before any task ran (said above), and an "
+                             f"earlier run of this claim paid for {len(paid)} task(s) "
+                             f"({', '.join(paid[:5])}): fill what is missing and run again, "
+                             "and the tasks that passed are not paid for again")
         raise NotRun("the run stopped before any task ran (said above): fill what is "
                      "missing and run again, or release the claim with --stage release "
                      "--reason sources_mismatch when an input does not render to its pins")
     return done
+
+
+def paid_attempts(root: Path) -> list[str]:
+    """The tasks whose ``attempts/<task>.json`` records a call that may have been paid for.
+
+    A dry run's call is priced at exactly 0 (``run/agent.py``); any other price, or none (a
+    real call that failed, which is unpriced), is counted, so "nothing was paid for" is
+    never said of a workdir where something may have been.
+    """
+    paid = []
+    for path in sorted((Path(root) / "attempts").glob("*.json")):
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(record, dict):
+            continue
+        calls = [step for step in record.get("attempts") or [] if isinstance(step, dict)]
+        if isinstance(record.get("reviewer"), dict):
+            calls.append(record["reviewer"])
+        if any(call.get("cost_usd") != 0 for call in calls):
+            paid.append(str(record.get("task_id") or path.stem))
+    return paid
 
 
 def main(argv: list[str] | None = None) -> int:

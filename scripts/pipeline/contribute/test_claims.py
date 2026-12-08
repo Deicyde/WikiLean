@@ -97,7 +97,7 @@ class FakeApi:
         self.calls.append((path, payload))
         if path in self.unreachable:
             import submission_transport  # noqa: PLC0415 — contrib_transport's error
-            raise submission_transport.TransportError(
+            raise submission_transport.TransportFailure(
                 "could not reach https://wikilean.example (URLError); run again")
         if path == "/api/packages":
             return {"ok": True, "packages": [{
@@ -117,12 +117,11 @@ class FakeApi:
             code = self.renew_refusals.pop(0) if self.renew_refusals else None
             if code:
                 raise Refusal(409, code, "the claim has ended")
-            if self.now >= self.expires_at:
-                # claims.ts: the UPDATE's claimed_at+max>now fails, the lease has not
-                # lapsed, so the answer is access_changed and not an end code
-                raise Refusal(403, "access_changed",
-                              "contributor access changed during the request")
-            self.lease += 1000
+            if self.now >= self.lease:
+                # claims.ts: a lease that has run out is claim_expired, an end code; and
+                # since renew caps lease_until at expires_at, so is every renewal there
+                raise Refusal(409, "claim_expired", "the claim's lease has run out")
+            self.lease = min(self.lease + 1000, self.expires_at)
             self.claim = self.describe()
             return {"ok": True, "claim": self.claim}
         if path == f"/api/claims/{CLAIM_ID}/submissions":
@@ -857,19 +856,78 @@ class SysPathTests(ClaimsCase):
         # nothing was renewed for a run that was refused (N8)
         self.assertEqual(self.posted(f"/api/claims/{CLAIM_ID}/renew"), 0)
 
-    def test_a_sys_path_change_it_cannot_read_is_refused(self):
+    def empty_gate(self) -> Path:
         gate = self.tmp / "w" / "root" / "gate"
         gate.mkdir(parents=True)
         for _source, name in stage_mod.GATE_FILES:
             (gate / name).write_text("", encoding="utf-8")
+        return gate
+
+    def test_a_sys_path_change_it_cannot_read_is_refused(self):
+        gate = self.empty_gate()
         for text in ("import sys\nsys.path.extend(['/elsewhere'])\n",
                      "import os, sys\nsys.path.insert(0, os.environ['X'])\n",
-                     "import sys\nsys.path = ['/elsewhere']\n"):
+                     "import sys\nsys.path = ['/elsewhere']\n",
+                     # N-A: every form the reader does not evaluate fails closed
+                     "import sys\nsys.path += ['/elsewhere']\n",
+                     "import sys\nsys.path[0:0] = ['/elsewhere']\n",
+                     "import sys as s\ns.path.insert(0, '/elsewhere')\n",
+                     "from sys import path\npath.insert(0, '/elsewhere')\n",
+                     "from sys import path as p\n",
+                     "import sys\np = sys.path\np.insert(0, '/elsewhere')\n",
+                     "import sys\nlist.insert(sys.path, 0, '/elsewhere')\n",
+                     "import sys\ngetattr(sys, 'path').insert(0, '/elsewhere')\n",
+                     "import sys\nsys.meta_path.clear()\n",
+                     "import sys\nsys.modules['vocab'] = None\n",
+                     "import site\nsite.addsitedir('/elsewhere')\n",
+                     "from site import addsitedir\n",
+                     "import importlib.util\n"
+                     "importlib.util.spec_from_file_location('x', '/elsewhere/x.py')\n",
+                     "from importlib import import_module\n",
+                     "import runpy\nrunpy.run_path('/elsewhere/x.py')\n",
+                     "__import__('vocab')\n",
+                     "exec(open('/elsewhere/x.py').read())\n",
+                     "import builtins\nbuiltins.__import__('x')\n"):
             with self.subTest(text=text):
                 (gate / "verify_locate.py").write_text(text, encoding="utf-8")
                 with self.assertRaises(claims_mod.ClaimProblem) as caught:
                     claims_mod.gate_path_candidates(gate)
                 self.assertIn("cannot check", str(caught.exception))
+
+    def test_the_forms_todays_gate_uses_are_read(self):
+        gate = self.empty_gate()
+        (gate / "verify_locate.py").write_text(
+            "import sys\nfrom pathlib import Path\nHERE = Path(__file__).resolve().parent\n"
+            "for _c in (HERE, HERE.parent):\n"
+            "    if str(_c) not in sys.path:\n"
+            "        sys.path.insert(0, str(_c))\n"
+            "sys.path.pop(0)\nprint('x', file=sys.stderr)\nsys.exit(0)\n", encoding="utf-8")
+        self.assertEqual(claims_mod.gate_path_candidates(gate), [gate, gate.parent])
+        # and today's ten gate files, byte for byte
+        real = self.tmp / "real" / "gate"
+        real.mkdir(parents=True)
+        for source, name in stage_mod.GATE_FILES:
+            shutil.copyfile(source, real / name)
+        self.assertEqual(len(stage_mod.GATE_FILES), 10)
+        candidates = claims_mod.gate_path_candidates(real)
+        self.assertIn(real.resolve(), candidates)
+        self.assertIn(real.resolve().parent, candidates)
+
+    def test_a_directory_inside_the_root_the_gate_adds_is_checked_for_code(self):
+        gate = self.empty_gate()
+        root = gate.parent
+        (gate / "verify_locate.py").write_text(
+            "import sys\nfrom pathlib import Path\nHERE = Path(__file__).resolve().parent\n"
+            "sys.path.insert(0, str(HERE.parent / 'lib'))\n", encoding="utf-8")
+        (root / "lib").mkdir()
+        (root / "lib" / "vocab.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
+        candidates = claims_mod.gate_path_candidates(gate)
+        inside = claims_mod.inside_candidates(root, candidates)
+        self.assertEqual(inside, [(root / "lib").resolve()])
+        carried = {"files": {f"gate/{name}": {} for _s, name in stage_mod.GATE_FILES}}
+        problems = claims_mod.root_problems(root, carried, extra=inside)
+        self.assertIn("lib/vocab.py is code the package did not carry", problems)
+        self.assertEqual(claims_mod.outside_candidates(root, candidates), [])
 
 
 class ExitCodeTests(ClaimsCase):
@@ -959,21 +1017,205 @@ class ExitCodeTests(ClaimsCase):
             holder.stdout.close()
 
 
-class LeaseEdgeTests(ClaimsCase):
-    def test_renewing_at_expires_at_is_not_an_end_and_the_run_carries_on(self):
+class SubmissionCauseTests(ClaimsCase):
+    """Finding A: a submission failure is a wait only when its cause is one."""
+
+    def setUp(self):
+        super().setUp()
+        import submission_transport  # noqa: PLC0415
+
+        self.transport = submission_transport
         self.main("--stage", "claim", "--execute")
+        self.set_dir = self.workdir / run_package.SET_DIR
+        self.set_dir.mkdir()
+        (self.set_dir / "SEAL.json").write_text("{}\n", encoding="utf-8")
+        patcher = patch.object(submission_transport.intake.build_store,
+                               "interpreter_problem", lambda: None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def results(self, *flags: str) -> tuple[int, str]:
+        code, _out, err = self.main("--stage", "results", *flags)
+        return code, err
+
+    def answering(self, status: int, body: dict | bytes):
+        """The real submit client and transport, with the service answering ``status``."""
+        data = body if isinstance(body, bytes) else json.dumps(body).encode("utf-8")
+        return (patch.object(self.transport, "prepare", lambda _d, received_at: (b"{}", "a" * 64)),
+                patch.object(self.transport, "request", lambda *a, **k: (status, data)))
+
+    def test_a_set_the_preflight_refuses_is_a_refusal(self):
+        # the real prepare over a set whose upload is over 4 MiB (intake.verify's envelope)
+        big = {"SEAL.json": b"{}", "records/enwiki-1-1.jsonl": b"x" * (5 * 1024 * 1024)}
+        with patch.object(self.transport.intake.build_store, "read_record_set",
+                          lambda _d: (None, "a" * 64, dict(big))):
+            for flags in ((), ("--execute",)):
+                with self.subTest(flags=flags):
+                    code, err = self.results(*flags)
+                    self.assertEqual(code, run_package.EXIT_REFUSED, err)
+                    self.assertIn("exceeds 4 MiB", err)
+                    self.assertNotIn("try again later", err)
+        self.assertEqual(self.api.links, [])
+
+    def test_a_4xx_from_intake_is_a_refusal(self):
+        for status, body in ((422, {"ok": False, "code": "invalid", "error": "no"}),
+                             (403, {"ok": False, "code": "forbidden", "error": "no"}),
+                             (409, {"ok": False, "code": "conflict", "error": "no"}),
+                             (404, b"not json")):
+            with self.subTest(status=status):
+                first, second = self.answering(status, body)
+                with first, second:
+                    code, err = self.results("--execute")
+                self.assertEqual(code, run_package.EXIT_REFUSED, err)
+                self.assertIn(f"HTTP {status}", err)
+                self.assertNotIn("try again later", err)
+
+    def test_a_5xx_a_429_the_brake_and_the_network_are_retry_later(self):
+        for status, body in ((503, {"ok": False, "code": "unavailable", "error": "later"}),
+                             (502, b"<html>bad gateway</html>"),
+                             (429, {"ok": False, "code": "rate_limit", "error": "slow"}),
+                             (503, {"ok": False, "error": "paused", "write_mode": "closed"})):
+            with self.subTest(status=status, body=body):
+                first, second = self.answering(status, body)
+                with first, second:
+                    code, err = self.results("--execute")
+                self.assertEqual(code, run_package.EXIT_RETRY, err)
+                self.assertIn("try again later", err)
+        # a connection failure, through the real request()
+        import urllib.error  # noqa: PLC0415
+
+        class Down:
+            def open(self, *_a, **_k):
+                raise urllib.error.URLError("connection refused")
+        with patch.object(self.transport, "prepare", lambda _d, received_at: (b"{}", "a" * 64)), \
+                patch.object(self.transport.urllib.request, "build_opener", lambda *_a: Down()):
+            code, err = self.results("--execute")
+        self.assertEqual(code, run_package.EXIT_RETRY, err)
+        self.assertIn("connection failed", err)
+        self.assertTrue(claims_mod.live(claims_mod.held(self.workdir)))
+
+    def test_asking_intake_about_a_receipt_is_classified_by_cause(self):
+        claims_mod.save_receipt(self.workdir, CLAIM_ID,
+                                {"submission": {"id": SUBMISSION_ID, "state": "queued"}})
+        for status, expected in ((404, run_package.EXIT_REFUSED), (500, run_package.EXIT_RETRY)):
+            with self.subTest(status=status), patch.object(
+                    self.transport, "request",
+                    lambda *a, **k: (status, b'{"ok": false, "code": "x", "error": "y"}')):
+                code, _out, err = self.main("--stage", "release", "--reason", "done",
+                                            "--execute")
+            self.assertEqual(code, expected, err)
+            self.assertIn("could not ask intake", err)
+
+    def test_refusals_the_client_makes_itself_are_not_waits(self):
+        import contrib_transport  # noqa: PLC0415
+
+        for call in (lambda: contrib_transport.call("https://wikilean.example", "/api/claims",
+                                                    "bad token\n"),
+                     lambda: contrib_transport.call("https://wikilean.example",
+                                                    "/api/elsewhere", TOKEN)):
+            with self.assertRaises(contrib_transport.TransportError) as caught:
+                call()
+            with self.subTest(error=str(caught.exception)), redirect_stderr(io.StringIO()):
+                self.assertEqual(run_package.claims_exit(caught.exception),
+                                 run_package.EXIT_REFUSED)
+        # the real transport, unreachable: a wait
+        import urllib.error  # noqa: PLC0415
+
+        class Down:
+            def open(self, *_a, **_k):
+                raise urllib.error.URLError("connection refused")
+        with patch.object(contrib_transport.urllib.request, "build_opener", lambda *_a: Down()):
+            with self.assertRaises(contrib_transport.TransportError) as caught:
+                contrib_transport.call("https://wikilean.example", "/api/claims", TOKEN)
+        with redirect_stderr(io.StringIO()):
+            self.assertEqual(run_package.claims_exit(caught.exception), run_package.EXIT_RETRY)
+
+
+class StoppedRunTests(ClaimsCase):
+    """N-B: "nothing was paid for" is said only of a workdir where nothing was."""
+
+    def stopped_run(self) -> tuple[int, str]:
+        with patch.object(work_mod.task_mod, "run_task",
+                          side_effect=AssertionError("ran a task")):
+            code, _out, err = self.main("--stage", "run", "--execute", "--worker-command",
+                                        "true", "--no-reviewer")
+        return code, err
+
+    def attempt(self, task: str, cost) -> None:
+        path = self.workdir / work_mod.ROOT_DIR / "attempts" / f"{task}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"task_id": task, "gate": {"ok": True},
+                                    "attempts": [{"attempt": 1, "cost_usd": cost}]}),
+                        encoding="utf-8")
+
+    def test_a_stopped_run_after_a_paid_one_is_a_refusal_not_nothing_paid(self):
+        self.main("--stage", "claim", "--execute")
+        code, err = self.stopped_run()
+        self.assertEqual(code, run_package.EXIT_NOT_RUN, err)
+        # a dry run's record is priced at exactly 0, and pays for nothing
+        self.attempt("t-dry", 0.0)
+        code, err = self.stopped_run()
+        self.assertEqual(code, run_package.EXIT_NOT_RUN, err)
+        for task, cost in (("t-paid", 0.42), ("t-unpriced", None)):
+            with self.subTest(cost=cost):
+                self.attempt(task, cost)
+                code, err = self.stopped_run()
+                self.assertEqual(code, run_package.EXIT_REFUSED, err)
+                self.assertIn("paid for", err)
+                self.assertIn(task, err)
+                self.assertNotIn("nothing was paid", err)
+                (self.workdir / work_mod.ROOT_DIR / "attempts" / f"{task}.json").unlink()
+
+
+class LockProblemTests(ClaimsCase):
+    def test_a_filesystem_without_locks_is_a_refusal_that_names_it(self):
+        import errno  # noqa: PLC0415
+        import fcntl  # noqa: PLC0415
+
+        self.workdir.mkdir(parents=True)
+        for number in (errno.ENOLCK, errno.EOPNOTSUPP):
+            with self.subTest(errno=number), patch.object(
+                    fcntl, "flock", side_effect=OSError(number, os.strerror(number))):
+                code, _out, err = self.main("--stage", "claim", "--execute")
+            self.assertEqual(code, run_package.EXIT_REFUSED, err)
+            self.assertIn("does not support file locks", err)
+            self.assertIn(os.strerror(number), err)
+            self.assertNotIn("another run_package.py", err)
+        with patch.object(fcntl, "flock", side_effect=BlockingIOError(errno.EAGAIN, "held")):
+            code, _out, err = self.main("--stage", "claim", "--execute")
+        self.assertEqual(code, run_package.EXIT_RETRY, err)
+        self.assertIn("another run_package.py --claims is running", err)
+
+
+class LeaseEdgeTests(ClaimsCase):
+    def test_renewing_at_expires_at_is_the_end_and_it_is_recorded(self):
+        # N-G: claims.ts caps lease_until at expires_at, so a renewal there finds the lease
+        # run out and answers claim_expired, an end code (never access_changed)
+        self.main("--stage", "claim", "--execute")
+        for _ in range(3):
+            claims_mod.renew(base="x", token=TOKEN, workdir=self.workdir, log=lambda _l: None)
+        self.api.lease = self.api.expires_at - 10
+        claims_mod.renew(base="x", token=TOKEN, workdir=self.workdir, log=lambda _l: None)
+        self.assertEqual(claims_mod.held(self.workdir)["lease_until"], self.api.expires_at)
         self.api.now = self.api.expires_at
         lines = []
         after = claims_mod.renewer(base="x", token=TOKEN, workdir=self.workdir,
                                    log=lines.append, every=0)
-        self.assertTrue(after({}))
-        self.assertIn("access_changed", lines[-1])
-        self.assertIn("carrying on", lines[-1])
-        self.assertTrue(claims_mod.live(claims_mod.held(self.workdir)))
-        # the stage that renews says try later, and the caller bounds it by expires_at
+        # the run stops after the task in hand, and the end is recorded
+        self.assertFalse(after({}))
+        self.assertIn("claim_expired", lines[-1])
+        self.assertIn("stopped", lines[-1])
+        self.assertEqual(claims_mod.held(self.workdir)["state"], "ended")
+        # a definite end, not a wait: the run stage refuses, and a new claim may be made
+        code, _out, err = self.main("--stage", "run", "--execute")
+        self.assertEqual(code, run_package.EXIT_REFUSED, err)
+        self.assertIn("has ended", err)
+        before = self.posted("/api/claims")
+        self.api.now, self.api.lease = 1, 1_000_000
         code, _out, err = self.main("--stage", "claim", "--execute")
-        self.assertEqual(code, run_package.EXIT_RETRY, err)
-        self.assertEqual(claims_mod.held(self.workdir)["expires_at"], self.api.expires_at)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.posted("/api/claims"), before + 1)
+        self.assertTrue(claims_mod.live(claims_mod.held(self.workdir)))
 
     def test_the_brake_during_a_run_lets_it_go_on(self):
         self.main("--stage", "claim", "--execute")

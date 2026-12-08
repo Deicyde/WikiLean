@@ -34,7 +34,8 @@ import urllib.request
 from pathlib import Path
 from typing import Callable
 
-from submission_transport import BASE_URL, NoRedirect, TransportError, intake, origin
+from submission_transport import (BASE_URL, NoRedirect, TransportError, TransportFailure,
+                                  intake, origin)
 
 TOKEN_ENV = "WIKILEAN_AGENT_TOKEN"
 MAX_JSON_BYTES = 1024 * 1024
@@ -91,7 +92,7 @@ def _open(base: str, path: str, token: str, *, method: str = "GET", body: bytes 
         return exc
     except (urllib.error.URLError, *_BROKEN) as exc:
         # Never the request's repr: it carries the token.
-        raise TransportError(f"could not reach {origin(base)} ({type(exc).__name__}); run again") from None
+        raise TransportFailure(f"could not reach {origin(base)} ({type(exc).__name__}); run again") from None
 
 
 def _retry_after(response) -> float | None:
@@ -103,7 +104,7 @@ def _read_capped(response, limit: int) -> bytes:
     try:
         data = response.read(limit + 1)
     except _BROKEN:
-        raise TransportError("the answer was cut off; run again") from None
+        raise TransportFailure("the answer was cut off; run again") from None
     if len(data) > limit:
         raise TransportError(f"the answer exceeds {limit} bytes")
     return data
@@ -221,11 +222,11 @@ def download(base: str, path: str, token: str, dest: Path, *, size: int, sha256:
                     digest.update(block)
                     written += len(block)
         if written == start:
-            raise TransportError(f"{dest.name}: the service sent no bytes at offset {start}; run again to resume")
+            raise TransportFailure(f"{dest.name}: the service sent no bytes at offset {start}; run again to resume")
         have = written
     if digest.hexdigest() != sha256:
         part.unlink()
-        raise TransportError(f"{dest.name}: the bytes do not hash to the manifest's sha256; run again")
+        raise TransportFailure(f"{dest.name}: the bytes do not hash to the manifest's sha256; run again")
     os.replace(part, dest)
     return dest
 

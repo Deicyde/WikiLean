@@ -361,8 +361,9 @@ def gate_code_problems(directory: Path, manifest: dict, checkout: Path | None = 
     return problems
 
 
-def root_problems(root: Path, manifest: dict) -> list[str]:
-    """Code in the root the package did not bring: the two ``sys.path`` directories.
+def root_problems(root: Path, manifest: dict, extra: list[Path] = ()) -> list[str]:
+    """Code in the root the package did not bring: the two ``sys.path`` directories, and
+    ``extra``, any other directory inside the root the gate puts there.
 
     ``materialise`` writes the package over the root and deletes nothing, so a file left
     in ``root/`` or ``root/gate/`` by an earlier package or by hand would be imported by
@@ -371,7 +372,11 @@ def root_problems(root: Path, manifest: dict) -> list[str]:
     root = Path(root)
     carried = set(manifest.get("files") or {})
     problems: list[str] = []
-    for directory, prefix in ((root, ""), (root / "gate", "gate/")):
+    resolved = root.resolve()
+    directories = [(root, ""), (root / "gate", "gate/")] + [
+        (Path(path), Path(path).resolve().relative_to(resolved).as_posix() + "/")
+        for path in extra]
+    for directory, prefix in directories:
         if not directory.is_dir():
             continue
         for path in sorted(directory.iterdir()):
@@ -381,7 +386,7 @@ def root_problems(root: Path, manifest: dict) -> list[str]:
             elif path.is_dir():
                 if prefix == "gate/" and path.name != "tasks":
                     problems.append(f"{rel}/ is a directory the gate does not hold")
-                elif (prefix == "gate/" or path.name.casefold() != "gate") and any(
+                elif (prefix or path.name.casefold() != "gate") and any(
                         importable(child.name) for child in path.iterdir()):
                     problems.append(f"{rel}/ holds code, and its parent is on sys.path")
             elif importable(path.name) and rel not in carried:
@@ -400,6 +405,63 @@ PYCACHES = ("__pycache__", "gate/__pycache__")
 
 class _PathOf(ValueError):
     """A ``sys.path`` change in the gate code that :func:`gate_path_candidates` cannot read."""
+
+
+#: What the gate may read of ``sys`` besides ``sys.path``: none of it changes an import.
+SYS_READS = ("argv", "exit", "stderr", "stdout")
+#: What it may call on ``sys.path``: ``insert`` and ``append`` are evaluated, the rest add
+#: nothing.
+SYS_PATH_CALLS = ("insert", "append", "pop", "remove", "index", "count")
+#: Names that load code by another road than ``sys.path`` and an ``import`` statement.
+IMPORTERS = ("site", "importlib", "runpy", "builtins", "__import__", "exec", "eval")
+
+
+def _unreadable(tree) -> str | None:
+    """The first form in the gate code that changes ``sys.path`` or loads code in a way
+    :func:`gate_path_candidates` does not evaluate, or None.
+
+    Allowed: ``import sys`` (by that name), ``sys.<argv|exit|stderr|stdout>``,
+    ``sys.path.<insert|append|pop|remove|index|count>(...)`` and ``... in sys.path``,
+    which are the forms today's gate uses. Anything else that touches ``sys`` (an alias,
+    ``from sys import``, ``getattr(sys, ...)``, ``p = sys.path``, ``sys.path += ...``) or
+    names an importer is refused.
+    """
+    import ast  # noqa: PLC0415
+
+    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                top = alias.name.split(".")[0]
+                if top == "sys" and alias.asname not in (None, "sys"):
+                    return f"import sys as {alias.asname}"
+                if top in IMPORTERS:
+                    return f"import {alias.name}"
+        elif isinstance(node, ast.ImportFrom):
+            top = (node.module or "").split(".")[0]
+            if top == "sys" or top in IMPORTERS:
+                return f"from {node.module} import ..."
+        elif isinstance(node, ast.Name) and node.id in IMPORTERS:
+            return f"a use of {node.id}"
+        elif isinstance(node, ast.Attribute) and node.attr == "__import__":
+            return f"a use of {ast.unparse(node)[:120]}"
+        elif isinstance(node, ast.Name) and node.id == "sys":
+            parent = parents.get(node)
+            if not (isinstance(parent, ast.Attribute) and parent.value is node):
+                return f"sys used as a value ({ast.unparse(parent or node)[:120]})"
+            if parent.attr in SYS_READS and isinstance(parent.ctx, ast.Load):
+                continue
+            if parent.attr != "path":
+                return f"sys.{parent.attr}"
+            use = parents.get(parent)
+            if isinstance(use, ast.Attribute) and use.attr in SYS_PATH_CALLS \
+                    and isinstance(parents.get(use), ast.Call) and parents[use].func is use:
+                continue
+            if isinstance(use, ast.Compare) and parent in use.comparators \
+                    and all(isinstance(op, (ast.In, ast.NotIn)) for op in use.ops):
+                continue
+            return f"sys.path used as a value ({ast.unparse(use or parent)[:120]})"
+    return None
 
 
 def _path_of(node, env: dict[str, Path], here: Path) -> Path:
@@ -446,8 +508,9 @@ def gate_path_candidates(gate_dir: Path) -> list[Path]:
     Read from the gate files themselves (the ``HERE = Path(__file__).resolve().parent``
     names, and the ``for _candidate in (...)`` loops and ``sys.path.insert`` calls that
     use them), so a gate revision that adds a directory is checked without a change
-    here. Anything that changes ``sys.path`` in a way this cannot evaluate raises
-    ClaimProblem: an unread candidate is not a checked one.
+    here. Anything that changes ``sys.path``, or loads code, in a way this cannot
+    evaluate (:func:`_unreadable`) raises ClaimProblem: an unread candidate is not a
+    checked one.
     """
     import ast  # noqa: PLC0415
 
@@ -462,6 +525,11 @@ def gate_path_candidates(gate_dir: Path) -> list[Path]:
         except (OSError, SyntaxError, ValueError) as exc:
             raise ClaimProblem(f"cannot read the gate's {name} ({exc})") from None
         env: dict[str, Path] = {}
+        unread = _unreadable(tree)
+        if unread:
+            raise ClaimProblem(f"the gate's {name} changes sys.path or loads code in a way "
+                               f"this client cannot check ({unread}), so it would not know "
+                               "what the gate imports; update this checkout")
 
         def is_sys_path(node) -> bool:
             return isinstance(node, ast.Attribute) and node.attr == "path" \
@@ -512,7 +580,19 @@ def gate_path_candidates(gate_dir: Path) -> list[Path]:
     return out
 
 
-def outside_candidates(root: Path) -> list[str]:
+def inside_candidates(root: Path, candidates: list[Path]) -> list[Path]:
+    """The gate's ``sys.path`` directories inside the root, other than the two
+    :func:`root_problems` always checks (``root/`` and ``root/gate/``)."""
+    root = Path(root).resolve()
+    out = []
+    for candidate in candidates:
+        resolved = candidate.resolve()
+        if root in resolved.parents and resolved != root / "gate" and resolved not in out:
+            out.append(resolved)
+    return out
+
+
+def outside_candidates(root: Path, candidates: list[Path] | None = None) -> list[str]:
     """The gate's ``sys.path`` directories that lie outside the root and exist.
 
     ``verify_locate.py`` puts ``HERE.parents[2] / "site"`` first on ``sys.path``; in a
@@ -522,7 +602,8 @@ def outside_candidates(root: Path) -> list[str]:
     """
     root = Path(root).resolve()
     problems = []
-    for candidate in gate_path_candidates(root / "gate"):
+    for candidate in (gate_path_candidates(root / "gate") if candidates is None
+                      else candidates):
         resolved = candidate.resolve()
         if (resolved == root or root in resolved.parents):
             continue
@@ -540,12 +621,13 @@ def checked_root(workdir: Path, target: Path, manifest: dict) -> Path:
             cache.unlink()
         elif cache.is_dir():
             shutil.rmtree(cache)
-    problems = root_problems(root, manifest)
+    candidates = gate_path_candidates(root / "gate")
+    problems = root_problems(root, manifest, extra=inside_candidates(root, candidates))
     if problems:
         raise ClaimProblem(f"{root} holds code the package did not bring, and the gate would "
                            "import it: " + "; ".join(problems[:5]) + ". Remove it, or use a "
                            "fresh --workdir")
-    outside = outside_candidates(root)
+    outside = outside_candidates(root, candidates)
     if outside:
         raise ClaimProblem(f"the gate puts {', '.join(outside[:3])} on its sys.path, outside "
                            f"{root}, and it exists here: the gate would import code from "
