@@ -269,10 +269,12 @@ failed) is resumed by running `--stage run --execute` again: a task whose
 `root/attempts/<task>.json` says its gate passed, and whose promoted documents are
 all still in `root/findings/<task>/`, is not run or paid for again, and the harvest
 seals the same set an uninterrupted run would have. A task whose gate refused, or
-whose promoted documents are gone, runs again. The runner starts the gate with
-`python3 -I -B`, so it writes no `__pycache__` into the root and reads nothing from
-`PYTHONPATH`; a `__pycache__` left in `root/` or `root/gate/` is deleted before the
-root is checked. The gate also puts directories outside the root on its
+whose promoted documents are gone, runs again. A stand-in run
+(`--worker-command`) in a claims workdir is kept by a later `--execute` run the
+same way, as finished tasks, so try stand-ins in a scratch workdir. The runner
+starts the gate with `python3 -I -B`, so it writes no `__pycache__` into the root
+and reads nothing from `PYTHONPATH`; a `__pycache__` left in `root/` or
+`root/gate/` is deleted before the root is checked. The gate also puts directories outside the root on its
 `sys.path` (`<workdir>/../site` among them), so a workdir where one of those exists
 is refused: keep the workdir out of your WikiLean checkout, as in the example. One
 command at a time holds a workdir; a second one exits 75 at once.
