@@ -2859,6 +2859,252 @@ def test_review_mode_dry_run_never_writes_the_record():
         assert n.saves == 1 and "h0" in json.loads(m.REVIEW_FAILURES.read_text())
 
 
+# ---------------------------------------------------------------------------
+# A run that crashes outside run_jobs still registers (2026-11-09)
+# ---------------------------------------------------------------------------
+
+_GIT = ["git", "-C", "/Users/jack/Desktop/LEAN/mathlib4", "rev-parse", "--short", "HEAD"]
+
+
+def test_get_mathlib_sha_returns_none_when_git_hangs():
+    """2026-11-09: a git timeout here escaped make_ctx and ended the night's
+    review. TimeoutExpired is a SubprocessError, not an OSError."""
+    import subprocess
+    timeouts = []
+
+    def hung_git(cmd, **kw):
+        timeouts.append(kw.get("timeout"))
+        raise subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+
+    def odd_git(cmd, **kw):
+        raise subprocess.SubprocessError("git failed oddly")
+
+    def no_git(cmd, **kw):
+        raise FileNotFoundError("git")
+
+    def git_ok(cmd, **kw):
+        return subprocess.CompletedProcess(cmd, 0, stdout="abc1234\n", stderr="")
+
+    saved = m.subprocess.run, m.ba
+    m.ba = None
+    try:
+        for fake in (hung_git, odd_git, no_git):
+            m.subprocess.run = fake
+            try:
+                sha = m.get_mathlib_sha()
+            except Exception as e:  # the 2026-11-09 failure
+                raise AssertionError(f"{fake.__name__}: {type(e).__name__} escaped") from e
+            assert sha is None, (fake.__name__, sha)
+        m.subprocess.run = git_ok
+        assert m.get_mathlib_sha() == "abc1234"
+    finally:
+        m.subprocess.run, m.ba = saved
+    assert timeouts == [10], timeouts
+
+
+def _drive_main(argv, fetch_work, mathlib_sha=lambda: "1234567", flush=None,
+                **patches):
+    """Run m.main() on `argv` with every outside effect faked: the token, the
+    checkpoint flush (`flush`; by default nothing to flush), batch_annotate,
+    GET /api/work (`fetch_work`), the Mathlib sha, and POST /api/runs through
+    _patched_transport's fake `requests`, which answers 200. `patches` sets
+    more module attributes for the call. Returns (rc, the exception main
+    raised, the POSTs, output)."""
+    import io
+    import tempfile
+    fake_ba = SimpleNamespace(MODEL="test-model", MODERATE_AGENT1_SYSTEM="a",
+                              AGENT1_SYSTEM="a", AGENT2_SYSTEM="b",
+                              load_articles=lambda: ([], {"Seed": "Seed.decl"}))
+
+    def fake_import(auth):
+        m.ba = fake_ba   # main reads the module global after _import_ba
+        return fake_ba
+
+    async def no_flush(ctx, pending_dir=None):
+        return {"flushed": 0, "skipped": 0, "failed": 0}
+
+    saved = {k: getattr(m, k) for k in (
+        "resolve_token", "flush_pending", "_import_ba", "_try_import_ba",
+        "fetch_work", "get_mathlib_sha", "ba", "REVIEW_FAILURES",
+        "MODERATE_LOG", "DECISIONS_LOG", *patches)}
+    saved_argv = sys.argv
+    rc = raised = None
+    out = io.StringIO()
+    with tempfile.TemporaryDirectory() as td:
+        m.resolve_token = lambda: "tok-test"   # never reads wiki/.dev.vars
+        m.flush_pending = flush or no_flush
+        m._import_ba = m._try_import_ba = fake_import
+        m.fetch_work = fetch_work
+        m.get_mathlib_sha = mathlib_sha
+        m.REVIEW_FAILURES = Path(td) / ".review_failures.json"
+        m.MODERATE_LOG = Path(td) / "run.log"
+        m.DECISIONS_LOG = Path(td) / "dec.jsonl"
+        for k, v in patches.items():
+            setattr(m, k, v)
+        sys.argv = ["moderate.py", *argv, "--api-base", "http://api.test"]
+        try:
+            with _patched_transport([(200, {"ok": True})]) as t, \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                try:
+                    rc = m.main()
+                except (Exception, SystemExit) as e:
+                    raised = e
+        finally:
+            sys.argv = saved_argv
+            for k, v in saved.items():
+                setattr(m, k, v)
+    return rc, raised, t.calls, out.getvalue()
+
+
+def test_main_registers_a_run_that_crashes_before_run_jobs():
+    """2026-11-09: make_ctx raised, main() left before maybe_register_run and
+    the night's review had no pipeline_runs row. The crash, or fetch_work's
+    exit on a failed /api/work, now registers the run once with the error in
+    notes and one error no article accounts for (GET /api/runs serves no
+    notes, so that is what manage/status.py reads), then propagates
+    unchanged, so the wrapper sees the same exit."""
+    import subprocess
+
+    def hung_git():  # get_mathlib_sha as it behaved before the fix
+        raise subprocess.TimeoutExpired(_GIT, 10)
+
+    def one_job(api_base, token, mode, limit):
+        return [{"slug": "Group_(mathematics)"}]
+
+    rc, raised, posts, printed = _drive_main(["review", "--limit", "3"], one_job, hung_git)
+    assert rc is None and isinstance(raised, subprocess.TimeoutExpired), (rc, raised)
+    assert [p["url"] for p in posts] == ["http://api.test/api/runs"], posts
+    body = posts[0]["body"]
+    assert body["kind"] == "review", body
+    assert (body["articles_processed"], body["errors"], body["tokens"]) == (0, 1, 0), body
+    assert body["notes"] == (
+        "modes=review; crashed in review: TimeoutExpired: Command '['git', '-C', "
+        "'~/Desktop/LEAN/mathlib4', 'rev-parse', '--short', 'HEAD']' timed out "
+        "after 10 seconds"), body["notes"]
+    assert body["model"] == "test-model" and len(body["prompt_sha"]) == 12, body
+    assert "registered in pipeline_runs" in printed, printed
+
+    msg = "GET /api/work?mode=review failed: 503 upstream unavailable"
+
+    def work_503(api_base, token, mode, limit):
+        sys.exit(msg)
+
+    rc, raised, posts, _ = _drive_main(["review"], work_503)
+    assert isinstance(raised, SystemExit) and raised.code == msg, raised
+    assert [(p["body"]["notes"], p["body"]["errors"]) for p in posts] == [
+        ("modes=review; crashed in review: SystemExit: " + msg, 1)], posts
+
+    # `all`: a crash in its second mode keeps the first mode's counts and adds
+    # the one error to them.
+    def wp_update_done(args, token):
+        return 0, {"processed": 4, "errors": 1, "tokens": 0, "cost": 0.0}
+
+    rc, raised, posts, _ = _drive_main(["all"], one_job, hung_git,
+                                       run_wp_update=wp_update_done)
+    assert isinstance(raised, subprocess.TimeoutExpired), raised
+    body = posts[0]["body"]
+    assert (body["kind"], body["articles_processed"], body["errors"]) == ("all", 4, 2), body
+    assert body["notes"].startswith(
+        "modes=wp-update+review+new; crashed in review: TimeoutExpired: "), body["notes"]
+
+
+def test_main_registers_a_run_whose_checkpoint_flush_crashes():
+    """main() flushes prior checkpoints before the modes start, and the flush
+    re-reads each checkpointed article from the Worker. A failed read there
+    raised past the registration, so that night had no row either. It now
+    registers once, as a crash in the flush whose time spans the flush, and
+    re-raises; the checkpoint stays for the next run, and a `flush` run still
+    never registers."""
+    import tempfile
+    import time
+    real_flush = m.flush_pending
+    flush_started, reads, fetched = [], [], []
+
+    async def timed_flush(ctx, pending_dir=None):
+        flush_started.append(int(time.time() * 1000))
+        return await real_flush(ctx, pending_dir)
+
+    def worker_down(url, token=None):  # requests.get on a dropped connection
+        reads.append(url)
+        raise ConnectionError("Max retries exceeded with url: "
+                              "/api/article/Group_%28mathematics%29.json")
+
+    def fetch(api_base, token, mode, limit):
+        fetched.append(mode)
+        return []
+
+    with tempfile.TemporaryDirectory() as td:
+        pending = Path(td) / "pending"
+        m.write_checkpoint("Group_(mathematics)", "post",
+                           {"annotations": [], "base_version": 3}, "0badc0de",
+                           "review", pending_dir=pending)
+        rc, raised, posts, printed = _drive_main(
+            ["review"], fetch, flush=timed_flush,
+            PENDING_DIR=pending, _http_get=worker_down)
+        assert rc is None and isinstance(raised, ConnectionError), (rc, raised, printed)
+        assert len(reads) == 1 and fetched == [], (reads, fetched)
+        assert [p["url"] for p in posts] == ["http://api.test/api/runs"], posts
+        body = posts[0]["body"]
+        assert body["notes"] == (
+            "modes=review; crashed in flush: ConnectionError: Max retries exceeded "
+            "with url: /api/article/Group_%28mathematics%29.json"), body["notes"]
+        assert (body["kind"], body["articles_processed"], body["errors"]) == ("review", 0, 1), body
+        assert body["started_at"] <= flush_started[0] <= body["finished_at"], body
+        assert len(m.list_checkpoints(pending)) == 1, "the checkpoint stays for the next run"
+
+        rc, raised, posts, _ = _drive_main(
+            ["flush"], fetch, flush=real_flush,
+            PENDING_DIR=pending, _http_get=worker_down)
+        assert isinstance(raised, ConnectionError) and posts == [], (raised, posts)
+
+
+def test_main_registers_a_finished_run_once_and_a_dry_run_never():
+    """The crash path is the only other registration: a run that finishes
+    posts once with plain notes, no error, and a start time taken after the
+    flush, as before the crash path existed; a dry run that crashes posts
+    nothing."""
+    import subprocess
+    import time
+    flushed_at = []
+
+    async def slow_flush(ctx, pending_dir=None):
+        time.sleep(0.05)
+        flushed_at.append(int(time.time() * 1000))
+        return {"flushed": 1, "skipped": 0, "failed": 0}
+
+    def no_jobs(api_base, token, mode, limit):
+        return []
+
+    rc, raised, posts, _ = _drive_main(["review"], no_jobs, flush=slow_flush)
+    assert rc == 0 and raised is None, (rc, raised)
+    assert [p["body"]["notes"] for p in posts] == ["modes=review"], posts
+    body = posts[0]["body"]
+    assert (body["articles_processed"], body["errors"]) == (0, 0), body
+    assert body["started_at"] >= flushed_at[0], (body["started_at"], flushed_at)
+
+    def hung_git():
+        raise subprocess.TimeoutExpired(_GIT, 10)
+
+    rc, raised, posts, _ = _drive_main(
+        ["review", "--dry-run"], lambda *a: [{"slug": "S"}], hung_git)
+    assert isinstance(raised, subprocess.TimeoutExpired) and posts == [], (raised, posts)
+
+
+def test_build_run_notes_puts_the_crash_ahead_of_the_sample():
+    """The Worker's cap cuts from the end, so the crash comes first; it is
+    sanitized like a per-article error."""
+    jobs = [{"slug": f"S{i}", "error": f"err {i} " + "x" * 300} for i in range(40)]
+    crash = m.crash_note("review", RuntimeError("boom " + "y" * 3000))
+    assert crash.startswith("crashed in review: RuntimeError: boom ") and crash.endswith("…")
+    assert len(crash) == len("crashed in review: ") + m.CRASH_NOTE_MAX, len(crash)
+    notes = m.build_run_notes(["review"], False, m.error_sample(jobs), crash)
+    assert notes.startswith("modes=review; " + crash + "; 40/40 errors: "), notes[:120]
+    assert len(notes) <= m.RUN_NOTES_MAX and notes.endswith("…"), len(notes)
+    leaky = m.crash_note("new", OSError("auth s3cr3t-pipeline-token at /Users/jack/x"),
+                         token="s3cr3t-pipeline-token")
+    assert leaky == "crashed in new: OSError: auth [redacted] at ~/x", leaky
+
+
 
 def main() -> int:
     tests = [(n, f) for n, f in sorted(globals().items())

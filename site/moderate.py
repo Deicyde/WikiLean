@@ -676,12 +676,25 @@ def error_sample(jobs: list[dict], token: str | None = None) -> str:
     return f"{len(failed)}/{len(jobs)} errors: " + " | ".join(parts)
 
 
-def build_run_notes(modes: list[str], aborted: bool, sample: str = "") -> str:
-    """pipeline_runs.notes: the mode list, the abort marker, then the error
-    sample, cut to the Worker's cap."""
+CRASH_NOTE_MAX = 600
+
+
+def crash_note(mode: str, exc: BaseException, token: str | None = None) -> str:
+    """'crashed in review: TimeoutExpired: …': the exception that ended a run
+    outside run_jobs' per-job guard, sanitized like a per-article error."""
+    return (f"crashed in {mode}: "
+            + sanitize_error(f"{type(exc).__name__}: {exc}", token, CRASH_NOTE_MAX))
+
+
+def build_run_notes(modes: list[str], aborted: bool, sample: str = "",
+                    crash: str = "") -> str:
+    """pipeline_runs.notes: the mode list, the abort marker, the crash (see
+    crash_note), then the error sample, cut to the Worker's cap. The crash
+    goes before the sample so the cut never reaches it."""
     notes = "modes=" + "+".join(modes) + (" aborted" if aborted else "")
-    if sample:
-        notes += "; " + sample
+    for part in (crash, sample):
+        if part:
+            notes += "; " + part
     return _fit_utf16(notes, RUN_NOTES_MAX)
 
 
@@ -837,7 +850,10 @@ def get_mathlib_sha() -> str | None:
         proc = subprocess.run(["git", "-C", mlib, "rev-parse", "--short", "HEAD"],
                               capture_output=True, text=True, timeout=10)
         return proc.stdout.strip() or None if proc.returncode == 0 else None
-    except OSError:
+    except (OSError, subprocess.SubprocessError):
+        # A hung git raises TimeoutExpired, a SubprocessError and not an
+        # OSError; on 2026-11-09 one escaped make_ctx and ended the night's
+        # review. The sha only labels revisions.meta, so it never stops a run.
         return None
 
 
@@ -1734,57 +1750,80 @@ def main() -> int:
         st = asyncio.run(flush_pending(args))
         return 0 if st["failed"] == 0 else 2
 
-    # Before any real run, flush prior checkpoints first — recovered articles
-    # update last_reviewed_version, so /api/work won't re-pick them and burn
-    # agent tokens re-doing work that's already finalized on disk.
-    if not args.dry_run:
-        asyncio.run(flush_pending(args))
-
     # F3: wp-update FIRST (zero-token stage-0 re-pins clear wp_drifted), then
     # review (job list fetched fresh afterwards — see module docstring), then new.
     modes = (["wp-update", "review", "new"] if args.command == "all"
              else [args.command])
-    print(f"moderate run {args.run_id}: modes={modes} limit={args.limit} "
-          f"auth={args.auth}{' DRY-RUN' if args.dry_run else ''} "
-          f"api={args.api_base}")
 
     rc = 0
     budget_left = args.budget_tokens
+    # Taken again after the flush below; only a run that crashes in the flush
+    # keeps this earlier start, so its row spans the flush.
     started_at = int(time.time() * 1000)
     totals = zero_stats()
     job_results: list[dict] = []
-    for mode in modes:
-        if mode in ("review", "new") and not args.dry_run:
-            # Mathlib seed-decl leads for Agent 2 (cheap disk read, load once).
-            if not args.seed_decls:
-                _import_ba(args.auth)
-                _, args.seed_decls = ba.load_articles()
-        args.budget_tokens = budget_left
-        mode_rc, stats = run_mode(mode, args, token)
-        for k in totals:
-            totals[k] += stats.get(k) or 0
-        job_results += stats.get("jobs") or []
-        if budget_left is not None:
-            budget_left = max(0, budget_left - stats.get("tokens", 0))
-        rc = max(rc, mode_rc)
-        if mode_rc == 3:
-            print(f"aborted during {mode} — skipping remaining modes")
-            break
 
-    # P2c: register the run in pipeline_runs (REAL runs only — a dry run makes
-    # no writes anywhere, telemetry included). register_run only ever warns;
-    # a 404 from a not-yet-deployed /api/runs cannot fail the runner.
-    agent_mode = ("review" if args.command in ("review", "all")
-                  else "new" if args.command == "new" else None)
-    # The error text otherwise lives only in this host's site/cache logs;
-    # carrying a sanitized sample in notes makes a failing night diagnosable
-    # from D1 (wrangler d1 execute --remote) without access to the host.
-    sample = error_sample(job_results, token)
-    maybe_register_run(
-        args, token, started_at, totals,
-        model=ba.MODEL if ba is not None else None,
-        prompt_sha=get_prompt_sha(ba, agent_mode) if agent_mode else None,
-        notes=build_run_notes(modes, rc == 3, sample))
+    def register(crash: str = "") -> None:
+        # P2c: register the run in pipeline_runs (REAL runs only — a dry run
+        # makes no writes anywhere, telemetry included). register_run only ever
+        # warns; a 404 from a not-yet-deployed /api/runs cannot fail the runner.
+        agent_mode = ("review" if args.command in ("review", "all")
+                      else "new" if args.command == "new" else None)
+        # The error text otherwise lives only in this host's site/cache logs;
+        # carrying a sanitized sample in notes makes a failing night diagnosable
+        # from D1 (wrangler d1 execute --remote) without access to the host.
+        sample = error_sample(job_results, token)
+        maybe_register_run(
+            args, token, started_at, totals,
+            model=ba.MODEL if ba is not None else None,
+            prompt_sha=get_prompt_sha(ba, agent_mode) if agent_mode else None,
+            notes=build_run_notes(modes, rc == 3, sample, crash))
+
+    mode = "flush"
+    try:
+        # Before any real run, flush prior checkpoints first — recovered
+        # articles update last_reviewed_version, so /api/work won't re-pick
+        # them and burn agent tokens re-doing work that's already finalized
+        # on disk.
+        if not args.dry_run:
+            asyncio.run(flush_pending(args))
+        print(f"moderate run {args.run_id}: modes={modes} limit={args.limit} "
+              f"auth={args.auth}{' DRY-RUN' if args.dry_run else ''} "
+              f"api={args.api_base}")
+        started_at = int(time.time() * 1000)
+        for mode in modes:
+            if mode in ("review", "new") and not args.dry_run:
+                # Mathlib seed-decl leads for Agent 2 (cheap disk read, load once).
+                if not args.seed_decls:
+                    _import_ba(args.auth)
+                    _, args.seed_decls = ba.load_articles()
+            args.budget_tokens = budget_left
+            mode_rc, stats = run_mode(mode, args, token)
+            for k in totals:
+                totals[k] += stats.get(k) or 0
+            job_results += stats.get("jobs") or []
+            if budget_left is not None:
+                budget_left = max(0, budget_left - stats.get("tokens", 0))
+            rc = max(rc, mode_rc)
+            if mode_rc == 3:
+                print(f"aborted during {mode} — skipping remaining modes")
+                break
+    except (Exception, SystemExit) as e:
+        # run_jobs confines an article's crash to that article. A crash around
+        # it (2026-11-09: a git timeout in make_ctx), a failed checkpoint read
+        # in the flush, or fetch_work's exit on a failed /api/work ends the
+        # run before the registration below, which left that night without a
+        # pipeline_runs row. Register it here, with the error in notes, then
+        # re-raise: the traceback and the exit status the nightly wrapper logs
+        # stay as they were, and the call below never runs, so a run
+        # registers once. GET /api/runs serves counts and no notes, so the
+        # crash also counts as one error that no article accounts for:
+        # article errors never outnumber articles, and manage/status.py reads
+        # more errors than articles as a crash, not a night with no work.
+        totals["errors"] += 1
+        register(crash_note(mode, e, token))
+        raise
+    register()
     return rc
 
 
