@@ -229,6 +229,11 @@ class FakeRunPackage:
             key = "give-up"
         self.calls.append(key)
         self.environments.append(env)
+        if key == "renew" and self.ends_at_expiry and claim \
+                and claim.get("lease_until", float("inf")) <= time.time() * 1000:
+            # claims.ts caps the lease at expires_at and answers claim_expired once it is
+            # out; run_package.py records the end and exits 2
+            self.ended = True
         if key == "renew" and self.ended:
             claim["state"] = "ended"
             (self.workdir / locate.CLAIM_JSON).write_text(json.dumps(claim), encoding="utf-8")
@@ -478,7 +483,9 @@ class LocateRoundTest(LocateCase):
         claim = json.loads(claim_path.read_text())
         claim["lease_until"] = claim["expires_at"] = (time.time() - 1) * 1000
         claim_path.write_text(json.dumps(claim), encoding="utf-8")
-        fake = FakeRunPackage(fail={"release": locate.RP_RETRY})
+        # (the Worker would end the claim at its renewal; this is a local clock ahead of
+        # the Worker's, so the renewal still succeeds and only the deadline has passed)
+        fake = FakeRunPackage(fail={"release": locate.RP_RETRY}, ends_at_expiry=False)
         outcome = self.round(fake)
         self.assertEqual(outcome.code, EX_FAILED)
         self.assertEqual(self.progress()["failures"], {"release": 1})
@@ -692,6 +699,21 @@ class LocateRoundTest(LocateCase):
             self.assertNotIn("give-up", failing.calls)
             self.assertEqual(self.round(FakeRunPackage(fail={"index": locate.RP_RETRY})).code, EX_WAIT)
             self.assertNotIn("renew", self.progress()["failures"])
+
+    def test_a_claim_that_reaches_its_end_while_waiting_gives_way_to_a_new_one(self):
+        # N-G: the Worker answers a renewal past the lease (capped at expires_at) with
+        # claim_expired, run_package.py records the end, and the unit claims another
+        self.round(FakeRunPackage(fail={"results": locate.RP_RETRY}))
+        held = Path(self.progress()["workdir"])
+        claim = json.loads((held / locate.CLAIM_JSON).read_text())
+        claim["lease_until"] = claim["expires_at"] = (time.time() - 1) * 1000
+        (held / locate.CLAIM_JSON).write_text(json.dumps(claim), encoding="utf-8")
+        fresh = FakeRunPackage()
+        outcome = self.round(fresh)
+        self.assertEqual(outcome.code, EX_OK, outcome.summary)
+        self.assertEqual(fresh.calls, ["interpreter", "renew"] + self.ALL[1:])
+        self.assertEqual(json.loads((held / locate.CLAIM_JSON).read_text())["state"], "ended")
+        self.assertNotEqual(fresh.workdirs[-1], held)
 
     # ---- the checkout (N5) and the children's environment (N7) ------------------------
 
