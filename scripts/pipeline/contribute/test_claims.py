@@ -1073,6 +1073,41 @@ class SubmissionCauseTests(ClaimsCase):
             self.assertEqual(run_package.claims_exit(caught.exception), run_package.EXIT_RETRY)
 
 
+class StoppedRunTests(ClaimsCase):
+    """N-B: "nothing was paid for" is said only of a workdir where nothing was."""
+
+    def stopped_run(self) -> tuple[int, str]:
+        with patch.object(work_mod.task_mod, "run_task",
+                          side_effect=AssertionError("ran a task")):
+            code, _out, err = self.main("--stage", "run", "--execute", "--worker-command",
+                                        "true", "--no-reviewer")
+        return code, err
+
+    def attempt(self, task: str, cost) -> None:
+        path = self.workdir / work_mod.ROOT_DIR / "attempts" / f"{task}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"task_id": task, "gate": {"ok": True},
+                                    "attempts": [{"attempt": 1, "cost_usd": cost}]}),
+                        encoding="utf-8")
+
+    def test_a_stopped_run_after_a_paid_one_is_a_refusal_not_nothing_paid(self):
+        self.main("--stage", "claim", "--execute")
+        code, err = self.stopped_run()
+        self.assertEqual(code, run_package.EXIT_NOT_RUN, err)
+        # a dry run's record is priced at exactly 0, and pays for nothing
+        self.attempt("t-dry", 0.0)
+        code, err = self.stopped_run()
+        self.assertEqual(code, run_package.EXIT_NOT_RUN, err)
+        for task, cost in (("t-paid", 0.42), ("t-unpriced", None)):
+            with self.subTest(cost=cost):
+                self.attempt(task, cost)
+                code, err = self.stopped_run()
+                self.assertEqual(code, run_package.EXIT_REFUSED, err)
+                self.assertIn("paid for", err)
+                self.assertIn(task, err)
+                self.assertNotIn("nothing was paid", err)
+                (self.workdir / work_mod.ROOT_DIR / "attempts" / f"{task}.json").unlink()
+
 
 class LockProblemTests(ClaimsCase):
     def test_a_filesystem_without_locks_is_a_refusal_that_names_it(self):

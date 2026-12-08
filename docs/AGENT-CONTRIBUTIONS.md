@@ -280,11 +280,15 @@ command at a time holds a workdir; a second one exits 75 at once.
 Exit codes: `0` done; `2` refused, with the reason on stderr, and it is something
 to fix; `3` the command failed; `4` `--stage run` stopped before any task ran (an
 input is missing, an input is not what its pins say, or a prompt names a path
-staging did not put there), so nothing was paid for; `75` try again later: the
-site could not be reached, the write brake is on, a rate limit or quota answered,
-claims are closed, another command holds the workdir, or `--reason done` found
-intake still deciding. Nothing is wrong with the work after a `75`, and a program
-driving these stages should not count it as a failure.
+staging did not put there) and no earlier run in the workdir paid for a task, so
+nothing was paid for (after a paid run the same stop is a `2`); `75` try again
+later: the site could not be reached or its answer was cut off, it answered `429`
+or a `5xx`, the write brake is on, a rate limit or quota answered, claims are
+closed, another command holds the workdir, or `--reason done` found intake still
+deciding. Nothing is wrong with the work after a `75`, and a program driving these
+stages should not count it as a failure. Any other refusal of a submission (a set
+over 4 MiB or one intake's checks turn away, or another `4xx`) is a `2`, and so is
+a workdir on a filesystem that cannot lock files.
 
 Operator side: upload the package's transport envelope to
 `packages/v1/<sha256>.json` in the contributor bucket, then publish it with the

@@ -74,8 +74,8 @@ so a person watches the cost and stops the run.
 
 Exit codes: 0 done, 2 refused (the reason on stderr), 3 the command failed. Claims mode
 adds two, so a program driving it (the ``wikilean`` CLI's locate unit) can tell a wait
-from a failure (:data:`EXIT_HELP`): 4, the run stage stopped before any task ran, so
-nothing was paid for; 75, try again later (the network, the site's write brake, a rate
+from a failure (:data:`EXIT_HELP`): 4, the run stage stopped before any task ran and no
+earlier run in the workdir paid for one, so nothing was paid for; 75, try again later (the network, the site's write brake, a rate
 limit, claims closed, or intake still deciding before ``release --reason done``).
 """
 from __future__ import annotations
@@ -154,7 +154,8 @@ exit codes:
   claims mode (--claims) adds:
   4   --stage run stopped before any task ran, because an input is missing, an
       input is not what its pins say, or a prompt names a path staging did not put
-      there: nothing was paid for
+      there, and no earlier run in this workdir paid for a task: nothing was paid
+      for (after a paid run it is 2)
   75  try again later: the network, the site's write brake, a rate limit, claims
       closed, another run_package.py --claims in this workdir, or (release --reason
       done) intake has not decided yet. Nothing is wrong with the work
@@ -718,10 +719,41 @@ def claims_run(args, *, workdir: Path, base: str, token: str, package: str,
     unready = [task for task, got in (done.get("prompts") or {}).items()
                if not got.get("ok")]
     if done.get("missing_inputs") or done.get("refused") or unready:
+        paid = paid_attempts(Path(done["root"]))
+        if paid:
+            # a resumed run: this invocation ran nothing, but an earlier one paid for these,
+            # so the claim is not one to give up as if nothing had been spent on it
+            raise RunProblem(f"the run stopped before any task ran (said above), and an "
+                             f"earlier run of this claim paid for {len(paid)} task(s) "
+                             f"({', '.join(paid[:5])}): fill what is missing and run again, "
+                             "and the tasks that passed are not paid for again")
         raise NotRun("the run stopped before any task ran (said above): fill what is "
                      "missing and run again, or release the claim with --stage release "
                      "--reason sources_mismatch when an input does not render to its pins")
     return done
+
+
+def paid_attempts(root: Path) -> list[str]:
+    """The tasks whose ``attempts/<task>.json`` records a call that may have been paid for.
+
+    A dry run's call is priced at exactly 0 (``run/agent.py``); any other price, or none (a
+    real call that failed, which is unpriced), is counted, so "nothing was paid for" is
+    never said of a workdir where something may have been.
+    """
+    paid = []
+    for path in sorted((Path(root) / "attempts").glob("*.json")):
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(record, dict):
+            continue
+        calls = [step for step in record.get("attempts") or [] if isinstance(step, dict)]
+        if isinstance(record.get("reviewer"), dict):
+            calls.append(record["reviewer"])
+        if any(call.get("cost_usd") != 0 for call in calls):
+            paid.append(str(record.get("task_id") or path.stem))
+    return paid
 
 
 def main(argv: list[str] | None = None) -> int:
