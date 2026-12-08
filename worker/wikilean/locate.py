@@ -294,16 +294,24 @@ def deadline(claim: dict) -> float | None:
 
 
 def take_lock(top: Path):
-    """The round's exclusive lock on ``locate_workdir``, or None when another round holds it."""
+    """The round's exclusive lock on ``locate_workdir``, or None when another round holds it.
+
+    Only ``BlockingIOError`` (EWOULDBLOCK/EAGAIN) means held. Any other ``OSError`` (a
+    filesystem that cannot lock, such as some SMB and NFS mounts) is raised: waiting
+    would never help.
+    """
     import fcntl
 
     top.mkdir(parents=True, exist_ok=True)
     handle = open(top / LOCK_NAME, "a+", encoding="utf-8")
     try:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+    except BlockingIOError:
         handle.close()
         return None
+    except OSError:
+        handle.close()
+        raise
     return handle
 
 
@@ -425,7 +433,15 @@ def run_locate(config: Config, options, *, log=print):
                       steps=[step.key for step in plan])
         return Outcome(EX_OK, unit="locate", summary=f"dry run: {len(plan)} steps")
 
-    lock = take_lock(top)
+    try:
+        lock = take_lock(top)
+    except OSError as exc:
+        journal.write("round", ok=False, unit="locate", stage="lock", error=str(exc))
+        return Outcome(EX_FAILED, unit="locate",
+                       summary=f"cannot lock {top / LOCK_NAME}: the filesystem it is on does not "
+                               f"support file locks ({exc.strerror or exc}); some network mounts "
+                               "(SMB, NFS) do not. Set \"locate_workdir\" to a directory on a "
+                               "local disk")
     if lock is None:
         journal.write("round", ok=True, unit="locate", result="another round is running")
         return Outcome(EX_WAIT, unit="locate", wait=RETRY_WAIT,

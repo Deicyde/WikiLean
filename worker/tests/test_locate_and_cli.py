@@ -588,6 +588,23 @@ class LocateRoundTest(LocateCase):
             self.assertEqual(self.progress()["started"], "run")
             self.assertEqual(self.progress()["failures"], {"run": number})
 
+    def test_a_filesystem_that_cannot_lock_is_a_failure_that_says_so(self):
+        import errno
+        import fcntl
+        fake = FakeRunPackage()
+        with mock.patch.object(fcntl, "flock",
+                               side_effect=OSError(errno.ENOLCK, os.strerror(errno.ENOLCK))):
+            outcome = self.round(fake)
+        self.assertEqual(outcome.code, EX_FAILED)
+        self.assertIn("does not support file locks", outcome.summary)
+        self.assertIn(os.strerror(errno.ENOLCK), outcome.summary)
+        self.assertNotIn("another locate round", outcome.summary)
+        self.assertEqual(fake.calls, [])
+        with mock.patch.object(fcntl, "flock", side_effect=BlockingIOError(errno.EAGAIN, "held")):
+            outcome = self.round(FakeRunPackage())
+        self.assertEqual(outcome.code, EX_WAIT)
+        self.assertIn("another locate round is running", outcome.summary)
+
     # ---- the checkout (N5) and the children's environment (N7) ------------------------
 
     def fetch_head(self, days_old: float) -> None:
