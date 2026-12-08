@@ -857,19 +857,78 @@ class SysPathTests(ClaimsCase):
         # nothing was renewed for a run that was refused (N8)
         self.assertEqual(self.posted(f"/api/claims/{CLAIM_ID}/renew"), 0)
 
-    def test_a_sys_path_change_it_cannot_read_is_refused(self):
+    def empty_gate(self) -> Path:
         gate = self.tmp / "w" / "root" / "gate"
         gate.mkdir(parents=True)
         for _source, name in stage_mod.GATE_FILES:
             (gate / name).write_text("", encoding="utf-8")
+        return gate
+
+    def test_a_sys_path_change_it_cannot_read_is_refused(self):
+        gate = self.empty_gate()
         for text in ("import sys\nsys.path.extend(['/elsewhere'])\n",
                      "import os, sys\nsys.path.insert(0, os.environ['X'])\n",
-                     "import sys\nsys.path = ['/elsewhere']\n"):
+                     "import sys\nsys.path = ['/elsewhere']\n",
+                     # N-A: every form the reader does not evaluate fails closed
+                     "import sys\nsys.path += ['/elsewhere']\n",
+                     "import sys\nsys.path[0:0] = ['/elsewhere']\n",
+                     "import sys as s\ns.path.insert(0, '/elsewhere')\n",
+                     "from sys import path\npath.insert(0, '/elsewhere')\n",
+                     "from sys import path as p\n",
+                     "import sys\np = sys.path\np.insert(0, '/elsewhere')\n",
+                     "import sys\nlist.insert(sys.path, 0, '/elsewhere')\n",
+                     "import sys\ngetattr(sys, 'path').insert(0, '/elsewhere')\n",
+                     "import sys\nsys.meta_path.clear()\n",
+                     "import sys\nsys.modules['vocab'] = None\n",
+                     "import site\nsite.addsitedir('/elsewhere')\n",
+                     "from site import addsitedir\n",
+                     "import importlib.util\n"
+                     "importlib.util.spec_from_file_location('x', '/elsewhere/x.py')\n",
+                     "from importlib import import_module\n",
+                     "import runpy\nrunpy.run_path('/elsewhere/x.py')\n",
+                     "__import__('vocab')\n",
+                     "exec(open('/elsewhere/x.py').read())\n",
+                     "import builtins\nbuiltins.__import__('x')\n"):
             with self.subTest(text=text):
                 (gate / "verify_locate.py").write_text(text, encoding="utf-8")
                 with self.assertRaises(claims_mod.ClaimProblem) as caught:
                     claims_mod.gate_path_candidates(gate)
                 self.assertIn("cannot check", str(caught.exception))
+
+    def test_the_forms_todays_gate_uses_are_read(self):
+        gate = self.empty_gate()
+        (gate / "verify_locate.py").write_text(
+            "import sys\nfrom pathlib import Path\nHERE = Path(__file__).resolve().parent\n"
+            "for _c in (HERE, HERE.parent):\n"
+            "    if str(_c) not in sys.path:\n"
+            "        sys.path.insert(0, str(_c))\n"
+            "sys.path.pop(0)\nprint('x', file=sys.stderr)\nsys.exit(0)\n", encoding="utf-8")
+        self.assertEqual(claims_mod.gate_path_candidates(gate), [gate, gate.parent])
+        # and today's ten gate files, byte for byte
+        real = self.tmp / "real" / "gate"
+        real.mkdir(parents=True)
+        for source, name in stage_mod.GATE_FILES:
+            shutil.copyfile(source, real / name)
+        self.assertEqual(len(stage_mod.GATE_FILES), 10)
+        candidates = claims_mod.gate_path_candidates(real)
+        self.assertIn(real.resolve(), candidates)
+        self.assertIn(real.resolve().parent, candidates)
+
+    def test_a_directory_inside_the_root_the_gate_adds_is_checked_for_code(self):
+        gate = self.empty_gate()
+        root = gate.parent
+        (gate / "verify_locate.py").write_text(
+            "import sys\nfrom pathlib import Path\nHERE = Path(__file__).resolve().parent\n"
+            "sys.path.insert(0, str(HERE.parent / 'lib'))\n", encoding="utf-8")
+        (root / "lib").mkdir()
+        (root / "lib" / "vocab.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
+        candidates = claims_mod.gate_path_candidates(gate)
+        inside = claims_mod.inside_candidates(root, candidates)
+        self.assertEqual(inside, [(root / "lib").resolve()])
+        carried = {"files": {f"gate/{name}": {} for _s, name in stage_mod.GATE_FILES}}
+        problems = claims_mod.root_problems(root, carried, extra=inside)
+        self.assertIn("lib/vocab.py is code the package did not carry", problems)
+        self.assertEqual(claims_mod.outside_candidates(root, candidates), [])
 
 
 class ExitCodeTests(ClaimsCase):
