@@ -129,6 +129,29 @@ WEAK_EDGE_KINDS = frozenset(("depends", "mentions", "relates", "cites", "links",
 
 TRACE_CAP = 64  # safety valve; `truncated` records what a cap dropped (never silent)
 
+# Plans (brain/SCHEMA.md "Plans layer", v3 "Plan cells"): what Tau Ceti PLANS, never
+# what a library contains. A roadmap is a cell and its layers are its organs; no merge
+# rule ever touches them. Their bonds are synapses of their own kinds, so a roadmap's
+# dependency (a verified README line) never passes for a kernel-extracted `depends`,
+# and a plan citing a Stacks tag never claims the page (rule 4 stays the libraries').
+PLAN_SOURCE = "tauceti_plans"
+# What a plan organ's card shows, copied from its node onto the organ itself, so the
+# shard projection (build_cell_shards.organ_payload) and its independent verifier
+# (brain/tools/authority_contracts.py) both pass it through unchanged.
+PLAN_ORGAN_FIELDS = ("plan_kind", "key", "state", "ordinal", "origin", "topic", "source",
+                     "status_source", "planned_names", "unqualified_names", "arxiv_ids",
+                     "stacks_tags")
+PLAN_SYNAPSE_KIND = {"depends": "plan-depends", "mentions": "plan-mentions",
+                     "xref": "plan-xref", "cites": "plan-cites"}
+# A plan cell's only facet: bit 16 (build_common.F_PLAN). Its nodes' other bit (7, for a
+# citation of a Stacks tag or an arXiv paper) is a base-graph fact about edges; on a CELL
+# it means "holds an arXiv statement organ", which a plan cell never does.
+F_PLAN = 1 << 16
+
+
+def is_plan_edge(edge: dict) -> bool:
+    return (edge.get("provenance") or {}).get("source") == PLAN_SOURCE
+
 # SCHEMA v2 facet bit 8 = "this node IS an external page". A cell is never an ext
 # node, so the bit is masked off when a page organ's facets fold into its cell (the
 # DB bits 9+ ARE kept: "this atom has an nLab page" is a useful node-level filter).
@@ -673,7 +696,67 @@ def build_cells(nodes: dict[str, dict], edges_by_kind: dict[str, list],
             if organ["kind"] == "concept" and organ["id"] in supercell_only:
                 owner[organ["id"]] = path
 
+    plan_cells(nodes, parent, cells, owner, stats)
     return cells, owner, supercell_organs, merged_pairs
+
+
+def _plan_card(node: dict) -> dict:
+    return {k: node[k] for k in PLAN_ORGAN_FIELDS if node.get(k) is not None}
+
+
+def plan_cells(nodes: dict[str, dict], parent: dict[str, str], cells: dict[str, dict],
+               owner: dict[str, str], stats: Counter) -> None:
+    """One cell per roadmap; its layers are its organs (brain/SCHEMA.md, "Plan cells").
+
+    The roadmap organ is the anchor (bond `exact`: it IS the atom), the layers follow in
+    roadmap order (bond `layer`). The cell sits in its nearest `path:` ancestor, the
+    `path:Plans/TauCeti/<topic>` container; a nested roadmap is a cell of its own in the
+    same container, and its anchor organ names its parent roadmap. Inert, byte for byte,
+    without plan nodes.
+    """
+    layers: dict[str, list[str]] = defaultdict(list)
+    roadmaps: list[str] = []
+    for nid, node in nodes.items():
+        if node.get("type") != "plan":
+            continue
+        if node.get("plan_kind") == "roadmap":
+            roadmaps.append(nid)
+        else:
+            layers[parent.get(nid, "")].append(nid)
+    if not roadmaps:
+        return
+    for rid in sorted(roadmaps):
+        node = nodes[rid]
+        anchor = {"kind": "plan", "id": rid, "label": node.get("label"), "bond": "exact",
+                  **_plan_card(node)}
+        up = parent.get(rid)
+        if up is not None and (nodes.get(up) or {}).get("type") == "plan":
+            anchor["parent"] = up
+        organs = [anchor]
+        for lid in sorted(layers.pop(rid, []),
+                          key=lambda i: (nodes[i].get("ordinal", 0), i)):
+            organs.append({"kind": "plan", "id": lid, "label": nodes[lid].get("label"),
+                           "bond": "layer", **_plan_card(nodes[lid])})
+        home, seen = up, set()
+        while home is not None and not home.startswith("path:") and home not in seen:
+            seen.add(home)
+            home = parent.get(home)
+        cid = "cell:" + rid
+        cell = {"id": cid, "anchor": rid, "label": node.get("label") or rid,
+                "organs": organs}
+        if home is not None and home.startswith("path:"):
+            cell["supercells"] = [home]
+        cell["f"] = F_PLAN
+        cells[cid] = cell
+        for organ in organs:
+            owner[organ["id"]] = cid
+        stats["plan_cells"] += 1
+        stats["plan_layer_organs"] += len(organs) - 1
+    # A layer whose roadmap is no node cannot happen in a verified export; never drop it
+    # silently if it does.
+    orphans = sum(len(v) for v in layers.values())
+    if orphans:
+        stats["plan_layers_without_roadmap"] += orphans
 
 
 def attach_pages(cells: dict[str, dict], owner: dict[str, str], nodes: dict[str, dict],
@@ -868,11 +951,18 @@ def attach_statements(cells: dict[str, dict], owner: dict[str, str],
 
 # ---- synapses ---------------------------------------------------------------
 
+def page_areas(supercell_organs: dict[str, list]) -> dict[str, str]:
+    """page id -> the supercell that holds it as an organ (rule 4's area pages)."""
+    return {organ["id"]: path for path, organs in supercell_organs.items()
+            for organ in organs if organ.get("kind") == "page"}
+
+
 def build_synapses(cells: dict[str, dict], owner: dict[str, str],
                    edges_by_kind: dict[str, list], co_claims: list[dict],
                    merged_pairs: set[tuple[str, str]],
                    stats: Counter, prov: Prov, *,
                    supercells: set[str] | None = None,
+                   page_areas: dict[str, str] | None = None,
                    links_path: Path = EDGES_LINKS_IN,
                    links_required: bool = False) -> list[dict]:
     """Aggregate every weak bond into ONE synapse per endpoint pair, keeping traces.
@@ -916,9 +1006,11 @@ def build_synapses(cells: dict[str, dict], owner: dict[str, str],
             trace["evidence"] = edge["evidence"]
         return trace
 
-    # in-memory weak kinds
+    # in-memory weak kinds (a plan's bonds come last, below)
     for kind in ("depends", "mentions", "relates", "cites", "invocation"):
         for edge in edges_by_kind[kind]:
+            if is_plan_edge(edge):
+                continue
             a, b = owner.get(edge["src"]), owner.get(edge["dst"])
             if a and b:
                 add(a, b, kind, trace_of(edge, kind))
@@ -989,6 +1081,30 @@ def build_synapses(cells: dict[str, dict], owner: dict[str, str],
         if a and b:
             add(a, b, "links", trace_of(edge, "links"))
             stats["links_preprojected_kept"] += 1
+
+    # A plan's bonds, each a synapse of its own kind (PLAN_SYNAPSE_KIND). Added after
+    # every library bond, so the provenance table keeps every library index it had: a
+    # build with plans changes no other synapse's bytes. A Stacks citation bonds to the
+    # cell (or area) that owns the page and never claims it (attach_pages leaves plan
+    # xrefs out). A cited arXiv PAPER owns no atom in v3, so most `cites` cannot bond;
+    # the card lists every cited paper instead. Either is counted, never silent.
+    # An area page (rule 4: claimed by several cells) is no cell's organ but its area's,
+    # so a plan citing it bonds to that area (`page_areas`: page -> supercell).
+    # A plan cites a Stacks tag as a `cites` to its page (plans_layer, never an xref):
+    # that bond is `plan-xref`; a cited arXiv paper is `plan-cites`.
+    for kind in ("depends", "mentions", "cites", "xref"):
+        for edge in edges_by_kind[kind]:
+            if not is_plan_edge(edge):
+                continue
+            to_page = edge["dst"].startswith("xref:")
+            k = "plan-xref" if to_page else PLAN_SYNAPSE_KIND[kind]
+            a, b = owner.get(edge["src"]), owner.get(edge["dst"])
+            if b is None and to_page:
+                b = (page_areas or {}).get(edge["dst"])
+            if a and b:
+                add(a, b, k, trace_of(edge, k))
+            else:
+                stats[f"unowned_{k}"] += 1
 
     out = []
     for (a, b), row in sorted(agg.items()):
@@ -1183,7 +1299,10 @@ def build(
     print("merging organs into cells…", file=sys.stderr)
     cells, owner, supercell_organs, merged_pairs = build_cells(
         nodes, edges_by_kind, qbonds, stats, prov, attach_kinds)
-    co_claims = attach_pages(cells, owner, nodes, edges_by_kind["xref"],
+    # Rule 4 is the libraries': a plan citing a Stacks tag bonds to the page's owner
+    # (build_synapses, `plan-xref`) and never claims the page itself.
+    co_claims = attach_pages(cells, owner, nodes,
+                             [e for e in edges_by_kind["xref"] if not is_plan_edge(e)],
                              supercell_organs, stats, prov)
     attach_articles(cells, owner, nodes, stats, prov)
     co_claims += attach_statements(cells, owner, nodes, edges_by_kind["matches"],
@@ -1193,6 +1312,7 @@ def build(
     print("aggregating synapses…", file=sys.stderr)
     synapses = build_synapses(cells, owner, edges_by_kind, co_claims, merged_pairs,
                               stats, prov, supercells=set(supercell_organs),
+                              page_areas=page_areas(supercell_organs),
                               links_path=paths.edges_links,
                               links_required=strict_inputs)
     print(f"  {len(synapses)} synapses", file=sys.stderr)

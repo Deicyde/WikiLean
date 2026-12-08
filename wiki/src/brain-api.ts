@@ -54,6 +54,7 @@ import {
   own,
   resolveBrainRelease,
   BRAIN_ID_RE,
+  isPlanRow,
   type BrainLabelRow,
   type BrainReleaseContext,
 } from "./brain.js";
@@ -62,6 +63,7 @@ import {
   type AtomHead,
   type CellHead,
   type Crumb,
+  type FilterPage,
   type Organ,
   type SupercellHead,
   type Synapse,
@@ -427,24 +429,60 @@ function droppedInV3(key: string): string | null {
   return null;
 }
 
+// The plans tree (brain/SCHEMA.md "Reserved root"): path:Plans and the containers
+// under it hold Tau Ceti roadmaps, never a library's folder.
+function isPlansPath(id: string): boolean {
+  return id === "path:Plans" || id.startsWith("path:Plans/");
+}
+
+// An atom id of the plans tree: a plan cell (`cell:` + a roadmap id) or a container.
+// A synapse partner and a bare id carry no `f`, so they are read by the id (partner
+// order, planRank, included); on a build the prefix and facet bit 16 name the same
+// cells (brain/test_plan_cells.py, brain/test_cell_shards.py). A row whose id is no
+// string (malformed data) is no plan, rather than a 500.
+function isPlanId(id: unknown): boolean {
+  return typeof id === "string" && (id.startsWith("cell:tauceti:") || isPlansPath(id));
+}
+
+// `plan: true` marks a Tau Ceti roadmap, or a container of them, wherever this API
+// lists or answers with one, so an agent can tell it from a library atom without a
+// second call. Absent on everything else: a release without plans is unchanged.
+const planMark = (id: unknown): { plan?: true } => (isPlanId(id) ? { plan: true } : {});
+// Where `f` is at hand too (a labels or filter row, a fetched cell atom, including the
+// bridge's exact candidate, whose atom it always reads first), facet bit 16 or the id
+// (isPlanRow, isPlanId): either one makes it a plan, so a row that carries one and not
+// the other fails closed. A synapse partner and a bare id carry no `f` and are read by
+// the id alone, as is an exact candidate whose atom is missing.
+const isPlanAtom = (r: { f?: number; id?: unknown }): boolean => isPlanRow(r) || isPlanId(r.id);
+const rowMark = (r: { f?: number; id?: unknown }): { plan?: true } => (isPlanAtom(r) ? { plan: true } : {});
+
+const PLAN_NOTE = "this is a Tau Ceti roadmap: it plans a formalization and is never one";
+const PLAN_FOLDER_NOTE = "this is a folder of Tau Ceti roadmaps, not a Mathlib folder: it holds plans, never a formalization";
+
+// A row of labels.json, so always a cell.
 function pickSuggestion(r: BrainLabelRow): Record<string, unknown> {
   return {
     id: r.id,
     label: r.label,
     ...(r.aka?.length ? { aka: r.aka } : {}),
     ...(r.p ? { supercell: r.p } : {}),
+    ...rowMark(r),
   };
 }
 
+// Suggestions need two UTF-16 units (the store lowercases q itself); one letter is
+// inside most labels.
+const suggestible = (q: string): boolean => q.toLowerCase().length >= 2;
+
 async function suggestionsFor(c: Ctx, release: BrainReleaseContext, text: string): Promise<Record<string, unknown>[]> {
   const q = text.trim();
-  if (q.toLowerCase().length < 2) return []; // the store lowercases q itself
+  if (!suggestible(q)) return [];
   return (await storeFor(c, release).searchCellNames(q, 5)).map(pickSuggestion);
 }
 
 // ---- the atom card (v3's addressable unit, served) ----------------------------
 
-const SYN_PREVIEW = 10; // strongest partners inlined on the card; full list via /neighborhood
+const SYN_PREVIEW = 10; // first partners inlined on the card (synCmp order); full list via /neighborhood
 
 // Decl organs rank `exact` bonds first, then any other graded bond, then an
 // ungraded one (the anchor decl of a lone-particle cell carries no bond at all),
@@ -480,8 +518,8 @@ function synapsesSummary(atom: Atom): Record<string, number> {
 
 // The atom card: the cell/supercell head, every organ WITH its embedded payload
 // (Lean code, Wikidata description, licensed DB snippets, article annotation
-// counts), the containment breadcrumb, and a synapse summary + strongest
-// partners. Traces are deliberately NOT here — /api/brain/neighborhood serves
+// counts), the containment breadcrumb, and a synapse summary + the first
+// partners (synCmp order). Traces are deliberately NOT here — /api/brain/neighborhood serves
 // them, so the card stays an identity answer rather than a graph dump.
 export async function cellFor(c: Ctx, release: BrainReleaseContext, keyRaw: string): Promise<ApiResult> {
   const key = (keyRaw || "").trim();
@@ -510,9 +548,9 @@ export async function cellFor(c: Ctx, release: BrainReleaseContext, keyRaw: stri
     };
   }
   const preview = [...atom.syn]
-    .sort((a, b) => b.w - a.w)
+    .sort((a, b) => planRank(a) - planRank(b) || b.w - a.w) // library partners first (synCmp)
     .slice(0, SYN_PREVIEW)
-    .map((s) => ({ id: s.id, w: s.w, kinds: s.kinds }));
+    .map((s) => ({ id: s.id, w: s.w, kinds: s.kinds, ...planMark(s.id) }));
   return {
     status: 200,
     body: {
@@ -522,6 +560,7 @@ export async function cellFor(c: Ctx, release: BrainReleaseContext, keyRaw: stri
       id: atom.id,
       kind: atom.kind,
       label: atom.label,
+      ...rowMark(atom),
       ...(atom.f !== undefined ? { f: atom.f } : {}),
       ...(atom.cell ? { cell: atom.cell } : {}),
       ...(atom.supercell ? { supercell: atom.supercell } : {}),
@@ -599,10 +638,12 @@ async function informalToFormal(c: Ctx, release: BrainReleaseContext, q: string,
   let resolved = await resolveAtomKey(c, release, q);
   let resolvedFrom: string | null = resolved?.resolved_from ?? null;
   if (!resolved && q.length >= 2) {
-    // free text: best label/aka search hit
-    const hits = await storeFor(c, release).searchCellNames(q, 5);
-    if (hits.length) {
-      resolved = { id: hits[0].id, resolved_from: "label" };
+    // free text: best label/aka search hit. Never a Tau Ceti plan: plans rank last, so
+    // one leads only when no library cell's label or aka contains q, and the honest
+    // answer is then the 404 below, which lists it among the suggestions.
+    const hit = (await storeFor(c, release).searchCellNames(q, 5)).find((r) => !isPlanRow(r));
+    if (hit) {
+      resolved = { id: hit.id, resolved_from: "label" };
       resolvedFrom = "search";
     }
   }
@@ -636,7 +677,15 @@ async function informalToFormal(c: Ctx, release: BrainReleaseContext, q: string,
     // (per-hit breadcrumb is reserved for the bridge, which spans atoms)
     ...(atom.breadcrumb ? { breadcrumb: atom.breadcrumb } : {}),
   };
-  if (atom.kind === "supercell") {
+  if (isPlanAtom(atom)) {
+    // reached only by the plan's own ids: a Tau Ceti roadmap (or a container of them) is
+    // what a library plans to formalize, so it has no formal home of its own
+    body.match = "none";
+    body.hits = [];
+    body.plan = true;
+    body.note = atom.kind === "supercell" ? PLAN_FOLDER_NOTE : `${PLAN_NOTE}, so no Mathlib declaration is its organ`;
+    if (atom.cell?.supercells?.length) body.containers = atom.cell.supercells;
+  } else if (atom.kind === "supercell") {
     // rule 5: a field-of-study concept's formal home is a FOLDER, not a decl.
     // That is the honest answer, not an empty result — say so.
     body.match = "field";
@@ -719,10 +768,15 @@ async function formalToInformal(c: Ctx, release: BrainReleaseContext, q: string,
     direction: "formal_to_informal",
     q,
     decl: name,
-    ...(atom ? { id: atom.id, kind: atom.kind, label: atom.label } : {}),
+    ...(atom ? { id: atom.id, kind: atom.kind, label: atom.label, ...rowMark(atom) } : {}),
     hits,
   };
-  if (!hits.length) {
+  if (body.plan) {
+    // a plan's own id: no declaration, and no concept is its organ either (a plan cell
+    // that holds a concept organ still answers with none)
+    body.hits = [];
+    body.note = atom?.kind === "supercell" ? PLAN_FOLDER_NOTE : `${PLAN_NOTE}, so no concept is its organ`;
+  } else if (!hits.length) {
     body.note = atom
       ? "the decl's atom holds no concept organ — it is a formal-only cell (see organs on /api/brain/cell)"
       : "decl is not an organ of any atom — it may still exist in Mathlib (check decl_exists or /decl/<name>)";
@@ -734,9 +788,11 @@ async function formalToInformal(c: Ctx, release: BrainReleaseContext, q: string,
 // ---- neighborhood: an atom's synapses ----------------------------------------
 
 // THE synapse-kind set, derived from every `kinds` key in brain/data/synapses.jsonl
-// and re-verified against the shipped shards (both yield exactly these 11, ordered
-// by bond count). Agent-facing surfaces MUST render this list rather than restate
-// one, which is how the previous enum came to be wrong in both directions at once.
+// and re-verified against the shipped shards (both yield exactly the first 11,
+// ordered by bond count), plus the four plan kinds a build with the Tau Ceti plans
+// layer adds (brain/build_cells.py PLAN_SYNAPSE_KIND). Agent-facing surfaces MUST
+// render this list rather than restate one, which is how the previous enum came to
+// be wrong in both directions at once.
 //
 // `formalizes` and `matches` are deliberately ABSENT: the merge function CONSUMES
 // them as organ attachments (an `exact` formalizes fuses a concept and a decl into
@@ -757,6 +813,12 @@ export const SYNAPSE_KINDS = [
   "related",
   "special_case",
   "generalization",
+  // a Tau Ceti roadmap's bonds (brain/SCHEMA.md "Plan cells"): a plan is never a
+  // formalization claim, so its bonds never share a kind with the libraries'
+  "plan-depends",
+  "plan-mentions",
+  "plan-xref",
+  "plan-cites",
 ] as const;
 
 export const SYNAPSE_KINDS_CSV = SYNAPSE_KINDS.join(",");
@@ -773,15 +835,25 @@ const TRACES_ELSEWHERE = "brain/query.py --full serves the untruncated set";
 // for at most 50 rows). Whatever it cannot reach is DECLARED per row
 // (`traces_unavailable`) and counted in `traces_hydrated` — never silent.
 
-// Stable (-w, id) ordering + an OPAQUE cursor over it (BRIDGE item 5): a
+// Stable (plan, -w, id) ordering + an OPAQUE cursor over it (BRIDGE item 5): a
 // 60-minute agent walks a chain across turns without a truncation surprise. A
 // synapse comes AFTER the cursor when its weight is lower, or equal weight with a
 // later id. The cursor is the ONLY soft boundary; the shard cap stays a HARD one,
 // declared in `withheld_by_shard` — never silent.
-function synCmp(a: Synapse, b: Synapse): number {
-  return b.w - a.w || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+//
+// A synapse whose partner is a Tau Ceti roadmap (isPlanId) ranks after every library
+// partner, here and in a card's preview (SCHEMA "Order"): a plan-mentions weight counts a
+// roadmap's mentions, which outweighs most library bonds. The partner's id decides, not
+// the bond's kinds: on a roadmap's own card every bond is plan-*, and its library
+// partners still come first. Without plans the order, and every cursor, is what it
+// was; a roadmap row's cursor adds `p: 1`.
+function planRank(s: Synapse): number {
+  return isPlanId(s.id) ? 1 : 0;
 }
-interface NeighborhoodCursor { w: number; id: string }
+function synCmp(a: Synapse, b: Synapse): number {
+  return planRank(a) - planRank(b) || b.w - a.w || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+interface NeighborhoodCursor { w: number; id: string; p?: number }
 type CursorDecode<T> = { value: T | null; releaseMismatch: boolean; queryMismatch: boolean };
 
 function encodeCursorJson(value: unknown): string {
@@ -798,20 +870,21 @@ function decodeCursorJson(raw: string): unknown {
 }
 
 function encodeCursor(release: BrainReleaseContext, query: string, s: Synapse): string {
-  return encodeCursorJson({ v: 2, r: release.releaseId, q: query, w: s.w, id: s.id });
+  return encodeCursorJson({ v: 2, r: release.releaseId, q: query, w: s.w, id: s.id, ...(planRank(s) ? { p: 1 } : {}) });
 }
 function afterCursor(s: Synapse, cur: NeighborhoodCursor): boolean {
-  return s.w < cur.w || (s.w === cur.w && s.id > cur.id);
+  const ps = planRank(s), pc = cur.p ?? 0;
+  return ps > pc || (ps === pc && (s.w < cur.w || (s.w === cur.w && s.id > cur.id)));
 }
 function decodeCursor(raw: unknown, release: BrainReleaseContext, query: string): CursorDecode<NeighborhoodCursor> {
   const empty = { value: null, releaseMismatch: false, queryMismatch: false };
   if (typeof raw !== "string" || !raw) return empty;
   try {
-    const o = decodeCursorJson(raw) as { v?: unknown; r?: unknown; q?: unknown; w?: unknown; id?: unknown };
+    const o = decodeCursorJson(raw) as { v?: unknown; r?: unknown; q?: unknown; w?: unknown; id?: unknown; p?: unknown };
     if (o && o.v === 2 && typeof o.r === "string" && typeof o.q === "string" && typeof o.w === "number" && typeof o.id === "string") {
       if (o.r !== release.releaseId) return { ...empty, releaseMismatch: true };
       return o.q === query
-        ? { value: { w: o.w, id: o.id }, releaseMismatch: false, queryMismatch: false }
+        ? { value: { w: o.w, id: o.id, ...(o.p === 1 ? { p: 1 } : {}) }, releaseMismatch: false, queryMismatch: false }
         : { ...empty, queryMismatch: true };
     }
     // Phase 1 compatibility: v1 tokens still identify a release, but do not
@@ -936,6 +1009,7 @@ export async function neighborhoodFor(
       id: s.id,
       w: s.w,
       kinds: s.kinds,
+      ...planMark(s.id),
       ...(src.tt !== undefined ? { traces_total: src.tt } : {}),
     };
     if (!wantTraces) return row;
@@ -944,7 +1018,7 @@ export async function neighborhoodFor(
     } else if (atom.kind === "supercell") {
       // NEVER `traces: []` here — the bond IS witnessed, we just cannot reach
       // the witness from a Worker. Say which, and where it does live.
-      row.traces_unavailable = s.id.startsWith("path:")
+      row.traces_unavailable = typeof s.id === "string" && s.id.startsWith("path:")
         ? `supercell↔supercell synapses ship traceless on both endpoints — ${TRACES_ELSEWHERE}`
         : `partner cell's own synapse list is shard-capped past this supercell — ${TRACES_ELSEWHERE}`;
     } else {
@@ -966,6 +1040,7 @@ export async function neighborhoodFor(
       id: atom.id,
       ...(atom.id !== id ? { resolved_from: resolved?.resolved_from, key: id } : {}),
       kind: atom.kind,
+      ...rowMark(atom),
       ...(kinds ? { kinds: [...kinds] } : {}),
       ...(minW ? { min_w: minW } : {}),
       ...(minConf != null ? { min_conf: minConf, traces_conf_filtered: confFiltered } : {}),
@@ -1064,7 +1139,7 @@ export async function snippetsFor(c: Ctx, release: BrainReleaseContext, id: stri
       });
     }
   }
-  return { status: 200, body: { ok: true, id: atom.id, kind: atom.kind, rows } };
+  return { status: 200, body: { ok: true, id: atom.id, kind: atom.kind, ...rowMark(atom), rows } };
 }
 
 // ---- filter: facet-bitmask enumeration ----------------------------------------
@@ -1146,10 +1221,10 @@ export async function filterFor(
   // prefix, a cell by its `p` or by membership of a subtree folder's `cells`
   // (see StaticStore.filterCells for why both).
   const store = storeFor(c, release);
-  const page = kind === "supercell"
+  const page: FilterPage<Record<string, unknown> | BrainLabelRow> = kind === "supercell"
     ? await store.filterSupercells(mask, prefix, cursor, limit)
     : await store.filterCells(mask, prefix, cursor, limit);
-  const hits: unknown[] = page.rows;
+  const hits: unknown[] = page.rows.map((r) => ({ ...r, ...rowMark(r) }));
   const nextCursor = page.next;
   return {
     status: 200,
@@ -1207,6 +1282,7 @@ export async function searchFor(c: Ctx, release: BrainReleaseContext, qRaw: stri
     label: h.label ?? null,
     ...(h.aka?.length ? { aka: h.aka } : {}),
     ...(h.n_cells ? { n_cells: h.n_cells } : {}),
+    ...planMark(h.id),
     ...extra,
   });
 
@@ -1930,29 +2006,65 @@ export async function bridgeFor(c: Ctx, release: BrainReleaseContext, qRaw: stri
   const limit = clampLimit(limitRaw, 8, BATCH_CAP);
 
   // 1. candidate atoms — an exact id/label first (identity), then label+aka search
-  const considered: Array<{ id: string; resolved_from: string }> = [];
+  // `plan`: the candidate is a Tau Ceti roadmap, read from its labels row where a pass
+  // has one (isPlanRow: the bit or the id), and for the exact lookup from its atom
+  const considered: Array<{ id: string; resolved_from: string; plan: boolean }> = [];
   const seen = new Set<string>();
   const exact = await resolveAtomKey(c, release, q);
+  // The exact candidate is always the first atom read below (top[0]), so it is read now,
+  // once, and judged by its bit or its id whatever key named it: an organ id or a name of
+  // a plan answers as the plan.
+  const exactAtom = exact ? (exact.atom ?? (await atomFor(c, release, exact.id))) : null;
   if (exact) {
-    considered.push({ id: exact.id, resolved_from: exact.resolved_from });
+    const plan = exactAtom ? isPlanAtom(exactAtom) : isPlanId(exact.id);
+    considered.push({ id: exact.id, resolved_from: exact.resolved_from, plan });
     seen.add(exact.id);
   }
   const store = storeFor(c, release);
-  // labels CONTAINING the query (short concept queries)…
-  for (const r of await store.searchCellNames(q, 5)) {
-    if (!seen.has(r.id)) {
-      considered.push({ id: r.id, resolved_from: "search" });
-      seen.add(r.id);
+  // A plan's own id is an identifier, not a statement: the answer is the plan alone.
+  // The passes below would read the library names inside it ("module" in
+  // …#layer-2-module-categories) and their declarations would become its hits.
+  const ownPlan = exact !== null && considered[0].plan;
+  // labels CONTAINING the query (short concept queries)… A Tau Ceti plan cell found
+  // here waits until after the statement pass: for a query equal to a roadmap's title
+  // this pass often finds the plan alone (few library names contain a whole title), so
+  // it would lead, and the depends below, read from the first atom, would be its plan
+  // bonds (none). statementAtoms ranks its own plans last, so every library atom
+  // precedes every plan (SCHEMA "Plan cells").
+  const plansFound: string[] = [];
+  for (const r of ownPlan ? [] : await store.searchCellNames(q, 5)) {
+    if (seen.has(r.id)) continue;
+    if (isPlanRow(r)) {
+      plansFound.push(r.id);
+      continue;
     }
+    considered.push({ id: r.id, resolved_from: "search", plan: false });
+    seen.add(r.id);
   }
   // …then atoms whose label appears IN the query (statement queries)
-  for (const s of await store.statementAtoms(q, 5)) {
+  for (const s of ownPlan ? [] : await store.statementAtoms(q, 5)) {
     if (!seen.has(s.id)) {
-      considered.push({ id: s.id, resolved_from: "statement" });
+      considered.push({ id: s.id, resolved_from: "statement", plan: s.plan });
       seen.add(s.id);
     }
   }
-  if (!considered.length) {
+  for (const id of plansFound) {
+    if (!seen.has(id)) {
+      considered.push({ id, resolved_from: "search", plan: true });
+      seen.add(id);
+    }
+  }
+  // `listed`: the plans the passes found. suggestionsFor alone would miss a plan whose
+  // title is INSIDE q ("Representation theory."), which only the statement pass finds.
+  // Under suggestionsFor's floor the 404 lists nothing, as it would without plans.
+  const noAtom = async (found: string[] = []): Promise<ApiResult> => {
+    const suggestions = await suggestionsFor(c, release, q);
+    const listed = suggestible(q) ? found : [];
+    const rows: Map<string, AtomHead> = listed.length ? await store.labelRows(listed) : new Map();
+    for (const id of listed) {
+      const head = rows.get(id);
+      if (head?.kind === "cell" && !suggestions.some((s) => s.id === id)) suggestions.push(pickSuggestion(head.row));
+    }
     return {
       status: 404,
       body: {
@@ -1960,20 +2072,27 @@ export async function bridgeFor(c: Ctx, release: BrainReleaseContext, qRaw: stri
         error: "no atom matched q",
         q,
         match: "none",
-        suggestions: await suggestionsFor(c, release, q),
+        suggestions,
         hint: "try /api/brain/search?q= for fuzzy lookup, then /api/brain/cell",
       },
     };
-  }
+  };
+  if (!considered.length) return await noAtom();
 
   const top = considered.slice(0, 3);
-  const fetched = await Promise.all(top.map((a) => atomFor(c, release, a.id)));
+  // Plans come last, so a plan in the first slot means every candidate is one: only
+  // roadmaps matched, and a roadmap is never the atom whose depends this returns. The
+  // honest answer is the 404, whose suggestions list them, and it reads no shard. A
+  // plan's own id (the exact lookup) still resolves to it.
+  if (!exact && top[0].plan) return await noAtom(considered.map((a) => a.id));
+  const fetched = await Promise.all(top.map((a, i) => (i === 0 && exact ? exactAtom : atomFor(c, release, a.id))));
   const atomsOut = top.map((a, i) => ({
     id: a.id,
     kind: fetched[i]?.kind ?? null,
     label: fetched[i]?.label ?? null,
     resolved_from: a.resolved_from,
     ...(fetched[i]?.breadcrumb ? { breadcrumb: fetched[i]!.breadcrumb } : {}),
+    ...(a.plan ? { plan: true } : {}),
   }));
 
   // 2. rank decl organs ACROSS the top atoms (exact first, then atom order, name)
@@ -2040,9 +2159,10 @@ export async function bridgeFor(c: Ctx, release: BrainReleaseContext, qRaw: stri
   // and supercells.json, as this route always has.
   const picked = primary ? dependsPicked(primary) : null;
   const partnerHeads = await store.labelRows(picked ? picked.picked.map((s) => s.id) : []);
-  const depends = primary && picked
+  // A roadmap's bonds are all plan-*, so none withheld by its shard is a depends either.
+  const depends = primary && picked && !ownPlan
     ? oneHopDepends(primary, picked, partnerHeads)
-    : { partners: [], returned: 0, total: 0, truncated: false };
+    : { partners: [], returned: 0, total: 0, ...(ownPlan ? { withheld_by_shard: 0 } : {}), truncated: false };
 
   const bestBond = (chosen[0]?.o.bond as string | null) ?? null;
   // "search"/"statement" are fuzzy resolutions — not identity
@@ -2072,6 +2192,15 @@ export async function bridgeFor(c: Ctx, release: BrainReleaseContext, qRaw: stri
   } else {
     body.hits = hits;
     if (match !== "exact") body.note = noteForBond(bestBond, String(hits[0].decl), String(hits[0].cell_label ?? ""));
+  }
+  if (ownPlan) {
+    // asked for by its own id: the answer is the plan, which no declaration formalizes,
+    // even a plan cell that holds a decl organ (bit 16 under another prefix)
+    body.plan = true;
+    body.match = "none";
+    body.hits = [];
+    body.nearest ??= atomsOut.slice(0, 3).map((a) => ({ ...a, why: "no Mathlib declaration is an organ of this candidate atom" }));
+    body.note = primary?.kind === "supercell" ? PLAN_FOLDER_NOTE : `${PLAN_NOTE}, so no Mathlib declaration is its organ`;
   }
   return { status: 200, body };
 }
@@ -2331,7 +2460,8 @@ as a build time or a Mathlib revision.</p>
 <p>Resolve <em>any</em> organ id — QID, <code>decl:Lib:Name</code>, bare decl name, article slug,
 <code>xref:db:id</code>, <code>lit:…</code>, an exact label or <code>aka</code>, or an atom id — to the
 owning atom's card: the cell head, <b>every organ with its embedded payload</b>, the containment
-breadcrumb, a synapse summary and the strongest partners. One request renders the whole card.
+breadcrumb, a synapse summary and the first partners (library partners heaviest first, then any
+Tau Ceti roadmap). One request renders the whole card.
 <code>/api/brain/unit?key=</code> is an alias (the v2 unit card <em>became</em> the cell card).</p>
 <pre><code>curl 'https://wikilean.jackmccarthy.org/api/brain/cell?key=CommGroup'
 curl 'https://wikilean.jackmccarthy.org/api/brain/cell?key=Vector_space'   # → cell:Q18848</code></pre>
@@ -2342,7 +2472,8 @@ slug → the atom's ranked Mathlib <code>decl</code> organs with modules, docs U
 <code>bond</code>. <code>direction=formal_to_informal</code>: a decl name → the same atom's
 <code>concept</code> organs, article URLs and snippet sources. A field-of-study concept answers
 with its <b>supercell</b> (folder), which is the honest formal home. Empty results include
-near-miss suggestions.</p>
+near-miss suggestions, except the own id of a Tau Ceti roadmap or a <code>path:Plans</code>
+folder, which answers with <code>plan: true</code> and a note.</p>
 <pre><code>curl 'https://wikilean.jackmccarthy.org/api/brain/transfer?q=abelian%20group&amp;direction=informal_to_formal'
 curl 'https://wikilean.jackmccarthy.org/api/brain/transfer?q=Module&amp;direction=formal_to_informal'</code></pre>
 
@@ -2410,7 +2541,8 @@ subtree. Bits (brain/SCHEMA.md): 0 gold <code>@[wikidata]</code> · 1 <code>@[st
 2 <code>@[kerodon]</code> · 3 any xref · 4 formalized · 5 partial · 6 has WikiLean article ·
 7 has literature · <s>8 is ext</s> (never set on a cell — external pages are organs) ·
 9 lmfdb · 10 nlab · 11 mathworld · 12 proofwiki · 13 stacks-tag · 14 oeis · 15 has stored
-snippet. Paginate with the returned <code>next_cursor</code>.</p>
+snippet · 16 is a Tau Ceti plan (a roadmap cell; its organs are its layers). Paginate with the
+returned <code>next_cursor</code>.</p>
 <pre><code>curl 'https://wikilean.jackmccarthy.org/api/brain/filter?f=1&amp;limit=50'
 curl 'https://wikilean.jackmccarthy.org/api/brain/filter?f=1&amp;under=path:Mathlib/Algebra'</code></pre>
 
@@ -2418,11 +2550,30 @@ curl 'https://wikilean.jackmccarthy.org/api/brain/filter?f=1&amp;under=path:Math
 <p>Label search over the atom index. Matches an atom's own label AND its <code>aka</code> list —
 every organ's label — so <code>q=Vector space</code> returns the <b>Module</b> atom. A key that
 resolves exactly (QID, decl name, slug, xref id) is promoted to the top hit.
-<code>type</code> ∈ <code>cell|supercell</code>.</p>
+<code>type</code> ∈ <code>cell|supercell</code>. A Tau Ceti roadmap (facet bit 16, or a
+<code>cell:tauceti:</code> id) ranks after every library atom and folder; it, and a folder of
+roadmaps under <code>path:Plans</code>, says <code>plan: true</code> in every answer about it and in
+every row object that lists it: search and filter hits, <code>suggestions</code>, the bridge's
+<code>atoms</code> and <code>nearest</code>, a card's <code>synapses_preview</code> and a
+neighborhood's rows. A breadcrumb's entries, a bare id (<code>containers</code>, a folder's cells
+and children), a roadmap card's nested <code>cell</code> head and organ rows, a trace's endpoints
+and the community overlay's <code>/api/brain/edges</code> rows carry no marker: know a plan there
+by its id, <code>cell:tauceti:…</code>, <code>path:Plans</code> or <code>path:Plans/…</code>, or in a trace or an
+<code>/api/brain/edges</code> row the plan node's own id, <code>tauceti:…</code> (the overlay stores
+endpoints without the <code>cell:</code> envelope).
+Transfer and the bridge answer with a roadmap only when <code>q</code> is one of its own ids
+(then with no hits); when only roadmaps match, the bridge and <code>informal_to_formal</code>
+return the 404 with them in <code>suggestions</code> for a <code>q</code> of two or more UTF-16
+units (the bridge also lists a roadmap whose title or a layer title is inside <code>q</code>;
+transfer only those whose names contain it). <code>formal_to_informal</code> answers 200, and its
+near-miss suggestions may include roadmaps.</p>
 <pre><code>curl 'https://wikilean.jackmccarthy.org/api/brain/search?q=vector%20space'</code></pre>
 
 <h3>Related routes</h3>
-<p><code>GET /api/brain/edges?id=</code> (live community overlay, uncached) ·
+<p><code>GET /api/brain/edges?id=</code> (live community overlay, uncached) · the write routes
+<code>POST /api/brain/edge</code> and <code>POST /api/brain/quickstatements</code> refuse an edge of
+kind <code>xref</code>, <code>matches</code> or <code>formalizes</code> with a Tau Ceti roadmap or a
+<code>path:Plans</code> container at either end ·
 <code>GET /decl/&lt;name&gt;</code> (decl → docs redirect; JSON with <code>Accept: application/json</code>).</p>
 
 <h2>Provenance &amp; licensing</h2>

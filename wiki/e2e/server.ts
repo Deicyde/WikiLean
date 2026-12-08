@@ -76,7 +76,9 @@ const INERT_D3 = `(() => {
 })();
 `;
 const brainRelease = {} as Env;
-installBrainFixture(brainRelease);
+// WIKILEAN_E2E_BRAIN_PLAN=1 adds the fixture's Tau Ceti roadmap cell, to look at a
+// plan card by hand (brain/SCHEMA.md "Plan cells"); the specs run without it.
+installBrainFixture(brainRelease, { planCell: process.env.WIKILEAN_E2E_BRAIN_PLAN === "1" });
 
 const harness = setup();
 const nativeSeed = migrateLegacyItems(SEED_ANNOTATIONS, { wikipediaTitle: "Native Article", revid: REVID }).items;

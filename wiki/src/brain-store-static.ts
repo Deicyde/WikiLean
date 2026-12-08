@@ -12,14 +12,17 @@
 // requiredBrainAssetJson); the xref caches below are keyed by release id too.
 // A StaticStore instance lives for one request (storeFor) and holds its
 // request, its release and, once /edges has read it, the xref index promise.
-// Keep this module's top level free of brain.ts value uses:
-// brain.ts imports brain-api.ts, which imports this module, so when brain.ts
-// is the entry point this module evaluates before brain.ts's own bindings
-// exist.
+// Keep this module's top level free of brain.ts value uses: brain.ts imports
+// brain-api.ts, which imports brain-store.ts, which imports this module, so when
+// brain.ts is the entry point this module evaluates before brain.ts's own
+// bindings exist. (brain-api.ts is bound the same way, for BRAIN_ID_RE and
+// isPlanRow; a hoisted function declaration such as isPlanRow is callable early,
+// but read nothing of brain.ts's at top level in either module.)
 import type { Context } from "hono";
 import type { Env } from "./env.js";
 import {
   BrainReleaseUnavailableError,
+  isPlanRow,
   own,
   registerBrainReleaseCacheEvictor,
   requiredBrainAssetJson,
@@ -213,18 +216,22 @@ function containsWord(hay: string, needle: string): boolean {
   }
   return false;
 }
-function atomsInStatement(labels: BrainLabelRow[], ql: string): Array<{ id: string; len: number }> {
-  const hits: Array<{ id: string; len: number }> = [];
+// A Tau Ceti plan cell (facet bit 16) ranks after every library atom here, whatever its
+// match length: a roadmap is titled like the topic it plans ("The Chebotarev density
+// theorem" vs cell:Q1425529), and the bridge takes its depends from the first atom.
+// (isPlanRow is brain.ts's, a function declaration, called only inside functions here.)
+function atomsInStatement(labels: BrainLabelRow[], ql: string): Array<{ id: string; len: number; plan: boolean }> {
+  const hits: Array<{ id: string; len: number; plan: number }> = [];
   for (const r of labels) {
     let best = 0;
     for (const name of [r.label, ...(r.aka ?? [])]) {
       const n = (name || "").toLowerCase();
       if (n.length >= MIN_STMT_LABEL && n.length > best && containsWord(ql, n)) best = n.length;
     }
-    if (best) hits.push({ id: r.id, len: best });
+    if (best) hits.push({ id: r.id, len: best, plan: isPlanRow(r) ? 1 : 0 });
   }
-  hits.sort((a, b) => b.len - a.len || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-  return hits;
+  hits.sort((a, b) => a.plan - b.plan || b.len - a.len || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return hits.map(({ id, len, plan }) => ({ id, len, plan: plan === 1 }));
 }
 
 // ---- the static xref index (GET /api/brain/edges) -----------------------------
@@ -373,13 +380,16 @@ export class StaticStore implements BrainStore {
     if (k.name === undefined) return out;
     const { keyLc, slugLc } = k.name;
 
-    // exact label / aka, case-insensitive, over the atom label index
+    // exact label / aka, case-insensitive, over the atom label index. A plan cell
+    // (isPlanRow: facet bit 16 or a cell:tauceti: id, a Tau Ceti roadmap: brain/SCHEMA.md
+    // "Plan cells") never answers a
+    // name: roadmaps are titled like the topics they plan, and a plan must never stand in
+    // for the topic. It resolves by its own ids (aliases.json) and is found by search.
     const labels = await cellLabels(this.c, this.release);
-    const byLabel = labels.find(
-      (r) =>
-        (r.label || "").toLowerCase() === keyLc ||
-        (r.aka || []).some((a) => a.toLowerCase() === keyLc),
-    );
+    const named = (r: (typeof labels)[number]) =>
+      (r.label || "").toLowerCase() === keyLc ||
+      (r.aka || []).some((a) => a.toLowerCase() === keyLc);
+    const byLabel = labels.find((r) => named(r) && !isPlanRow(r));
     if (byLabel) return { ...out, name: byLabel.id };
 
     // supercell labels are not in labels.json (it indexes cells) — match a
@@ -411,9 +421,14 @@ export class StaticStore implements BrainStore {
     const labels = await cellLabels(this.c, this.release);
     const file = await supercellsFile(this.c, this.release);
     const out: AtomHead[] = [];
-    // cells by label + aka (searchLabels already ranks prefix before substring)
+    // cells by label + aka (searchLabels already ranks prefix before substring). A plan
+    // cell waits until after the supercells too: a folder is a library's own area, a
+    // roadmap only plans one.
+    const plans: AtomHead[] = [];
     if (kind !== "supercell") {
-      for (const row of searchLabels(labels, ql, "", limit)) out.push({ kind: "cell", row });
+      for (const row of searchLabels(labels, ql, "", limit)) {
+        (isPlanRow(row) ? plans : out).push({ kind: "cell", row });
+      }
     }
     // supercells, matched on the folder label AND its organ labels — a folder's
     // human name lives on its field concept ("Linear algebra", not
@@ -430,6 +445,7 @@ export class StaticStore implements BrainStore {
       }
       out.push(...[...starts, ...contains].slice(0, limit));
     }
+    out.push(...plans.slice(0, Math.max(0, limit - out.length)));
     return out;
   }
 
@@ -438,7 +454,7 @@ export class StaticStore implements BrainStore {
     return searchLabels(labels, q.toLowerCase(), "", limit);
   }
 
-  async statementAtoms(q: string, limit: number): Promise<Array<{ id: string; len: number }>> {
+  async statementAtoms(q: string, limit: number): Promise<Array<{ id: string; len: number; plan: boolean }>> {
     const labels = await cellLabels(this.c, this.release);
     return atomsInStatement(labels, q.toLowerCase()).slice(0, limit);
   }
@@ -478,7 +494,7 @@ export class StaticStore implements BrainStore {
   // key plus a reason — never `traces: []`, which reads as "no evidence exists".
   async supercellTraces(atomId: string, rows: Synapse[]): Promise<Map<string, SynapseTraces>> {
     const want = rows
-      .filter((s) => !s.id.startsWith("path:") && !s.traces?.length)
+      .filter((s) => typeof s.id === "string" && !s.id.startsWith("path:") && !s.traces?.length)
       .slice(0, TRACE_HYDRATION_MAX)
       .map((s) => s.id);
     const entries = await cellEntries(this.c, this.release, want);

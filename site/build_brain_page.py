@@ -415,6 +415,7 @@ body.embed .wl-header, body.embed #crumbbar { display:none; }   /* flex column f
     <label><input type="checkbox" data-k="cites,co-statement" checked> literature</label>
     <label><input type="checkbox" data-k="relates" checked> wikidata relations</label>
     <label><input type="checkbox" data-k="mentions" checked> article mentions</label>
+    <label class="plan-ui" style="display:none" title="bonds a Tau Ceti roadmap states: a dependency on another roadmap (a README line that names it), a Lean declaration it names, a Stacks tag it cites. A plan, never a formalization claim."><input type="checkbox" data-k="plan-depends,plan-mentions,plan-xref,plan-cites" checked> plans</label>
   </span>
   <span class="grp"><b>Structure</b>
     <label title="Tint each cell by its dependency-flow community — clusters of atoms that lean on each other, regardless of which folder the tree files them under (arXiv 2604.24797's Finding 1). Needs the level's synapse web, so it works where the cells are few enough to fetch."><input type="checkbox" id="commColor" checked> logical communities</label>
@@ -441,6 +442,8 @@ body.embed .wl-header, body.embed #crumbbar { display:none; }   /* flex column f
     <button class="fchip" data-fbit="16" title="cells whose concept is formalized — a Mathlib declaration formalizes it">formalized</button>
     <button class="fchip" data-fbit="64" title="cells holding an annotated WikiLean article organ">article</button>
     <button class="fchip" data-fbit="128" title="cells holding an arXiv statement organ (a TheoremGraph match)">literature</button>
+    <span class="fgrouplabel plan-ui" style="display:none" title="What a library PLANS to formalize, not what it contains: Tau Ceti's roadmaps, each a cell whose organs are its layers.">Plans:</span>
+    <button class="fchip plan-ui" style="display:none" data-fbit="65536" title="Tau Ceti roadmaps — a roadmap cell lists its layers, each with the coverage state the roadmap claims for itself (never a formalization status)">Tau Ceti roadmaps</button>
     <span class="note" id="filterstat"></span>
   </span>
 </div>
@@ -456,6 +459,7 @@ body.embed .wl-header, body.embed #crumbbar { display:none; }   /* flex column f
       dots = <b>cells</b> (atoms of organs) ·
       <span style="color:#3b82f6">blue</span> = has a Lean formalization ·
       <span style="color:#8c959f">grey</span> = no formal home yet ·
+      <span class="plan-ui" style="display:none"><span style="color:#c084fc">violet</span> = a Tau Ceti roadmap (a plan) ·</span>
       gold ring = a hand-written <span style="color:#eab308">@[wikidata]</span> tag ·
       lines = <b>synapses</b> (thicker = more bonds):
       <span style="color:#a78bfa">formal deps</span> ·
@@ -695,6 +699,8 @@ const crumbEl = $("#crumbpath");   // the bar also holds Sources + the status (r
 const esc = s => String(s ?? "").replace(/[&<>"']/g,
   c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 
+const PLAN_BIT = 1 << 16;   // facet bit 16 = the cell is a Tau Ceti plan (SCHEMA "Plan cells")
+let hasPlans = false;      // does this release's labels.json hold a plan cell? (ensureLabels)
 const isCellId = id => typeof id === "string" && id.startsWith("cell:");
 const isPathId = id => typeof id === "string" && id.startsWith("path:");
 
@@ -702,6 +708,9 @@ async function ensureLabels() {
   if (!labels) {
     labels = await releaseJson("cells/labels.json");
     labelById = new Map(labels.map(r2 => [r2.id, r2]));
+    // the plan chrome (chip, layer toggle, legend) only for a release that has plans
+    hasPlans = labels.some(r2 => isPlanRow(r2));   // the bit or the id, as every view reads a row
+    document.querySelectorAll(".plan-ui").forEach(el => { el.style.display = hasPlans ? "" : "none"; });
   }
   return labels;
 }
@@ -876,6 +885,8 @@ function provClass(kind, prov, ev) {
   // co-page = two cells cross-referencing one page; the cross-refs themselves
   // are Wikidata properties / Mathlib attributes, i.e. human-written
   if (kind === "xref" || kind === "co-page" || kind === "relates") return "human";
+  // a plan bond is a line a Tau Ceti roadmap states, verified at a pinned commit
+  if (kind && kind.startsWith("plan-")) return "human";
   return "ai";
 }
 const PROV_TITLE = {
@@ -900,8 +911,12 @@ let filterMask = 0;        // facet-filter bitmask over `f` (0 = no filter)
 // label lists what is left on.
 let disabledLibs = new Set();
 const libsFiltered = () => disabledLibs.size > 0;
+// path:Plans holds what Tau Ceti PLANS (SCHEMA "Plan cells"), not formal code, so it
+// is never a library here; its cells have their own facet chip and synapse layer.
+const NON_LIBRARY_ROOTS = new Set(["path:Plans"]);
 function libRoots() {   // every library root WITH cells (8 today) — from the tree
-  return tree ? tree.roots.filter(p => tree.count(p) > 0).map(p => p.slice(5)) : [];
+  return tree ? tree.roots.filter(p => tree.count(p) > 0 && !NON_LIBRARY_ROOTS.has(p))
+    .map(p => p.slice(5)) : [];
 }
 const enabledLibs = () => libRoots().filter(n => !disabledLibs.has(n));
 function persistLibs(writeHash = true) {
@@ -1066,6 +1081,20 @@ const extValueOf = id => id.split(":").slice(2).join(":");
 const SHADE = "#22304d";              // supercell fill — the canvas is always dark
 const CELL_FORMAL = "#3b82f6";        // the atom has a decl organ (a formal home)
 const CELL_INFORMAL = "#8c959f";      // atom with no attached declaration organ
+const CELL_PLAN = "#c084fc";          // a Tau Ceti roadmap: a plan, never a formalization
+// A synapse partner carries no `f`, so a roadmap partner is told by its id, as
+// /api/brain/neighborhood's planRank tells it: every view lists (and seats) library
+// partners before roadmaps, the shard's weight order kept within each (brain/SCHEMA.md
+// "Order"). A stable sort, so a release without plans lists what it listed.
+const isPlanId = id => typeof id === "string" &&
+  (id.startsWith("cell:tauceti:") || id === "path:Plans" || id.startsWith("path:Plans/"));
+const libraryFirst = (a, b) => (isPlanId(a.id) ? 1 : 0) - (isPlanId(b.id) ? 1 : 0);
+// A labels row is a plan by facet bit 16 or by its id, as the Worker reads one
+// (brain.ts isPlanRow), so a row with one and not the other is still drawn as a plan.
+const isPlanRow = r => !!r && ((((r.f || 0) & PLAN_BIT) !== 0) || isPlanId(r.id));
+// "has a formal home": a labels row with a containment path (`p`) — except a plan
+// cell, whose path:Plans home is no formalization. Every surface asks THIS.
+const formalHome = r => !!(r && r.p) && !isPlanRow(r);
 const GOLD = "#eab308";               // a hand-written @[wikidata] tag rides in this atom
 function fillFor(item) {
   // a frontier area's tint IS its mean stateability, on the SAME grey→blue
@@ -1077,7 +1106,8 @@ function fillFor(item) {
       ? mix(CELL_INFORMAL, CELL_FORMAL, Math.max(0, Math.min(1, item.s)))
       : SHADE;
   if (item.type === "strays") return "#8c959f";
-  return item.p ? CELL_FORMAL : CELL_INFORMAL;
+  if (isPlanRow(item)) return CELL_PLAN;
+  return formalHome(item) ? CELL_FORMAL : CELL_INFORMAL;
 }
 
 // ---- level items: a supercell's sub-folders + the CELLS it holds ------------
@@ -1453,6 +1483,10 @@ const EDGE_STYLE = {
   "co-statement":  {color: "#2dd4bf", dash: "5 3", label: "same arXiv statement"},
   cites:           {color: "#fb923c", dash: "2 4", label: "stated in the literature (TheoremGraph)"},
   links:           {color: "#84cc16", dash: "2 2", label: "page link (external database)"},
+  "plan-depends":  {color: "#c084fc", dash: "6 3", label: "roadmap dependency (Tau Ceti plan)"},
+  "plan-mentions": {color: "#c084fc", dash: "2 3", label: "named in a Tau Ceti plan"},
+  "plan-xref":     {color: "#c084fc", dash: "1 3", label: "Stacks tag a Tau Ceti plan cites"},
+  "plan-cites":    {color: "#c084fc", dash: "1 4", label: "arXiv paper a Tau Ceti plan cites"},
 };
 const SYN_COLOR = "#7c8db5";   // the flat map ships weights only — no kind to colour by
 // concept→decl claims that did not fuse the two into one atom (rules 2/3)
@@ -1662,8 +1696,10 @@ function fadeLabelsIn() {
 }
 
 // ---- ego view: one atom and its synapses ------------------------------------
-// The cell sits centered and its heaviest synapses fan around it on rings,
-// ranked by weight. Deterministic placement, NOT a simulation — SCHEMA "Layout
+// The cell sits centered and its synapses fan around it on rings: library partners
+// first, heaviest first within each group, roadmaps after them (libraryFirst), and
+// the first EGO_CAP of that order are seated. Deterministic placement, NOT a
+// simulation — SCHEMA "Layout
 // is BUILD-TIME: the client renders and never simulates". Labels come from
 // labels.json, so the whole view costs the one shard fetch already made.
 const EGO_CAP = 60;
@@ -1673,17 +1709,18 @@ async function renderCellEgo(seq, entry, anim) {
   const kinds = activeKinds(), provs = activeProv();
   const all = (entry.syn || []).map(s =>
     ({a: id, b: s.id, w: s.w, kinds: s.kinds || {}, traces: s.traces || [], tt: s.tt}));
-  let shown = all.filter(e => synVisible(e, kinds, provs));
+  let shown = all.filter(e => synVisible(e, kinds, provs))
+    .sort((x, y) => libraryFirst({id: x.b}, {id: y.b}));
   const skipped = Math.max(0, shown.length - EGO_CAP);
-  shown = shown.slice(0, EGO_CAP);          // syn ships sorted by weight
+  shown = shown.slice(0, EGO_CAP);          // syn ships sorted by weight; roadmaps go last
   const W = stageEl.clientWidth || 800, H = stageEl.clientHeight || 600;
   const cx = W / 2, cy = H / 2;
   const center = {data: {id, label: entry.cell.label || id, type: "cell",
                          f: entry.cell.f || 0, p: (entry.cell.supercells || [])[0] || null},
                   x: cx, y: cy, r: 22};
   const leaves = [center];
-  // concentric rings, capacity growing with circumference: heaviest synapses
-  // land closest, and no two neighbours share a point
+  // concentric rings, capacity growing with circumference: the order above fills
+  // them from the inside out, and no two neighbours share a point
   let i = 0, ring = 0;
   while (i < shown.length) {
     const rr = 105 + ring * 78;
@@ -2802,7 +2839,7 @@ function parseHash() {
   for (const kv of parts.slice(1)) {
     const i = kv.indexOf("=");
     const k = i < 0 ? kv : kv.slice(0, i), v = i < 0 ? "" : kv.slice(i + 1);
-    if (k === "f") out.f = (parseInt(v, 10) || 0) & 0xffff;
+    if (k === "f") out.f = (parseInt(v, 10) || 0) & 0x1ffff;   // bits 0-16 (16 = plan)
     else if (k === "view") out.view = v;
     else if (k === "flat" && v !== "0") out.flat = true;
     else if (k === "libs") {   // the ENABLED list; "&libs=" (empty) = all off
@@ -3407,26 +3444,75 @@ const BOND_TITLE = {
   article: "the WikiLean article about this object",
   matches: "a TheoremGraph match between an arXiv statement and a Lean declaration here",
   field: "a field-of-study concept: its formal home is this folder, never a cell (SCHEMA rule 5)",
+  layer: "a layer of this Tau Ceti roadmap: its key, the coverage state the roadmap claims for it, and the Lean names it plans (SCHEMA “Plan cells”)",
 };
 function bondChip(bond) {
   if (!bond) return "";
   return `<span class="bond ${bond === "exact" ? "exact" : ""}" title="${
     esc(BOND_TITLE[bond] || bond)}">${esc(bond)}</span>`;
 }
-const ORGAN_ORDER = ["concept", "decl", "article", "page", "statement"];
+const ORGAN_ORDER = ["concept", "decl", "article", "page", "statement", "plan"];
 const ORGAN_HEAD = {
   concept: ["Wikidata concepts", "the informal identity — an atom may hold several (Module holds both “Module” and “Vector space”)"],
   decl: ["Lean declarations", "the formal identity — the code that IS this object"],
   article: ["WikiLean articles", "the annotated Wikipedia mirror of this object"],
   page: ["External database pages", "the same object, catalogued elsewhere"],
   statement: ["arXiv statements", "where this object is stated in the literature"],
+  plan: ["Tau Ceti roadmap", "what Tau Ceti PLANS to formalize, layer by layer — a layer's state is the roadmap's own coverage claim, never a formalization status"],
 };
+// A plan's pointer {repo, commit, path, line} into the pinned TauCetiRoadmap commit.
+function planSourceUrl(src) {
+  if (!src || !/^[\w.-]+\/[\w.-]+$/.test(src.repo || "") || !/^[0-9a-f]{40}$/.test(src.commit || "")
+      || typeof src.path !== "string") return null;
+  const path = src.path.split("/").map(encodeURIComponent).join("/");
+  return `https://github.com/${src.repo}/blob/${src.commit}/${path}${
+    Number.isInteger(src.line) ? `#L${src.line}` : ""}`;
+}
+const PLAN_STATE_CLASS = {done: "f", partial: "p", untouched: "n"};
+function planOrganBody(o) {
+  const bits = [];
+  if (o.plan_kind === "layer") {
+    // the key ("Layer 5", "R2.3") only where the title does not already open with it
+    if (o.key && !String(o.label || "").startsWith(o.key)) bits.push(`<span class="mk">${esc(o.key)}</span>`);
+    const st = o.state || "unassessed";
+    const sURL = planSourceUrl(o.status_source);
+    bits.push(`<span class="badge ${PLAN_STATE_CLASS[st] || ""}" title="the coverage the roadmap claims for this layer in its STATUS.md — the roadmap's own claim, never a formalization status">${
+      esc(st)}</span>${sURL ? ` <a class="extlink" href="${esc(sURL)}" rel="noopener" target="_blank" title="the STATUS.md line it comes from">status ↗</a>` : ""}`);
+  } else {
+    if (o.origin) bits.push(`<span class="chip">${esc(o.origin === "completed" ? "completed roadmap" : "active roadmap")}</span>`);
+    if (o.topic) bits.push(`<span class="chip">${esc(o.topic)}</span>`);
+    if (o.parent) bits.push(`<span class="chip">part of <span class="nav" data-nav="${
+      esc("cell:" + o.parent)}" data-lbl="${esc(o.parent)}">${esc(o.parent.replace(/^tauceti:/, ""))}</span></span>`);
+  }
+  let body = bits.length ? `<div class="chips">${bits.join(" ")}</div>` : "";
+  const planned = o.planned_names || [];
+  if (planned.length)
+    body += `<details class="srcacc"><summary><b>${planned.length}</b> planned Lean name${
+      planned.length === 1 ? "" : "s"} — in no library yet</summary><p class="osub">${
+      planned.map(n => `<code>${esc(n)}</code>`).join(" ")}</p></details>`;
+  const ambiguous = o.unqualified_names || [];
+  if (ambiguous.length)
+    body += `<details class="srcacc"><summary><b>${ambiguous.length}</b> ambiguous name${
+      ambiguous.length === 1 ? "" : "s"} — no edge until a reviewed proposal picks one</summary>${
+      ambiguous.map(u => `<p class="osub"><code>${esc(u.name)}</code>: ${
+        (u.candidates || []).map(c => `<code>${esc(c)}</code>`).join(", ")}${
+        (u.candidates_total || 0) > (u.candidates || []).length ? ` (of ${u.candidates_total})` : ""}</p>`).join("")}</details>`;
+  const cites = [
+    ...(o.arxiv_ids || []).map(id => `<a href="https://arxiv.org/abs/${esc(encodeURIComponent(id))}" rel="noopener" target="_blank">arXiv:${esc(id)}</a>`),
+    ...(o.stacks_tags || []).map(tag => `<a href="https://stacks.math.columbia.edu/tag/${esc(encodeURIComponent(tag))}" rel="noopener" target="_blank">Stacks ${esc(tag)}</a>`),
+  ];
+  if (cites.length) body += `<p class="osub">cites ${cites.join(" · ")}</p>`;
+  // once per card, on the roadmap itself
+  if (o.plan_kind !== "layer")
+    body += `<div class="srclic">TauCetiProject/TauCetiRoadmap (Apache-2.0) — titles, keys, states, names and citations only; the roadmap's prose stays at its source</div>`;
+  return body;
+}
 
 // One organ, with its payload rendered in full — the card is ONE fetch, so
 // nothing here is a promise of data that lives elsewhere.
 function organHtml(o, anchor) {
   const isAnchor = o.id === anchor;
-  const url = safeUrl(o.url) || organUrl(o.id);
+  const url = o.kind === "plan" ? planSourceUrl(o.source) : (safeUrl(o.url) || organUrl(o.id));
   let head = `<div class="srchead"><span class="oname">${esc(o.label || o.id)}</span>`;
   if (isAnchor) head += ` <span class="uc-anchor" title="the organ that NAMES this atom — the anchor (SCHEMA v3 “Identity”)">anchor</span>`;
   head += bondChip(o.bond);
@@ -3519,6 +3605,8 @@ function organHtml(o, anchor) {
            so it is filed here at their common area instead, and the claimants keep
            a “same page” synapse recording the relation.</p>`;
     }
+  } else if (o.kind === "plan") {
+    body += planOrganBody(o);
   } else if (o.kind === "statement") {
     body += `<p class="osub">appears as <b>${esc(o.ref || "?")}</b> of
       <a href="${esc(organUrl(o.id))}" rel="noopener" target="_blank">${esc(o.arxiv_id || o.id)}</a>${
@@ -3592,7 +3680,7 @@ async function renderCellPanel(id, e) {
   let buildNbs = [], bodRowRef = null;
   if (isFrontierCell) {
     buildNbs = (e.syn || []).filter(s => isCellId(s.id) &&
-      ((labelById && labelById.get(s.id)) || {}).p && libOkById(s.id));
+      formalHome(labelById && labelById.get(s.id)) && libOkById(s.id));
     if (buildNbs.length) {   // syn ships weight-sorted — heaviest anchors first
       const shown = buildNbs.slice(0, 8);
       // px.db (shipped, all-libraries) is the build's own neighbor count; a
@@ -3656,10 +3744,12 @@ async function renderCellPanel(id, e) {
     html += `</section>`;
   }
 
-  // synapses, heaviest first (the shard ships them sorted)
+  // synapses, heaviest first (the shard ships them sorted), every Tau Ceti roadmap after
+  // every library partner (libraryFirst)
   const kinds = activeKinds(), provs = activeProv();
   const syn = (e.syn || []).filter(s =>
-    synVisible({kinds: s.kinds, traces: s.traces}, kinds, provs));
+    synVisible({kinds: s.kinds, traces: s.traces}, kinds, provs))
+    .sort(libraryFirst);
   if (syn.length) {
     const trunc = (e.truncated && e.truncated.syn) || 0;
     html += `<section class="kind"><h3>Synapses <span class="cnt">(${syn.length}${
@@ -3845,7 +3935,9 @@ function traceRowHtml(t, provTable) {
     <span class="nav" data-nav="${esc(t.dst)}" data-lbl="${esc(t.dst)}"
       style="color:#1a4b8f;cursor:pointer">${esc(t.dst)}</span>
     <span class="mk">${esc(st.label)}</span>
-    <span class="prov ${pc}" title="${esc(PROV_TITLE[pc])}">${pc}</span></div>
+    <span class="prov ${pc}" title="${esc(t.kind && t.kind.startsWith("plan-")
+      ? "human-curated (a line a Tau Ceti roadmap states, verified at a pinned commit)"
+      : PROV_TITLE[pc])}">${pc}</span></div>
     <div class="drawer" style="display:block">${
       evidenceProse(t.kind, t.evidence, prov, t.dst, ctx)}</div></div>`;
 }
@@ -4018,8 +4110,9 @@ async function renderPanel(id) {
   return renderCellPanel(resolved, e);
 }
 function rootsPanel() {
-  const rows = tree.roots.filter(p => tree.count(p) > 0)
+  const rows = tree.roots.filter(p => tree.count(p) > 0 && !NON_LIBRARY_ROOTS.has(p))
     .map(p => [tree.count(p), p]).sort((a, b) => b[0] - a[0]);
+  const libraryRoots = tree.roots.filter(p => !NON_LIBRARY_ROOTS.has(p));
   let html = `<h2>The Brain</h2>
     <div class="sub">${(manifest._meta.counts.cells || 0).toLocaleString()} cells ·
       ${(manifest._meta.counts.organs || 0).toLocaleString()} organs ·
@@ -4044,7 +4137,15 @@ function rootsPanel() {
           : n.toLocaleString()}</small></span>`;
   }
   html += `</div><p class="note">${
-    tree.roots.length - rows.length} further library roots hold no cells yet.</p></section>`;
+    libraryRoots.length - rows.length} further library roots hold no cells yet.</p></section>`;
+  // what is PLANNED, not contained: its own section, never a library
+  const nPlans = tree.roots.includes("path:Plans") ? tree.count("path:Plans") : 0;
+  if (nPlans)
+    html += `<section class="kind"><h3>Plans <span class="cnt">(${nPlans.toLocaleString()} roadmaps)</span></h3>
+      <p class="note">What Tau Ceti <b>plans</b> to formalize: each roadmap is a cell whose
+      organs are its layers, with the coverage state the roadmap claims for each. A plan
+      is never a formalization.</p>
+      <div class="chips"><span class="chip"><a data-nav="path:Plans">Plans</a></span></div></section>`;
   html += librariesSectionHtml();
   const frAll = tree.frontierN + tree.unplaced.length;
   const frVis = frontierVisibleN() + unplacedVisibleN();
@@ -4415,7 +4516,8 @@ async function renderSupercellPanel(p) {
     html += `</div></section>`;
   }
   const kinds = activeKinds(), provs = activeProv();
-  const syn = (sc.syn || []).filter(s => synVisible({kinds: s.kinds, traces: s.traces}, kinds, provs));
+  const syn = (sc.syn || []).filter(s => synVisible({kinds: s.kinds, traces: s.traces}, kinds, provs))
+    .sort(libraryFirst);
   if (syn.length) {
     html += `<section class="kind"><h3>Synapses <span class="cnt">(${syn.length}${
       (sc.counts && sc.counts.syn && sc.counts.syn > syn.length) ? ` of ${sc.counts.syn.toLocaleString()}` : ""})</span></h3>`;
@@ -4509,8 +4611,9 @@ let searchIndex = null;
 async function ensureSearchIndex() {
   if (searchIndex) return searchIndex;
   await ensureTree();
+  // a Tau Ceti roadmap is listed as a "plan" and ranks after every atom (below)
   const rows = (labels || []).map(r => ({
-    id: r.id, label: r.label, type: "cell", aka: r.aka || null,
+    id: r.id, label: r.label, type: isPlanRow(r) ? "plan" : "cell", aka: r.aka || null,
     hay: [r.label, ...(r.aka || [])].map(s => s.toLowerCase()),
   }));
   for (const [p, sc] of Object.entries(tree.sc || {})) {
@@ -4534,20 +4637,25 @@ $("#q").addEventListener("input", () => {
     const box = $("#hits");
     if (q.length < 2) { box.style.display = "none"; return; }
     const L = await ensureSearchIndex();
-    const starts = [], contains = [];
+    const starts = [], contains = [], plans = [];
     for (const r of L) {
+      // a roadmap is titled like the topic it plans: never ahead of the topic itself
+      if (r.type === "plan") {
+        if (r.hay.some(h => h.includes(q))) plans.push(r);
+        continue;
+      }
       if (r.hay.some(h => h.startsWith(q))) starts.push(r);
       else if (r.hay.some(h => h.includes(q))) contains.push(r);
       if (starts.length >= 20) break;
     }
-    const hits = [...starts, ...contains].slice(0, 20);
+    const hits = [...starts, ...contains, ...plans].slice(0, 20);
     box.innerHTML = hits.map(r => {
       // say WHY a hit matched when it matched on an organ name, not the label
       const via = r.aka && !r.label.toLowerCase().includes(q)
         ? r.aka.find(a => a.toLowerCase().includes(q)) : null;
       // (V) search badges ride the SAME predicate as the canvas: a hit the
       // current filters hide says so, and an area count says "n of N shown"
-      const hidden = r.type === "cell" && filtersActive() && !cellVisible(r.id);
+      const hidden = (r.type === "cell" || r.type === "plan") && filtersActive() && !cellVisible(r.id);
       const nv = r.n && filtersActive() ? countVisible(r.id) : r.n;
       return `<div class="hit" data-id="${esc(r.id)}"><span class="t">${esc(r.type)}</span> ${
         esc(r.label)}${via ? ` <span class="aka">— its organ “${esc(via)}”</span>` : ""}${
@@ -4699,7 +4807,8 @@ function buildXState(leaves) {
     const l = leaves[i];
     X[i] = l.x; Y[i] = l.y; R[i] = l.r;
     if (l.r > maxR) maxR = l.r;
-    flags[i] = (l.data.p ? 1 : 0) | (((l.data.f || 0) & 1) ? 2 : 0);
+    flags[i] = (formalHome(l.data) ? 1 : 0) | (((l.data.f || 0) & 1) ? 2 : 0)
+      | (isPlanRow(l.data) ? 4 : 0);
     const raw = l.data.label || l.data.id;
     labs[i] = raw.length > 24 ? raw.slice(0, 22) + "…" : raw;
   }
@@ -4854,16 +4963,18 @@ function drawXFrame() {
   // ---- dots: one fill pass per colour, gold rings after ---------------------
   xctx.globalAlpha = 0.9;
   const TAU = Math.PI * 2;
-  for (let pass = 0; pass < 2; pass++) {
+  // pass 0 informal, 1 formal, 2 a plan (its own colour, never the formal blue)
+  const PASS_FILL = [CELL_INFORMAL, CELL_FORMAL, CELL_PLAN];
+  for (let pass = 0; pass < 3; pass++) {
     xctx.beginPath();
     for (let v = 0; v < m; v++) {
       const i = vis[v];
-      if ((flags[i] & 1) !== pass) continue;
+      if (((flags[i] & 4) ? 2 : (flags[i] & 1)) !== pass) continue;
       const sx = X[i] * k + tx, sy = Y[i] * k + ty;
       const r = Math.max(R[i] * k, DOT_PX);
       xctx.moveTo(sx + r, sy); xctx.arc(sx, sy, r, 0, TAU);
     }
-    xctx.fillStyle = pass ? CELL_FORMAL : CELL_INFORMAL;
+    xctx.fillStyle = PASS_FILL[pass];
     xctx.fill();
   }
   xctx.globalAlpha = 1;
@@ -5519,6 +5630,8 @@ function gotoFrontierView(id) {
 window.addEventListener("hashchange", async () => {
   const h = parseHash();
   filterMask = h.f;
+  // a plan-bit link on a release without plans would match no cell, behind a hidden chip
+  if (labels && !hasPlans) filterMask &= ~PLAN_BIT;
   syncChips();
   // a &libs= in an incoming hash wins (a shared link renders what it says);
   // an absent param keeps the session's current library set
@@ -5588,6 +5701,10 @@ if (typeof ResizeObserver !== "undefined") {
 // of those — so a cell asks about its anchor and any target navigates back
 // through aliases.json. All fetches degrade silently when the API is absent
 // (e.g. the static preview), so the page still works read-only.
+// A Tau Ceti roadmap is never the same object as anything (xref, matches) nor a
+// formalization (formalizes): the API refuses these on a plan (brain-edits.ts
+// PLAN_REFUSED_KINDS, which brain/test_harvest.py keeps equal to this list).
+const PLAN_REFUSED_KINDS = ["xref", "matches", "formalizes"];
 const COMMUNITY_KINDS_UI = [
   ["formalizes", "formalizes (concept ↔ Lean decl)"],
   ["relates", "relates (concept ↔ concept)"],
@@ -5728,10 +5845,17 @@ async function renderCommunity(apiId, panelId) {
       object. Add a cross-database link above to discover more.</p></div>`;
   }
   if (currentUser) {
-    // ADD AN EDGE (a connection between this atom and another)
+    // ADD AN EDGE (a connection between this atom and another). A roadmap's form
+    // offers none of PLAN_REFUSED_KINDS, and a library panel's target search lists no
+    // roadmap for one of them (wireCommunity).
+    // the labels row's bit or id, or the panel's own id when the row is missing
+    const planPanel = isPlanRow(labelById && labelById.get(panelId)) || isPlanId(panelId);
+    const kindsUi = planPanel
+      ? COMMUNITY_KINDS_UI.filter(([k]) => !PLAN_REFUSED_KINDS.includes(k))
+      : COMMUNITY_KINDS_UI;
     html += `<details class="caddform"><summary>＋ Add a connection (edge)</summary><div class="cform">
       <label>Type<select id="cf-kind">${
-        COMMUNITY_KINDS_UI.map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join("")}</select></label>
+        kindsUi.map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join("")}</select></label>
       <div id="cf-target-node"><label>Connect to
         <input id="cf-target" type="text" autocomplete="off" placeholder="search a concept / decl / area (across all of Wikidata)…"></label>
         <div id="cf-hits" class="cf-hits"></div><input type="hidden" id="cf-target-id"></div>
@@ -5784,7 +5908,7 @@ function wireCommunity(apiId, panelId) {
   let searchT2;
   if (tin) tin.addEventListener("input", () => {
     clearTimeout(searchT2);
-    tid.value = "";
+    tid.value = ""; tid.dataset.plan = "";
     const q = tin.value.trim();
     if (q.length < 2) { hits.innerHTML = ""; return; }
     searchT2 = setTimeout(async () => {
@@ -5794,18 +5918,22 @@ function wireCommunity(apiId, panelId) {
       catch (e) { /* no API */ }
       const wd = await searchWikidata(q);
       if (tin.value.trim() !== q) return;   // a newer keystroke won
+      // a roadmap is no target for a kind the API refuses on one
+      if (PLAN_REFUSED_KINDS.includes(kindSel.value)) brainHits = brainHits.filter(h => !h.plan);
       const seen = new Set(brainHits.map(h => (h.id || "").toUpperCase()));
       const merged = [
-        ...brainHits.map(h => ({id: h.id, label: h.label, type: h.type})),
+        ...brainHits.map(h => ({id: h.id, label: h.label, plan: !!h.plan,
+                                type: h.plan ? "Tau Ceti plan" : h.type})),
         ...wd.filter(w => !seen.has(w.id.toUpperCase())).map(w =>
           ({id: w.id, label: w.label,
             type: "Wikidata" + (w.desc ? " · " + (w.desc.length > 42 ? w.desc.slice(0, 40) + "…" : w.desc) : "")})),
       ];
       hits.innerHTML = merged.slice(0, 10).map(h =>
-        `<div class="cf-hit" data-id="${esc(h.id)}" data-label="${esc(h.label)}">${
-          esc(h.label)}<span class="t">${esc(h.type)}</span></div>`).join("");
+        `<div class="cf-hit" data-id="${esc(h.id)}" data-label="${esc(h.label)}" data-plan="${
+          h.plan ? "1" : ""}">${esc(h.label)}<span class="t">${esc(h.type)}</span></div>`).join("");
       hits.querySelectorAll(".cf-hit").forEach(el => el.addEventListener("click", () => {
-        tid.value = el.dataset.id; tin.value = el.dataset.label; hits.innerHTML = "";
+        tid.value = el.dataset.id; tid.dataset.plan = el.dataset.plan;
+        tin.value = el.dataset.label; hits.innerHTML = "";
       }));
     }, 220);
   });
@@ -5820,6 +5948,10 @@ function wireCommunity(apiId, panelId) {
     } else {
       dst = tid.value;
       if (!dst) { msg.textContent = "pick a target from the search results"; return; }
+      // a roadmap picked before the type changed to one it refuses
+      if (tid.dataset.plan && PLAN_REFUSED_KINDS.includes(kind)) {
+        msg.textContent = "a Tau Ceti roadmap takes relates, mentions or cites"; return;
+      }
     }
     const payload = {src: apiId, dst, kind, evidence: {note}};
     const cc0Box = $("#cf-cc0-box");
@@ -5904,6 +6036,7 @@ function wireCommunity(apiId, panelId) {
   await ensureTree();
   const h = parseHash();
   filterMask = h.f;
+  if (!hasPlans) filterMask &= ~PLAN_BIT;   // as in hashchange: no plans, no plan filter
   syncChips();
   initLibs(h.libs);   // the hash wins over localStorage; default = every library on
   if (h.view === "explorer") {

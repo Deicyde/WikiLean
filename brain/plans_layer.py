@@ -396,6 +396,9 @@ def build_layer(export: PlansExport, *, node_ids: set[str]) -> PlansLayer:
             hold(edge, "endpoint_missing", row_id, dst)
 
     # ---- cites: a Stacks tag or an arXiv paper, routed by the row's system ---------------
+    # Every citation is also kept on its node (`arxiv_ids`, `stacks_tags`), held or not:
+    # the plan cell's card lists what the roadmap cites even where no node exists yet.
+    cited: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
     for r in rows["xrefs.jsonl"]:
         owner = _owner(r, "xrefs.jsonl", plan_ids)
         kind_prefix = _XREF_KINDS.get(r.get("system"))
@@ -403,6 +406,7 @@ def build_layer(export: PlansExport, *, node_ids: set[str]) -> PlansLayer:
         if kind_prefix is None or not isinstance(target, str) \
                 or not target.startswith(kind_prefix[1]):
             raise PlansExportError(f"xrefs.jsonl row {r['id']} has an unknown system or target")
+        cited[owner][r["system"]].add(target[len(kind_prefix[1]):])
         edge = _edge(owner, target, kind_prefix[0], "pattern-scan", root, _prune({
             "system": r["system"], "occurrences": r.get("occurrences"),
             "pointer": r.get("evidence"),
@@ -420,6 +424,8 @@ def build_layer(export: PlansExport, *, node_ids: set[str]) -> PlansLayer:
             "origin": r.get("origin"), "topic": r.get("topic"), "source": r.get("source"),
             "planned_names": sorted(set(planned.get(rid, []))) or None,
             "unqualified_names": sorted(unqualified.get(rid, []), key=lambda u: u["name"]) or None,
+            "arxiv_ids": sorted(cited[rid]["arxiv"]) or None,
+            "stacks_tags": sorted(cited[rid]["stacks"]) or None,
         }))
     for lid in sorted(layers):
         r = layers[lid]
@@ -429,6 +435,8 @@ def build_layer(export: PlansExport, *, node_ids: set[str]) -> PlansLayer:
             "status_source": r.get("status_source"), "source": r.get("source"),
             "planned_names": sorted(set(planned.get(lid, []))) or None,
             "unqualified_names": sorted(unqualified.get(lid, []), key=lambda u: u["name"]) or None,
+            "arxiv_ids": sorted(cited[lid]["arxiv"]) or None,
+            "stacks_tags": sorted(cited[lid]["stacks"]) or None,
         }))
     out.nodes.sort(key=lambda n: n["id"])
     out.containers.sort(key=lambda n: n["id"])

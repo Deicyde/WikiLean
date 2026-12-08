@@ -308,7 +308,10 @@ fixtures.
 - No scheduling of producers 2 and 3, and no switch of the Brain's Tau Ceti layer to them
   ([`BRAIN-PRODUCERS.md`](BRAIN-PRODUCERS.md)); that change lands with
   [`BRAIN-TAUCETI.md`](BRAIN-TAUCETI.md)'s step 8.
-- No plan cells on `/brain` and nothing on D1 yet (below).
+- Plan cells reach `/brain` only from a live build: production serves a replay, which has
+  none (below). Nothing about plans is on D1 yet; the D1 design for their names
+  (`plan_names_from`, migration `0004`) is [`BRAIN-D1.md`](BRAIN-D1.md) section 8, step 3b,
+  and is not built.
 
 ## In the Brain
 
@@ -322,17 +325,20 @@ producer weekly and stages its export (`site/ops/brain_producers.py`, below). Th
 is authoritative; three things differ from the proposal:
 
 - **Live builds only.** Only the nightly's `reducer-inputs-v1.json` declares the export. The
-  replay inventories do not, so a replay has no plan nodes and replays byte for byte; the next
-  replay inventory (the D1 one, [`BRAIN-D1.md`](BRAIN-D1.md)) adds it.
+  replay inventories do not, so a replay has no plan nodes and replays byte for byte. A replay
+  carries plans only after four changes (`brain/SCHEMA.md`, "Plans layer"): the replay guard
+  in the pinned `build_common.py` (a new git-harvest generation for Jack to accept),
+  `plans_layer.py` in the inventory's reducer scope, the export declared, and a
+  `tauceti_plans` provenance-coverage family, without which `private_replay_gate` refuses.
 - **No `atlas_url`.** The atlas's deep links name its own roadmap and stage ids
   (`#view=roadmap&id=SchemeAndStackFoundations&layer=SchemeAndStackFoundations%3ASF.5`), which
   the export does not carry, so a link built from our ids would not resolve. It waits for the
   producer to export the atlas's ids.
-- **Plan cells come later.** `build_cells` makes cells from concepts and declarations only, so
-  plan nodes reach `nodes.jsonl`, `edges.jsonl` and the SQLite index but not the page, where
-  `path:Plans` is a root with no cells. Cells, synapses and the facet chip are a separate
-  change, as is the D1 side: the held list served or not, and a `plan_kind`/`state` column on
-  `labels`, decided with `migrations-brain/0002`.
+- **A roadmap is a cell, its layers are its organs** (v3 "Plan cells" in `brain/SCHEMA.md`),
+  not a supercell as sketched here: supercell ids are `path:` ids everywhere the Worker, the
+  page and `brain/query.py` resolve an atom. On D1, once step 3b lands, a plan's names will
+  sort after every library name ([`BRAIN-D1.md`](BRAIN-D1.md), step 3b). Still open there: the
+  held list served or not, and a `plan_kind`/`state` column on `labels`.
 
 ### Running the producer in the nightly
 

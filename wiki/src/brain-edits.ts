@@ -27,6 +27,7 @@ import { brainEdges, brainNodes } from "./db/schema.js";
 import {
   brainNodeExists,
   isBrainReleaseUnavailableError,
+  isPlanRow,
   resolveBrainRelease,
   BRAIN_ID_RE,
   type BrainReleaseContext,
@@ -200,6 +201,52 @@ async function resolveNodeEndpoint(
     return { error: `${id} is not a resolvable Wikidata item (retry if Wikidata was unreachable)` };
   }
   return { error: droppedEndpointError(id) ?? "endpoint is not a known brain node" };
+}
+
+// A Tau Ceti roadmap (brain/SCHEMA.md "Plan cells") is what a library PLANS to
+// formalize: never the same object as anything (`xref`, which the harvest turns into
+// xref_index.json's "same object" pairs; `matches`, a literature statement that IS a
+// Lean theorem) and never a formalization (`formalizes`). An endpoint is a plan when it
+// is a path:Plans container, or when the cell that owns it has a cell:tauceti: id or
+// carries facet bit 16 (isPlanRow; every plan node id, `tauceti:…`, resolves to its
+// roadmap's cell, and one the release lacks was refused above). The id is read first, so
+// a roadmap whose labels row is missing is still refused.
+const PLAN_REFUSED_KINDS = new Set(["xref", "matches", "formalizes"]);
+async function isPlanEndpoint(
+  c: Context<{ Bindings: Env }>,
+  release: BrainReleaseContext,
+  id: string,
+): Promise<boolean> {
+  const owner = await atomIdForOrgan(c, release, id);
+  if (!owner) return false;
+  if (owner === "path:Plans" || owner.startsWith("path:Plans/")) return true;
+  if (owner.startsWith("cell:tauceti:")) return true;
+  if (!owner.startsWith("cell:")) return false;
+  const head = (await storeFor(c, release).labelRows([owner])).get(owner);
+  return head?.kind === "cell" && isPlanRow(head.row);
+}
+// Why an edge of this kind between these two ids is refused, or null. Every route that
+// writes brain_edges asks: POST /api/brain/edge and each quickstatements row, whose
+// `brain` column takes any Brain node id.
+async function planEdgeRefusal(
+  c: Context<{ Bindings: Env }>,
+  release: BrainReleaseContext,
+  kind: string,
+  src: string,
+  dst: string,
+): Promise<{ side: "src" | "dst"; id: string; error: string } | null> {
+  if (!PLAN_REFUSED_KINDS.has(kind)) return null;
+  for (const [side, id] of [["src", src], ["dst", dst]] as const) {
+    if (await isPlanEndpoint(c, release, id)) {
+      return {
+        side,
+        id,
+        error: `${side}: a Tau Ceti roadmap is a plan, never the same object as anything (xref, matches) ` +
+          "nor a formalization (formalizes); use relates, mentions or cites",
+      };
+    }
+  }
+  return null;
 }
 
 // The looser API limiter is the pipeline bearer's; sessions and agents take the
@@ -795,6 +842,11 @@ async function processQuickRow(
     }
   }
   if (!planned.length) return { result: { ok: false, line, ids: idsForEndpoints(endpoints), error: "row did not generate any Brain edges" } };
+  // one refused edge refuses the row, which writes as a single batch
+  for (const e of planned) {
+    const refused = await planEdgeRefusal(c, release, e.kind, e.src, e.dst);
+    if (refused) return { result: { ok: false, line, ids: idsForEndpoints(endpoints), error: refused.error } };
+  }
   const edges = await writeQuickRow(c, user, actorType, mints, planned);
 
   let item: QueueItem | undefined;
@@ -1288,6 +1340,13 @@ export function registerBrainEditRoutes(app: Hono<{ Bindings: Env }>): void {
       if (!dstRes.node) mints.push(dstRes.mint);
     }
     if (src === dst) return c.json({ ok: false, error: "src and dst are identical" }, 400);
+    try {
+      const refused = await planEdgeRefusal(c, release, kind, src, dst);
+      if (refused) return c.json({ ok: false, error: refused.error, [refused.side]: refused.id }, 400);
+    } catch (error) {
+      if (isBrainReleaseUnavailableError(error)) return unavailableReleaseResponse(c, error);
+      throw error;
+    }
 
     // The evidence note is the contributor's own text: take the CC0 grant
     // before storing it, as the overlay's tag routes do.
