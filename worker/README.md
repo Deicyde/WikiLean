@@ -270,19 +270,40 @@ the unit deletes none of them, so clear old ones out yourself once their claims
 are released. A step that fails leaves the claim held. The unit records the current claim's
 directory and which of its steps are done in
 `<locate_workdir>/wikilean-locate.json`, and the next round starts again at the
-step that failed, so a failure after the paid run does not pay for it twice. A
-failure during the paid run does: its tasks run again from the first. A resumed
-round first renews the claim (`--stage claim --execute`), so a claim that has
-ended (its lease ran out, or the coordinator withdrew the package) is not
-resumed, and the round claims afresh. A step that fails
-three rounds in a row (twelve for the release, which refuses until the intake
-has decided on the set) gives the claim up: it is released as `gave_up`, so it
-stops holding one of your two live claims, and the next round claims another
-package.
+step that failed. A failure after the paid run does not run it again. The paid
+run is recorded as started before it begins, and a failure *during* it (the
+machine slept, the process was killed, a task failed) is resumed: `--stage run
+--execute` skips every task whose gate passed and whose documents are still
+there, so you pay again only for the task it was in the middle of, and for any
+task the gate refused. If the progress file is lost or unreadable, the unit
+finds the live claim in `claims/` and carries on with it rather than claiming
+another. A resumed round first renews the claim (`--stage claim --execute
+--package <run>`), so a claim that has ended (its lease ran out, or the
+coordinator withdrew the package) is not resumed, and the round claims afresh.
+
+What a failure counts for depends on `run_package.py`'s exit code. "Try again
+later" (75: the network, the site's write brake, a rate limit, claims closed,
+or the intake still deciding on the set) never counts: the unit waits, renewing
+the claim each round, for as long as its lease and its seven-day limit allow.
+A paid run that stopped before any task ran (4) counts, but cost nothing. Any
+other failure, three rounds in a row, gives the claim up: it is released as
+`gave_up`, so it stops holding one of your two live claims, and the next round
+claims another package. **Once the paid run is done, the unit never gives the
+claim up**: its work waits for `results` and `release`, and the unit says what
+failed each round until you fix it.
+
+Only one round runs at a time: a round holds `<locate_workdir>/.lock`, and a
+second one (another terminal, a scheduled copy) stops at once and counts
+nothing. `run_package.py --claims` holds a lock of its own on each claim
+directory, so stages you run by hand are kept apart as well.
 
 Before it claims anything, the unit asks the checkout whether `python3` is an
 interpreter `--stage results` accepts (CPython 3.12.13 or a later 3.12), so it
-does not pay for a run whose set it could not send.
+does not pay for a run whose set it could not send. It also runs `git fetch
+origin main` (which moves only `origin/main`, never your branches or working
+tree) and checks that your `HEAD` is on `origin/main`, because the package's
+gate code is checked against `origin/main` and the seal records `HEAD`. When the
+fetch fails, it says so and goes on if the last fetch is under a week old.
 
 **Not finished, and needed before it runs end to end:**
 

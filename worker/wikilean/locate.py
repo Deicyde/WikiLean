@@ -23,8 +23,23 @@ Three consequences are worth stating plainly:
 * Each claim gets a directory of its own under ``<locate_workdir>/claims/``: a work
   directory that ran one package refuses the next. A step that fails leaves the claim
   held, and the next round renews the claim and starts again at that step
-  (``PROGRESS_JSON``), so a failure after the paid run never pays for it twice. A step
-  that keeps failing gives the claim up (``GIVE_UP_AFTER``).
+  (``PROGRESS_JSON``). **What is and is not paid for twice:** a step after the paid
+  run never runs the paid run again. The paid run is recorded as *started* before it
+  begins, and a round that finds it started runs it again in resume mode
+  (``run_package.py --claims --stage run`` skips every task whose gate passed and whose
+  promoted documents are still there), so a run cut short pays again only for the task
+  it was in the middle of, and for any task whose gate refused it (that task is retried,
+  as one uninterrupted run would retry it).
+* run_package.py's exit codes decide what a failure counts for. 75 is "try again
+  later" (the network, the write brake, a rate limit, claims closed, intake still
+  deciding): it never counts, and the unit waits for as long as the claim's lease and
+  its seven-day ``expires_at`` allow, renewing it each round. 4 is a run stage that
+  stopped before any task ran, which counts but paid for nothing. Anything else is a
+  definite failure; ``GIVE_UP_AFTER`` of those in a row release the claim as
+  ``gave_up``, except once the paid run is done: that claim is never released by the
+  unit, and its paid work waits for ``results`` and ``release``.
+* One round at a time: a round holds ``<locate_workdir>/.lock`` (``flock``) from start
+  to finish, and a second one stops at once without counting a failure.
 
 :func:`preconditions` names everything that has to be in place, and
 ``wikilean doctor`` prints it.
@@ -34,8 +49,10 @@ from __future__ import annotations
 import datetime as _dt
 import json
 import os
+import re
 import shutil
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -60,7 +77,18 @@ INTAKE_WAIT = "60"
 # so a step that cannot succeed does not hold one of its owner's two live claims until
 # its lease runs out. The release waits on the intake's decision, which takes longer.
 GIVE_UP_AFTER = 3
-RELEASE_GIVE_UP_AFTER = 12
+# run_package.py --claims's exit codes (its EXIT_HELP): try again later, and a run
+# stage that stopped before any task ran.
+RP_RETRY, RP_NOT_RUN = 75, 4
+# How long a round that was told to try again later waits before the next one, at most:
+# each round renews the claim, which spends the agent's write budget.
+RETRY_WAIT = 600.0
+# The round's lock, in locate_workdir.
+LOCK_NAME = ".lock"
+# A claim directory's name: new_claim_dir's UTC time, and a number when two collide.
+CLAIM_DIR_RE = re.compile(r"[0-9]{8}T[0-9]{6}Z(?:-[0-9]+)?")
+# How old the last fetch of origin/main may be when this round cannot fetch it.
+STALE_AFTER_DAYS = 7
 # The interpreter --stage results needs, asked of the checkout's own rule.
 INTERPRETER_CHECK = ("import sys; sys.path.insert(0, sys.argv[1]); import build_store; "
                      "print(build_store.interpreter_problem() or '')")
@@ -117,10 +145,14 @@ def _package(config: Config, workdir: str) -> list[str]:
             "--base-url", config.base_url]
 
 
-def renew_step(config: Config, workdir: str) -> Step:
-    """Run first on a resumed claim: the service's word on it, and its package checked again."""
+def renew_step(config: Config, workdir: str, run_id: str) -> Step:
+    """Run first on a resumed claim: the service's word on it, and its package checked again.
+
+    It names the package, so it can only carry on with the claim the directory holds.
+    """
     return Step("renew", "renew the claim and check its package again",
-                [*_package(config, workdir), "--stage", "claim", "--execute"])
+                [*_package(config, workdir), "--stage", "claim", "--execute",
+                 "--package", run_id])
 
 
 def give_up_step(config: Config, workdir: str, failed: Step, count: int) -> Step:
@@ -214,11 +246,61 @@ def progress_of(top: Path) -> tuple[dict | None, Path | None]:
     if not (record and record.get("schema") == PROGRESS_SCHEMA
             and isinstance(record.get("done"), list) and isinstance(record.get("workdir"), str)):
         return None, None
-    current = Path(record["workdir"])
-    # its own file, but a claim directory is always one of ours
-    if current.parent != top / CLAIMS_DIR:
-        return None, None
-    return record, current
+    current = ours(top, Path(record["workdir"]))
+    return (record, current) if current else (None, None)
+
+
+def ours(top: Path, directory: Path) -> Path | None:
+    """``directory`` resolved, when it is one of this unit's claim directories; else None.
+
+    Resolved on both sides, so neither ``claims/..`` nor a symlink under ``claims/`` that
+    leads elsewhere passes, and named as :func:`new_claim_dir` names them.
+    """
+    try:
+        resolved = directory.resolve()
+        claims = (top / CLAIMS_DIR).resolve()
+    except (OSError, RuntimeError):
+        return None
+    if resolved.parent != claims or not CLAIM_DIR_RE.fullmatch(resolved.name):
+        return None
+    return resolved
+
+
+def orphaned_claim(top: Path) -> tuple[Path, dict] | None:
+    """A live claim in one of this unit's claim directories, the newest; or None.
+
+    A progress file that was lost, corrupted or tidied away leaves its claim live on the
+    service and holding one of its owner's two slots, perhaps with a paid run in it, so
+    the unit carries on with that claim instead of taking another.
+    """
+    found = []
+    for path in sorted((top / CLAIMS_DIR).glob(f"*/{CLAIM_JSON}")):
+        directory = ours(top, path.parent)
+        record = live_claim(directory) if directory else None
+        if record:
+            found.append((directory, record))
+    return found[-1] if found else None
+
+
+def deadline(claim: dict) -> float | None:
+    """When the claim can be held no longer, in seconds: its lease or its seven-day end."""
+    moments = [claim.get(key) for key in ("lease_until", "expires_at")]
+    moments = [value / 1000 for value in moments if isinstance(value, (int, float))]
+    return min(moments) if moments else None
+
+
+def take_lock(top: Path):
+    """The round's exclusive lock on ``locate_workdir``, or None when another round holds it."""
+    import fcntl
+
+    top.mkdir(parents=True, exist_ok=True)
+    handle = open(top / LOCK_NAME, "a+", encoding="utf-8")
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    return handle
 
 
 def new_claim_dir(top: Path) -> Path:
@@ -251,24 +333,70 @@ def interpreter_problem(checkout: str) -> str | None:
     """Why `python3` cannot send a sealed set (--stage results refuses it), or None."""
     done = subprocess.run(["python3", "-I", "-c", INTERPRETER_CHECK,
                            str(Path(checkout) / "scripts" / "articles")],
-                          capture_output=True, text=True)
+                          capture_output=True, text=True, env=child_environment(None))
     if done.returncode != 0:
         return f"python3 could not run the checkout's interpreter check: {done.stderr.strip()[-300:]}"
     return done.stdout.strip() or None
 
 
+def _git(checkout: str, *argv: str, timeout: float = 60) -> subprocess.CompletedProcess:
+    environment = child_environment(None)
+    environment["GIT_TERMINAL_PROMPT"] = "0"   # a fetch never waits for a password
+    try:
+        return subprocess.run(["git", "-C", checkout, *argv], capture_output=True, text=True,
+                              env=environment, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(["git", *argv], 124, "", "timed out")
+
+
 def head_commit(checkout: str) -> str | None:
-    done = subprocess.run(["git", "-C", checkout, "rev-parse", "HEAD"],
-                          capture_output=True, text=True)
-    commit = done.stdout.strip()
+    done = _git(checkout, "rev-parse", "HEAD")
+    commit = (done.stdout or "").strip()
     if done.returncode == 0 and len(commit) == 40 and all(c in "0123456789abcdef" for c in commit):
         return commit
     return None
 
 
+def checkout_problem(checkout: str, *, log=print, now: float | None = None) -> str | None:
+    """Why this checkout should not claim a package now, or None.
+
+    The package's gate code is held to a commit on the checkout's ``origin/main``, and
+    the seal records the checkout's HEAD as the set's producer, so a checkout whose
+    ``origin/main`` is weeks old claims a package and then fails its gate check round
+    after round. ``git fetch origin main`` moves only ``refs/remotes/origin/main`` and
+    ``FETCH_HEAD``, never a branch or the working tree, so the round fetches first; when
+    the fetch fails it says so and goes on with the last fetch, if that is recent.
+    """
+    fetched = _git(checkout, "fetch", "--quiet", "origin", "main", timeout=120)
+    if fetched.returncode != 0:
+        log(f"  warning: git fetch origin main failed ({(fetched.stderr or '').strip()[-200:]}); "
+            "going on with the last fetch")
+        path = _git(checkout, "rev-parse", "--git-path", "FETCH_HEAD")
+        head = Path(checkout) / (path.stdout or "").strip() if path.returncode == 0 else None
+        try:
+            age = ((time.time() if now is None else now) - head.stat().st_mtime) / 86400 \
+                if head else None
+        except OSError:
+            age = None
+        if age is None or age > STALE_AFTER_DAYS:
+            return (f"origin/main in {checkout} was last fetched "
+                    + (f"{age:.0f} days ago" if age is not None else "never, as far as git says")
+                    + ", and this round could not fetch it: run `git -C "
+                    f"{checkout} fetch origin` and try again")
+    commit = head_commit(checkout)
+    if commit is None:
+        return f"{checkout} has no commit to record as the set's producer"
+    contained = _git(checkout, "merge-base", "--is-ancestor", commit, "origin/main")
+    if contained.returncode != 0:
+        return (f"the checkout's HEAD {commit[:12]} is not on its origin/main, and the seal "
+                "records HEAD as the code that produced the set: check out main and pull "
+                f"(git -C {checkout} pull --ff-only origin main)")
+    return None
+
+
 def run_locate(config: Config, options, *, log=print):
     """Drive the unit, or explain exactly why it will not run."""
-    from .work import EX_FAILED, EX_NOTHING, EX_OK, Outcome
+    from .work import EX_FAILED, EX_NOTHING, EX_OK, EX_WAIT, Outcome
 
     if not (config.locate_enabled and options.enable_locate):
         return Outcome(EX_NOTHING, unit="locate",
@@ -293,9 +421,24 @@ def run_locate(config: Config, options, *, log=print):
                       steps=[step.key for step in plan])
         return Outcome(EX_OK, unit="locate", summary=f"dry run: {len(plan)} steps")
 
+    lock = take_lock(top)
+    if lock is None:
+        journal.write("round", ok=True, unit="locate", result="another round is running")
+        return Outcome(EX_WAIT, unit="locate", wait=RETRY_WAIT,
+                       summary=f"another locate round is running in {top}; this one did nothing")
+    try:
+        return _run_locate(config, checkout, top, log=log)
+    finally:
+        lock.close()
+
+
+def _run_locate(config: Config, checkout: str, top: Path, *, log=print):
+    from .work import EX_FAILED, EX_NOTHING, EX_OK, EX_WAIT, Outcome
+
     stored = load_token()
     token = stored.token if stored else None
     environment = child_environment(token, keep_anthropic_env=config.locate_keep_anthropic_env)
+    current: Path | None = None
 
     def run(step: Step) -> int:
         log(f"  {step.name}")
@@ -306,16 +449,42 @@ def run_locate(config: Config, options, *, log=print):
         journal.write("round", ok=False, unit="locate", stage=step.key, exit=code,
                       claim=(claim or {}).get("claim_id"))
         if not claim:
+            if code == RP_RETRY:
+                return Outcome(EX_WAIT, unit="locate", wait=RETRY_WAIT,
+                               summary=f"{step.name}: the site said try again later")
             return Outcome(EX_FAILED, unit="locate", summary=f"{step.name} exited {code}")
+        paid = progress is not None and "run" in progress.get("done", [])
+        if code == RP_RETRY:
+            # a wait, not a failure: for as long as the claim can be held
+            ends = deadline(live_claim(current) or claim) if current else deadline(claim)
+            left = None if ends is None else ends - time.time()
+            if left is None or left > 0:
+                wait = RETRY_WAIT if left is None else max(1.0, min(RETRY_WAIT, left))
+                return Outcome(EX_WAIT, unit="locate", wait=wait,
+                               summary=f"{step.name}: try again later (the site, the network or "
+                                       f"intake); claim {claim['claim_id']} is still held, and "
+                                       "nothing counts towards giving it up")
+            log(f"  claim {claim['claim_id']}'s lease or its seven days ran out while waiting")
+        if progress is not None and step.key == "run" and code == RP_NOT_RUN:
+            # nothing was paid for: the run is not started after all
+            progress.pop("started", None)
         failures = progress.setdefault("failures", {}) if progress is not None else {}
         failures[step.key] = count = failures.get(step.key, 0) + 1
         if progress is not None:
             save_progress(top, progress)
-        limit = RELEASE_GIVE_UP_AFTER if step.key == "release" else GIVE_UP_AFTER
-        if count < limit:
+        free = " (nothing was paid for)" if code == RP_NOT_RUN else ""
+        if paid:
             return Outcome(EX_FAILED, unit="locate",
-                           summary=f"{step.name} exited {code} ({count} of {limit}); claim "
-                                   f"{claim['claim_id']} is still held, and the next round "
+                           summary=f"{step.name} exited {code}{free} ({count} in a row); the paid "
+                                   f"run of claim {claim['claim_id']} is done, so the claim is "
+                                   "still held for its results and is never given up by this "
+                                   "unit: "
+                                   f"read the step's message, fix it, and the next round "
+                                   f"starts again here ({current})")
+        if count < GIVE_UP_AFTER:
+            return Outcome(EX_FAILED, unit="locate",
+                           summary=f"{step.name} exited {code}{free} ({count} of {GIVE_UP_AFTER}); "
+                                   f"claim {claim['claim_id']} is still held, and the next round "
                                    "starts again here")
         give_up = give_up_step(config, str(current), step, count)
         released = run(give_up)
@@ -338,11 +507,31 @@ def run_locate(config: Config, options, *, log=print):
 
     progress, current = progress_of(top)
     claim = live_claim(current) if current else None
+    if not (progress and claim and progress.get("claim_id") == claim["claim_id"]
+            and progress.get("seal")):
+        # no progress for a claim this unit holds: one left live by a lost or corrupt
+        # progress file is carried on with before another is taken (and its paid run
+        # resumed, not paid for again)
+        orphan = orphaned_claim(top)
+        if orphan and not (progress and current == orphan[0] and progress.get("seal")):
+            current, claim = orphan
+            commit = head_commit(checkout)
+            if commit is None:
+                journal.write("round", ok=False, unit="locate", stage="producer-commit")
+                return Outcome(EX_FAILED, unit="locate",
+                               summary=f"{checkout} has no commit to record as the set's producer")
+            log(f"  found claim {claim['claim_id']} on {claim['run_id']} live in {current} "
+                "with no progress recorded; carrying on with it")
+            progress = {"schema": PROGRESS_SCHEMA, "workdir": str(current),
+                        "claim_id": claim["claim_id"], "run_id": claim["run_id"],
+                        "seal": seal_values(claim, commit), "done": list(CLAIM_KEYS),
+                        "failures": {}}
+            save_progress(top, progress)
     resumed = False
     if progress and claim and progress.get("claim_id") == claim["claim_id"] and progress.get("seal"):
         # a step that only reads local files never hears that the claim has ended, so
         # the service is asked first
-        renew = renew_step(config, str(current))
+        renew = renew_step(config, str(current), claim["run_id"])
         code = run(renew)
         if live_claim(current) is None:
             log(f"  claim {claim['claim_id']} has ended; claiming another package")
@@ -351,9 +540,14 @@ def run_locate(config: Config, options, *, log=print):
             return failed(renew, code, claim, progress)
         else:
             resumed = True
+            claim = live_claim(current)
             log(f"  resuming claim {claim['claim_id']} on {claim['run_id']} after "
                 f"{progress['done'][-1]}")
     if not resumed:
+        problem = checkout_problem(checkout, log=log)
+        if problem:
+            journal.write("round", ok=False, unit="locate", stage="checkout", error=problem)
+            return Outcome(EX_FAILED, unit="locate", summary=f"nothing was claimed: {problem}")
         # A directory whose claim is live, or that has not got one yet (an answer to the
         # claim may have been lost, and run_package.py retries it with the same key), is
         # carried on with; one whose claim has ended gives way to a new directory.
@@ -385,10 +579,20 @@ def run_locate(config: Config, options, *, log=print):
     for step in steps(config, str(current), progress["seal"]):
         if step.key in progress["done"]:
             continue
+        if step.key == "run":
+            # started before it is paid for, so no later round takes it for a run that
+            # never began; a started run is resumed, and finished tasks are not paid again
+            if progress.get("started") == "run":
+                log("  the paid run was started by an earlier round: resuming it (finished "
+                    "tasks are skipped)")
+            progress["started"] = "run"
+            save_progress(top, progress)
         code = run(step)
         if code != 0:
             return failed(step, code, claim, progress)
         progress["done"].append(step.key)
+        progress.pop("started", None)
+        progress.get("failures", {}).pop(step.key, None)
         save_progress(top, progress)
     journal.write("round", ok=True, unit="locate", sent=True, result="released",
                   claim=claim["claim_id"], set_id=progress["seal"]["set_id"])
