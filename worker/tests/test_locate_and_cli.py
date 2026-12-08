@@ -715,6 +715,26 @@ class LocateRoundTest(LocateCase):
         self.assertEqual(json.loads((held / locate.CLAIM_JSON).read_text())["state"], "ended")
         self.assertNotEqual(fresh.workdirs[-1], held)
 
+    def test_the_exit_codes_are_run_package_py_s(self):
+        # the two copies of one contract: RP_RETRY/RP_NOT_RUN here, EXIT_RETRY/EXIT_NOT_RUN
+        # in run_package.py, read from its --help as a caller would
+        import re
+        import subprocess
+        repo = Path(__file__).resolve().parents[2]
+        script = repo / locate.RUN_PACKAGE
+        if not script.is_file():
+            self.skipTest("not in a WikiLean checkout")
+        shown = subprocess.run([sys.executable, str(script), "--help"], capture_output=True,
+                               text=True, timeout=120, env=locate.child_environment(None))
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        retry = re.search(r"^\s+([0-9]+)\s+try again later", shown.stdout, re.M)
+        not_run = re.search(r"^\s+([0-9]+)\s+--stage run stopped before any task ran",
+                            shown.stdout, re.M)
+        self.assertIsNotNone(retry, shown.stdout)
+        self.assertIsNotNone(not_run, shown.stdout)
+        self.assertEqual((int(retry.group(1)), int(not_run.group(1))),
+                         (locate.RP_RETRY, locate.RP_NOT_RUN))
+
     # ---- the checkout (N5) and the children's environment (N7) ------------------------
 
     def fetch_head(self, days_old: float) -> None:
