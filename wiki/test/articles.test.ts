@@ -275,7 +275,7 @@ describe("articles pages with the fixture store", () => {
     // By importance and per article: the passages that have a status, and four status columns.
     expect(html).toContain('<tr><th scope="row">High</th><td class="num">1</td><td class="num">3</td><td class="num" data-status="formalized">1</td>' +
       '<td class="num" data-status="statement_only">1</td><td class="num" data-status="partial">0</td><td class="num" data-status="not_formalized">1</td></tr>');
-    expect(html).toMatch(/<a href="\/articles\/1001\/Widget_lemma">Widget lemma<\/a><\/th><td class="articles-cov"><div class="articles-bar" role="img" aria-label="3 passages: 1 formalized, 1 statement only, 1 not formalized">/);
+    expect(html).toMatch(/<a href="\/articles\/1001\/Widget_lemma">Widget lemma<\/a><\/th><td class="articles-cov"><div class="articles-cov-line"><div class="articles-bar" role="img" aria-label="3 passages: 1 formalized, 1 statement only, 0 partial, 1 not formalized">/);
     expect(html).toContain('data-title="widget lemma" data-passages="3" data-formalized="1" data-has="formalized statement_only not_formalized" data-libraries="3" data-importance="high"');
     // By library: most passages first, then most complete locations, then by
     // name (FormalFrontier and TauCeti hold one passage each, and only
@@ -395,11 +395,29 @@ describe("articles pages with the fixture store", () => {
     }
   });
 
-  it("the list says a row's coverage in words as well as in colour, and counts its libraries", async () => {
+  // The declutter pass of 2026-12-09: a row is its title, its bar and ONE figure beside the
+  // bar, the formalized share. The count words that sat under every bar are gone, and every
+  // count they gave is still on the row: each segment's title, and the bar's accessible
+  // name, which gives all four counts, zeros too. The status chips over the list are the
+  // legend, so there is no separate Key fold.
+  it("the list says a row's coverage in one figure, with every count on the bar and its segments", async () => {
     const h = bound();
     const html = await (await get(h.env, "/articles")).text();
     const row = html.slice(html.indexOf('data-title="widget lemma"'), html.indexOf("</tr>", html.indexOf('data-title="widget lemma"')));
-    expect(row).toContain('<div class="articles-bar" role="img" aria-label="3 passages: 1 formalized, 1 statement only, 1 not formalized">');
+    expect(row).toContain('<div class="articles-bar" role="img" aria-label="3 passages: 1 formalized, 1 statement only, 0 partial, 1 not formalized">');
+    for (const title of ["1 formalized", "1 statement only", "1 not formalized"]) {
+      expect(row, title).toContain(`style="width:33.33%" title="${title}"></span>`);
+    }
+    expect(row).toContain('<span class="articles-pct" title="1 of 3 checked passages formalized">33%</span></div></td>');
+    const gadget = html.slice(html.indexOf('data-title="gadget (mathematics)"'), html.indexOf("</tr>", html.indexOf('data-title="gadget (mathematics)"')));
+    expect(gadget).toContain('aria-label="3 passages: 3 formalized, 0 statement only, 0 partial, 0 not formalized"');
+    expect(gadget).toContain('<span class="articles-pct" title="3 of 3 checked passages formalized">100%</span>');
+    // No count words under the bar, no Key fold: the chips carry the swatch, the sign, the word
+    // and, in their title, what the status means.
+    expect(html).not.toContain("articles-cov-words");
+    expect(html).not.toContain('class="wl-key"');
+    expect(html).toContain('title="Show only articles with at least one passage that is not formalized: searched every library and not found">' +
+      '<span class="articles-swatch" data-status="not_formalized" aria-hidden="true"></span>');
     expect(row).toContain('<td class="num">3</td>');
     expect(row).toContain('<td class="num"><span title="FormalFrontier · WidgetTheory, Mathlib, TauCeti">3 libraries</span></td>');
     // Four columns, each a sort key for the script; no per-status column and no chips.
@@ -4037,6 +4055,39 @@ describe("a build of both kinds of article", () => {
       '<td class="num" data-status="formalized">1</td><td class="num" data-status="statement_only">1</td>' +
       '<td class="num" data-status="partial">0</td><td class="num" data-status="not_formalized">1</td>' +
       '<td class="num" data-status="not_checked">0</td></tr>');
+  });
+
+  // A row with checked passages AND statements nothing has searched for: the bar is over the
+  // checked ones, its name gives all four counts and then the statements waiting, and the one
+  // figure beside it is the formalized share of the checked passages only.
+  it("a row's bar names the statements waiting after its four counts, and its share is of the checked ones", async () => {
+    const h = setup();
+    const files = articlesMixedFiles();
+    for (const [key, body] of files) {
+      if (!key.startsWith("articles/v1/index/")) continue;
+      const shard = JSON.parse(body) as { fields: string[]; articles: unknown[][] };
+      if (!shard.fields.includes("not_checked")) {
+        shard.fields.push("not_checked");
+        for (const row of shard.articles) row.push(0);
+      }
+      const at = (name: string) => shard.fields.indexOf(name);
+      for (const row of shard.articles) {
+        if (row[at("title")] !== "Widget lemma") continue;
+        row[at("not_checked")] = 2;
+        row[at("passages")] = Number(row[at("passages")]) + 2;
+      }
+      files.set(key, JSON.stringify(shard));
+    }
+    bindArticles(h.env, files);
+    const html = await (await get(h.env, "/articles")).text();
+    const row = html.slice(html.indexOf('data-title="widget lemma"'), html.indexOf("</tr>", html.indexOf('data-title="widget lemma"')));
+    expect(row).toContain('aria-label="3 checked passages: 1 formalized, 1 statement only, 0 partial, 1 not formalized; 2 not checked yet"');
+    expect(row).toContain('<span class="articles-pct" title="1 of 3 checked passages formalized">33%</span>');
+    expect(row).toContain('<td class="num">3 of 5 checked</td>');
+    // The row of statements alone has no share to give: its bar is the empty track.
+    const sprocket = html.slice(html.indexOf('data-not-checked="3"'), html.indexOf("</tr>", html.indexOf('data-not-checked="3"')));
+    expect(sprocket).toContain('aria-label="3 statements: none checked yet"');
+    expect(sprocket).not.toContain("articles-pct");
   });
 
   it("the summary box counts the checked passages and names the statements apart", () => {

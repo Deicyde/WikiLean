@@ -272,14 +272,16 @@ test("the legend filters by status, and the fold beside it by library", async ({
 
 // ---- the article list (the reader-polish pass, 2026-11-11) -----------------------------------
 
-test("each row of the list is a name, a bar, a passage count and how many libraries", async ({ page }) => {
+test("each row of the list is a name, a bar and its share, a passage count and how many libraries", async ({ page }) => {
   await page.goto("/articles");
   const row = page.locator("#articles-list tbody tr").filter({ hasText: "Widget lemma" });
   const cells = row.locator("td");
   await expect(cells).toHaveCount(3);
-  // The bar is one image whose name says what it is made of, so it is never colour alone.
+  // The bar is one image whose name says what it is made of — all four counts, since no
+  // count words sit beside it — so it is never colour alone; the one figure is the share.
   await expect(cells.nth(0).getByRole("img"))
-    .toHaveAccessibleName("3 passages: 1 formalized, 1 statement only, 1 not formalized");
+    .toHaveAccessibleName("3 passages: 1 formalized, 1 statement only, 0 partial, 1 not formalized");
+  await expect(cells.nth(0)).toHaveText("33%");
   await expect(cells.nth(1)).toHaveText("3");
   await expect(cells.nth(2)).toHaveText("3 libraries");
   await expect(cells.nth(2).locator("span")).toHaveAttribute("title", "FormalFrontier · WidgetTheory, Mathlib, TauCeti");
@@ -370,22 +372,36 @@ test("the dashboard filters its list as you type", async ({ page }) => {
 
 // The list is server-rendered and then kept live: a search for more than the rows the
 // server sent makes articles.js build them again from the index shards. A rebuilt row has
-// to be the row the server would have sent — the bar, the count words under it and their
-// status tokens — and the map Key above the list has to stay where it was. Both were lost
-// once (the finishing pass, 2026-11-19), so both are pinned here.
-test("a row rebuilt from the index shards is the row the server sent, and the Key stays", async ({ page }) => {
+// to be the row the server would have sent — the bar, its segments' titles, its accessible
+// name with all four counts, and the one figure beside it (the declutter pass of
+// 2026-12-09, which took the count words out from under every bar and the Key fold off the
+// page: the status chips are the legend). The rebuilt row was lost once (the finishing
+// pass, 2026-11-19), so it is pinned here.
+test("a row rebuilt from the index shards is the row the server sent: one figure, every count on the bar", async ({ page }) => {
   const errors = collectPageErrors(page);
   const cov = (p: Page) => p.locator("#articles-list tbody tr").filter({ hasText: "Widget lemma" }).locator("td.articles-cov");
   const shape = async (p: Page) => ({
     bar: await cov(p).locator(".articles-bar").getAttribute("aria-label"),
     segments: await attributes(cov(p).locator(".articles-seg"), "title"),
-    statuses: await attributes(cov(p).locator(".articles-cov-n"), "data-status"),
-    words: await cov(p).locator(".articles-cov-n").allTextContents(),
+    share: await cov(p).locator(".articles-pct").textContent(),
+    shareTitle: await cov(p).locator(".articles-pct").getAttribute("title"),
   });
   await page.goto("/articles");
-  await expect(page.locator(".wl-key")).toBeVisible();
-  await expect(cov(page).locator(".articles-cov-words")).toHaveText("✓1 formalized◐1 statement only∅1 not formalized");
+  await expect(page.locator(".wl-key")).toHaveCount(0);
+  await expect(page.locator(".articles-cov-words")).toHaveCount(0);
+  await expect(cov(page).locator(".articles-bar"))
+    .toHaveAccessibleName("3 passages: 1 formalized, 1 statement only, 0 partial, 1 not formalized");
   const sent = await shape(page);
+  expect(sent).toEqual({
+    bar: "3 passages: 1 formalized, 1 statement only, 0 partial, 1 not formalized",
+    segments: ["1 formalized", "1 statement only", "1 not formalized"],
+    share: "33%",
+    shareTitle: "1 of 3 checked passages formalized",
+  });
+  // The bar and its figure sit on one line, and no row grows a second line of count words.
+  const bar = await cov(page).locator(".articles-bar").boundingBox();
+  const pct = await cov(page).locator(".articles-pct").boundingBox();
+  expect(bar && pct && Math.abs((bar.y + bar.height / 2) - (pct.y + pct.height / 2)) <= 2).toBe(true);
   // A query the page the server sent cannot answer from its own rows: it rendered none at
   // all, so the script fetches the shards and builds the matching rows itself.
   await page.goto("/articles?q=zzzz");
@@ -393,10 +409,9 @@ test("a row rebuilt from the index shards is the row the server sent, and the Ke
   await page.getByLabel("Search covered articles").fill("widget");
   await expect(page.locator("#articles-list tbody tr")).toHaveCount(1);
   expect(await shape(page)).toEqual(sent);
-  // The glyphs are the server's own, which the page hands both scripts (STATUS_DATA).
-  await expect(cov(page).locator('.wl-tok[data-status="not_formalized"]')).toHaveText("∅");
-  await expect(page.locator(".wl-key")).toBeVisible();
-  await expect(page.locator('.wl-key .wl-tok[data-status="not_formalized"]')).toHaveText("∅");
+  // The legend is the status chips, with the server's own glyphs (STATUS_DATA), still there.
+  await expect(page.locator('.articles-chip[data-list="status:not_formalized"] .wl-tok')).toHaveText("∅");
+  await expect(page.locator(".wl-key")).toHaveCount(0);
   expect(errors).toEqual([]);
 });
 

@@ -794,18 +794,6 @@ function tok(status: SummaryStatus): string {
   return `<span class="wl-tok" data-status="${status}" aria-hidden="true">${STATUS[status].icon}</span>`;
 }
 
-// The map Key (the Terrain direction's one idea, transplanted): on every page that
-// shows a coverage bar, what each fill means, in words. Nobody has to guess a colour,
-// and "not checked yet" says plainly that it is not a kind of "not formalized".
-function mapKey(byStatus: Record<SummaryStatus, number>): string {
-  const rows = shownStatuses(byStatus).map((s) =>
-    `<li data-status="${s}">${swatch(s)}${tok(s)}<span><b>${text(STATUS[s].label)}</b>` +
-    `<span class="wl-key-mean">${text(READER_LEGEND[s])}</span></span></li>`).join("");
-  // Closed: the words are in every chip's title and in the "About this page" fold, and
-  // open it costs the list page 160px of first screen (the UX audit of 2026-12-02, item 3).
-  return `<details class="wl-key"><summary>Key</summary><ul>${rows}</ul></details>`;
-}
-
 // ---- quotes ----------------------------------------------------------------
 
 // The export quotes at most a passage's first QUOTE_MAX_WORDS words: the
@@ -1111,16 +1099,19 @@ function tableWrap(label: string, table: string): string {
 // The bar over the statuses a check can give (CHECKED_STATUSES): never a segment for passages
 // with no status, nor for statements no library has been searched for — the bar is how the
 // checked passages came out, and a statement nothing searched for is not a share of it.
-function statusBar(raw: Record<SummaryStatus, number>, one: string, many: string): string {
+// `all` names every status in the bar's accessible name, zeros too, for a bar that has no
+// count words beside it (the article list's rows): the name is then where the four counts
+// are, and `tail` adds what the bar leaves out ("; 3 not checked yet").
+function statusBar(raw: Record<SummaryStatus, number>, one: string, many: string, all = false, tail = ""): string {
   const counts = Object.fromEntries(CHECKED_STATUSES.map((s) => [s, count(raw?.[s])])) as Record<SummaryStatus, number>;
   const total = CHECKED_STATUSES.reduce((sum, s) => sum + counts[s], 0);
   if (total === 0) return "";
-  const label = CHECKED_STATUSES.filter((s) => counts[s]).map((s) => `${counts[s]} ${STATUS[s].plural}`).join(", ");
+  const label = CHECKED_STATUSES.filter((s) => all || counts[s]).map((s) => `${counts[s]} ${STATUS[s].plural}`).join(", ");
   const segments = CHECKED_STATUSES.filter((s) => counts[s]).map((s) => {
     const pct = ((counts[s] / total) * 100).toFixed(2);
     return `<span class="articles-seg" data-status="${s}" style="width:${pct}%" title="${attr(`${counts[s]} ${STATUS[s].plural}`)}"></span>`;
   }).join("");
-  return `<div class="articles-bar" role="img" aria-label="${attr(`${plural(total, one, many)}: ${label}`)}">${segments}</div>`;
+  return `<div class="articles-bar" role="img" aria-label="${attr(`${plural(total, one, many)}: ${label}${tail}`)}">${segments}</div>`;
 }
 
 // The same bar with nothing checked: the empty track, which says how many statements are
@@ -2727,19 +2718,16 @@ function listHeads(): string {
     ` data-sort="${col.key}" data-sort-title="${attr(col.title)}">${text(col.label)}</th>`).join("");
 }
 
-// Under a row's bar: its counts in words, each with its status token, so the row says
-// what the fills mean without the reader looking anything up (the Ledger list). A
-// status the article has none of is left out; "not checked yet" is counted apart from
-// every other status, because nothing has searched for those statements.
-function covWords(byStatus: Record<SummaryStatus, number>, notChecked: number): string {
-  const parts = CHECKED_STATUSES.filter((s) => count(byStatus[s]) > 0)
-    .map((s) => `<span class="articles-cov-n" data-status="${s}">${tok(s)}` +
-      `<span class="articles-n">${int(byStatus[s])}</span> ${text(STATUS[s].plural)}</span>`);
-  if (notChecked > 0) {
-    parts.push(`<span class="articles-cov-n" data-status="not_checked">${tok("not_checked")}` +
-      `<span class="articles-n">${int(notChecked)}</span> ${text(STATUS.not_checked.plural)}</span>`);
-  }
-  return parts.length ? `<span class="articles-cov-words">${parts.join("")}</span>` : "";
+// Beside a row's bar: ONE figure, the share of its checked passages that is formalized
+// (the declutter pass of 2026-12-09, which took the count words out from under every
+// bar). The counts themselves are each segment's title and the bar's accessible name;
+// the status chips above the list are the bar's legend. The column sorts by this share
+// (articles.js). An article with nothing checked has no share and shows none.
+function formalizedShare(byStatus: Record<SummaryStatus, number>, checked: number): string {
+  if (checked <= 0) return "";
+  const n = count(byStatus.formalized);
+  const pct = Math.round((100 * n) / checked);
+  return `<span class="articles-pct" title="${attr(`${n} of ${plural(checked, "checked passage", "checked passages")} formalized`)}">${pct}%</span>`;
 }
 
 // The LIBRARIES cell of an article no library holds a match in. "none" read as "nothing
@@ -2774,7 +2762,9 @@ function listRow(row: DashboardRow, libs: Map<string, LibraryView>, universeLibr
   // An article with statements nothing has searched for says how many of them are
   // checked, and its bar — over the checked ones, as the bar always is — is the empty
   // track when there are none (the statement-set design, section 3).
-  const bar = statusBar(byStatus, notChecked ? "checked passage" : "passage", notChecked ? "checked passages" : "passages")
+  // The bar names all four counts (zeros too), since no count words sit beside it any more.
+  const bar = statusBar(byStatus, notChecked ? "checked passage" : "passage", notChecked ? "checked passages" : "passages",
+    true, notChecked ? `; ${int(notChecked)} ${STATUS.not_checked.plural}` : "")
     || (notChecked > 0 ? emptyStatusBar(notChecked) : `<span class="articles-muted">no status yet</span>`);
   const has = ARTICLE_STATUSES.filter((s) => count(byStatus[s]) > 0);
   return `<tr data-title="${attr(foldTitle(row.title))}" data-passages="${int(checked)}" data-formalized="${int(byStatus.formalized)}"` +
@@ -2782,7 +2772,7 @@ function listRow(row: DashboardRow, libs: Map<string, LibraryView>, universeLibr
     ` data-has="${attr(has.join(" "))}"` +
     ` data-libraries="${int(ids.length)}" data-importance="${attr(String(row.importance ?? ""))}">` +
     `<th scope="row"><a href="${attr(row.href)}">${text(row.title)}</a></th>` +
-    `<td class="articles-cov">${bar}${covWords(byStatus, notChecked)}</td>` +
+    `<td class="articles-cov"><div class="articles-cov-line">${bar}${formalizedShare(byStatus, checked)}</div></td>` +
     `<td class="num">${notChecked > 0 ? `${int(checked)} of ${int(shown)} checked` : int(checked)}</td>` +
     `<td class="num">${ids.length ? `<span title="${attr(names)}">${plural(ids.length, "library", "libraries")}</span>`
       : emptyLibraryCell(checked, notChecked, universeLibraries)}</td></tr>`;
@@ -2793,6 +2783,10 @@ function listRow(row: DashboardRow, libs: Map<string, LibraryView>, universeLibr
 // reads data-list and sets aria-pressed). Progressive enhancement — without the script
 // the list is still the whole list, in title order, so the chips do nothing and the page
 // is not broken by them; the script is what makes them filter.
+// The status chips are also the bars' legend — each carries its fill's swatch, its sign and
+// its word, and its title says what the status means — so the list has no separate Key
+// fold (the declutter pass of 2026-12-09); the long form is the About fold's "What the
+// colours mean".
 function listFilters(statuses: SummaryStatus[]): string {
   const chips = statuses.map((s) =>
     `<button type="button" class="articles-chip" data-list="status:${s}" data-status="${s}" aria-pressed="false"` +
@@ -2955,7 +2949,6 @@ ${about}
 <form class="articles-search" method="get" action="/articles" role="search"><label for="articles-q">Search covered articles</label> <input id="articles-q" name="q" type="search" value="${attr(q)}" maxlength="200" autocomplete="off" placeholder="e.g. prime number"> <button type="submit">Search</button></form>
 ${listFilters(buildStatuses)}
 <p class="articles-count" id="articles-count" role="status">${showing}</p>
-${mapKey(byStatus)}
 ${tableWrap("Articles", `<table class="articles-table articles-list" id="articles-list" data-total="${int(total)}" data-shards="${attr(shards.join(" "))}" data-universe-libraries="${int(current.universe.libraries)}" data-library-names="${attr(libraryNames)}"><thead><tr>${listHeads()}</tr></thead><tbody>
 ${list}
 </tbody></table>`)}

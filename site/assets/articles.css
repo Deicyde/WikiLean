@@ -313,10 +313,11 @@
 .articles-list tbody th a:hover { color: var(--accent); text-decoration: underline; }
 .articles-list thead th.num { white-space: normal; min-width: 4em; }
 .articles-list .articles-cov { width: 34%; min-width: 150px; }
-.articles-list .articles-cov .articles-bar { margin: 0 0 5px; }
-.articles-cov-words { display: flex; flex-wrap: wrap; gap: 2px var(--s3); font: var(--t-xs)/1.5 var(--sans); color: var(--muted); }
-.articles-cov-n { display: inline-flex; align-items: center; gap: var(--s1); color: var(--st-ink); white-space: nowrap; }
-.articles-cov-n .wl-tok { font-size: 10px; }
+/* The bar and its one figure (the formalized share) on one line; the counts are the
+   segments' titles and the bar's accessible name. */
+.articles-cov-line { display: flex; align-items: center; gap: var(--s2); }
+.articles-list .articles-cov .articles-bar { flex: 1 1 auto; min-width: 0; margin: 0; }
+.articles-pct { flex: none; min-width: 3.2em; text-align: right; font: 600 var(--t-xs)/1.5 var(--sans); color: var(--c-formalized-ink); font-variant-numeric: tabular-nums; }
 .articles-list .articles-libtag { margin: 0 0 2px; }
 /* A sortable column head: plain text without the script, a button with it
    (articles.js wraps the head's words), and an arrow for the column in force. */
@@ -365,6 +366,9 @@
   .articles-src { margin-left: 0; flex-basis: 100%; }
   .articles-strip-h { flex-basis: 100%; }
   .articles-search input { font-size: 16px; max-width: none; }
+  /* With no count words under it the bar needs little room: the share beside it is the figure. */
+  .articles-list .articles-cov { width: auto; min-width: 96px; }
+  .articles-list th, .articles-list td { padding-right: var(--s2); }
   .articles-fb-form textarea { font-size: 16px; }
   .articles-sig { font-size: 11.5px; padding: 5px 7px; line-height: 1.45; }
   .articles-sig code { padding-left: 2ch; text-indent: -2ch; }
