@@ -44,6 +44,7 @@
 import { SITE_TOOLS } from "./site-nav.js";
 import { contextStrip, siteHeader, THEME_BOOTSTRAP } from "./site-shell.js";
 import { htmlEscape } from "./engine/html.js";
+import { litgraphDeclHref, litgraphPageHref } from "./litgraph.js";
 import { passageTextHtml, quoteFragment, quoteSegments, renderQuote } from "./articles-math.js";
 import { SEARCHBOX_CSS, SEARCHBOX_HTML, SEARCHBOX_SCRIPT } from "./engine/searchbox.js";
 import type { AuthUser } from "./auth.js";
@@ -1743,6 +1744,10 @@ function locationCard(m: MergedLocation, ctx: CardContext, passageKey = ""): str
   const line = count(loc.line), end = count(loc.end_line);
   const lines = end && end !== line ? `lines ${line}–${end}` : `line ${line}`;
   const community = m.origin === "community";
+  // The declaration's node in LitGraph, beside its source link; a community card,
+  // which names no place in the source, has neither (litgraph.ts).
+  const declarationName = String(loc.declaration ?? "");
+  const graph = community ? null : litgraphDeclHref(info.repo, declarationName);
   const verdict = ctx.verdicts.get(loc.location_key);
   // Confirm and Report are a verdict on a SEALED location: they seed the
   // benchmark and their provenance CHECK keeps them human labels. A community
@@ -1769,7 +1774,7 @@ function locationCard(m: MergedLocation, ctx: CardContext, passageKey = ""): str
 <code class="articles-commit" title="${attr(`commit ${loc.commit}`)}">@${text(short)}</code>
 <span class="articles-ps${proof.alert ? " is-alert" : ""}" data-proof="${attr(loc.proof_status)}" title="${attr(capital(proof.phrase))}">${proof.alert ? `<span aria-hidden="true">! </span>` : ""}${text(proof.label)}</span>
 ${src ? `<a class="articles-src" href="${attr(src)}" rel="noopener" target="_blank">Source @${text(short)}<span aria-hidden="true"> ↗</span><span class="articles-sr"> (opens ${text(info.name)} at commit ${text(short)}, ${text(lines)})</span></a>` : `<span class="articles-src is-none">No source link</span>`}
-</div>`;
+${graph ? `<a class="articles-litgraph" href="${attr(graph)}" rel="noopener">LitGraph<span class="articles-sr"> (opens ${text(declarationName)} in LitGraph)</span></a>\n` : ""}</div>`;
   const classes = `articles-card${community ? " is-community" : ""}${m.state === "removed" ? " is-removed" : ""}`;
   const foot = `${feedback}${cardActions(m, ctx, passageKey)}`;
   return `<article class="${classes}" data-library="${attr(loc.library)}" data-relation="${attr(loc.relation)}" data-proof="${attr(loc.proof_status)}"${m.tag ? ` data-origin="${attr(m.origin)}" data-state="${attr(m.state)}"` : ""}>
@@ -2395,6 +2400,8 @@ function articleParts(input: ArticlePageInput) {
       `Wikipedia revision ${revisionLink}, pinned: the text here is that revision, not today&#x27;s article.`,
       ...(assessed ? [text(assessed)] : []),
       ...(wikileanSlug ? [`<a href="/${attr(encodeURIComponent(wikileanSlug))}">Annotated article on WikiLean</a>.`] : []),
+      // The article's own node in LitGraph (litgraph.ts).
+      `<a class="articles-litgraph" href="${attr(litgraphPageHref(count(article.pageid)))}" rel="noopener">Open in LitGraph</a>.`,
       lead,
     ]) + centralRow + subjectRow },
     { h: "What the colours mean", body: colourLegend(byStatus) },
