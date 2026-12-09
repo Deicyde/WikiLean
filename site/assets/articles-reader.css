@@ -213,6 +213,28 @@ mark.atl.is-off, mark.atl.is-off .mwe-math-element-block { background: none; bor
 .atlr-stepbtn:disabled { opacity: .45; cursor: default; }
 .atlr-pos { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .atlr-h2 { margin: 0 0 4px; }
+/* The index's head: the section in view (or "Passages" for the full list) and, beside it, the
+   one control that switches between the two, a quiet text button as the viewer's back link is. */
+.atlr-index-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--s2); }
+.atlr-index-head .atlr-h2 { min-width: 0; overflow-wrap: anywhere; }
+.atlr-index-head .atlr-h2:focus { outline: none; }
+.atlr-index-head .atlr-h2:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.atlr-scope, .atlr-jump-btn { flex: none; padding: 2px 6px; margin-right: -6px; border: 0; border-radius: 3px; background: none; color: var(--accent); font: var(--t-xs)/1.6 var(--sans); cursor: pointer; white-space: nowrap; }
+.atlr-scope:hover, .atlr-jump-btn:hover { background: var(--accent-soft); }
+.atlr-index-meta { margin: 0 0 var(--s2); font: var(--t-xs)/1.6 var(--sans); color: var(--muted); }
+/* In view, the list is the section's rows alone: the heading above already names the section. */
+.atlr-index.is-inview .atlr-group-h { display: none; }
+.atlr-index.is-inview .atlr-group + .atlr-group { margin-top: 0; }
+.atlr-toc .atlr-away { display: none; }
+.atlr-jump { margin: var(--s2) 0 0; font: var(--t-xs)/1.6 var(--sans); color: var(--muted); }
+.atlr-jump p { margin: 0 0 var(--s1); }
+.atlr-jump-row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--s1) var(--s3); }
+.atlr-jump-btn { margin: 0 -6px; }
+/* The legend, at the foot of the list as the viewer has it: each status's swatch, as in the
+   rows, beside its word. Colour is never alone: the swatch's stroke differs per status too. */
+.atlr-legend { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s4); margin: var(--s4) 0 0; padding: var(--s3) 0 0; border-top: 1px solid var(--line); list-style: none; font: var(--t-xs)/1.6 var(--sans); color: var(--muted); }
+.atlr-legend li { display: inline-flex; align-items: center; gap: 6px; }
+.atlr-legend .atlr-swatch { margin: 0; }
 .atlr-missing { margin: 4px 0 8px; padding: 6px 10px; border: 1.5px dashed var(--c-partial); border-radius: 6px; color: var(--c-partial-ink); font-size: 13px; }
 .atlr-toc { margin: 8px 0 0; }
 .atlr-groups, .atlr-rows { list-style: none; margin: 0; padding: 0; }
@@ -246,10 +268,11 @@ mark.atl.is-off, mark.atl.is-off .mwe-math-element-block { background: none; bor
 .atlr-row-lead .articles-ns { color: var(--faint); }
 .atlr-row-lead .articles-decl b { color: var(--ink); font-weight: 600; }
 .atlr-row-note { color: var(--c-partial-ink); }
-/* The stepper's keys are advertised at the HEAD of the index, before a passage is
-   picked — at its foot they sat below the whole list and nobody scrolling for a
-   passage ever reached them (the UX audit of 2026-12-02, quick win 10). */
-.atlr-keys { margin: 0 0 var(--s3); font: var(--t-xs)/1.6 var(--sans); color: var(--muted); }
+/* The stepper's keys, under the legend. The UX audit of 2026-12-02 (quick win 10) moved them
+   to the head of the index because at the foot of the whole list nobody scrolling for a passage
+   reached them; the list in view is one section's few rows, so its foot is on screen again, and
+   the head is the section's name and counts, as the viewer's is. */
+.atlr-keys { margin: var(--s2) 0 var(--s3); font: var(--t-xs)/1.6 var(--sans); color: var(--muted); }
 .atlr-keys kbd { display: inline-block; min-width: 1.2em; padding: 0 4px; border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: 3px; background: var(--surface); font: 11px/1.5 var(--mono); text-align: center; }
 .atlr-panel .articles-legend-rel { margin-top: 10px; }
 
@@ -299,7 +322,7 @@ mark.atl.is-off, mark.atl.is-off .mwe-math-element-block { background: none; bor
   .atlr-js .atlr-close { position: absolute; right: 10px; top: 13px; padding: 0 9px; font-size: 14px; line-height: 24px; }
   .atlr-js .atlr-nav { top: 0; margin: 0 -16px 8px; padding: 14px 54px 6px 16px; }
   .atlr-js .atlr-index { padding-top: 14px; }
-  .atlr-js .atlr-index .atlr-h2 { padding-right: 44px; }
+  .atlr-js .atlr-index .atlr-index-head { padding-right: 44px; }
   /* The passage's text is in the article just above the sheet: the sheet goes straight to its status and cards. */
   .atlr-js .atlr-pp.atlr-in-text .atlr-clamp, .atlr-js .atlr-pp.atlr-in-text .atlr-more { display: none; }
   /* With the sheet open the header keeps its one row; the strip comes back when it closes. */

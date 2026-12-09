@@ -3514,6 +3514,27 @@ describe("the article reader", () => {
     expect(section(reader, "91aa02de")).toContain('<details class="atlr-related"><summary class="articles-related-h">Related, but states something else (1)</summary>');
   });
 
+  // The panel follows the reader (2026-12-09): the script turns the index into the section in
+  // view. The server writes what it needs — the scope button and the counts line, hidden until
+  // the script shows them — and the legend at the list's foot, before the keys.
+  it("writes the index's head, its hidden scope control and the legend at the list's foot", async () => {
+    const h = withReader();
+    const html = await (await get(h.env, WIDGET_PATH)).text();
+    expect(html).toContain('<div class="atlr-index-head"><h2 class="articles-h2 atlr-h2" id="atlr-h-index" tabindex="-1">Passages</h2>' +
+      '<button type="button" class="atlr-scope" id="atlr-scope" hidden>All 3 passages</button></div>\n' +
+      '<p class="atlr-index-meta" id="atlr-index-meta" hidden></p>');
+    expect(html).toContain('<ul class="atlr-legend" aria-label="What the marks mean"><li title="Formalized: ');
+    for (const [status, word] of [["formalized", "Formalized"], ["statement_only", "Statement only"], ["partial", "Partial"], ["not_formalized", "Not formalized"]]) {
+      expect(html).toMatch(new RegExp(`<li title="${word}: [^"]+"><span class="atlr-swatch" data-status="${status}" aria-hidden="true"></span>${word}</li>`));
+    }
+    // A page with nothing unchecked offers no "Not checked yet" in its legend.
+    expect(html.slice(html.indexOf('class="atlr-legend"'), html.indexOf("</ul>", html.indexOf('class="atlr-legend"')))).not.toContain("Not checked");
+    const at = (needle: string) => html.indexOf(needle);
+    expect(at('<nav class="atlr-toc"')).toBeLessThan(at('<div class="atlr-jump" id="atlr-jump" hidden></div>'));
+    expect(at('<div class="atlr-jump"')).toBeLessThan(at('<ul class="atlr-legend"'));
+    expect(at('<ul class="atlr-legend"')).toBeLessThan(at('<p class="atlr-keys">'));
+  });
+
   // The declutter pass of 2026-12-09: a row's visible text is a one-line excerpt, so its
   // title is the whole passage — never a head of it cut at 220 characters, as it was while
   // the row showed two lines of its own.
@@ -3995,11 +4016,13 @@ describe("the article reader on a statement-only article", () => {
       expect(html, hex).toContain(`id="atlr-pp-${hex}" data-p="${hex}" data-status="not_checked"`);
     }
     expect(html).toContain("Select a highlighted statement to read it on its own; no library has been searched for it yet.");
-    expect(html).toContain('<h2 class="articles-h2 atlr-h2" id="atlr-h-index">Statements</h2>');
+    expect(html).toContain('<h2 class="articles-h2 atlr-h2" id="atlr-h-index" tabindex="-1">Statements</h2>' +
+      '<button type="button" class="atlr-scope" id="atlr-scope" hidden>All 3 statements</button>');
     expect(html).toContain("3 statements <span aria-hidden=\"true\">▴</span>");
     expect(html).toContain('aria-label="Statements cut from this article"');
-    // Each index row takes the neutral swatch and says the status to a screen reader.
-    expect(html.match(/<span class="atlr-swatch" data-status="not_checked" aria-hidden="true"><\/span>/g)).toHaveLength(3);
+    // Each index row takes the neutral swatch and says the status to a screen reader; the
+    // panel's legend has the fourth.
+    expect(html.match(/<span class="atlr-swatch" data-status="not_checked" aria-hidden="true"><\/span>/g)).toHaveLength(4);
     expect(html).toContain('<span class="articles-sr">Not checked yet: </span>');
     // A row's lead names the declaration: a statement nothing searched for has none, so its
     // row has no lead line at all (and never an absence's words).

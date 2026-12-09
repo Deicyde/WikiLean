@@ -679,6 +679,113 @@ test.describe("the article reader", () => {
     });
   }
 
+  // The panel follows the reader, as the Formal Companions viewer's summary of the page in view
+  // does (2026-12-09): with nothing selected it names the article's section in view, counts its
+  // passages, lists their rows, and the address names the section. The Gizmo theorem
+  // (test/helpers/articles.ts longReaderFiles) is long enough to scroll through its sections.
+  const GIZMO = "/articles/1007/Gizmo_theorem";
+  // The heading near the top of the window, well above the reading line (a third of the way down).
+  const scrollToHeading = (page: Page, id: string) => page.evaluate(
+    `(() => { const h = document.getElementById(${JSON.stringify(id)}); window.scrollTo(0, h.getBoundingClientRect().top + window.scrollY - 160); })()`);
+  const shownRows = (page: Page) => page.locator("#atlr-index a.atlr-row:visible");
+
+  test("with nothing selected the panel names the section in view and follows the reader down the article", async ({ page }) => {
+    const errors = collectPageErrors(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(GIZMO);
+    const heading = page.locator("#atlr-h-index");
+    const meta = page.locator("#atlr-index-meta");
+    await expect(heading).toHaveText("Lead");
+    await expect(meta).toHaveText("2 passages · 1 formalized");
+    await expect(shownRows(page)).toHaveCount(2);
+    expect(await attributes(shownRows(page), "data-p")).toEqual(["7a01c0de", "7a02c0de"]);
+    // The heading names the section, so the list's own group headings are not shown with it.
+    await expect(page.locator("#atlr-index .atlr-group-h:visible")).toHaveCount(0);
+    await expect(page).toHaveURL(new RegExp(`${GIZMO}$`));
+    await scrollToHeading(page, "Properties");
+    await expect(heading).toHaveText("Properties");
+    await expect(meta).toHaveText("3 passages · 2 formalized");
+    expect(await attributes(shownRows(page), "data-p")).toEqual(["7a05c0de", "7a06c0de", "7a07c0de"]);
+    await expect(page).toHaveURL(new RegExp(`${GIZMO}#Properties$`));
+    // A section with no passage says so, and offers the nearest ones that have some.
+    await scrollToHeading(page, "History");
+    await expect(heading).toHaveText("History");
+    await expect(meta).toHaveText("No passages in this section");
+    await expect(shownRows(page)).toHaveCount(0);
+    await expect(page.locator("#atlr-jump .atlr-jump-btn")).toHaveText(["‹ Properties", "Generalizations ›"]);
+    await expect(page.getByRole("button", { name: "Next section with passages: Generalizations" })).toBeVisible();
+    await page.getByRole("button", { name: "Next section with passages: Generalizations" }).click();
+    await expect(heading).toHaveText("Generalizations");
+    await expect(heading).toBeFocused();
+    await expect(meta).toHaveText("1 passage · 0 formalized");
+    expect(await attributes(shownRows(page), "data-p")).toEqual(["7a08c0de"]);
+    // Back at the top, the lead, and an address with no section.
+    await page.evaluate("window.scrollTo(0, 0)");
+    await expect(heading).toHaveText("Lead");
+    await expect(page).toHaveURL(new RegExp(`${GIZMO}$`));
+    expect(errors).toEqual([]);
+  });
+
+  test("the full list is one press away and remembered, and a passage goes back to the section in view", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(GIZMO);
+    const scope = page.locator("#atlr-scope");
+    await expect(scope).toHaveText("All 8 passages");
+    await scope.click();
+    await expect(page.locator("#atlr-h-index")).toHaveText("Passages");
+    await expect(page.locator("#atlr-index-meta")).toBeHidden();
+    await expect(shownRows(page)).toHaveCount(8);
+    await expect(page.locator("#atlr-index .atlr-group-h:visible")).toHaveText(["Lead", "Definitions", "Properties", "Generalizations"]);
+    await expect(scope).toHaveText("Only the section in view");
+    await expect(scope).toBeFocused();
+    await page.reload();
+    await expect(shownRows(page)).toHaveCount(8);
+    await page.locator("#atlr-scope").click();
+    await expect(page.locator("#atlr-h-index")).toHaveText("Lead");
+    expect(await page.evaluate("localStorage.getItem('wl-atlr-list')")).toBe("view");
+    // With nothing selected the arrow keys start in the section in view.
+    await scrollToHeading(page, "Properties");
+    await expect(page.locator("#atlr-h-index")).toHaveText("Properties");
+    await page.keyboard.press("ArrowRight");
+    await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-7a05c0de");
+    await expect(page.locator("#atlr-back")).toHaveText("← Properties");
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#atlr-h-index")).toHaveText("Properties");
+    await expect(page).toHaveURL(new RegExp(`${GIZMO}#Properties$`));
+  });
+
+  test("the panel's legend, at its foot, says each status in words beside its mark", async ({ page }) => {
+    await page.goto(WIDGET);
+    const legend = page.locator("#atlr-index ul.atlr-legend");
+    await expect(legend).toBeVisible();
+    await expect(legend).toHaveAttribute("aria-label", "What the marks mean");
+    await expect(legend.locator("li")).toHaveText(["Formalized", "Statement only", "Partial", "Not formalized"]);
+    await expect(legend.locator("li").first()).toHaveAttribute("title", /^Formalized: a Lean declaration states it/);
+    await expect(legend.locator(".atlr-swatch[aria-hidden=true]")).toHaveCount(4);
+    // Under the list, as the viewer has it.
+    const below = await page.evaluate(`!!(document.querySelector(".atlr-toc").compareDocumentPosition(document.querySelector(".atlr-legend")) & 4)`);
+    expect(below).toBe(true);
+  });
+
+  test("the keyboard moves through the section in view in order, past the rows it does not show", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(GIZMO);
+    await page.locator("#atlr-scope").focus();
+    await page.keyboard.press("Tab");
+    await expect(page.locator('a.atlr-row[data-p="7a01c0de"]')).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(page.locator('a.atlr-row[data-p="7a02c0de"]')).toBeFocused();
+    // The next stop is the relation legend under the list, not a row of another section.
+    await page.keyboard.press("Tab");
+    await expect(page.locator("#atlr-index .articles-legend-rel > summary")).toBeFocused();
+    // Enter on a row selects it and moves focus to its heading; Esc comes back to the row.
+    await page.locator('a.atlr-row[data-p="7a02c0de"]').focus();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#atlr-pp-h-7a02c0de")).toBeFocused();
+    await page.locator("#atlr-back").click();
+    await expect(page.locator('a.atlr-row[data-p="7a02c0de"]')).toBeFocused();
+  });
+
   // The UX audit of 2026-12-02, item 1 (B1/B2): the index used to render quote.exact, the
   // record format's twelve-word head, so most rows read as sentences cut mid-clause. It now
   // renders the whole passage the store carries, and an ellipsis marks a cut and nothing else.
@@ -768,9 +875,13 @@ test.describe("the article reader", () => {
     await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-91aa02de");
     await expect(panelPassage(page).locator(".articles-absence")).toContainText("Searched 5 libraries");
     await expect(page.locator("#atlr-pos")).toHaveText("2 of 3");
-    await page.getByRole("button", { name: "← All passages" }).click();
+    // Back goes to the section in view, which it names; the address names that section too,
+    // and no longer the passage.
+    const back = page.locator("#atlr-back");
+    await expect.poll(async () => (await back.textContent()) === `← ${await page.locator("#atlr-h-index").textContent()}`).toBe(true);
+    await back.click();
     await expect(page.locator("#atlr-index")).toBeVisible();
-    await expect(page).toHaveURL(new RegExp(`${WIDGET}$`));
+    await expect(page).not.toHaveURL(/#p-/);
     expect(errors).toEqual([]);
   });
 
@@ -816,6 +927,8 @@ test.describe("the article reader", () => {
   test("a passage row is one line, carries its words in full, and unfolds on keyboard focus", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(WIDGET);
+    // Every row, not only the section in view's.
+    await page.locator("#atlr-scope").click();
     const row = page.locator('a.atlr-row[data-p="91aa02de"]');
     // The whole passage is the excerpt's title, not the link's: on the link it was also the
     // link's description, and a screen reader read the passage twice.
@@ -920,6 +1033,9 @@ test.describe("the article reader", () => {
     await expect(page.locator("#atlr-missing")).toHaveText("No passage #0c4d77b1 on this page; here are its passages.");
     await expect(page.locator("#atlr-article")).toContainText("It is conjectured that every balanced widget is the image of a regular one.");
     await expect(page.locator("#atlr-index")).toBeVisible();
+    // "Here are its passages" is all of them, not the section the page opened at.
+    await expect(page.locator("#atlr-h-index")).toHaveText("Passages");
+    await expect(page.locator("#atlr-index a.atlr-row:visible")).toHaveCount(3);
     // The index row of a passage selects it.
     await page.locator('a.atlr-row[data-p="91aa02de"]').click();
     await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-91aa02de");
@@ -964,6 +1080,11 @@ test.describe("the article reader", () => {
     await expect(page.locator('.articles-key .articles-chip[data-filter="status:not_formalized"]')).toHaveAttribute("aria-pressed", "true");
     await expect(page.locator("#atlr-filter-text")).toHaveText("Showing 1 of 3 passages: Not formalized.");
     await expect(page.locator("#atlr-article mark.atl.is-off")).toHaveCount(4);
+    // The section in view (the lead) has no such passage: the panel says so and points to the one that has.
+    await expect(page.locator("a.atlr-row:visible")).toHaveCount(0);
+    await expect(page.locator("#atlr-jump")).toContainText("None of them matches the filter.");
+    await expect(page.locator("#atlr-jump .atlr-jump-btn")).toHaveText(["Definitions ›"]);
+    await page.locator("#atlr-scope").click();
     await expect(page.locator("a.atlr-row:visible")).toHaveCount(1);
     const off = page.locator('#atlr-article mark.atl[data-p="3fa91c07"]');
     // No wash once its transition has run.
@@ -974,7 +1095,7 @@ test.describe("the article reader", () => {
     await page.locator('#atlr-article mark.atl[data-p="91aa02de"]').click();
     await expect(page.locator("#atlr-pos")).toHaveText("1 of 1");
     await expect(page.locator("#atlr-next")).toBeDisabled();
-    await page.getByRole("button", { name: "← All passages" }).click();
+    await page.locator("#atlr-back").click();
     await page.getByRole("button", { name: "Show all passages" }).click();
     await expect(page.locator("#atlr-article mark.atl.is-off")).toHaveCount(0);
   });

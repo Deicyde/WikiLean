@@ -62,8 +62,8 @@ export const ARTICLES_CSS = "/assets/articles.css?v=22";
 export const ARTICLES_JS = "/assets/articles.js?v=16";
 // The article reader (articlesReaderPage) and the view switch on its card list: bump with any
 // change to site/assets/articles-reader.{css,js}.
-export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=17";
-export const ARTICLES_READER_JS = "/assets/articles-reader.js?v=11";
+export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=18";
+export const ARTICLES_READER_JS = "/assets/articles-reader.js?v=12";
 // The shared layer (the restyle of 2026-11-19): the token set, the one site header and
 // the status token. home.ts and pages.ts pin the same version.
 const STYLE_CSS = "/assets/style.css?v=13";
@@ -2579,6 +2579,15 @@ function readerIndex(passages: ArticlesPassage[], placed: Set<string>, ctx: Card
     `<li class="atlr-group"><h3 class="atlr-group-h">${text(group.label)}</h3><ol class="atlr-rows">${group.rows.join("")}</ol></li>`).join("")}</ol>`;
 }
 
+// The panel's legend, at its foot as the Formal Companions viewer has it: the row swatch of each
+// status the page offers, beside its word, so the marks in the list and in the text read without
+// the article head's chips. Its title says what the status means.
+function readerLegend(statuses: SummaryStatus[]): string {
+  return `<ul class="atlr-legend" aria-label="What the marks mean">${statuses.map((s) =>
+    `<li title="${attr(`${STATUS[s].label}: ${READER_LEGEND[s]}`)}"><span class="atlr-swatch" data-status="${s}" aria-hidden="true"></span>` +
+    `${text(STATUS[s].label)}</li>`).join("")}</ul>`;
+}
+
 // The article reader (docs/ARTICLES.md, "Reader"): the pinned revision, readable as the article,
 // each passage highlighted by status in its text (the store's marks, build_store --reader-html),
 // and a side panel (a bottom sheet on a phone) that lists the passages and, for the one
@@ -2646,10 +2655,13 @@ ${html}
 <div class="atlr-sheet-head"><span class="atlr-handle" aria-hidden="true"></span><button type="button" class="atlr-close" id="atlr-close" aria-label="Close the panel">✕</button></div>
 <div class="atlr-nav" id="atlr-nav" hidden><button type="button" class="atlr-back" id="atlr-back">← All passages</button><span class="atlr-step"><button type="button" class="atlr-stepbtn" id="atlr-prev" aria-label="Previous passage">‹</button><span class="atlr-pos" id="atlr-pos" aria-live="polite"></span><button type="button" class="atlr-stepbtn" id="atlr-next" aria-label="Next passage">›</button></span></div>
 <div class="atlr-index" id="atlr-index">
-<h2 class="articles-h2 atlr-h2" id="atlr-h-index">${unchecked ? "Statements" : "Passages"}</h2>
-<p class="atlr-keys"><kbd>←</kbd> <kbd>→</kbd> previous and next passage · <kbd>Esc</kbd> back to this list</p>
+<div class="atlr-index-head"><h2 class="articles-h2 atlr-h2" id="atlr-h-index" tabindex="-1">${unchecked ? "Statements" : "Passages"}</h2><button type="button" class="atlr-scope" id="atlr-scope" hidden>${text(`All ${n} ${n === 1 ? noun.one : noun.many}`)}</button></div>
+<p class="atlr-index-meta" id="atlr-index-meta" hidden></p>
 <p class="atlr-missing" id="atlr-missing" role="status" hidden></p>
 <nav class="atlr-toc" aria-labelledby="atlr-h-index">${readerIndex(passages, placed, ctx)}</nav>
+<div class="atlr-jump" id="atlr-jump" hidden></div>
+${readerLegend(statuses)}
+<p class="atlr-keys"><kbd>←</kbd> <kbd>→</kbd> previous and next passage · <kbd>Esc</kbd> back to this list</p>
 ${overlayRow}${agreement ? `${agreement}\n` : ""}${readerRelations}
 <p class="articles-data">Data: ${dataLinks(article)} · <a href="${attr(selfHref)}?view=cards">card list</a></p>
 ${user ? `<p class="articles-muted articles-fb-help">Confirm says the link is right as stated (library, declaration and relation); Report says it is wrong. A report can carry a short note, which the WikiLean maintainers read when they audit the locate and challenge runs.</p>` : ""}
