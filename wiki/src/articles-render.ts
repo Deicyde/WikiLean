@@ -62,7 +62,7 @@ export const ARTICLES_CSS = "/assets/articles.css?v=19";
 export const ARTICLES_JS = "/assets/articles.js?v=14";
 // The article reader (articlesReaderPage) and the view switch on its card list: bump with any
 // change to site/assets/articles-reader.{css,js}.
-export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=16";
+export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=17";
 export const ARTICLES_READER_JS = "/assets/articles-reader.js?v=11";
 // The shared layer (the restyle of 2026-11-19): the token set, the one site header and
 // the status token. home.ts and pages.ts pin the same version.
@@ -2526,9 +2526,9 @@ function readingOrder(passages: ArticlesPassage[], html: string): ArticlesPassag
 
 // The panel's index with nothing selected: the passages under the article's section headings,
 // in reading order, each row its status, its first words and its lead declaration. A row's
-// words wrap and are cut at a word, never in the middle of one (articles-reader.css clamps
-// them to two lines), and the row's title carries the whole of what the quote has, for a
-// reader who hovers or focuses it.
+// words are clamped to one line (articles-reader.css), where the browser's ellipsis may cut the
+// last word but never a formula, and the row's title carries the whole of what the quote
+// has, for a reader who hovers it; a keyboard focus unfolds it.
 function readerIndex(passages: ArticlesPassage[], placed: Set<string>, ctx: CardContext): string {
   const groups: { label: string; rows: string[] }[] = [];
   for (const passage of passages) {
@@ -2540,7 +2540,7 @@ function readerIndex(passages: ArticlesPassage[], placed: Set<string>, ctx: Card
     // The passage as the store holds it — the whole sentence (--passage-text) — and only
     // where the store has none the quote, which the record format caps at twelve words and
     // so cuts mid-clause; a cut quote says so with the same ellipsis the card gives it.
-    // The row itself is clamped to two lines by the stylesheet, which is where a long
+    // The row itself is clamped to one line by the stylesheet, which is where a long
     // sentence's ellipsis comes from: a mark is shown exactly where text was cut.
     const full = ctx.texts.get(passage) ?? null;
     const rowText = full !== null

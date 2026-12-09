@@ -736,6 +736,35 @@ test.describe("the article reader", () => {
     expect((await style(text)).clamp).toBe("none");
   });
 
+  // The one-line clamp never cuts a formula: one that does not fit on the excerpt's line moves
+  // whole behind the ellipsis, so the excerpt never reads as if the formula ended early.
+  for (const width of [1440, 390]) {
+    test(`a passage row's clamp moves a long formula whole behind its ellipsis at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto(WIDGET);
+      if (width < 720) await page.locator("#atlr-to-panel").click();
+      const text = page.locator('a.atlr-row[data-p="3fa91c07"] .atlr-row-text');
+      await expect(text).toBeVisible();
+      await text.evaluate((node) => {
+        const terms = Array.from({ length: 14 }, (_, i) =>
+          `<i>a</i><sub>${i + 1}</sub><span class="m-frac"><span class="m-num"><i>x</i></span><span class="m-den">${i + 2}</span></span>`).join(" + ");
+        (node as { innerHTML: string }).innerHTML =
+          `<span class="articles-sr">Formalized: </span>the sum <span class="articles-math">${terms}</span> converges`;
+      });
+      // Both boxes in one frame: on a phone the sheet may still be sliding in.
+      const fits = await text.evaluate((node) => {
+        type Box = { top: number; bottom: number; right: number };
+        const el = node as unknown as { getBoundingClientRect(): Box; querySelector(s: string): { getBoundingClientRect(): Box } };
+        const box = el.getBoundingClientRect();
+        const math = el.querySelector(".articles-math").getBoundingClientRect();
+        // Either the whole formula is on the visible line, or none of it is.
+        return (math.bottom <= box.bottom + 1 && math.right <= box.right + 1) || math.top >= box.bottom - 1;
+      });
+      expect(fits).toBe(true);
+      await expect(text).toHaveCSS("-webkit-line-clamp", "1");
+    });
+  }
+
   test("the keyboard selects, steps and goes back, one stop per passage", async ({ page }) => {
     await page.goto(WIDGET);
     await expect(page.locator("#atlr-article mark.atl[role=button]")).toHaveCount(3);
