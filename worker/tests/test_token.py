@@ -75,20 +75,38 @@ class StorageTest(unittest.TestCase):
         self.assertEqual((found.token, found.source), (other, "environment"))
 
     def test_the_keychain_is_asked_for_the_item_not_told_the_token(self):
-        """On a Mac the token travels on the child's stdin, never in argv."""
+        """On a Mac the token travels on the child's stdin, never in argv, and is read back."""
         calls = []
 
         def fake_run(argv, **kwargs):
             calls.append((argv, kwargs))
-            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+            out = TOKEN + "\n" if "find-generic-password" in argv else ""
+            return subprocess.CompletedProcess(argv, 0, stdout=out, stderr="")
 
         with mock.patch.object(secrets, "_security", return_value="/usr/bin/security"), \
                 mock.patch.object(secrets.subprocess, "run", side_effect=fake_run):
             self.assertEqual(secrets.store_token(TOKEN, prefer="keychain"), "keychain")
-        argv, kwargs = calls[-1]
+        (argv, kwargs), = [call for call in calls if "add-generic-password" in call[0]]
         self.assertNotIn(TOKEN, " ".join(argv))
-        self.assertEqual(kwargs["input"], TOKEN + "\n")
-        self.assertIn("add-generic-password", argv)
+        # `security` asks twice and reads a terminal when it has one: both answers go
+        # on stdin, to a child in a session of its own
+        self.assertEqual(kwargs["input"], TOKEN + "\n" + TOKEN + "\n")
+        self.assertIs(kwargs["start_new_session"], True)
+        self.assertTrue(any("find-generic-password" in call[0] for call in calls))
+
+    def test_a_keychain_item_that_does_not_hold_the_token_is_deleted_and_refused(self):
+        calls = []
+
+        def fake_run(argv, **kwargs):
+            calls.append(argv)
+            return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+        with mock.patch.object(secrets, "_security", return_value="/usr/bin/security"), \
+                mock.patch.object(secrets.subprocess, "run", side_effect=fake_run):
+            self.assertEqual(secrets.store_token(TOKEN, prefer="auto"), "file")
+            with self.assertRaises(secrets.TokenError):
+                secrets.store_token(TOKEN, prefer="keychain")
+        self.assertTrue(any("delete-generic-password" in argv for argv in calls))
 
     def test_a_keychain_refusal_under_auto_falls_back_to_the_file(self):
         with mock.patch.object(secrets, "_security", return_value="/usr/bin/security"), \
