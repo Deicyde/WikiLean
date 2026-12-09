@@ -1,0 +1,76 @@
+# The intake validator (docs/INTAKE.md, "Validator operations"): every few minutes,
+# validate the contributor submissions queued at /api/submissions with
+# scripts/articles/intake_worker.py --once, the same checker contributors run
+# locally (verify_submission.py). It replaces the per-minute cron on ffmain.
+#
+# The validator code is the pinned VALIDATOR_COMMIT below, not this workflow's own
+# commit: a merge to main does not change what production intake accepts. Moving the
+# pin is a reviewed change to this file. The pinned dependencies come from this
+# workflow's own commit (.github/intake-validator/requirements.txt).
+#
+# Secret: PIPELINE_TOKEN (docs/SECRETS.md), given to the validation step only.
+# The job leases one job at a time, for five minutes. A run that stops mid-job leaves a
+# lease that expires and is claimed again, so overlapping or cancelled runs are safe.
+name: Intake validator
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: intake-validator
+  cancel-in-progress: false
+
+env:
+  VALIDATOR_COMMIT: d949ca7782431497ff31c512d4f99b7da005b20d
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Check out this workflow's pinned dependencies
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/intake-validator
+          path: workflow
+
+      - name: Check out the validator at its pinned commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.VALIDATOR_COMMIT }}
+          persist-credentials: false
+          path: validator
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install the checker's hash-pinned dependencies
+        run: >-
+          python -m pip install --disable-pip-version-check --no-deps --require-hashes
+          --requirement workflow/.github/intake-validator/requirements.txt
+
+      - name: Validate queued submissions for about four minutes
+        working-directory: validator
+        env:
+          PIPELINE_TOKEN: ${{ secrets.PIPELINE_TOKEN }}
+        run: |
+          test -n "$PIPELINE_TOKEN" || { echo "the PIPELINE_TOKEN secret is missing"; exit 1; }
+          test "$(git rev-parse HEAD)" = "$VALIDATOR_COMMIT"
+          deadline=$((SECONDS + 240))
+          while [ "$SECONDS" -lt "$deadline" ]; do
+            if out=$(python -B -E -s scripts/articles/intake_worker.py --once); then
+              echo "$out"
+              case "$out" in *'"idle": true'*) sleep 30 ;; esac
+            else
+              echo "intake_worker.py exited $? (its reason is above)"
+              sleep 30
+            fi
+          done
