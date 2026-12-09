@@ -1589,19 +1589,31 @@ inside it, in the card Details folds, and in `data-*` attributes, which is where
 tokens belong. `test/articles.test.ts` (`outsideAbout`) holds that line.
 
 The article list (`/articles`) is one row per article: its name, a stacked bar of its
-statuses (one image whose accessible name is "3 passages: 1 formalized, 1 statement only,
-1 not formalized"), how many passages were checked, and how many libraries hold a match
-(named in the cell's title). Its four heads carry the key `articles.js` sorts by; without
-the script they are plain words over the server's own title order. The per-status columns,
-the per-row library chips and the importance column are gone; importance stays as a table
-inside the list's "About this build" fold.
+statuses with ONE figure beside it, the share of its checked passages that is formalized
+("33%", whose title is "1 of 3 checked passages formalized"), how many passages were checked,
+and how many libraries hold a match (named in the cell's title). The bar is one image whose
+accessible name gives all four counts, zeros too ("3 passages: 1 formalized, 1 statement
+only, 0 partial, 1 not formalized", then "; 2 not checked yet" where statements wait), and
+each segment's title is its count ("1 formalized"). Since the declutter pass of 2026-12-09
+no count words sit under the bars and there is no separate Key fold: the status chips over
+the list are the bars' legend (swatch, sign and word, with what the status means in each
+chip's title) and its filter, and the long form is the About fold's "What the colours mean".
+Its four heads carry the key `articles.js` sorts by (the Formalized column sorts by the
+share the figure shows); without the script they are plain words over the server's own
+title order. The per-status columns, the per-row library chips and the importance column
+are gone; importance stays as a table inside the list's "About this build" fold.
 
 The reader's side panel is a narrower column (`clamp(300px, 26vw, 400px)`), can be folded
 away ("Hide the passage list", remembered in `localStorage` under `wl-atlr-panel`, wrapped
 in try/catch), and comes back when a passage is selected, because that is where its cards
-are. Its rows wrap to two lines and are cut at the end of a line, never inside a word; the
-whole of a row's first words is its `title`. On a phone the panel is the bottom sheet it
-always was.
+are. Each row is a status mark (the highlight's swatch), a one-line excerpt cut at the end
+of its line with an ellipsis, and under it the lead declaration and its "+N"; a row with no
+location has no second line (since 2026-12-09 an absence no longer repeats "not formalized ·
+N libraries searched" on every row: the mark and the screen reader's status word say the
+status, and the card's absence box and the highlight's peek give the scope). The whole
+passage is the row's `title`, a screen reader reads the row's whole text, which the
+stylesheet only clips, and a keyboard focus unfolds the excerpt in place. On a phone the
+panel is the bottom sheet it always was, and a row stays one line there too.
 
 The home page (`wiki/src/home.ts`) shows one real example — a passage of a real article
 beside the Lean declaration that formalizes it — and the published build's own totals, both
@@ -1649,10 +1661,12 @@ the head and the About fold above.
   subject passage carries a "Subject of the article" tag in place of the prominence word,
   the class `is-subject` (an accent frame) and `data-prominence="subject"`. A located passage
   then says in visible text which location gives it its status, for example
-  "Formalized: Mathlib states this exactly (proved).", naming the store's `basis`, not
-  simply the rank-1 location. A partial status whose basis is an exact, close or more
+  "Mathlib states this exactly (proved).", naming the store's `basis`, not
+  simply the rank-1 location (since 2026-12-09 it no longer opens with the status's word,
+  "Formalized: …", which the pill beside the heading already says; a located status with no
+  location to name has no sentence at all). A partial status whose basis is an exact, close or more
   general match says why, since the card beside it reads as a strong match: a definition,
-  construction or notation passage is formalized only by a Lean definition ("Partial: Mathlib
+  construction or notation passage is formalized only by a Lean definition ("Mathlib
   states this exactly, but as a proved theorem, not a definition; a definition passage is
   formalized only by a Lean definition."), and under status rules 1 and 2 a more general
   definition leaves a theorem partial. A survived coverage claim (decision D1) adds a line with
@@ -1722,7 +1736,9 @@ the head and the About fold above.
   reader, a card list, the universe page and the 404, 429 and 503 pages) has one line under its
   header, exactly "Preliminary: these links have not yet had an independent audit."
   (`ARTICLES_NOTICE`); the reader puts it at the top of its article column, beside the sticky
-  panel rather than above it, so the panel still fills the window below the header. It
+  panel rather than above it, so the panel still fills the window below the header, and since
+  2026-12-09 it ends the hint's own line ("Select a highlighted passage to see where Lean
+  formalizes it. Preliminary: …"), one line over the article rather than two. It
   states the dataset's audit status, so it is never a badge on a card, and it is these pages'
   own line: the article box (section 9) does not carry it. The notice changes only with a
   release.
@@ -1907,7 +1923,8 @@ list, which `?view=cards` always gives.
 
 - **Layout.** WikiLean's header with a second row: an "Article | Card list" switch (which
   carries the selected `#p-<hex>` across) and the "Hide the passage list" button. Below it, the
-  page head (title, counts line, legend-filter, the two folds — see "The article first" above),
+  page head (title, counts line, legend-filter, the two folds and one line of hint and notice —
+  see "The article first" above),
   the revision in WikiLean's `.wl-article-body` (its headings, figures, tables and MathML
   formulas as the parse output gives them, links to Wikipedia or, for an articles article, to
   its reader), and a sticky panel beside it, `clamp(300px, 26vw, 400px)` wide. Below 1000px the
@@ -1942,8 +1959,8 @@ list, which `?view=cards` always gives.
   draws the viewer's 4px bar in the margin from its first line to its last, writes `#p-<hex>`
   with `replaceState` and fills the panel. A filtered-out passage reads as plain text.
 - **Panel.** With nothing selected: the passages in the article's reading order under its
-  section headings (status, first words over two lines with the whole of them as the row's
-  `title`, lead declaration and "+N", or "not found"), the community-edit switch when the
+  section headings (status mark, a one-line excerpt with the whole passage as the row's
+  `title`, lead declaration and "+N" where there is one), the community-edit switch when the
   article has one, the fold of relation labels and the data links. The counts, the legend
   and every other figure are in the page head beside the article, said once. With a passage selected: "← All passages",
   a stepper "‹ 2 of 58 ›" over the passages the filters show, and the passage's section, which
