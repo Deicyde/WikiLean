@@ -28,7 +28,8 @@ class LocateCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.directory = Path(self.tmp.name)
+        # resolved: on macOS the temporary directory is reached through the /var link
+        self.directory = Path(self.tmp.name).resolve()
         self.env = mock.patch.dict(os.environ, fakes.private_home(self.directory), clear=False)
         self.env.start()
         self.addCleanup(self.env.stop)

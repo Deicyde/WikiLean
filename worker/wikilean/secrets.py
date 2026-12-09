@@ -97,16 +97,24 @@ def _keychain_read(security: str) -> str | None:
 def _keychain_write(security: str, token: str) -> None:
     """Store the token, passing it on the child's stdin and never on its argv.
 
-    `security add-generic-password -w` with no value after it reads the
-    password from the terminal, or from standard input when that is a pipe.
+    `security add-generic-password -w` with no value after it asks for the
+    password twice ("password data for new item", then "retype"), and reads
+    both from the controlling terminal when there is one. So the child runs in
+    a session of its own, with no terminal, and gets both answers on stdin.
+    The item is then read back: one that does not hold this token is deleted
+    and refused, so the caller falls back to the file.
     """
     done = subprocess.run(
         [security, "add-generic-password", "-U", "-s", KEYCHAIN_SERVICE, "-a", KEYCHAIN_ACCOUNT,
          "-D", "WikiLean agent token", "-w"],
-        input=token + "\n", capture_output=True, text=True, timeout=60,
+        input=token + "\n" + token + "\n", capture_output=True, text=True, timeout=60,
+        start_new_session=True,
     )
     if done.returncode != 0:
         raise TokenError((done.stderr or done.stdout).strip()[:200] or "security refused the item")
+    if _keychain_read(security) != token:
+        _keychain_delete(security)
+        raise TokenError("the Keychain did not keep the token")
 
 
 def _keychain_delete(security: str) -> bool:
