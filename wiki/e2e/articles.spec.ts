@@ -320,6 +320,44 @@ test("a row's counts show in words on keyboard focus and on a tap, not only on h
   await expect(tip).toBeVisible();
 });
 
+// On a phone (600px or narrower) the list is two columns, the name and the bar: the Passages
+// and Libraries figures are one muted line under the name, so a row fits with no sideways
+// scroll. At any width exactly one of the two is displayed, so the figures are read once.
+test("on a phone a row's figures move under its name, and the list fits with no sideways scroll", async ({ page }) => {
+  const shown = (p: Page) => p.locator("#articles-list tbody tr").filter({ hasText: "Widget lemma" });
+  const visibleText = (p: Page) => shown(p).evaluate((node) => (node as unknown as { innerText: string }).innerText);
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto("/articles");
+    const row = shown(page);
+    const sub = row.locator(".articles-row-sub");
+    const cells = row.locator("td.num");
+    if (width < 600) {
+      await expect(sub).toBeVisible();
+      await expect(sub).toHaveText("3 passages · 3 libraries");
+      await expect(sub.locator("span")).toHaveAttribute("title", "FormalFrontier · WidgetTheory, Mathlib, TauCeti");
+      await expect(cells.first()).toBeHidden();
+      await expect(page.locator("#articles-list thead th")).toHaveText([/^Article/, /^Formalized/, /^Passages/, /^Libraries/]);
+      await expect(page.locator("#articles-list thead th").nth(2)).toBeHidden();
+      // The two heads that remain still sort.
+      await expect(page.locator('#articles-list thead th[data-sort="formalized"] button')).toBeVisible();
+      const wrap = page.locator(".articles-table-wrap").filter({ has: page.locator("#articles-list") });
+      expect(await wrap.evaluate((node) => {
+        const el = node as unknown as { scrollWidth: number; clientWidth: number };
+        return el.scrollWidth - el.clientWidth;
+      })).toBeLessThanOrEqual(0);
+      const box = await row.boundingBox();
+      expect(box && box.x + box.width <= width).toBe(true);
+    } else {
+      await expect(sub).toBeHidden();
+      await expect(cells.first()).toBeVisible();
+    }
+    // The figures once, whichever way they are shown.
+    expect((await visibleText(page)).match(/3 libraries/g)).toHaveLength(1);
+    await expect(row.getByRole("rowheader")).toHaveAccessibleName(width < 600 ? "Widget lemma 3 passages · 3 libraries" : "Widget lemma");
+  }
+});
+
 test("the list's columns sort, and the server's order stands without the script", async ({ page }) => {
   const titles = () => page.locator("#articles-list tbody th a").allTextContents();
   await page.goto("/articles");
@@ -413,6 +451,8 @@ test("a row rebuilt from the index shards is the row the server sent: one figure
     shareTitle: await cov(p).locator(".articles-pct").getAttribute("title"),
     tip: await cov(p).locator(".articles-cov-tip").textContent(),
     tabindex: await cov(p).getAttribute("tabindex"),
+    sub: await p.locator("#articles-list tbody tr").filter({ hasText: "Widget lemma" }).locator(".articles-row-sub")
+      .evaluate((node) => (node as unknown as { outerHTML: string }).outerHTML),
   });
   await page.goto("/articles");
   await expect(page.locator(".wl-key")).toHaveCount(0);
@@ -427,6 +467,7 @@ test("a row rebuilt from the index shards is the row the server sent: one figure
     shareTitle: "1 of 3 checked passages formalized",
     tip: "1 formalized · 1 statement only · 1 not formalized",
     tabindex: "-1",
+    sub: '<span class="articles-row-sub">3 passages · <span title="FormalFrontier · WidgetTheory, Mathlib, TauCeti">3 libraries</span></span>',
   });
   // The bar and its figure sit on one line, and no row grows a second line of count words.
   const bar = await cov(page).locator(".articles-bar").boundingBox();
@@ -479,6 +520,7 @@ test("a row rebuilt from a shard names the statements still waiting, after its f
   await expect(row.locator(".articles-cov-tip")).toHaveText("1 formalized · 1 statement only · 1 not formalized · 2 not checked yet");
   await expect(row).toHaveAttribute("data-not-checked", "2");
   await expect(row.locator("td.num").first()).toHaveText("3 of 5 checked");
+  await expect(row.locator(".articles-row-sub")).toHaveText("3 of 5 passages checked · 3 libraries");
   expect(errors).toEqual([]);
 });
 

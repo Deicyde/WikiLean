@@ -326,6 +326,8 @@
 .articles-list .articles-cov .articles-bar { flex: 1 1 auto; min-width: 0; margin: 0; }
 .articles-pct { flex: none; min-width: 3.2em; text-align: right; font: 600 var(--t-xs)/1.5 var(--sans); color: var(--c-formalized-ink); font-variant-numeric: tabular-nums; }
 .articles-list .articles-libtag { margin: 0 0 2px; }
+/* A row's Passages and Libraries figures as one line under its name: a phone's (below). */
+.articles-row-sub { display: none; }
 /* A sortable column head: plain text without the script, a button with it
    (articles.js wraps the head's words), and an arrow for the column in force. */
 /* Every sortable head shows a muted "⇅"; the column in force shows its direction's
@@ -388,6 +390,17 @@
   .articles-passage { scroll-margin-top: 120px; }
   /* A wide table scrolls sideways inside its region; the row label stays put. */
   .articles-table tbody th, .articles-table thead th:first-child { position: sticky; left: 0; z-index: 1; background: var(--surface); box-shadow: 1px 0 0 var(--line); }
+}
+/* On a phone the article list is two columns, the name and the bar: the Passages and
+   Libraries figures move to a muted line under the name (articles-render.ts rowSubline), so a
+   row fits the screen with no sideways scroll, and nothing is left to stick. Only one of the
+   two is ever displayed, so a screen reader hears the figures once. Sorting by those two
+   columns stays a wide screen's; the other two heads still sort. */
+@media (max-width: 600px) {
+  .articles-list thead th:nth-child(n+3), .articles-list tbody td.num { display: none; }
+  .articles-row-sub { display: block; margin-top: 2px; font: var(--t-xs)/1.4 var(--sans); color: var(--muted); }
+  .articles-list .articles-cov { width: 45%; }
+  .articles-list tbody th, .articles-list thead th:first-child { position: static; box-shadow: none; background: none; }
 }
 
 @media (prefers-contrast: more) {

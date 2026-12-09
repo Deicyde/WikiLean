@@ -58,8 +58,8 @@ import {
 import type { MergedArticle, MergedBundle, MergedLocation } from "./articles-overlay.js";
 
 // Asset versions: bump with any change to site/assets/articles.{css,js}.
-export const ARTICLES_CSS = "/assets/articles.css?v=20";
-export const ARTICLES_JS = "/assets/articles.js?v=15";
+export const ARTICLES_CSS = "/assets/articles.css?v=21";
+export const ARTICLES_JS = "/assets/articles.js?v=16";
 // The article reader (articlesReaderPage) and the view switch on its card list: bump with any
 // change to site/assets/articles-reader.{css,js}.
 export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=17";
@@ -2761,6 +2761,19 @@ function emptyLibraryCell(checked: number, notChecked: number, universeLibraries
     `0 of ${int(universeLibraries)} searched</span>`;
 }
 
+// The Passages and Libraries cells as one muted line under the article's name, for a phone
+// (articles.css, at most 600px wide, hides the two columns and shows this line instead, so the
+// row fits the screen with no sideways scroll). Exactly one of the two is ever displayed, so a
+// screen reader never hears the figures twice.
+function rowSubline(checked: number, shown: number, notChecked: number, ids: string[], names: string, universeLibraries: number): string {
+  const passages = checked === 0 && notChecked > 0 ? plural(notChecked, "statement", "statements")
+    : notChecked > 0 ? `${int(checked)} of ${int(shown)} passages checked` : plural(checked, "passage", "passages");
+  const libraries = ids.length ? `<span title="${attr(names)}">${plural(ids.length, "library", "libraries")}</span>`
+    : checked === 0 && notChecked === 0 ? ""
+      : checked === 0 ? "not searched yet" : `in no library (${int(universeLibraries)} searched)`;
+  return `<span class="articles-row-sub">${[passages, libraries].filter(Boolean).join(" · ")}</span>`;
+}
+
 // One row of that list. Every key the script sorts by is a data attribute, so sorting
 // never re-reads a cell, and the library names a row counts are its cell's title.
 // data-has lists the statuses the article has at least one passage of, which is what the
@@ -2784,7 +2797,8 @@ function listRow(row: DashboardRow, libs: Map<string, LibraryView>, universeLibr
     `${notChecked ? ` data-not-checked="${int(notChecked)}"` : ""}` +
     ` data-has="${attr(has.join(" "))}"` +
     ` data-libraries="${int(ids.length)}" data-importance="${attr(String(row.importance ?? ""))}">` +
-    `<th scope="row"><a href="${attr(row.href)}">${text(row.title)}</a></th>` +
+    `<th scope="row"><a href="${attr(row.href)}">${text(row.title)}</a>` +
+    `${rowSubline(checked, shown, notChecked, ids, names, universeLibraries)}</th>` +
     // tabindex -1: a tap on the cell focuses it, which shows the tip, and Tab never stops there.
     `<td class="articles-cov" tabindex="-1"><div class="articles-cov-line">${bar}${formalizedShare(byStatus, checked)}` +
     `${countsTip(byStatus, notChecked)}</div></td>` +

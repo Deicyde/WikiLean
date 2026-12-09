@@ -651,6 +651,29 @@
       var a = el("a", null, entry.title);
       a.href = "/articles/" + entry.pageid + "/" + encodeURIComponent(titleKey(entry.title).replace(/ /g, "_"));
       th.appendChild(a);
+      // The Passages and Libraries figures as one line under the name, which a phone shows in
+      // place of those two columns (articles-render.ts rowSubline).
+      var sub = el("span", "articles-row-sub");
+      sub.appendChild(document.createTextNode(checked === 0 && notChecked > 0
+        ? notChecked + (notChecked === 1 ? " statement" : " statements")
+        : notChecked > 0 ? checked + " of " + shown + " passages checked"
+          : checked + (checked === 1 ? " passage" : " passages")));
+      var libWords = null;
+      if (ids.length) {
+        libWords = el("span", null, ids.length + (ids.length === 1 ? " library" : " libraries"));
+        libWords.setAttribute("title", ids.map(function (id) {
+          return Object.prototype.hasOwnProperty.call(libraryNames, id) ? libraryNames[id] : id;
+        }).join(", "));
+      } else if (checked === 0 && notChecked > 0) {
+        libWords = document.createTextNode("not searched yet");
+      } else if (checked > 0) {
+        libWords = document.createTextNode("in no library (" + universeLibraries + " searched)");
+      }
+      if (libWords) {
+        sub.appendChild(document.createTextNode(" \u00b7 "));
+        sub.appendChild(libWords);
+      }
+      th.appendChild(sub);
       tr.appendChild(th);
       var cov = el("td", "articles-cov");
       cov.setAttribute("tabindex", "-1");
