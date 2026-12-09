@@ -612,7 +612,8 @@ test.describe("the article reader", () => {
   test("the notice heads the article column, and the panel still fits the window before any scroll", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto(WIDGET);
-    const notice = page.locator(".atlr-head > #articles-notice");
+    // The notice ends the hint's own line: one line over the article, not two (2026-12-09).
+    const notice = page.locator(".atlr-head > .atlr-hint > #articles-notice");
     await expect(notice).toHaveText("Preliminary: these links have not yet had an independent audit.");
     const header = await page.locator(".wl-header").boundingBox();
     const strip = await page.locator(".wl-ctx").boundingBox();
@@ -696,18 +697,42 @@ test.describe("the article reader", () => {
     })).toBe("open");
   });
 
-  // A row of the list wraps to two lines and is cut at the end of a line, never in the
-  // middle of a word; the whole of its first words is the row's title.
-  test("a passage row does not truncate mid-word, and carries its words in full", async ({ page }) => {
+  // A row of the list is a status mark, a one-line excerpt and its lead declaration (the
+  // declutter pass of 2026-12-09). The excerpt is clamped to one line, which the browser cuts
+  // at the end of the line with an ellipsis rather than by squeezing words; the whole
+  // passage is the row's title, a screen reader reads the row's whole text (the stylesheet
+  // only clips it), and a keyboard focus unfolds it in place.
+  test("a passage row is one line, carries its words in full, and unfolds on keyboard focus", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(WIDGET);
     const row = page.locator('a.atlr-row[data-p="91aa02de"]');
     await expect(row).toHaveAttribute("title", "a widget is balanced if every gadget has equal weight");
-    const cut = await row.locator(".atlr-row-text").evaluate((node) => {
-      const style = (Reflect.get(globalThis, "getComputedStyle") as (e: unknown) => Record<string, string>)(node);
-      return [style.whiteSpace, style.textOverflow, style.overflowWrap];
+    // An absence's row repeats nothing after its excerpt; its status is the mark's and the
+    // screen reader's word, and its scope is the card's.
+    await expect(row.locator(".atlr-row-lead")).toHaveCount(0);
+    await expect(row).not.toContainText("libraries searched");
+    await expect(row).toHaveAccessibleName("Not formalized: a widget is balanced if every gadget has equal weight");
+    const style = (selector: string) => page.locator(selector).first().evaluate((node) => {
+      const s = (Reflect.get(globalThis, "getComputedStyle") as (e: unknown) => Record<string, string>)(node);
+      return { whiteSpace: s.whiteSpace, clamp: s.webkitLineClamp, lineHeight: s.lineHeight };
     });
-    expect(cut[0]).not.toBe("nowrap");
-    expect(cut[1]).toBe("clip");
+    const text = 'a.atlr-row[data-p="5b0e44a1"] .atlr-row-text';
+    const clamped = await style(text);
+    expect(clamped.whiteSpace).not.toBe("nowrap");
+    expect(clamped.clamp).toBe("1");
+    const line = Number.parseFloat(clamped.lineHeight);
+    const before = await page.locator(text).boundingBox();
+    expect(before && before.height <= line + 1).toBe(true);
+    // The longest row is cut, and its full text is still the row's, for the title and for a
+    // screen reader.
+    await expect(page.locator(text)).toHaveText(/at most its rank\.$/);
+    // Tab to the row: the excerpt unfolds to the whole passage.
+    await page.locator('a.atlr-row[data-p="91aa02de"]').focus();
+    await page.keyboard.press("Tab");
+    await expect(page.locator('a.atlr-row[data-p="5b0e44a1"]')).toBeFocused();
+    const open = await page.locator(text).boundingBox();
+    expect(open && before && open.height).toBeGreaterThan(before!.height + 1);
+    expect((await style(text)).clamp).toBe("none");
   });
 
   test("the keyboard selects, steps and goes back, one stop per passage", async ({ page }) => {

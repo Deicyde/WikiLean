@@ -16,7 +16,7 @@ import {
 import {
   ARTICLES_STORE_ROOT, articlesFixtureFiles, articlesMixedFiles, articlesPairedFiles, articlesReaderFiles,
   articlesStatementFiles, articlesStatementReaderFiles, bindArticles, fixtureArticle, FIXTURE_CAMPAIGN,
-  FIXTURE_UNIVERSE_SHA, GADGET_PAGEID, MATHLIB_REPO, pairKeyFor, READER_ORDER, readerHtml, SPROCKET_HEXES,
+  FIXTURE_UNIVERSE_SHA, GADGET_PAGEID, MATHLIB_REPO, pairKeyFor, READER_FULL_TEXT_HEX, READER_ORDER, readerHtml, SPROCKET_HEXES,
   SPROCKET_PAGEID, SPROCKET_REVISION, SPROCKET_TITLE, statementReaderHtml, STATEMENT_CAMPAIGN, WIDGET_PAGEID,
 } from "./helpers/articles.js";
 import {
@@ -2623,8 +2623,8 @@ describe("articles security headers and CSP", () => {
     expect(data, "the status table on <body>").not.toBeNull();
     const table = JSON.parse(data![1].replace(/&quot;/g, '"').replace(/&#x27;/g, "'").replace(/&amp;/g, "&")) as
       Record<string, { label: string; icon: string; plural: string }>;
-    expect(table.not_formalized).toEqual({ label: "Not formalized", icon: "∅", plural: "not formalized", short: "not formalized" });
-    expect(table.formalized).toEqual({ label: "Formalized", icon: "✓", plural: "formalized", short: "formalized" });
+    expect(table.not_formalized).toEqual({ label: "Not formalized", icon: "∅", plural: "not formalized" });
+    expect(table.formalized).toEqual({ label: "Formalized", icon: "✓", plural: "formalized" });
     // Only the statuses the build shows: nothing in this one is unchecked, so the page
     // carries no "not checked yet" in its data either, exactly as it carries none in its text.
     expect(Object.keys(table)).toEqual(["formalized", "statement_only", "partial", "not_formalized"]);
@@ -2940,16 +2940,20 @@ describe("the plane says the links are preliminary, and what measured them", () 
       const res = await get(env.env, path);
       expect(res.status, path).toBe(status);
       const html = await res.text();
-      // The reader closes its article column's head with it — one quiet line under the
-      // hint, never a banner over the page (the Ledger restyle, 2026-11-19). An article
-      // with a reader carries the context strip between the header and the line; every
-      // other page has the line right after the header.
+      // The reader closes its article column's head with it — the quiet end of the hint's
+      // own line, never a banner over the page (the Ledger restyle, 2026-11-19; one line, not
+      // two, since the declutter pass of 2026-12-09). An article with a reader carries the
+      // context strip between the header and the line; every other page has the line right
+      // after the header.
       const line = `<p class="articles-notice" id="articles-notice">${ARTICLES_NOTICE}</p>\n`;
       const reader = path === WIDGET_PATH && status === 200;
       const strip = path === `${WIDGET_PATH}?view=cards` && status === 200;
       expect(html, path).toContain(reader || strip ? `</header>\n<div class="wl-ctx">` : `</header>\n${line}`);
       if (strip) expect(html, path).toContain(`</div></div>\n${line}`);
-      if (reader) expect(html, path).toContain(`</p>\n${line}</div>\n<article class="wl-article-body atlr-article"`);
+      if (reader) {
+        expect(html, path).toContain(`Select a highlighted passage to see where Lean formalizes it. <span class="articles-notice" id="articles-notice">${ARTICLES_NOTICE}</span></p>\n<p class="atlr-to-panel">`);
+        expect(html, path).not.toContain(line);
+      }
       expect(html.match(/Preliminary/g), path).toHaveLength(1);
       expect(html.match(/independent audit/g), path).toHaveLength(1);
     }
@@ -2985,7 +2989,7 @@ describe("the plane says the links are preliminary, and what measured them", () 
       expect(about![1].startsWith(lines.join("")), path).toBe(true);
       expect(about![1], path).not.toContain(UNMEASURED);
       // The notice stays: the line under the header states the data's audit status, not the figure.
-      expect(html, path).toContain(`<p class="articles-notice" id="articles-notice">${ARTICLES_NOTICE}</p>`);
+      expect(html, path).toMatch(new RegExp(`<(p|span) class="articles-notice" id="articles-notice">${ARTICLES_NOTICE.replace(/\./g, "\\.")}</\\1>`));
       // The figures are in the fold only, never on a card or a passage.
       expect(html.match(/judged right/g), path).toHaveLength(2);
     }
@@ -3502,6 +3506,27 @@ describe("the article reader", () => {
     expect(section(reader, "91aa02de")).toContain('<details class="atlr-related"><summary class="articles-related-h">Related, but states something else (1)</summary>');
   });
 
+  // The declutter pass of 2026-12-09: a row's visible text is a one-line excerpt, so its
+  // title is the whole passage — never a head of it cut at 220 characters, as it was while
+  // the row showed two lines of its own.
+  it("a passage row's title is the whole passage, however long", async () => {
+    const h = setup();
+    const files = articlesReaderFiles();
+    const key = `articles/v1/articles/${WIDGET_PAGEID}.json`;
+    const article = JSON.parse(files.get(key)!) as { passages: Array<{ item: string; text?: unknown }> };
+    const long = Array.from({ length: 30 }, (_, i) => `widget ${i} has a spanning gadget`).join(", ") + ".";
+    expect(long.length).toBeGreaterThan(600);
+    for (const passage of article.passages) {
+      if (passage.item.endsWith(`#${READER_FULL_TEXT_HEX}`)) passage.text = { layer: long, segments: [{ text: long }] };
+    }
+    files.set(key, JSON.stringify(article));
+    bindArticles(h.env, files);
+    const html = await (await get(h.env, WIDGET_PATH)).text();
+    expect(html).toContain(`<a class="atlr-row" href="#p-${READER_FULL_TEXT_HEX}" data-p="${READER_FULL_TEXT_HEX}" data-status="statement_only" title="${long}">`);
+    // The row's own text is the whole passage too; the stylesheet only clips it to a line.
+    expect(html).toContain(`<span class="atlr-row-text"><span class="articles-sr">Statement only: </span>${long}</span>`);
+  });
+
   it("lists the passages in the article's reading order, under its section headings", async () => {
     const h = withReader();
     const html = await (await get(h.env, WIDGET_PATH)).text();
@@ -3514,10 +3539,23 @@ describe("the article reader", () => {
       .toEqual(["Statement", "Definitions", "Statement › Bounds"]);
     expect(html).toContain('<a class="atlr-row" href="#p-91aa02de" data-p="91aa02de" data-status="not_formalized"' +
       ' title="a widget is balanced if every gadget has equal weight">');
-    // The row's absence says the status's own word and the scope of the claim. The bare
-    // "not found" is gone; the absence box's scoped sentence, which is honest, stays.
+    // An absence's row is its status mark and its excerpt, and nothing repeated after them
+    // (the declutter pass of 2026-12-09): no "not formalized · 5 libraries searched" on every
+    // such row. The status is still the row's: the mark draws it, a screen reader hears its
+    // word first, and the card's absence box and the highlight's peek keep the scope.
     expect(html).not.toContain(">not found<");
-    expect(html).toContain('<span class="atlr-row-st" data-status="not_formalized">not formalized · 5 libraries searched</span>');
+    expect(html).not.toContain("libraries searched");
+    expect(html).not.toContain("atlr-row-st");
+    const absent = html.slice(html.indexOf('<a class="atlr-row" href="#p-91aa02de"'), html.indexOf("</a>", html.indexOf('<a class="atlr-row" href="#p-91aa02de"')));
+    expect(absent).toContain('<span class="atlr-swatch" data-status="not_formalized" aria-hidden="true"></span>' +
+      '<span class="atlr-row-text"><span class="articles-sr">Not formalized: </span>a widget is balanced if every gadget has equal weight</span>');
+    expect(absent).not.toContain("atlr-row-lead");
+    expect(html).toContain('data-p="91aa02de" data-status="not_formalized"');
+    expect(html).toMatch(/id="atlr-pp-91aa02de"[^>]* data-searched="5"/);
+    expect(html).toContain("Searched 5 libraries — not found.");
+    // A row's title is the WHOLE passage, never a head of it: the excerpt is one line.
+    expect(html).toContain('<a class="atlr-row" href="#p-5b0e44a1" data-p="5b0e44a1" data-status="statement_only"' +
+      ' title="Moreover, the number of spanning gadgets of a widget is at most its rank.">');
     // A located row keeps the declaration's namespace, not its final segment alone.
     expect(html).toContain('<span class="articles-ns">Widget.<wbr></span><b>exists_<wbr>spanning_<wbr>gadget</b>');
   });
@@ -3915,11 +3953,11 @@ describe("the article reader on a statement-only article", () => {
     // Each index row takes the neutral swatch and says the status to a screen reader.
     expect(html.match(/<span class="atlr-swatch" data-status="not_checked" aria-hidden="true"><\/span>/g)).toHaveLength(3);
     expect(html).toContain('<span class="articles-sr">Not checked yet: </span>');
-    // A row's lead names the declaration, or says "not found" for an absence: a statement
-    // nothing searched for has neither, and its lead is empty.
+    // A row's lead names the declaration: a statement nothing searched for has none, so its
+    // row has no lead line at all (and never an absence's words).
     expect(html).not.toContain(">not found<");
     expect(html).not.toContain("atlr-row-st");
-    expect(html.match(/<span class="atlr-row-lead"><\/span>/g)).toHaveLength(3);
+    expect(html).not.toContain("atlr-row-lead");
     // Review of 2026-12-02, F1: the panel's contribution ask must not name Confirm or
     // Report — this card carries neither (docs/ARTICLES.md §9a) — and must not say a
     // search missed the statement, which is the not_formalized claim, not this one.

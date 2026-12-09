@@ -44,7 +44,7 @@
 .atlr-main { min-width: 0; }
 .atlr-head { max-width: 860px; margin: 0 auto; padding: var(--s5) var(--s5) 0; box-sizing: border-box; color: var(--ink); font-size: var(--t-s); line-height: 1.6; }
 .atlr-head a, .atlr-panel a, .atlr-foot a { color: var(--accent); text-underline-offset: 2px; }
-.atlr-hint { margin: var(--s2) 0 0; font: var(--t-xs)/1.6 var(--sans); color: var(--muted); max-width: 75ch; }
+.atlr-hint { margin: var(--s2) 0 0; font: var(--t-xs)/1.6 var(--sans); color: var(--muted); }
 /* An article every search came back empty on: the line is the page's own subject, not a
    hint under it, so it reads at the article's size and its ask is a link. */
 .atlr-hint.is-gap { font-size: var(--t-s); color: var(--ink); }
@@ -61,9 +61,9 @@
 /* Shown only where there is a column to hide: on a phone the panel is the bottom sheet. */
 .atlr-panel-toggle { font: var(--t-xs)/1.6 var(--sans); color: var(--muted); background: var(--surface); border: 1px solid var(--line-strong); border-radius: 3px; padding: 3px 10px; cursor: pointer; }
 .atlr-panel-toggle:hover { border-color: var(--accent); color: var(--accent); }
-/* The notice closes the article column's head: one quiet line under the hint, never a
-   banner over the page, and never a border across it. */
-.atlr-head > .articles-notice { margin: var(--s3) 0 0; padding: 0; border: 0; background: none; text-align: left; }
+/* The notice closes the article column's head: the quiet end of the hint's own line, never
+   a banner over the page, and never a border across it. */
+.atlr-hint > .articles-notice { display: inline; margin: 0; padding: 0; border: 0; background: none; font: var(--t-xs)/1.6 var(--sans); }
 /* The revision is contained (paint containment): nothing in it paints outside the article's box, it
    is a stacking context of its own, and it is the containing block of anything positioned in it.
    So an absolutely positioned element of the revision, whatever its z-index, never covers the
@@ -218,26 +218,29 @@ mark.atl.is-off, mark.atl.is-off .mwe-math-element-block { background: none; bor
 .atlr-groups, .atlr-rows { list-style: none; margin: 0; padding: 0; }
 .atlr-group + .atlr-group { margin-top: 8px; }
 .atlr-group-h { margin: var(--s4) 0 var(--s1); font: 700 var(--t-xs)/1.4 var(--sans); letter-spacing: .07em; text-transform: uppercase; color: var(--faint); }
-/* A compact row: the swatch, then the passage's first words over two lines and its
-   lead declaration under them. The words are cut at the end of a line, never in the
-   middle of a word, and the row's title carries them whole. */
+/* A compact row: the swatch, then the passage as a one-line excerpt and its lead
+   declaration under it (a row with no location has no second line). The excerpt is cut
+   at the end of its line, never in the middle of a word, with an ellipsis; the row's
+   title carries the whole passage, and a keyboard focus unfolds it in place. */
 .atlr-row { display: grid; grid-template-columns: 14px minmax(0, 1fr); gap: 1px var(--s2); align-items: start; padding: 5px 6px 5px 2px; border-radius: 2px; color: var(--ink) !important; text-decoration: none !important; }
 .atlr-row:hover, .atlr-row.is-hover { background: var(--accent-soft); }
 .atlr-swatch { grid-row: 1 / span 2; margin-top: 3px; width: 12px; height: 12px; border-radius: 2px; background: var(--st-bg); border: 1.5px var(--st-line) var(--st); box-sizing: border-box; }
 .atlr-swatch[data-status="not_formalized"] { border-width: 3px; }
 .atlr-swatch[data-status="not_checked"] { border-style: dashed; }
 .atlr-swatch[data-status="unresolved"] { border: 1.5px dashed var(--c-untouched); }
-.atlr-row-text { font-family: var(--serif); font-size: var(--t-xs); line-height: 1.35; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: break-word; }
+.atlr-row-text { font-family: var(--serif); font-size: var(--t-xs); line-height: 1.35; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; line-clamp: 1; overflow: hidden; overflow-wrap: break-word; }
+.atlr-row:focus-visible .atlr-row-text { -webkit-line-clamp: unset; line-clamp: none; }
 .atlr-row-text .articles-math-display { display: inline; }
 .atlr-row-lead { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--faint); font: 0.7rem/1.45 var(--mono); }
 .atlr-row-lead code { font: inherit; color: var(--muted); }
 /* The declaration keeps its namespace, dimmed before the final segment, as the card
    renders it (articles-render.ts declName). */
 .atlr-row-lead .articles-decl { font: inherit; }
+/* One line: Chromium breaks at a <wbr> even under nowrap, and the name's break points are for
+   a card's width, not the row's; the row's ellipsis cuts a long name instead. */
+.atlr-row-lead wbr { display: none; }
 .atlr-row-lead .articles-ns { color: var(--faint); }
 .atlr-row-lead .articles-decl b { color: var(--ink); font-weight: 600; }
-/* An absence says the status's own word, not "not found" (the UX audit, item 4). */
-.atlr-row-st { font-family: var(--sans); color: var(--st-ink); }
 .atlr-row-note { color: var(--c-partial-ink); }
 /* The stepper's keys are advertised at the HEAD of the index, before a passage is
    picked — at its foot they sat below the whole list and nobody scrolling for a
@@ -309,7 +312,6 @@ mark.atl.is-off, mark.atl.is-off .mwe-math-element-block { background: none; bor
   .atlr-body .wl-title { align-items: center; }
   .atlr-body .wl-nav { align-items: center; }
   .atlr-article .mw-parser-output { font-size: 15.5px; }
-  .atlr-row-lead { max-width: 9em; }
 }
 @media (prefers-reduced-motion: reduce) {
   mark.atl, .atlr-js .atlr-panel { transition: none; }

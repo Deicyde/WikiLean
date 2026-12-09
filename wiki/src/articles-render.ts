@@ -95,27 +95,24 @@ export type DashboardRow = IndexEntry & { href: string };
 
 // ---- vocabulary ------------------------------------------------------------
 
-// `short` is the status in ONE compact form, for a surface too narrow for the pill: the
-// reader index's row, where the status used to be spelled a third way ("not found", which
-// reads as a lookup error rather than as the claim the site is making; the UX audit of
-// 2026-12-02, item 4). It is part of this table and travels with it to the scripts in
-// <body data-wl-status>, so there is still exactly one definition of each status's words.
-const STATUS: Record<SummaryStatus, { label: string; icon: string; plural: string; short: string }> = {
-  formalized: { label: "Formalized", icon: "✓", plural: "formalized", short: "formalized" },
-  statement_only: { label: "Statement only", icon: "◐", plural: "statement only", short: "statement only" },
-  partial: { label: "Partial", icon: "◔", plural: "partial", short: "partial" },
+// Each status's words and glyph, in one table that travels to the scripts in
+// <body data-wl-status>, so there is exactly one definition of each status's words.
+const STATUS: Record<SummaryStatus, { label: string; icon: string; plural: string }> = {
+  formalized: { label: "Formalized", icon: "✓", plural: "formalized" },
+  statement_only: { label: "Statement only", icon: "◐", plural: "statement only" },
+  partial: { label: "Partial", icon: "◔", plural: "partial" },
   // The glyph is the empty set, not a cross (the Ledger restyle, 2026-11-19). A cross
   // reads as "wrong" or "failed"; the status claims that the set of formalizations found
   // is empty, which is what the empty set says, and it is at home on this site. The word
   // is unchanged, and so is the meaning.
-  not_formalized: { label: "Not formalized", icon: "∅", plural: "not formalized", short: "not formalized" },
+  not_formalized: { label: "Not formalized", icon: "∅", plural: "not formalized" },
   // Phase 1 (the statement-set design, section 3): the statement was cut and no library has
   // been searched for it. Shown only where there is one (shownStatuses), and never counted,
   // coloured or worded as "not formalized", which is the opposite claim.
-  not_checked: { label: "Not checked yet", icon: "○", plural: "not checked yet", short: "not checked yet" },
+  not_checked: { label: "Not checked yet", icon: "○", plural: "not checked yet" },
   // Never shown: a passage with no status is set aside (ARTICLE_STATUSES, below), so it gets no
   // status word, icon or count anywhere; this entry only completes the record.
-  unresolved: { label: "No status yet", icon: "", plural: "with no status yet", short: "no status yet" },
+  unresolved: { label: "No status yet", icon: "", plural: "with no status yet" },
 };
 const STATUS_ORDER: SummaryStatus[] = ["formalized", "statement_only", "partial", "not_formalized", "not_checked", "unresolved"];
 // The statuses the pages show. A passage with no status ("unresolved" in the store) gets no
@@ -670,6 +667,9 @@ export const ARTICLES_NOTICE = "Preliminary: these links have not yet had an ind
 
 // The notice as the pages place it, under the header.
 const NOTICE_LINE = `<p class="articles-notice" id="articles-notice">${text(ARTICLES_NOTICE)}</p>`;
+// The reader's form of it: the same words, ending the one line over the article that also
+// says how to use the page (the declutter pass of 2026-12-09: one line, not two).
+const NOTICE_SPAN = `<span class="articles-notice" id="articles-notice">${text(ARTICLES_NOTICE)}</span>`;
 
 // What a store without an audit summary says in its "About" fold: a statement about the build,
 // which may have been built without one whether or not an audit of its links exists.
@@ -2548,21 +2548,21 @@ function readerIndex(passages: ArticlesPassage[], placed: Set<string>, ctx: Card
     // The declaration with its namespace, dimmed before the emphasised final segment, as
     // the card renders it: the namespace is what tells a mathematician what a declaration
     // is about, and two declarations with the same final segment used to read alike.
-    // An absence says the status's own word and the scope of the claim, never "not found".
-    const searched = count(passage.absence?.libraries);
-    const leadHtml = head
-      ? `${declName(String(head.loc.declaration ?? ""))}${head.more ? ` +${int(head.more)}` : ""}`
-      : status === "not_formalized"
-      ? `<span class="atlr-row-st" data-status="${status}">${text(STATUS[status].short)}` +
-        `${searched ? ` · ${int(searched)} libraries searched` : ""}</span>`
-      // A statement nothing has searched for says neither: its lead is empty, because
-      // there is no claim to make about it. It is never shown as an absence.
-      : "";
+    // A passage with no location has no lead line at all (the declutter pass of 2026-12-09):
+    // an absence used to repeat "not formalized · 48 libraries searched" on every such row,
+    // which the row's status mark already says; the scope is the card's absence box and the
+    // highlight's peek. A statement nothing has searched for has no claim to make either.
+    const note = placed.has(hex) ? "" : `<span class="atlr-row-note">not marked in the text</span>`;
+    const leadHtml = [head ? `${declName(String(head.loc.declaration ?? ""))}${head.more ? ` +${int(head.more)}` : ""}` : "", note]
+      .filter(Boolean).join(" ");
+    // The whole passage is the row's title, uncut, for a pointer; a keyboard focus unfolds
+    // the one-line excerpt to the whole text (articles-reader.css), and a screen reader reads
+    // the row's full text, which the stylesheet only clips.
     groups[groups.length - 1].rows.push(`<li><a class="atlr-row" href="#p-${hex}" data-p="${hex}" data-status="${status}"` +
-      ` title="${attr(plainHead(passage, 220))}">` +
+      ` title="${attr(plainHead(passage, Number.POSITIVE_INFINITY))}">` +
       `<span class="atlr-swatch" data-status="${status}" aria-hidden="true"></span>` +
       `<span class="atlr-row-text"><span class="articles-sr">${text(STATUS[status].label)}: </span>${rowText}</span>` +
-      `<span class="atlr-row-lead">${leadHtml}${placed.has(hex) ? "" : ` <span class="atlr-row-note">not marked in the text</span>`}</span></a></li>`);
+      `${leadHtml ? `<span class="atlr-row-lead">${leadHtml}</span>` : ""}</a></li>`);
   }
   return `<ol class="atlr-groups">${groups.map((group) =>
     `<li class="atlr-group"><h3 class="atlr-group-h">${text(group.label)}</h3><ol class="atlr-rows">${group.rows.join("")}</ol></li>`).join("")}</ol>`;
@@ -2623,9 +2623,8 @@ ${key}
 ${filterNote(true, noun)}
 ${moreFilters(libraryChips, extraChips)}
 ${about}
-<p class="atlr-hint${gap ? " is-gap" : ""}">${gap || `${unchecked ? "Select a highlighted statement to read it on its own; no library has been searched for it yet" : "Select a highlighted passage to see where Lean formalizes it"}${unplaced ? `. ${plural(unplaced, `${noun.one} is`, `${noun.many} are`)} listed in the panel only` : ""}.`}</p>
+<p class="atlr-hint${gap ? " is-gap" : ""}">${gap || `${unchecked ? "Select a highlighted statement to read it on its own; no library has been searched for it yet" : "Select a highlighted passage to see where Lean formalizes it"}${unplaced ? `. ${plural(unplaced, `${noun.one} is`, `${noun.many} are`)} listed in the panel only` : ""}.`} ${NOTICE_SPAN}</p>
 <p class="atlr-to-panel"><a href="#atlr-panel" id="atlr-to-panel">${text(`See the ${n} ${n === 1 ? noun.one : noun.many} as a list`)}<span aria-hidden="true"> ↓</span></a></p>
-${NOTICE_LINE}
 </div>
 <article class="wl-article-body atlr-article" id="atlr-article" lang="en" aria-label="${attr(article.title)}, Wikipedia revision ${int(article.revision)}">
 <div class="atlr-mbar" id="atlr-mbar" aria-hidden="true" hidden></div>
