@@ -1509,6 +1509,17 @@ then run build-public with that release; never edit `wiki/public/assets/` direct
 
 ## Status log
 
+- 2026-12-09: **WikiLean points at LitGraph (phase 1); not deployed.** The maintainer
+  decided that LitGraph (<https://litgraph.jackmccarthy.org/>, a separate site) becomes
+  the one graph view of mathematics, literature and Lean; that WikiLean focuses on
+  crowdsourcing Literature Links for Wikipedia's mathematics articles, which then feed
+  LitGraph; and that the Brain will be retired in a later phase. Phase 1 changes only
+  where the site points: the primary nav's Brain entry becomes LitGraph, the home and
+  About pages point at LitGraph, and the article reader links each article and each
+  located declaration to its LitGraph node (`wiki/src/litgraph.ts`). Every cached page
+  that carries the nav moves to a new render-cache key. `/brain`, `/brain/api`,
+  `/api/brain/*` and `/mcp` keep working unchanged.
+
 - 2026-11-16 (UTC): **The articles reader redesign, Brain community-write fixes and
   community coverage bundles are live.** Promoted `6a95c8b9` (PRs #178, #179, #180,
   #181, #184 and #185) at 21:01 UTC as Brain release `sha256:de37737b…`, Worker

@@ -815,6 +815,39 @@ describe("the reader shows the merge", () => {
     expect(sealed).not.toContain("Removed by an editor");
   });
 
+  // src/litgraph.ts: a community card names no place in the source, so it has no
+  // LitGraph link either; a pipeline card shown as removed keeps its own.
+  it("a community card gets no LitGraph link, and the pipeline's cards keep theirs", async () => {
+    const h = bound();
+    agreed(h);
+    const links = (html: string) => [...html.matchAll(/<a class="articles-litgraph"[^>]*>/g)].map((m) => m[0]);
+    const before = links(await (await get(h.env, WIDGET_PATH)).text());
+    expect(before).toHaveLength(5);
+    expect((await post(h.env, TAG, tagBody(), { user: "u-human" })).status).toBe(200);
+    const html = await (await get(h.env, WIDGET_PATH)).text();
+    const at = html.indexOf('<article class="articles-card is-community"');
+    expect(at).toBeGreaterThan(-1);
+    const card = html.slice(at, html.indexOf("</article>", at));
+    expect(card).toContain("spanning_<wbr>gadget_<wbr>unique");
+    expect(card).not.toContain("articles-litgraph");
+    expect(html).not.toContain("decl:Mathlib:Widget.spanning_gadget_unique");
+    expect(links(html)).toEqual(before);
+  });
+
+  it("a removed pipeline card keeps its LitGraph link", async () => {
+    const h = bound();
+    agreed(h);
+    const key = P0.locations[0].pair_key;
+    await post(h.env, `${TAG}/${key}/state`, {
+      pageid: WIDGET_PAGEID, campaign: FIXTURE_CAMPAIGN, state: "removed", reason: "about gadgets, not widgets",
+    }, { user: "u-human" });
+    const html = await (await get(h.env, WIDGET_PATH)).text();
+    const at = html.search(/<article class="articles-card[^"]* is-removed"/);
+    expect(at).toBeGreaterThan(-1);
+    const card = html.slice(at, html.indexOf("</article>", at));
+    expect(card).toContain(`href="https://litgraph.jackmccarthy.org/#/n/decl:Mathlib:${P0.locations[0].declaration}"`);
+  });
+
   it("a signed-out reader is offered sign-in, not a form", async () => {
     const h = bound();
     const html = await (await get(h.env, WIDGET_PATH)).text();

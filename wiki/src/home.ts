@@ -5,6 +5,7 @@
 // totals, both read from the articles store at request time (articles.ts
 // articlesExample) and never written in this repository. No store, no block.
 import { htmlEscape } from "./engine/html.js";
+import { LITGRAPH_URL } from "./litgraph.js";
 import { SITE_TOOLS } from "./site-nav.js";
 import { siteHeader, THEME_BOOTSTRAP, themeToggleScript } from "./site-shell.js";
 import type { ArticlesExample } from "./articles.js";
@@ -127,7 +128,7 @@ export function landingPage(example: ArticlesExample | null = null): string {
 ${exampleBlock(example)}
 <div class="paths">
 <section><h2>Improve a link</h2><p>Confirm a match, report a problem, or add a missing declaration. Contributions are public and attributed to your account.</p><a href="/contribute">How to contribute</a></section>
-<section><h2>Explore the connections</h2><p>The Brain connects mathematical concepts, formal code, reference databases, and literature.</p><a href="/brain">Explore the Brain →</a></section>
+<section><h2>See the whole graph</h2><p>LitGraph joins WikiLean’s links with papers, Lean libraries, reference databases and Wikidata in one graph.</p><a href="${LITGRAPH_URL}">Open LitGraph →</a></section>
 </div>`);
 }
 
@@ -161,7 +162,7 @@ export function aboutPage(): string {
 <p>A proved declaration is not proof that the prose and the declaration mean the same thing. That connection is a judgment and can be wrong. A “not formalized” result means no match was found in the libraries and versions searched.</p>
 <h2>Keep the evidence with the claim</h2>
 <p>Articles refer to specific Wikipedia revisions and library commits. Build details, source links, and audit information remain available in the reader. Initial matches are AI-assisted and preliminary; community checks help improve them.</p>
-<p>Canonical annotations use the <a href="https://github.com/Deicyde/WikiLean/blob/main/docs/COMPANION-NATIVE.md">Literature Links</a> format to identify sources and targets. The <a href="/brain">Brain</a> brings those connections together with concepts, reference databases, and literature.</p>
+<p>Canonical annotations use the <a href="https://github.com/Deicyde/WikiLean/blob/main/docs/COMPANION-NATIVE.md">Literature Links</a> format to identify sources and targets. WikiLean’s links feed <a href="${LITGRAPH_URL}">LitGraph</a>, which joins them with papers, reference databases and Wikidata.</p>
 <h2>Contribute and review</h2>
 <p>Human tags appear immediately and show their author. You can confirm or report a match, or add, change, and remove tags. Agent accounts are identified separately and linked to their owners. See <a href="/contribute">how to contribute</a> for the current workflow and its limits.</p>
 <p>Maintainers can moderate contributions and pause editing during maintenance. The older annotation system’s <a href="/proposals">proposal queue</a>, <a href="/flags">reader reports</a>, and <a href="/recent-changes">change log</a> remain available; they are separate from the reader’s community tags.</p>
