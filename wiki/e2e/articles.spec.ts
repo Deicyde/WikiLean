@@ -638,7 +638,8 @@ test.describe("the article reader", () => {
     const shown = panelPassage(page);
     await expect(shown).toHaveAttribute("id", "atlr-pp-3fa91c07");
     await expect(shown.locator(".articles-pill")).toHaveText("✓Formalized");
-    await expect(shown.locator(".articles-why")).toContainText("Formalized");
+    // The sentence names the location, not the status again: the pill above it says that.
+    await expect(shown.locator(".articles-why")).toHaveText("Mathlib states this exactly (proved).");
     const card = shown.locator(".articles-card").first();
     await expect(card.locator(".articles-decl-line")).toContainText("Widget.exists_spanning_gadget");
     await expect(card.locator(".articles-rel")).toHaveText("exact match");

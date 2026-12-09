@@ -789,8 +789,8 @@ describe("articles pages with the fixture store", () => {
     expect(html).toContain("Batteries <span class=\"articles-n\">related only</span>");
     // The status in words is visible text beside the pill, not a hover-only
     // title, and the pill is not read twice.
-    expect(html).toContain('<p class="articles-why">Formalized: Mathlib states this exactly (proved).</p>');
-    expect(html).toContain('<p class="articles-why">Statement only: TauCeti states this exactly (statement only: the proof is not finished).</p>');
+    expect(html).toContain('<p class="articles-why">Mathlib states this exactly (proved).</p>');
+    expect(html).toContain('<p class="articles-why">TauCeti states this exactly (statement only: the proof is not finished).</p>');
     expect(html).toContain('<span class="articles-pill" data-status="formalized"><span class="wl-tok" data-status="formalized" aria-hidden="true">✓</span>Formalized</span>');
     expect(html).not.toContain('class="articles-pill" data-status="formalized" title=');
     expect(html.match(/class="articles-why"/g)).toHaveLength(2); // the absence has its own box
@@ -918,7 +918,7 @@ describe("articles pages with the fixture store", () => {
     expect(lead.length).toBeGreaterThan(0);
     expect(lead).not.toContain("articles-section");
     expect(html).toContain('<a href="#p-7d2c9e10">Definition: “a gadget is a widget together with a chosen basepoint”</a>');
-    expect(html).toContain('<p class="articles-why">Formalized: Mathlib states this exactly (a definition).</p>');
+    expect(html).toContain('<p class="articles-why">Mathlib states this exactly (a definition).</p>');
     // Its prominence was overturned to subject after the challenge ran: challenge_pending,
     // which reads as unchallenged.
     expect(html).toContain("high confidence.</li><li>Not re-checked yet: a challenge is owed (the passage's prominence changed after the challenge ran).</li>");
@@ -949,7 +949,7 @@ describe("articles pages with the fixture store", () => {
     files.set(`articles/v1/articles/${GADGET_PAGEID}.json`, JSON.stringify(article));
     bindArticles(h.env, files);
     const html = await (await get(h.env, `/articles/${GADGET_PAGEID}`)).text();
-    expect(html).toContain('<p class="articles-why">Partial: Mathlib states this exactly, but as a proved theorem, not a definition; ' +
+    expect(html).toContain('<p class="articles-why">Mathlib states this exactly, but as a proved theorem, not a definition; ' +
       "a definition passage is formalized only by a Lean definition.</p>");
     // A part relation needs no reason beyond its own words.
     expect(html).not.toMatch(/states part of this, but/);
@@ -990,8 +990,8 @@ describe("articles pages with the fixture store", () => {
       bindArticles(h.env, files);
       const html = await (await get(h.env, WIDGET_PATH)).text();
       expect(html, `basis ${withBasis}`).toContain(
-        '<p class="articles-why">Formalized: FormalFrontier · WidgetTheory states this up to a convention difference (proved).</p>');
-      expect(html, `basis ${withBasis}`).not.toContain("Formalized: Mathlib");
+        '<p class="articles-why">FormalFrontier · WidgetTheory states this up to a convention difference (proved).</p>');
+      expect(html, `basis ${withBasis}`).not.toContain('<p class="articles-why">Mathlib');
     }
   });
 
@@ -1108,7 +1108,7 @@ describe("articles pages with the fixture store", () => {
     expect(block.match(/<article class="articles-card"[^>]* data-relation="hasPart"/g)?.length).toBe(2);
     expect(block.match(/<li>Re-checked in challenge run \(unnamed\): it survived\.<\/li>/g)?.length).toBe(2);
     // The theorem an equivalence states is formalized by that one data declaration.
-    expect(html).toContain('<p class="articles-why">Formalized: Mathlib states this exactly (a definition).</p>');
+    expect(html).toContain('<p class="articles-why">Mathlib states this exactly (a definition).</p>');
     expect(html.match(/parts together/g)?.length).toBe(1);
   });
 
@@ -1125,7 +1125,7 @@ describe("articles pages with the fixture store", () => {
       const html = await (await get(h.env, `/articles/${GADGET_PAGEID}`)).text();
       expect(html, challenge).not.toContain("parts together");
       expect(html, challenge).not.toContain("articles-coverage");
-      expect(html, challenge).toContain('<p class="articles-why">Partial: Mathlib states part of this (proved).</p>');
+      expect(html, challenge).toContain('<p class="articles-why">Mathlib states part of this (proved).</p>');
     }
   });
 
@@ -1147,7 +1147,7 @@ describe("articles pages with the fixture store", () => {
       ["a survived claim the store gives no status", (p) => {
         Object.assign(p, { status: "partial", basis: p.locations[0].location_key });
         Object.assign(p.coverage, { status: null, basis: false });
-      }, ['<p class="articles-why">Partial: Mathlib states part of this (proved).</p>',
+      }, ['<p class="articles-why">Mathlib states part of this (proved).</p>',
         '<p class="articles-why">Covered by 2 parts together, not all of which count toward the status:</p>']],
     ];
     for (const [label, edit, expected] of cases) {
@@ -1161,7 +1161,7 @@ describe("articles pages with the fixture store", () => {
       for (const fragment of expected) expect(html, label).toContain(fragment);
       if (label === "a location reaches the same status") {
         // The exact match is named, and the claim's line still lists the parts.
-        expect(html, label).toContain('<p class="articles-why">Formalized: Mathlib states this exactly (proved).</p>');
+        expect(html, label).toContain('<p class="articles-why">Mathlib states this exactly (proved).</p>');
         expect(html, label).toContain('<p class="articles-why">Formalized by 2 parts together:</p>');
       }
     }
@@ -1185,8 +1185,11 @@ describe("articles pages with the fixture store", () => {
       const html = await res.text();
       for (const tag of ["<b>x", "<i>p", "<u>k", "<s>k"]) expect(html).not.toContain(tag);
       expect(html).not.toContain("parts together");
-      // Without a claim to name, the sentence falls back to the store's status alone.
-      expect(html).toContain('<p class="articles-why">Formalized.</p>');
+      // Without a claim to name there is no sentence: the status pill says the status, and
+      // a sentence of the status's word alone only repeated it (the declutter pass, 2026-12-09).
+      expect(html).not.toContain('<p class="articles-why">Formalized.</p>');
+      expect(html).not.toContain('<p class="articles-why"></p>');
+      expect(html).toContain('<span class="articles-pill" data-status="formalized">');
     }
   });
 
@@ -1200,7 +1203,7 @@ describe("articles pages with the fixture store", () => {
     files.set(`articles/v1/articles/${WIDGET_PAGEID}.json`, JSON.stringify(article));
     bindArticles(h.env, files);
     const html = await (await get(h.env, WIDGET_PATH)).text();
-    expect(html).toContain('<p class="articles-why">Statement only: TauCeti states this exactly (a Prop-valued definition: it states the claim without proving it).</p>');
+    expect(html).toContain('<p class="articles-why">TauCeti states this exactly (a Prop-valued definition: it states the claim without proving it).</p>');
     expect(html).toContain(">Prop definition</span>");
   });
 
@@ -1293,7 +1296,7 @@ describe("articles pages with the fixture store", () => {
     expect(page).toContain(`<span class="articles-lib" title="Lean core · Init · ${LEAN4}">Lean core · Init</span>`);
     expect(page).toContain('data-filter="library:std"');
     expect(page).toContain("Lean core · Init <span class=\"articles-n\">related only</span>");
-    expect(page).toContain("Statement only: Lean core · Std states this exactly");
+    expect(page).toContain('<p class="articles-why">Lean core · Std states this exactly');
     expect(page).toContain(`href="${LEAN4}/blob/${core.commit}/src/Std/Data/Widget.lean#L41-L57"`);
     expect(page).not.toMatch(/>Lean core</);
 

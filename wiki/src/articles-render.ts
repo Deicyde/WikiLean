@@ -1197,11 +1197,13 @@ function statusSentence(
   chosen?: ArticlesLocation | null,
   community = false,
 ): string {
-  const meta = STATUS[status];
+  // The sentence no longer opens with the status's word ("Formalized: Mathlib states…"):
+  // the status pill beside the heading says it, one line above (the declutter pass of
+  // 2026-12-09). With no location to name there is nothing to add to the pill.
   const best = chosen !== undefined ? chosen : basisLocation(passage, status, statusRule);
-  if (!best) return `${meta.label}.`;
+  if (!best) return "";
   const name = libs.get(best.library)?.info.name ?? best.library;
-  const by = community ? `${meta.label}, by a community edit: ${name}` : `${meta.label}: ${name}`;
+  const by = community ? `By a community edit: ${name}` : name;
   const states = `${by} ${RELATION_PHRASE[best.relation] ?? best.relation}`;
   if (status === "partial" && !PART_RELATIONS.has(best.relation)) {
     const kind = String(passage.kind ?? "");
@@ -2019,8 +2021,8 @@ function passageBlock(passage: ArticlesPassage, article: ArticlesArticle, ctx: C
   const byClaim = claimWhole && covering.length > 0 && passage.coverage?.basis === true && passage.coverage.status === status;
   if (located && !byClaim) {
     const basis = shownBasis(passage, status, ctx);
-    parts.push(`<p class="articles-why">${text(statusSentence(passage, status, ctx.libs, ctx.statusRule,
-      basis ? basis.loc : null, basis !== null && basis.tag !== null))}</p>`);
+    const why = statusSentence(passage, status, ctx.libs, ctx.statusRule, basis ? basis.loc : null, basis !== null && basis.tag !== null);
+    if (why) parts.push(`<p class="articles-why">${text(why)}</p>`);
   }
   if (covering.length && claimWhole) parts.push(coverageBlock(passage, covering, ctx.libs));
   // The quote verbatim, with its prefix and suffix as context. An ellipsis
