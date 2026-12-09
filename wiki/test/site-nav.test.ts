@@ -1,7 +1,8 @@
 // The site navigation and the formalization reader at /articles (docs/ARTICLES.md
 // section 14, item 8, and "The rename"). Pins: the header of every Worker page that
 // carries the site's navigation links /articles exactly once, labelled "Articles" and
-// before the Brain where that is listed (the order the reader's own header has); the
+// before LitGraph, which took the Brain's place on 2026-12-09 (the order the reader's
+// own header has), and links the Brain no more; the
 // pages the rename moved to a new cache key carry the link in their cached bytes and
 // left nothing under the old key; and /api/articles, whose bytes did not change, keeps
 // its key, while the sitemap drops /articles, which now asks not to be indexed.
@@ -30,6 +31,7 @@ const PAGES: Array<{ path: string; user?: string }> = [
 ];
 
 const ARTICLES_HREF = /<a (?:class="wl-navlink" )?href="\/articles">Articles<\/a>/g;
+const LITGRAPH_HREF = /<a class="wl-navlink" href="https:\/\/litgraph\.jackmccarthy\.org\/">LitGraph<\/a>/g;
 
 function header(html: string): string {
   const start = html.indexOf('<header class="wl-header"');
@@ -50,8 +52,10 @@ describe("the site navigation", () => {
       // Nothing links the reader under its old path any more.
       expect(head).not.toContain('href="/atlas"');
       const articles = head.search(ARTICLES_HREF);
-      const brain = head.indexOf('href="/brain"');
-      if (brain >= 0) expect(articles).toBeLessThan(brain);
+      expect(head.match(LITGRAPH_HREF)).toHaveLength(1);
+      expect(articles).toBeLessThan(head.search(LITGRAPH_HREF));
+      expect(head).not.toContain('href="/brain"');
+      expect(head).not.toContain("aria-current=\"page\">LitGraph");
       // A "·" between links keeps a space on each side ("Brain · Recent changes").
       expect(head.replace(/<[^>]*>/g, "")).not.toMatch(/\S·|·\S/);
     });
@@ -59,21 +63,24 @@ describe("the site navigation", () => {
 });
 
 describe("the cached pages", () => {
-  it("each moved to a new key, and its cached bytes carry the link", async () => {
+  // 2026-12-09: every page that carries the nav moved again when LitGraph took the Brain's
+  // place; /api/articles and the sitemap carry no nav, so their bytes and keys stay.
+  it("each moved to a new key, and its cached bytes carry the links", async () => {
     const h = setup();
     const moved: Array<[path: string, key: string, before: string[]]> = [
-      [`/${SLUG}`, `render:v25:${SLUG}:1`, ["render:v23:", "render:v24:"]],
-      ["/", "page:home:v17", ["page:home:v15", "page:home:v16"]],
-      ["/about", "page:about:v7", ["page:about:v6"]],
-      ["/stats", "page:stats:v12", ["page:stats:v11"]],
-      ["/wikifunctions", "page:wikifunctions:v6", ["page:wikifunctions:v5"]],
-      ["/wikifunctions/verify", "page:wikifunctions-verify:v6", ["page:wikifunctions-verify:v5"]],
+      [`/${SLUG}`, `render:v26:${SLUG}:1`, ["render:v24:", "render:v25:"]],
+      ["/", "page:home:v18", ["page:home:v16", "page:home:v17"]],
+      ["/about", "page:about:v8", ["page:about:v7"]],
+      ["/stats", "page:stats:v13", ["page:stats:v12"]],
+      ["/wikifunctions", "page:wikifunctions:v7", ["page:wikifunctions:v6"]],
+      ["/wikifunctions/verify", "page:wikifunctions-verify:v7", ["page:wikifunctions-verify:v6"]],
     ];
     for (const [path, key, before] of moved) {
       expect((await get(h.env, path)).status, path).toBe(200);
       const cached = h.renderCache.store.get(key);
       expect(cached, key).toBeDefined();
       expect(header(cached!).match(ARTICLES_HREF), key).toHaveLength(1);
+      expect(header(cached!).match(LITGRAPH_HREF), key).toHaveLength(1);
       const keys = [...h.renderCache.store.keys()];
       for (const prefix of before) expect(keys.some((k) => k.startsWith(prefix)), prefix).toBe(false);
     }

@@ -6,6 +6,7 @@
 
 import { describe, expect, it } from "vitest";
 import { contextStrip, siteHeader } from "../src/site-shell.js";
+import { siteNav } from "../src/site-nav.js";
 import { renderArticlePage } from "../src/engine/page.js";
 import { blockNetwork, get, setup, SLUG } from "./helpers/harness.js";
 
@@ -40,12 +41,25 @@ describe("the one site header", () => {
   // search still has both.
   it("always carries the shared nav and the theme toggle", () => {
     const html = siteHeader();
-    for (const href of ["/articles", "/brain", "/contribute", "/about"]) {
+    for (const href of ["/articles", "https://litgraph.jackmccarthy.org/", "/contribute", "/about"]) {
       expect(html).toContain(`href="${href}"`);
     }
     expect(html).toContain(`id="wl-theme-toggle"`);
     expect(html).toContain(`<nav class="wl-nav" aria-label="Site">`);
     expect(html).not.toContain("<span class=\"wl-sep\"");
+  });
+
+  // The maintainer's decision of 2026-12-09: LitGraph, another site, takes the Brain's
+  // place in the nav. It is never this site's current page.
+  it("links LitGraph second, where the Brain was, and never marks it current", () => {
+    for (const current of ["", "/articles", "https://litgraph.jackmccarthy.org/"]) {
+      const nav = siteNav(current);
+      expect(nav.split("\n")[1]).toBe('<a class="wl-navlink" href="https://litgraph.jackmccarthy.org/">LitGraph</a>');
+      expect(nav).not.toContain('href="/brain"');
+      expect(nav).not.toContain(">Brain<");
+    }
+    expect(siteNav("/articles")).toContain('<a class="wl-navlink" href="/articles" aria-current="page">Articles</a>');
+    expect(siteNav("https://litgraph.jackmccarthy.org/")).not.toContain("aria-current");
   });
 
   it("the context strip is one row, and leaves out the parts a page does not fill", () => {

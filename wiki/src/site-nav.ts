@@ -1,7 +1,10 @@
+import { LITGRAPH_URL } from "./litgraph.js";
+
 // Shared primary navigation for the reader and the public information pages.
+// LitGraph is another site, so no page of this one is ever its current page.
 export function siteNav(current = "", separator = "\n"): string {
-  return [["/articles", "Articles"], ["/brain", "Brain"], ["/contribute", "Contribute"], ["/about", "About"]]
-    .map(([href, label]) => `<a class="wl-navlink" href="${href}"${current === href ? ' aria-current="page"' : ""}>${label}</a>`)
+  return [["/articles", "Articles"], [LITGRAPH_URL, "LitGraph"], ["/contribute", "Contribute"], ["/about", "About"]]
+    .map(([href, label]) => `<a class="wl-navlink" href="${href}"${current === href && href.startsWith("/") ? ' aria-current="page"' : ""}>${label}</a>`)
     .join(separator);
 }
 

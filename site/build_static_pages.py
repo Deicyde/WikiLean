@@ -111,7 +111,7 @@ SITE_NAV = "\n".join(
     f'<a class="wl-navlink" href="{href}">{label}</a>'
     for href, label in (
         ("/articles", "Articles"),
-        ("/brain", "Brain"),
+        ("https://litgraph.jackmccarthy.org/", "LitGraph"),
         ("/contribute", "Contribute"),
         ("/about", "About"),
     )

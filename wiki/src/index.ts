@@ -238,7 +238,8 @@ async function renderArticleBase(env: Env, row: ArticleRow): Promise<string> {
   // v25: script.js?v=10, whose Alt+ArrowDown takes the keyboard into the tooltip of an
   // annotation that wraps links, and the header search box drawn above the nav links
   // on a narrow screen, where Tab reaches it first (engine/searchbox.ts).
-  const cacheKey = `render:v25:${slug}:${row.version}`;
+  // v26: the nav links LitGraph where it linked the Brain (the maintainer's decision of 2026-12-09).
+  const cacheKey = `render:v26:${slug}:${row.version}`;
   const cached = await env.RENDER_CACHE.get(cacheKey);
   if (cached) return cached;
 
@@ -600,7 +601,9 @@ app.get("/", async (c) => {
   // v16: the home page's one example is the whole sentence the store carries, not the
   // quote, which the record format caps at twelve words (the UX audit of 2026-12-02, B1).
   // v17: style.css?v=13.
-  const cacheKey = "page:home:v17";
+  // v18: the nav links LitGraph where it linked the Brain (the maintainer's decision of 2026-12-09),
+  // and "See the whole graph" replaces "Explore the connections".
+  const cacheKey = "page:home:v18";
   const cached = await c.env.RENDER_CACHE.get(cacheKey);
   if (cached) return c.html(cached);
   const html = landingPage(await articlesExample(c.env));
@@ -646,7 +649,10 @@ app.get("/api/articles", async (c) => {
 
 // About describes the current workflow; counts stay with their corpus.
 app.get("/about", async (c) => {
-  const cacheKey = "page:about:v7";  // v7: style.css?v=13 (the UX-audit pass of 2026-12-02)
+  // v7: style.css?v=13 (the UX-audit pass of 2026-12-02).
+  // v8: the nav links LitGraph where it linked the Brain (the maintainer's decision of 2026-12-09),
+  // and the page says WikiLean's links feed LitGraph.
+  const cacheKey = "page:about:v8";
   const cached = await c.env.RENDER_CACHE.get(cacheKey);
   if (cached) return c.html(cached);
   const html = aboutPage();
@@ -709,7 +715,8 @@ app.get("/wikifunctions", async (c) => {
   // v6: the page IS on src/site-shell.ts and /assets/style.css now — the shared header,
   // one <main>, the shared footer and the shared token set (the UX audit of 2026-12-02,
   // item 10), so its bytes did change.
-  const cacheKey = "page:wikifunctions:v6";
+  // v7: the nav links LitGraph where it linked the Brain (the maintainer's decision of 2026-12-09).
+  const cacheKey = "page:wikifunctions:v7";
   const cached = await c.env.RENDER_CACHE.get(cacheKey);
   if (cached) return c.html(cached);
   const html = wikifunctionsPage();
@@ -725,7 +732,8 @@ app.get("/wikifunctions", async (c) => {
 app.get("/wikifunctions/verify", async (c) => {
   // v6: the page is on src/site-shell.ts and /assets/style.css now, with its sibling
   // (the UX audit of 2026-12-02, item 10).
-  const cacheKey = "page:wikifunctions-verify:v6";
+  // v7: the nav links LitGraph where it linked the Brain (the maintainer's decision of 2026-12-09).
+  const cacheKey = "page:wikifunctions-verify:v7";
   const cached = await c.env.RENDER_CACHE.get(cacheKey);
   if (cached) return c.html(cached);
   const html = wikifunctionsVerifyPage();
@@ -740,7 +748,8 @@ app.get("/wikifunctions/verify", async (c) => {
 // invalidation (a write can be up to 5 minutes stale — fine for a dashboard).
 app.get("/stats", async (c) => {
   // v12: the header search box is drawn above the nav links on a narrow screen (engine/searchbox.ts).
-  const cacheKey = "page:stats:v12"; // v11: a link in a grey paragraph is underlined (quick win 11), and the two planes are not called disjoint
+  // v13: the nav links LitGraph where it linked the Brain (the maintainer's decision of 2026-12-09).
+  const cacheKey = "page:stats:v13"; // v11: a link in a grey paragraph is underlined (quick win 11), and the two planes are not called disjoint
   const cached = await c.env.RENDER_CACHE.get(cacheKey);
   if (cached) return c.html(cached);
   const db = drizzle(c.env.DB);
