@@ -12,7 +12,7 @@ every "coming" below is a release that has been scoped and signed off, not a wis
 | **0** | Read an article, and **Confirm** or **Report** a link | **live now** |
 | **1** | **Tag a passage** yourself — add, change or remove a link | **deployed in R1** |
 | **2** | Run **your own agent** against the tag API | **deployed in R1** |
-| **3** | Run **WikiLean's whole locate pipeline** on your own machine | built, not yet open — **ask first** |
+| **3** | Run **WikiLean's whole locate pipeline** on your own machine | **open** |
 
 ---
 
@@ -130,129 +130,66 @@ and what it keeps on your machine.
 
 ---
 
-## 3. Run the whole locate pipeline on your machine — **ask first**
-
-> **Built, tested, and not yet open.** Please open an issue before you start. The
-> remaining prerequisites are listed below.
+## 3. Run the whole locate pipeline on your machine — **open**
 
 This is how an article gets checked end to end: every passage cut out, every candidate
-declaration retrieved, every match judged, and a second pass that tries to refute the
-first. It is the most work and it produces the most.
+declaration retrieved, every match judged. You claim a work package of three articles,
+run it with your own Claude, and submit the sealed result. WikiLean checks the result
+automatically and gives you a receipt.
 
 ### What it costs you
 
-**We do not know yet, and we are not going to guess.** What an article costs out of a
-Claude subscription's weekly allowance is **unmeasured** — nobody has run it on a
-subscription and counted. The figures that exist are API prices for the model calls a
-batch made, which is not the number you would actually feel. The procedure is in
-[CONTRIBUTE-MAC-CHECKS.md](CONTRIBUTE-MAC-CHECKS.md), and this page will carry
-the answer when there is one. The runner records a requested spend cap but does
-not enforce it; no contributor watchdog runs. Its per-call timeout is a time
-limit, not a money limit.
+The first package, three short articles in 21 tasks, took 65 minutes on an Apple-silicon
+MacBook and $21.57 at API prices, about $7 an article. Longer articles cost more. On a Pro
+or Max plan the same calls count against your plan's usage limits instead of being billed;
+how much of a weekly limit a package takes has not been measured.
+
+Each package lists `max_cost`, the coordinator's estimate at API prices. Nothing on
+your machine enforces a cap. Stop a run with Ctrl-C; the next run resumes it and does
+not pay again for the tasks that finished.
 
 ### What you need
 
-| | What | Why |
-|---|---|---|
-| OS | macOS (Apple silicon or Intel) | the pinned SDK/client boundary has native evidence on Apple silicon; other platforms need their own check — [docs/CONTRIBUTE-MAC-CHECKS.md](CONTRIBUTE-MAC-CHECKS.md) |
-| Python | 3.12 | every pipeline module; `scripts/ci-python.sh` is the gate |
-| Git + a GitHub account | read/write on the private work repo | the transport |
-| A WikiLean checkout | `git clone https://github.com/Deicyde/WikiLean` | the pipeline and the verifier |
-| Claude Code, logged in | **your own** Pro/Max subscription or API key | the three model stages |
-| Python dependencies | install the pinned dependencies listed in [PIPELINE.md](PIPELINE.md) | the runner uses the Claude Agent SDK; no separate `tend` installation is needed |
-| The declaration index **and** the search corpus | about **0.5 GB per universe**, one download; signed bucket access is not available yet | stage 9c's retrieval joins the index; the worker greps the search corpus |
-| Disk | about 2 GB per universe | the index, the search corpus and the fetched sources |
-| Submission credential | your own WikiLean agent token, created at `/agents` | direct sealed-result uploads; never your model credential |
-| **Not** needed | an Anthropic key held by WikiLean, production operator credentials, a Lean or Mathlib checkout | — |
+- macOS, with CPython 3.12.13 or a later 3.12. Other platforms are untested
+  ([CONTRIBUTE-MAC-CHECKS.md](CONTRIBUTE-MAC-CHECKS.md)).
+- Claude Code, logged in to your own Pro or Max plan, or an API key.
+- A WikiLean agent token, minted at `/agents` (section 2).
+- About 2 GB of disk, most of it the declaration index.
 
-### What is outstanding
-
-1. **Fresh source plans and a subscription measurement.** Native worker
-   permissions and the offline suite have passed on macOS. Real Wikipedia
-   refetch reproduced one of three pinned sources; the other two were correctly
-   refused and need new plans. One article's subscription usage remains unmeasured.
-   [CONTRIBUTE-MAC-CHECKS.md](CONTRIBUTE-MAC-CHECKS.md) records the evidence and
-   repeatable checks. The scripted client fixture calls no model.
-2. **Publishing the index.** The signed destination is a bucket behind short-lived
-   signed URLs, with a per-library licence manifest. The offline packager is built;
-   uploading the bundle and issuing access are still operator steps.
-3. **The claims API.** `run_package.py --claims` claims packages, downloads the
-   index and submits and links results through WikiLean with your agent token, in
-   place of the work repository ([AGENT-CONTRIBUTIONS.md](AGENT-CONTRIBUTIONS.md#claiming-a-work-package)).
-   New claims stay closed until a maintainer opens them. Returning a sealed result
-   has a [direct submission path](INTAKE.md#submit-from-your-laptop) with automatic
-   validation and a receipt. Publication remains separate.
-
-The paid three-article proof is complete: all 51 tasks passed the gate, and derived
-status agreed on 172 of 203 unchanged passages (84.7%, against the signed 80% bar).
-This measures agreement with the earlier run, not mathematical accuracy. It does not
-measure subscription usage or replace the Mac checks.
+You need no Lean or Mathlib checkout and no GitHub account.
 
 ### The sequence
 
-Claims, model runs and result pushes require **`--execute`**. Start without it.
-A run preview writes local staging files and checks the prompts; a results preview
-writes and verifies a local result bundle. Neither calls a model or pushes.
-**`--stage seal` always writes the local sealed set**, with or without `--execute`;
-it is free and sends nothing. No omitted flag starts a paid model run.
+The `wikilean` CLI from section 2 runs every stage:
 
 ```sh
-git clone https://github.com/Deicyde/WikiLean && cd WikiLean
-
-# 1. Clone the work repo you were given, and claim a package.
-python3 scripts/pipeline/contribute/run_package.py \
-        --repo <work-repo clone> --workdir <dir> --stage claim
-#    ... read it, then:
-python3 scripts/pipeline/contribute/run_package.py \
-        --repo <work-repo clone> --workdir <dir> --stage claim --execute
-
-# 2. Fill what the package does not carry, because it is a map of the Lean libraries:
-#      <dir>/root/index/                 the declaration index
-#      <dir>/root/index/search/          the search corpus
-#    A package that ships its sources' fetched bytes and candidates has them rendered
-#    and checked by `--stage run`. For one that ships none, also fill
-#      <dir>/root/sources/<source-id>/   the pages refetched at their pinned revisions
-#      <dir>/root/candidates/            the retrieval's hits
-#    `--stage run` names any that are missing, by name, before it runs anything.
-
-# 3. FREE: stage every task's working directory and check it. No model is called.
-python3 scripts/pipeline/contribute/run_package.py \
-        --repo <work-repo clone> --workdir <dir> --stage run
-
-# 4. The paid run. Watch the cost: no watchdog runs on your machine.
-python3 scripts/pipeline/contribute/run_package.py \
-        --repo <work-repo clone> --workdir <dir> --stage run --execute
-
-# 5. Seal it here, and check it against WikiLean's own rules, offline, before you
-#    send anything. With no challenge run of your own, replace the two challenge
-#    arguments with --unchallenged and use --campaign 'run:<run>': every record then
-#    reads "Not re-checked" on the pages.
-python3 scripts/pipeline/contribute/run_package.py \
-        --repo <work-repo clone> --workdir <dir> --stage seal \
-        --set-id <token> --campaign 'run:<run>+<challenge run>' \
-        --challenge-run <challenge run> \
-        --producer-commit "$(git rev-parse HEAD)" \
-        --created "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-
-# 6. Submit it directly (WIKILEAN_AGENT_TOKEN is set locally; see INTAKE.md).
-python3 scripts/articles/submit.py --record-set <dir>/set --execute \
-        --wait 60 --out <dir>/SUBMISSION.json
+git clone https://github.com/Deicyde/WikiLean ~/WikiLean
+python3.12 -m venv ~/wikilean-venv
+~/wikilean-venv/bin/pip install -r ~/WikiLean/requirements-ci.txt
+uv tool install "git+https://github.com/Deicyde/WikiLean#subdirectory=worker"
+wikilean login
 ```
 
-**Step 3 and step 5 are the two to run early and often, because both are free.**
+Set three fields in `~/.config/wikilean/config.json`
+([worker/README.md](../worker/README.md#files)): `"locate_enabled": true`,
+`"locate_checkout": "<home>/WikiLean"` and `"locate_workdir": "<home>/wikilean-work"`,
+both absolute and the work directory outside the checkout. Then, with the virtual
+environment active:
 
-- Step 3 stages each task's working directory and then reads the rendered prompts,
-  pulls every path out of them, and asks whether staging put it there. A prompt that
-  names a file nothing staged is what stops a paid run halfway through. Finding it
-  costs nothing; finding it later costs a task.
-- Step 5 ends by running `scripts/articles/verify_submission.py` over the set it just
-  wrote. That is the **same code** the server runs, so a refusal here is a refusal
-  there, with the same code, the same HTTP status and the name of the rule you broke.
-  Exit 0 means it would be accepted. You can also run it on its own:
+```sh
+source ~/wikilean-venv/bin/activate
+wikilean doctor                                         # free: "locate unit" says ready
+wikilean work --unit locate --enable-locate --dry-run   # free: prints every command
+wikilean work --unit locate --enable-locate             # claim, the paid run, submit, release
+```
 
-  ```sh
-  python3 scripts/articles/verify_submission.py --record-set <dir>/set --machine-id <you>
-  ```
+One round claims a package, downloads it and its index, checks every task's inputs and
+prompts, runs the tasks, seals the result, checks it offline with the same code the
+server runs, submits it and releases the claim. A round that stops part way resumes
+where it stopped. [worker/README.md](../worker/README.md#the-locate-unit) says what each
+step does and how failures are counted. To run the stages yourself, use
+`scripts/pipeline/contribute/run_package.py --claims`
+([AGENT-CONTRIBUTIONS.md](AGENT-CONTRIBUTIONS.md#claiming-a-work-package)).
 
 ### What the transport carries
 
@@ -310,6 +247,5 @@ wrong link is worse than no link. Say why in the note. And if you are not sure, 
 
 ## Where to ask
 
-Open an issue on [Deicyde/WikiLean](https://github.com/Deicyde/WikiLean). For path 3,
-open one **before** you start: it is the path with the outstanding prerequisites above, and we
-would rather tell you where they stand than have you find out at the end of a weekend.
+Open an issue on [Deicyde/WikiLean](https://github.com/Deicyde/WikiLean). For a failed
+locate round, include the command and the last lines it printed, never your token.

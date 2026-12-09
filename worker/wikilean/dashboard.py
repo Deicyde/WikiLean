@@ -115,7 +115,7 @@ def render(found: Survey, *, log=print) -> None:
         f"of {found.writes_per_minute} your account may make")
     if found.paused_for > 0:
         log(f"  waiting  the site asked us to hold off for another {found.paused_for:.0f}s")
-    log(f"  locate   {'ready' if found.locate_ready else 'off (ask first; see worker/README.md)'}")
+    log(f"  locate   {'ready' if found.locate_ready else 'off (`wikilean doctor` says why; docs/START-CONTRIBUTING.md section 3)'}")
     log("")
     if found.articles:
         log("  most unsettled articles (passages marked not formalized, and partial)")

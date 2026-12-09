@@ -100,8 +100,9 @@ upstream template or rendering change caused it.
 The unchanged Group homomorphism source is available for the pending
 one-article measurement. The other two old packages must be re-planned from
 freshly pinned source bytes before a contributor runs them. Their original
-proof records and pins stay unchanged. **Do not open path 3 on the assumption
-that every old revision can be reproduced.**
+proof records and pins stay unchanged. An old revision cannot be assumed to
+refetch identically, so the packages offered to contributors since 2026-12-08
+carry their sources' fetched bytes.
 
 A work package never carries rendered views. Since 2026-11-13 it can carry each
 source's fetched bytes, which the contributor renders with the frozen renderer;

@@ -91,8 +91,8 @@ class Config:
     # (model.WEB_TOOLS, and nothing else). False, or `work --no-web`, keeps the
     # call tool-less.
     web: bool = True
-    # docs/START-CONTRIBUTING.md path 3 is "ask first", so the locate unit needs
-    # BOTH this flag and --enable-locate on the command line before it runs.
+    # A locate round is a paid run of many model calls, so the unit needs BOTH
+    # this flag and --enable-locate on the command line before it runs.
     locate_enabled: bool = False
     # An existing WikiLean checkout the locate unit runs the contributor
     # pipeline from (in claims mode), and the work directory it uses.

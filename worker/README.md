@@ -230,15 +230,16 @@ spending nothing (CLAUDE.md's "Max-auth gotcha";
 `scripts/pipeline/contribute/bridge.sh` guards the same way). Turn it on only
 if you really are paying by API key.
 
-## The locate unit, and what is still missing
+## The locate unit
 
 `locate` claims one work package from WikiLean's claims API and runs the whole
 pipeline on it — every passage cut out, every candidate retrieved, every match
 judged, a second pass that tries to refute the first — then submits the sealed
 result through the intake and releases the claim. It needs no work repository.
-It is **off unless you turn it on twice**: `"locate_enabled": true` in the
-config *and* `--enable-locate` on the command line. docs/START-CONTRIBUTING.md
-asks you to **open an issue before you start**, and that still holds.
+It is **off unless you turn it on twice**, because a round is a paid run of
+many model calls: `"locate_enabled": true` in the config *and*
+`--enable-locate` on the command line. docs/START-CONTRIBUTING.md section 3
+gives the setup and what a package costs.
 
 What it drives, in order, all `run_package.py --claims` from your
 `locate_checkout` (`wikilean work --unit locate
@@ -314,17 +315,8 @@ than a week ago (by its reflog, or failing that its tip's commit date). git runs
 with `GIT_TERMINAL_PROMPT=0` and SSH in batch mode, so a fetch never waits for a
 password or passphrase.
 
-**Not finished, and needed before it runs end to end:**
-
-- **The service.** The claims API and the index downloads are both shut until
-  the operator opens them (the `claims` and `index_downloads` levers), and the
-  packages and index bundles they serve have to be published first.
-- **The source layers**, refetched locally at their pinned revisions, unless the
-  package ships their fetched bytes (`publish_package.py --sources-dir`).
-- **macOS.** The pinned client boundary has native evidence on Apple silicon
-  only; see docs/CONTRIBUTE-MAC-CHECKS.md.
-- **What it costs.** Nobody has measured an article against a subscription's
-  weekly allowance.
+**Not covered yet:** platforms other than macOS. The pinned client boundary
+has native evidence on macOS only; see docs/CONTRIBUTE-MAC-CHECKS.md.
 
 ## Development
 
