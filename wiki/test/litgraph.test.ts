@@ -1,11 +1,18 @@
-// Links into LitGraph (src/litgraph.ts): the library token table, the gh:<owner>/<repo>
-// fallback for any other GitHub repository, no link for any other host, and enc1, which
-// keeps ":", "/" and "@" readable, writes a space as "+" and so keeps a literal "+" as %2B.
+// Links into LitGraph (src/litgraph.ts): LitGraph's library registry, the lower-case
+// gh:<owner>/<repo> fallback for any other GitHub repository, no link for any other host,
+// and enc1, which keeps ":", "/" and "@" readable, writes a space as "+" and so keeps a
+// literal "+" as %2B.
 
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { enc1, LITGRAPH_URL, litgraphDeclHref, litgraphLibraryToken, litgraphPageHref } from "../src/litgraph.js";
 
 const NODE = `${LITGRAPH_URL}#/n/`;
+
+// The reader's repositories and their tokens in LitGraph's registry, 9 Dec 2026.
+const READER_TOKENS: Record<string, string> = JSON.parse(
+  readFileSync(new URL("./fixtures/litgraph-reader-tokens.json", import.meta.url), "utf8"),
+);
 
 describe("enc1", () => {
   it("is encodeURIComponent with :, /, @ restored and a space as +", () => {
@@ -19,9 +26,15 @@ describe("enc1", () => {
 });
 
 describe("the library token", () => {
-  it("names every library of the table, whatever the case, trailing slash or .git", () => {
+  it("resolves each of the reader's 48 repositories to its registry token", () => {
+    expect(Object.keys(READER_TOKENS)).toHaveLength(48);
+    for (const [repo, token] of Object.entries(READER_TOKENS)) {
+      expect(litgraphLibraryToken(repo), repo).toBe(token);
+    }
+  });
+
+  it("names the Lean-style libraries of the registry", () => {
     expect(litgraphLibraryToken("https://github.com/leanprover-community/mathlib4")).toBe("Mathlib");
-    expect(litgraphLibraryToken("https://github.com/LeanProver-Community/Mathlib4.git/")).toBe("Mathlib");
     expect(litgraphLibraryToken("https://github.com/leanprover/lean4")).toBe("Init");
     expect(litgraphLibraryToken("https://github.com/leanprover-community/batteries")).toBe("Batteries");
     expect(litgraphLibraryToken("https://github.com/TauCetiProject/TauCeti")).toBe("TauCeti");
@@ -30,17 +43,33 @@ describe("the library token", () => {
     expect(litgraphLibraryToken("https://github.com/facebookresearch/atlas-lean")).toBe("Atlas");
     expect(litgraphLibraryToken("https://github.com/AlexKontorovich/PrimeNumberTheoremAnd")).toBe("PrimeNumberTheoremAnd");
     expect(litgraphLibraryToken("https://github.com/YaelDillies/Toric")).toBe("Toric");
+    expect(litgraphLibraryToken("https://github.com/LeanMachineLearning/LMLExplore")).toBe("LMLExplore");
+    expect(litgraphLibraryToken("https://github.com/leanprover-community/aesop/")).toBe("Aesop");
+    expect(litgraphLibraryToken("https://github.com/leanprover-community/riemann-hypothesis.git")).toBe("RiemannHypothesis");
   });
 
-  it("is gh:<owner>/<repo> in the repository's own case for any other GitHub repository", () => {
-    expect(litgraphLibraryToken("https://github.com/FormalFrontier/WidgetTheory")).toBe("gh:FormalFrontier/WidgetTheory");
-    expect(litgraphLibraryToken("https://github.com/FormalFrontier/WidgetTheory.git")).toBe("gh:FormalFrontier/WidgetTheory");
+  it("keeps the registry's case for a registered gh: library", () => {
+    expect(litgraphLibraryToken("https://github.com/FormalFrontier/adic-modules")).toBe("gh:FormalFrontier/adic-modules");
+    expect(litgraphLibraryToken("https://github.com/formalfrontier/adic-modules")).toBe("gh:FormalFrontier/adic-modules");
+  });
+
+  it("hits the registry whatever the URL's case, trailing slash or .git", () => {
+    expect(litgraphLibraryToken("https://github.com/LeanProver-Community/Mathlib4.git/")).toBe("Mathlib");
+    expect(litgraphLibraryToken("https://github.com/LEANPROVER-COMMUNITY/MATHLIB4/")).toBe("Mathlib");
+    expect(litgraphLibraryToken(" https://github.com/FORMALFRONTIER/Adic-Modules.GIT ")).toBe("gh:FormalFrontier/adic-modules");
+  });
+
+  it("is gh:<owner>/<repo> in lower case for an unregistered GitHub repository", () => {
+    expect(litgraphLibraryToken("https://github.com/FormalFrontier/WidgetTheory")).toBe("gh:formalfrontier/widgettheory");
+    expect(litgraphLibraryToken("https://github.com/FormalFrontier/WidgetTheory.git")).toBe("gh:formalfrontier/widgettheory");
+    expect(litgraphLibraryToken("https://github.com/someone/lib/")).toBe("gh:someone/lib");
   });
 
   it("is null for any other repository", () => {
     expect(litgraphLibraryToken("https://gitlab.com/someone/lib")).toBeNull();
     expect(litgraphLibraryToken("http://github.com/someone/lib")).toBeNull();
     expect(litgraphLibraryToken("https://github.com/someone")).toBeNull();
+    expect(litgraphLibraryToken("https://github.com/someone/lib/tree/main")).toBeNull();
     expect(litgraphLibraryToken("https://github.com/../..")).toBeNull();
     expect(litgraphLibraryToken("")).toBeNull();
   });
@@ -56,8 +85,11 @@ describe("the links", () => {
       .toBe(`${NODE}decl:Mathlib:Nat.Prime.two_le`);
     expect(litgraphDeclHref("https://github.com/leanprover/lean4", "Nat.add_comm"))
       .toBe(`${NODE}decl:Init:Nat.add_comm`);
+    expect(litgraphDeclHref("https://github.com/FormalFrontier/adic-modules", "AdicModules.foo"))
+      .toBe(`${NODE}decl:gh:FormalFrontier/adic-modules:AdicModules.foo`);
+    // An unregistered repository's token is lower case; the declaration keeps its own case.
     expect(litgraphDeclHref("https://github.com/FormalFrontier/WidgetTheory", "WidgetTheory.spanning_gadget_exists"))
-      .toBe(`${NODE}decl:gh:FormalFrontier/WidgetTheory:WidgetTheory.spanning_gadget_exists`);
+      .toBe(`${NODE}decl:gh:formalfrontier/widgettheory:WidgetTheory.spanning_gadget_exists`);
     expect(litgraphDeclHref("https://gitlab.com/someone/lib", "Foo.bar")).toBeNull();
     expect(litgraphDeclHref("https://github.com/leanprover-community/mathlib4", "")).toBeNull();
   });
@@ -68,5 +100,14 @@ describe("the links", () => {
     expect(litgraphDeclHref(mathlib, "Nat.le_of_lt_succ'")).toBe(`${NODE}decl:Mathlib:Nat.le_of_lt_succ'`);
     expect(litgraphDeclHref(mathlib, "Real.π_gt_three")).toBe(`${NODE}decl:Mathlib:Real.%CF%80_gt_three`);
     expect(litgraphDeclHref(mathlib, "MeasureTheory.Measure.ae")).toBe(`${NODE}decl:Mathlib:MeasureTheory.Measure.ae`);
+  });
+
+  it("is null, never a throw, for a name encodeURIComponent cannot encode", () => {
+    const mathlib = "https://github.com/leanprover-community/mathlib4";
+    expect(() => enc1("Foo.\uD800")).toThrow(URIError);
+    expect(litgraphDeclHref(mathlib, "Foo.\uD800bar")).toBeNull();
+    expect(litgraphDeclHref(mathlib, "Foo.\uDC00")).toBeNull();
+    // A well-formed pair is fine.
+    expect(litgraphDeclHref(mathlib, "Foo.\uD835\uDD38")).toBe(`${NODE}decl:Mathlib:Foo.%F0%9D%94%B8`);
   });
 });

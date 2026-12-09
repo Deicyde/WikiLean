@@ -2395,13 +2395,14 @@ function articleParts(input: ArticlePageInput) {
   const quoteNote = anyCapped
     ? `<p>Quotes show at most the first ${QUOTE_MAX_WORDS} words of a passage (the record format's quotation cap; a formula's MathML text counts toward it). A … after the highlighted quote means the passage continues; “Read it in context on Wikipedia” shows the rest. Hover a formula for its TeX.</p>`
     : "";
+  // The article's own node in LitGraph (litgraph.ts).
+  const graph = litgraphPageHref(count(article.pageid));
   const about = aboutFold([
     { h: "This page", body: provList([
       `Wikipedia revision ${revisionLink}, pinned: the text here is that revision, not today&#x27;s article.`,
       ...(assessed ? [text(assessed)] : []),
       ...(wikileanSlug ? [`<a href="/${attr(encodeURIComponent(wikileanSlug))}">Annotated article on WikiLean</a>.`] : []),
-      // The article's own node in LitGraph (litgraph.ts).
-      `<a class="articles-litgraph" href="${attr(litgraphPageHref(count(article.pageid)))}" rel="noopener">Open in LitGraph</a>.`,
+      ...(graph ? [`<a class="articles-litgraph" href="${attr(graph)}" rel="noopener">Open in LitGraph</a>.`] : []),
       lead,
     ]) + centralRow + subjectRow },
     { h: "What the colours mean", body: colourLegend(byStatus) },

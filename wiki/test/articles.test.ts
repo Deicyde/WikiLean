@@ -855,8 +855,8 @@ describe("articles pages with the fixture store", () => {
       expect(html, path).toContain(`<li><a class="articles-litgraph" href="${node}page:enwiki:${WIDGET_PAGEID}" rel="noopener">Open in LitGraph</a>.</li>`);
       expect(html, path).toContain(`<a class="articles-litgraph" href="${node}decl:Mathlib:Widget.exists_spanning_gadget" rel="noopener">LitGraph` +
         `<span class="articles-sr"> (opens Widget.exists_spanning_gadget in LitGraph)</span></a>\n</div>`);
-      // FormalFrontier is not in the table: gh:<owner>/<repo>, in the repository's case.
-      expect(html, path).toContain(`href="${node}decl:gh:FormalFrontier/WidgetTheory:WidgetTheory.spanning_gadget_exists"`);
+      // FormalFrontier/WidgetTheory is not in LitGraph's registry: gh:<owner>/<repo>, lower case.
+      expect(html, path).toContain(`href="${node}decl:gh:formalfrontier/widgettheory:WidgetTheory.spanning_gadget_exists"`);
       expect(html, path).toContain(`href="${node}decl:TauCeti:TauCeti.Widget.gadget_count_le_rank"`);
       expect(html, path).toContain(`href="${node}decl:Batteries:Batteries.Weighted.IsBalanced"`);
       // Four cards and the article: no other link, and none opens a new tab.
@@ -878,6 +878,18 @@ describe("articles pages with the fixture store", () => {
     expect(html).not.toContain("Widget.exists_spanning_gadget\"");
     expect(html.match(/#\/n\/decl:/g)).toHaveLength(3);
     expect(html).toContain(`href="https://litgraph.jackmccarthy.org/#/n/page:enwiki:${WIDGET_PAGEID}"`);
+  });
+
+  it("a ' in a declaration is escaped in its LitGraph href", async () => {
+    const h = setup();
+    const files = articlesFixtureFiles();
+    const article = JSON.parse(files.get(`articles/v1/articles/${WIDGET_PAGEID}.json`)!);
+    article.passages[0].locations[0].declaration = "Widget.foo'";
+    files.set(`articles/v1/articles/${WIDGET_PAGEID}.json`, JSON.stringify(article));
+    bindArticles(h.env, files);
+    const html = await (await get(h.env, WIDGET_PATH)).text();
+    expect(html).toContain(`href="https://litgraph.jackmccarthy.org/#/n/decl:Mathlib:Widget.foo&#x27;"`);
+    expect(html).not.toContain(`decl:Mathlib:Widget.foo'`);
   });
 
   it("a lead passage (section []) that is the article's subject renders without a section", async () => {
