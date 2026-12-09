@@ -132,10 +132,10 @@ describe("security headers", () => {
     expect(SECURITY_HEADERS["Content-Security-Policy"]).toBe("frame-ancestors 'none'");
   });
 
-  it("the landing page links to the Brain without embedding it or widening frame access", async () => {
+  it("the landing page links to LitGraph without embedding it or widening frame access", async () => {
     const h = setup();
     const html = await (await get(h.env, "/")).text();
-    expect(html).toContain('href="/brain"');
+    expect(html).toContain('href="https://litgraph.jackmccarthy.org/"');
     expect(html).not.toContain("<iframe");
     expect(directive("frame-src")).toEqual(["'self'"]);
   });

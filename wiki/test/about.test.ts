@@ -12,7 +12,7 @@ describe("public entry pages", () => {
       const response = await get(h.env, path);
       expect(response.status).toBe(200);
       const html = await response.text();
-      for (const href of ["/articles", "/brain", "/contribute", "/about"]) {
+      for (const href of ["/articles", "https://litgraph.jackmccarthy.org/", "/contribute", "/about"]) {
         expect(html).toContain(`href="${href}"`);
       }
       expect(html).toContain("https://creativecommons.org/licenses/by-sa/4.0/");
@@ -21,6 +21,25 @@ describe("public entry pages", () => {
       expect(query).not.toHaveBeenCalled();
     });
   }
+
+  // The maintainer's decision of 2026-12-09: the home and About pages point at LitGraph,
+  // in the same tab, where they pointed at the Brain. The About page's developer links
+  // (the Brain API, the MCP tools, the concept dataset) are unchanged in this phase.
+  it("the home and About pages point at LitGraph, not the Brain", async () => {
+    const h = setup();
+    const home = await (await get(h.env, "/")).text();
+    expect(home).toContain('<section><h2>See the whole graph</h2><p>LitGraph joins WikiLean’s links with papers, Lean libraries, ' +
+      'reference databases and Wikidata in one graph.</p><a href="https://litgraph.jackmccarthy.org/">Open LitGraph →</a></section>');
+    expect(home).not.toContain("Explore the connections");
+    expect(home).not.toContain('href="/brain"');
+    const about = await (await get(h.env, "/about")).text();
+    expect(about).toContain('WikiLean’s links feed <a href="https://litgraph.jackmccarthy.org/">LitGraph</a>, ' +
+      "which joins them with papers, reference databases and Wikidata.</p>");
+    expect(about).not.toContain("brings those connections together");
+    expect(about).not.toContain('href="/brain"');
+    expect(about).toContain('<a href="/brain/api">Brain API</a>');
+    for (const html of [home, about]) expect(html).not.toMatch(/href="https:\/\/litgraph[^"]*"[^>]*target=/);
+  });
 
   it("replaces cached landing and About pages from the retired workflow", async () => {
     const h = setup();

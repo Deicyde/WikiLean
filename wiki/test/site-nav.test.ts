@@ -1,7 +1,8 @@
 // The site navigation and the formalization reader at /articles (docs/ARTICLES.md
 // section 14, item 8, and "The rename"). Pins: the header of every Worker page that
 // carries the site's navigation links /articles exactly once, labelled "Articles" and
-// before the Brain where that is listed (the order the reader's own header has); the
+// before LitGraph, which took the Brain's place on 2026-12-09 (the order the reader's
+// own header has), and links the Brain no more; the
 // pages the rename moved to a new cache key carry the link in their cached bytes and
 // left nothing under the old key; and /api/articles, whose bytes did not change, keeps
 // its key, while the sitemap drops /articles, which now asks not to be indexed.
@@ -30,6 +31,7 @@ const PAGES: Array<{ path: string; user?: string }> = [
 ];
 
 const ARTICLES_HREF = /<a (?:class="wl-navlink" )?href="\/articles">Articles<\/a>/g;
+const LITGRAPH_HREF = /<a class="wl-navlink" href="https:\/\/litgraph\.jackmccarthy\.org\/">LitGraph<\/a>/g;
 
 function header(html: string): string {
   const start = html.indexOf('<header class="wl-header"');
@@ -50,8 +52,10 @@ describe("the site navigation", () => {
       // Nothing links the reader under its old path any more.
       expect(head).not.toContain('href="/atlas"');
       const articles = head.search(ARTICLES_HREF);
-      const brain = head.indexOf('href="/brain"');
-      if (brain >= 0) expect(articles).toBeLessThan(brain);
+      expect(head.match(LITGRAPH_HREF)).toHaveLength(1);
+      expect(articles).toBeLessThan(head.search(LITGRAPH_HREF));
+      expect(head).not.toContain('href="/brain"');
+      expect(head).not.toContain("aria-current=\"page\">LitGraph");
       // A "·" between links keeps a space on each side ("Brain · Recent changes").
       expect(head.replace(/<[^>]*>/g, "")).not.toMatch(/\S·|·\S/);
     });
