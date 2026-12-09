@@ -2025,11 +2025,15 @@ list, which `?view=cards` always gives.
   arrows and nothing selected, ← and → start from the section in view. Without the script the
   panel is the full list. With a passage selected: "← <section>" (or "← All passages") and a
   stepper that counts within the passage's section, as the viewer's counts within its page,
-  "‹ Properties · 2 of 3 ›", over the passages the filters show (since 2026-12-10). Its
-  buttons and ← → still walk the whole reading order, so past a section's last passage "›"
-  goes on to the next section that has one and the strip names that section; a passage
-  unmarked in the text is counted under "Not marked in the text". A long section name is cut
-  with an ellipsis (its whole name is the title), never the count. At the article's first or
+  over the passages the filters show (since 2026-12-10). As in the viewer's strip ("← Page 4
+  … ‹ 1 of 2 ›"), the back link names the place and the stepper only counts: "← Properties …
+  ‹ 2 of 3 ›", the count's screen-reader text naming the section ("2 of 3 in Properties").
+  Where the back link names no section, with the full list on or for a passage unmarked in
+  the text (counted under "Not marked in the text"), the count carries the name: "‹
+  Definitions · 2 of 2 ›". Its buttons and ← → still walk the whole reading order, so past a
+  section's last passage "›" goes on to the next section that has one and the strip names
+  that section. A long section name is cut with an ellipsis (its whole name is the title),
+  never the count. At the article's first or
   last passage the disabled button hands keyboard focus to the other. They are quiet text
   buttons in the accent. Then the passage's section, which the server renders hidden for every passage: exactly the card list's
   block (see "Passage block", "Location card" and "The passage's foot" above), named by its
