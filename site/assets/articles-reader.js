@@ -820,13 +820,37 @@
     var t = e.target;
     if (t && t.classList && t.classList.contains("articles-detail") && current && current.el.contains(t)) detailOpen = t.open;
   }, true);
+  // The stepper counts within the selected passage's section, as the viewer's counts within its
+  // page: "Properties \u00b7 2 of 3". Its buttons still walk the whole reading order, in which a
+  // section's passages are adjacent, so past a section's last passage "\u203a" goes on to the
+  // first of the next section that has one, and the strip then names that section.
   function updateStepper() {
     var list = visible();
     var at = list.indexOf(current);
-    pos.textContent = at >= 0 ? (at + 1) + " of " + list.length : "\u2013 of " + list.length;
+    var sec = current ? current.sec : null;
+    var group = list.filter(function (p) { return p.sec === sec; });
+    var i = group.indexOf(current);
+    pos.textContent = "";
+    if (current) {
+      var label = el("span", "atlr-pos-sec", sec ? sec.label : "Not marked in the text");
+      // A long name is cut with an ellipsis in the strip; the whole of it is the title.
+      label.title = label.textContent;
+      pos.appendChild(label);
+      pos.appendChild(document.createTextNode(" \u00b7 "));
+    }
+    pos.appendChild(document.createTextNode((i >= 0 ? i + 1 : "\u2013") + " of " + (current ? group.length : list.length)));
     // A passage a filter hides is no stop of the stepper: from it, both buttons lead back in.
-    prevBtn.disabled = !list.length || at === 0;
-    nextBtn.disabled = !list.length || at === list.length - 1;
+    var noPrev = !list.length || at === 0;
+    var noNext = !list.length || at === list.length - 1;
+    // A button about to be disabled under keyboard focus hands it to the other one (at the
+    // article's last passage, "\u2039"), so focus is not dropped to the page.
+    var focused = document.activeElement;
+    if ((focused === nextBtn && noNext) || (focused === prevBtn && noPrev)) {
+      var other = focused === nextBtn ? (noPrev ? backBtn : prevBtn) : (noNext ? backBtn : nextBtn);
+      other.focus({ preventScroll: true });
+    }
+    prevBtn.disabled = noPrev;
+    nextBtn.disabled = noNext;
   }
   function setHash(hash) {
     try { history.replaceState(null, "", hash ? location.pathname + location.search + hash : location.pathname + location.search); }

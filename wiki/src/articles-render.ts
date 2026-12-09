@@ -62,8 +62,8 @@ export const ARTICLES_CSS = "/assets/articles.css?v=23";
 export const ARTICLES_JS = "/assets/articles.js?v=16";
 // The article reader (articlesReaderPage) and the view switch on its card list: bump with any
 // change to site/assets/articles-reader.{css,js}.
-export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=20";
-export const ARTICLES_READER_JS = "/assets/articles-reader.js?v=16";
+export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=21";
+export const ARTICLES_READER_JS = "/assets/articles-reader.js?v=17";
 // The shared layer (the restyle of 2026-11-19): the token set, the one site header and
 // the status token. home.ts and pages.ts pin the same version.
 const STYLE_CSS = "/assets/style.css?v=13";
@@ -2706,7 +2706,7 @@ ${html}
 <nav class="atlr-toc" aria-labelledby="atlr-h-index">${readerIndex(passages, placed, ctx)}</nav>
 <div class="atlr-jump" id="atlr-jump" hidden></div>
 ${readerLegend(statuses)}
-<p class="atlr-keys"><kbd>←</kbd> <kbd>→</kbd> previous and next passage · <kbd>Esc</kbd> back to this list</p>
+<p class="atlr-keys"><kbd>←</kbd> <kbd>→</kbd> previous and next passage, through each section in turn · <kbd>Esc</kbd> back to this list</p>
 ${overlayRow}${readerRelations}
 <p class="articles-data">Data: ${dataLinks(article)} · <a href="${attr(selfHref)}?view=cards">card list</a></p>
 ${user ? `<p class="articles-muted articles-fb-help">Confirm says the link is right as stated (library, declaration and relation); Report says it is wrong. A report can carry a short note, which the WikiLean maintainers read when they audit the locate and challenge runs.</p>` : ""}

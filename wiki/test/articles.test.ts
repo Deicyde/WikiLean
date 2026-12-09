@@ -3572,6 +3572,20 @@ describe("the article reader", () => {
     expect(at('<ul class="atlr-legend"')).toBeLessThan(at('<p class="atlr-keys">'));
   });
 
+  // The stepper counts within the section (review fix pass 2): the script fills the position
+  // ("Properties · 2 of 3") into the polite live region between the two buttons, and the keys
+  // line says the arrows go through each section in turn.
+  it("writes the nav strip's stepper and a key line that says what the arrows do", async () => {
+    const h = withReader();
+    const html = await (await get(h.env, WIDGET_PATH)).text();
+    expect(html).toContain('<div class="atlr-nav" id="atlr-nav" hidden><button type="button" class="atlr-back" id="atlr-back">← All passages</button>' +
+      '<span class="atlr-step"><button type="button" class="atlr-stepbtn" id="atlr-prev" aria-label="Previous passage">‹</button>' +
+      '<span class="atlr-pos" id="atlr-pos" aria-live="polite"></span>' +
+      '<button type="button" class="atlr-stepbtn" id="atlr-next" aria-label="Next passage">›</button></span></div>');
+    expect(html).toContain('<p class="atlr-keys"><kbd>←</kbd> <kbd>→</kbd> previous and next passage, through each section in turn · ' +
+      '<kbd>Esc</kbd> back to this list</p>');
+  });
+
   // Review fix pass 2, defect 7: the CC0 agreement a first edit asks for sits beside the index,
   // not inside it, because the script hides the index while a passage is selected, and the box
   // has to be ticked from the selected passage's Tag form.

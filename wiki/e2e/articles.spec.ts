@@ -879,6 +879,79 @@ test.describe("the article reader", () => {
     await expect(panelPassage(page).locator(".articles-quote")).toBeHidden();
   });
 
+  // Item 8 of review fix pass 2: the stepper counts within the selected passage's section, as the
+  // viewer's counts within its page, and goes on into the next section at the last one; the
+  // back link, the list and the stepper name the same section.
+  test("the stepper counts within the passage's section and goes on into the next one", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(GIZMO);
+    const pos = page.locator("#atlr-pos");
+    const back = page.locator("#atlr-back");
+    await page.locator('#atlr-article mark.atl[data-p="7a01c0de"]').click();
+    await expect(pos).toHaveText("Lead · 1 of 2");
+    await expect(pos.locator(".atlr-pos-sec")).toHaveText("Lead");
+    await expect(pos.locator(".atlr-pos-sec")).toHaveAttribute("title", "Lead");
+    await expect(back).toHaveText("← Lead");
+    await expect(page.locator("#atlr-prev")).toBeDisabled();
+    await page.locator("#atlr-next").click();
+    await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-7a02c0de");
+    await expect(pos).toHaveText("Lead · 2 of 2");
+    // Past the section's last passage, "›" goes on to the next section's first, and the strip
+    // names that section.
+    await page.locator("#atlr-next").click();
+    await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-7a03c0de");
+    await expect(pos).toHaveText("Definitions · 1 of 2");
+    await expect(back).toHaveText("← Definitions");
+    // "‹" goes back across the boundary the same way.
+    await page.locator("#atlr-prev").click();
+    await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-7a02c0de");
+    await expect(pos).toHaveText("Lead · 2 of 2");
+    // The arrow keys step the same way, and a section with no passage (History) is passed by.
+    await page.locator('#atlr-article mark.atl[data-p="7a06c0de"]').click();
+    await expect(pos).toHaveText("Properties · 2 of 3");
+    await page.keyboard.press("ArrowRight");
+    await expect(pos).toHaveText("Properties · 3 of 3");
+    await page.keyboard.press("ArrowRight");
+    await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-7a08c0de");
+    await expect(pos).toHaveText("Generalizations · 1 of 1");
+    await expect(back).toHaveText("← Generalizations");
+    await page.keyboard.press("ArrowLeft");
+    await expect(pos).toHaveText("Properties · 3 of 3");
+    await expect(back).toHaveText("← Properties");
+    // Back goes to the section the strip named, and its list says the same (once the glide to
+    // the passage has brought it on screen).
+    await expect(page.locator('#atlr-article mark.atl[data-p="7a07c0de"]')).toBeInViewport();
+    await back.click();
+    await expect(page.locator("#atlr-h-index")).toHaveText("Properties");
+    // With the full list on, the strip still counts within the section.
+    await page.locator("#atlr-scope").click();
+    await page.locator('a.atlr-row[data-p="7a04c0de"]').click();
+    await expect(pos).toHaveText("Definitions · 2 of 2");
+    await expect(back).toHaveText("← All passages");
+  });
+
+  test("at the article's last passage, focus stays on the stepper", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(GIZMO);
+    await page.locator('#atlr-article mark.atl[data-p="7a07c0de"]').click();
+    await page.locator("#atlr-next").focus();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#atlr-pos")).toHaveText("Generalizations · 1 of 1");
+    // "›" is disabled now; focus moved to "‹" before it was, rather than falling to the page.
+    await expect(page.locator("#atlr-next")).toBeDisabled();
+    await expect(page.locator("#atlr-prev")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#atlr-pos")).toHaveText("Properties · 3 of 3");
+    await expect(page.locator("#atlr-prev")).toBeFocused();
+    // And at the first passage, "‹" hands it to "›".
+    await page.locator('#atlr-article mark.atl[data-p="7a02c0de"]').click();
+    await page.locator("#atlr-prev").focus();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#atlr-pos")).toHaveText("Lead · 1 of 2");
+    await expect(page.locator("#atlr-prev")).toBeDisabled();
+    await expect(page.locator("#atlr-next")).toBeFocused();
+  });
+
   // The UX audit of 2026-12-02, item 1 (B1/B2): the index used to render quote.exact, the
   // record format's twelve-word head, so most rows read as sentences cut mid-clause. It now
   // renders the whole passage the store carries, and an ellipsis marks a cut and nothing else.
@@ -966,16 +1039,16 @@ test.describe("the article reader", () => {
     await expect(shown.locator("a.articles-fb-signin")).toHaveCount(1);
     await expect(shown.locator("a.articles-fb-signin")).toHaveAttribute("href", `/login?returnTo=${encodeURIComponent(`${WIDGET}#p-3fa91c07`)}`);
     await expect(page.locator("#atlr-index")).toBeHidden();
-    await expect(page.locator("#atlr-pos")).toHaveText("1 of 3");
+    await expect(page.locator("#atlr-pos")).toHaveText("Lead · 1 of 1");
     await expect(page.locator("#atlr-mbar")).toBeVisible();
     await expect(page.locator('#atlr-article mark.atl[data-p="3fa91c07"]')).toHaveClass(/is-sel/);
     // The switch to the card list carries the passage.
     await expect(page.locator("#atlr-to-cards")).toHaveAttribute("href", `${WIDGET}?view=cards#p-3fa91c07`);
-    // The stepper walks the article's reading order.
+    // The stepper walks the article's reading order, and counts within the section.
     await page.locator("#atlr-next").click();
     await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-91aa02de");
     await expect(panelPassage(page).locator(".articles-absence")).toContainText("Searched 5 libraries");
-    await expect(page.locator("#atlr-pos")).toHaveText("2 of 3");
+    await expect(page.locator("#atlr-pos")).toHaveText("Definitions · 1 of 1");
     // Back goes to the section in view, which it names; the address names that section too,
     // and no longer the passage.
     const back = page.locator("#atlr-back");
@@ -1285,7 +1358,7 @@ test.describe("the article reader", () => {
     await off.click();
     await expect(page.locator("#atlr-index")).toBeVisible();
     await page.locator('#atlr-article mark.atl[data-p="91aa02de"]').click();
-    await expect(page.locator("#atlr-pos")).toHaveText("1 of 1");
+    await expect(page.locator("#atlr-pos")).toHaveText("Definitions · 1 of 1");
     await expect(page.locator("#atlr-next")).toBeDisabled();
     await page.locator("#atlr-back").click();
     await page.getByRole("button", { name: "Show all passages" }).click();
@@ -1733,7 +1806,7 @@ test.describe("a statement-only article", () => {
     await stop.focus();
     await page.keyboard.press("Enter");
     await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-a1b2c3d4");
-    await expect(page.locator("#atlr-pos")).toHaveText("1 of 3");
+    await expect(page.locator("#atlr-pos")).toHaveText(/^Lead · 1 of \d$/);
     await page.keyboard.press("ArrowRight");
     await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-b2c3d4e5");
     await page.keyboard.press("Escape");

@@ -210,16 +210,18 @@ mark.atl.is-off, mark.atl.is-off .mwe-math-element-block { background: none; bor
 .atlr-nav { position: sticky; top: calc(-1 * var(--s5)); z-index: 2; display: flex; align-items: center; justify-content: space-between; gap: var(--s2); margin: calc(-1 * var(--s5)) calc(-1 * var(--s5)) var(--s3); padding: var(--s2) var(--s5); background: var(--paper); }
 .atlr-more, .atlr-close { font: var(--t-xs)/1.6 var(--sans); color: var(--accent); background: var(--surface); border: 1px solid var(--line-strong); border-radius: 3px; padding: 3px 10px; cursor: pointer; }
 .atlr-more:hover { border-color: var(--accent); }
-/* The nav strip is the viewer's: "← <section>" and "‹ i of n ›" as quiet text buttons,
-   frameless and in the accent (8:1 on paper), as the page's other text buttons are. */
+/* The nav strip is the viewer's: "← <section>" and "‹ <section> · i of n ›" as quiet text
+   buttons, frameless and in the accent (8:1 on paper), as the page's other text buttons are. */
 .atlr-back, .atlr-stepbtn, .atlr-copy { font: var(--t-xs)/1.6 var(--sans); color: var(--accent); background: none; border: 0; border-radius: 3px; padding: 3px 8px; cursor: pointer; }
 .atlr-back { margin-left: -8px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .atlr-back:hover, .atlr-stepbtn:hover, .atlr-copy:hover { background: var(--accent-soft); color: var(--ink); }
 .atlr-back:focus-visible, .atlr-stepbtn:focus-visible, .atlr-copy:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.atlr-step { display: inline-flex; flex: none; align-items: center; gap: 2px; }
+.atlr-step { display: inline-flex; flex: 0 1 auto; min-width: 0; align-items: center; gap: 2px; }
 .atlr-stepbtn { min-width: 28px; padding: 1px 6px; font-size: 16px; line-height: 1.2; }
 .atlr-stepbtn:disabled { opacity: .4; cursor: default; background: none; }
-.atlr-pos { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.atlr-pos { display: inline-flex; min-width: 0; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: pre; }
+/* A long section name gives way first; the count beside it is never cut. */
+.atlr-pos-sec { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .atlr-h2 { margin: 0 0 4px; }
 /* The index's head: the section in view (or "Passages" for the full list) and, beside it, the
    one control that switches between the two, a quiet text button as the viewer's back link is. */
