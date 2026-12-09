@@ -446,12 +446,23 @@ export function registerClaimRoutes(app: Hono<{ Bindings: Env }>): void {
     const id = c.req.param("id");
     const state = reason === "done" ? "completed" : "released";
     const now = Date.now();
-    // Done means at least one receipt is linked; any other reason just ends the claim.
-    const result = await c.env.DB.prepare(
-      "UPDATE contrib_claims SET state=?, ended_at=?, end_reason=?, note=? WHERE id=? AND agent_id=? AND state='live' " +
-      "AND (?=0 OR EXISTS (SELECT 1 FROM contrib_claim_submissions WHERE claim_id=contrib_claims.id)) " +
-      `AND ${BRAKE_OPEN}`,
-    ).bind(state, now, reason, note, id, user.id, reason === "done" ? 1 : 0).run();
+    // Done means at least one receipt is linked; any other reason just ends the claim. A claim
+    // this release completes with a receipt intake ACCEPTED also closes its package, in the same
+    // batch, so no later claim hands out finished work; the coordinator can re-open it.
+    const done = reason === "done" ? 1 : 0;
+    const [result, closed] = await c.env.DB.batch([
+      c.env.DB.prepare(
+        "UPDATE contrib_claims SET state=?, ended_at=?, end_reason=?, note=? WHERE id=? AND agent_id=? AND state='live' " +
+        "AND (?=0 OR EXISTS (SELECT 1 FROM contrib_claim_submissions WHERE claim_id=contrib_claims.id)) " +
+        `AND ${BRAKE_OPEN}`,
+      ).bind(state, now, reason, note, id, user.id, done),
+      c.env.DB.prepare(
+        "UPDATE contrib_packages SET state='done', updated_at=? WHERE ?=1 AND state='open' AND run_id=(" +
+        "SELECT run_id FROM contrib_claims WHERE id=? AND agent_id=? AND state='completed' AND ended_at=?) " +
+        "AND EXISTS (SELECT 1 FROM contrib_claim_submissions l JOIN pipeline_submissions s ON s.id=l.submission_id " +
+        `WHERE l.claim_id=? AND s.state='accepted') AND ${BRAKE_OPEN}`,
+      ).bind(now, done, id, user.id, now, id),
+    ]);
     const own = await ownClaim(c, user, id);
     if (!own) return notFound(c);
     if (!result.meta.changes) {
@@ -462,7 +473,7 @@ export function registerClaimRoutes(app: Hono<{ Bindings: Env }>): void {
       return refuse(c, "no_submission", "a claim is done once an intake receipt is linked to it; link one, or release it with another reason", 409);
     }
     console.log(JSON.stringify({ event: "claim-release", claim_id: id, run_id: own.claim.run_id, reason,
-      agent_id: user.id, owner_id: user.ownerId }));
+      package_done: closed.meta.changes > 0, agent_id: user.id, owner_id: user.ownerId }));
     return c.json({ ok: true, claim: describeClaim(own, now) });
   });
 
