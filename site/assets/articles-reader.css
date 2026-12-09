@@ -205,12 +205,19 @@ mark.atl.is-off, mark.atl.is-off .mwe-math-element-block { background: none; bor
 
 /* ---- the panel: nav strip, index, selected passage ---- */
 .atlr-sheet-head { display: none; }
-.atlr-nav { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; justify-content: space-between; gap: var(--s2); margin: calc(-1 * var(--s5)) calc(-1 * var(--s5)) var(--s3); padding: var(--s2) var(--s5); background: var(--paper); border-bottom: 1px solid var(--line); }
-.atlr-back, .atlr-stepbtn, .atlr-copy, .atlr-more, .atlr-close { font: var(--t-xs)/1.6 var(--sans); color: var(--accent); background: var(--surface); border: 1px solid var(--line-strong); border-radius: 3px; padding: 3px 10px; cursor: pointer; }
-.atlr-back:hover, .atlr-stepbtn:hover, .atlr-copy:hover, .atlr-more:hover { border-color: var(--accent); }
-.atlr-step { display: inline-flex; align-items: center; gap: 6px; }
-.atlr-stepbtn { min-width: 32px; padding: 2px 8px; font-size: 16px; line-height: 1.2; }
-.atlr-stepbtn:disabled { opacity: .45; cursor: default; }
+/* It sticks where it sits, at the panel's top edge: with top 0 a sticky box stops at the panel's
+   padding edge, a padding below its own place, and covered the first line under it. */
+.atlr-nav { position: sticky; top: calc(-1 * var(--s5)); z-index: 2; display: flex; align-items: center; justify-content: space-between; gap: var(--s2); margin: calc(-1 * var(--s5)) calc(-1 * var(--s5)) var(--s3); padding: var(--s2) var(--s5); background: var(--paper); }
+.atlr-more, .atlr-close { font: var(--t-xs)/1.6 var(--sans); color: var(--accent); background: var(--surface); border: 1px solid var(--line-strong); border-radius: 3px; padding: 3px 10px; cursor: pointer; }
+.atlr-more:hover { border-color: var(--accent); }
+/* The nav strip is the viewer's: "← <section>" and "‹ i of n ›" as quiet text buttons. */
+.atlr-back, .atlr-stepbtn, .atlr-copy { font: var(--t-xs)/1.6 var(--sans); color: var(--muted); background: none; border: 0; border-radius: 3px; padding: 3px 8px; cursor: pointer; }
+.atlr-back { margin-left: -8px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.atlr-back:hover, .atlr-stepbtn:hover, .atlr-copy:hover { background: var(--accent-soft); color: var(--ink); }
+.atlr-back:focus-visible, .atlr-stepbtn:focus-visible, .atlr-copy:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.atlr-step { display: inline-flex; flex: none; align-items: center; gap: 2px; }
+.atlr-stepbtn { min-width: 28px; padding: 1px 6px; font-size: 16px; line-height: 1.2; }
+.atlr-stepbtn:disabled { opacity: .4; cursor: default; background: none; }
 .atlr-pos { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .atlr-h2 { margin: 0 0 4px; }
 /* The index's head: the section in view (or "Passages" for the full list) and, beside it, the
@@ -276,17 +283,13 @@ mark.atl.is-off, mark.atl.is-off .mwe-math-element-block { background: none; bor
 .atlr-keys kbd { display: inline-block; min-width: 1.2em; padding: 0 4px; border: 1px solid var(--line-strong); border-bottom-width: 2px; border-radius: 3px; background: var(--surface); font: 11px/1.5 var(--mono); text-align: center; }
 .atlr-panel .articles-legend-rel { margin-top: 10px; }
 
-/* The selected passage: the card list's block, under a 3 px accent bar, its text clamped. */
-/* The open card leads the rail, above the still-visible index: a 2px rule in the
-   passage's own status over a plain surface, so the card says its status before a word
-   of it is read. */
-.atlr-pp.articles-passage { margin: 0; padding: var(--s3) var(--s4) var(--s4); border: 1px solid var(--line); border-top: 2px solid var(--st); border-radius: 0 0 3px 3px; box-shadow: 0 1px 2px rgba(0, 0, 0, .04); scroll-margin-top: 0; }
+/* The selected passage: the card list's block with no frame of its own, as the viewer's item is
+   (the panel is its frame); its title bar says its status before a word of it is read. */
+.atlr-pp.articles-passage { margin: 0; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; scroll-margin-top: 0; }
 .atlr-pp.is-subject { box-shadow: none; }
+.atlr-pp .articles-p-h { font-size: 1.6rem; line-height: 1.15; }
 .atlr-pp .articles-p-h:focus { outline: none; }
 .atlr-pp .articles-p-h:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-/* The contribution ask, under the status pill and above the passage's text: one quiet
-   line, so it is the first thing the panel offers and never a banner over the evidence. */
-.atlr-cta { margin: var(--s2) 0 var(--s1); font: var(--t-xs)/1.6 var(--sans); }
 .atlr-clamp:not(.is-open) .articles-quote { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
 .atlr-clamp:not(.is-open) .articles-math-display { display: inline; }
 /* Clamped, the panel shows the passage itself; the sentence around it (grey) comes with "Show
@@ -295,8 +298,16 @@ mark.atl.is-off, mark.atl.is-off .mwe-math-element-block { background: none; bor
 .atlr-more { margin: 2px 0 0; padding: 1px 8px; font-size: 12px; }
 .atlr-related { margin: 12px 0 0; }
 .atlr-related > summary { cursor: pointer; width: max-content; max-width: 100%; }
-.atlr-links { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s2); margin: var(--s4) 0 0; padding-top: var(--s3); border-top: 1px solid var(--line); font-size: var(--t-xs); }
-.atlr-copy { padding: 1px 8px; font-size: 12.5px; }
+.atlr-links { margin: 0; color: var(--muted); }
+.atlr-links a { color: var(--muted); }
+.atlr-links a:hover { color: var(--accent); }
+.atlr-copy { padding: 0; font-size: inherit; text-decoration: underline; text-underline-offset: 2px; }
+/* The view switch beside the article already carries the passage to the card list. */
+@media (min-width: 1000px) { .atlr-js .atlr-open-cards { display: none; } }
+/* Beside the article the passage is highlighted and scrolled into view, so the panel does not
+   quote it again; on a phone, where the sheet covers half the screen, and for a passage the
+   revision leaves unmarked, it does. */
+@media (min-width: 1000px) { .atlr-js .atlr-pp.atlr-in-text .atlr-clamp, .atlr-js .atlr-pp.atlr-in-text .atlr-more { display: none; } }
 .atlr-copy-msg { color: var(--muted); font-size: 12px; }
 .atlr-fab { display: none; }
 
@@ -323,8 +334,6 @@ mark.atl.is-off, mark.atl.is-off .mwe-math-element-block { background: none; bor
   .atlr-js .atlr-nav { top: 0; margin: 0 -16px 8px; padding: 14px 54px 6px 16px; }
   .atlr-js .atlr-index { padding-top: 14px; }
   .atlr-js .atlr-index .atlr-index-head { padding-right: 44px; }
-  /* The passage's text is in the article just above the sheet: the sheet goes straight to its status and cards. */
-  .atlr-js .atlr-pp.atlr-in-text .atlr-clamp, .atlr-js .atlr-pp.atlr-in-text .atlr-more { display: none; }
   /* With the sheet open the header keeps its one row; the strip comes back when it closes. */
   .atlr-js.atlr-sheet-open .atlr-body .wl-ctx { display: none; }
   .atlr-js .atlr-fab { position: fixed; right: 16px; bottom: 16px; z-index: 130; display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; border: 1px solid var(--accent); border-radius: 999px; background: var(--accent); color: var(--surface); font: 600 14px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; box-shadow: 0 2px 8px rgba(40, 30, 10, .25); cursor: pointer; }

@@ -28,6 +28,14 @@ async function openAbout(page: Page, name = "About this page"): Promise<void> {
   await expect(fold).toHaveAttribute("open", "");
 }
 
+// A passage's one "Confirm or report…" control (2026-12-09), opened, and the row in it of the
+// declaration whose name holds `declaration`: the row holds that card's Confirm and Report.
+async function controlsRow(passage: Locator, declaration: string): Promise<Locator> {
+  const fold = passage.locator("details.articles-act");
+  if ((await fold.getAttribute("open")) === null) await fold.locator("> summary").click();
+  return fold.locator(".articles-act-row", { hasText: declaration });
+}
+
 // One attribute of every element a locator matches, in document order.
 async function attributes(locator: Locator, name: string): Promise<Array<string | null>> {
   const count = await locator.count();
@@ -97,26 +105,30 @@ for (const scheme of ["light", "dark"] as const) {
 test("a survived coverage claim names its parts under 'Formalized by 2 parts together'", async ({ page }) => {
   await page.goto(`${GADGET}#p-a41f6c2e`);
   const passage = page.locator("#p-a41f6c2e");
-  await expect(passage.locator(".articles-pill")).toContainText("Formalized");
+  await expect(passage.locator(".articles-p-st")).toContainText("Formalized");
+  // The claim is the status sentence, which is in More detail (2026-12-09).
   const claim = passage.locator(".articles-coverage");
+  await expect(claim).toBeHidden();
+  await passage.getByText("More detail", { exact: true }).click();
   await expect(claim.locator(".articles-why")).toHaveText("Formalized by 2 parts together:");
   await expect(claim.getByRole("listitem")).toHaveCount(2);
   await expect(claim.getByRole("listitem").first()).toContainText("Gadget.connected");
   await expect(claim.getByRole("listitem").first()).toBeVisible();
 });
 
-// The heading's pieces are flex items and the section's "§ " is CSS content:
-// hidden separators keep the accessible name from running them together.
-test("a passage heading's accessible name keeps its pieces apart", async ({ page }) => {
+// A passage's title is its kind, and the one line under it says its status, its section and
+// its standing, with real dots between them, read as they are seen (2026-12-09).
+test("a passage's title is its kind, and its one line says its status, section and standing", async ({ page }) => {
   await page.goto(WIDGET);
-  await expect(page.locator("#p-91aa02de h3")).toHaveAccessibleName("Definition · main statement · § Definitions");
-  await expect(page.getByRole("heading", { level: 3, name: "Theorem · Subject of the article · § Statement" })).toHaveCount(1);
-  // The separators are read, not seen: the visible heading is unchanged.
-  await expect(page.locator("#p-91aa02de h3 .articles-sr")).toHaveCount(1);
-  const hidden = await page.locator("#p-91aa02de h3 .articles-sr").boundingBox();
-  expect(hidden && hidden.width <= 1 && hidden.height <= 1).toBe(true);
+  await expect(page.locator("#p-91aa02de h3")).toHaveAccessibleName("Definition");
+  await expect(page.locator("#p-91aa02de .articles-p-meta")).toHaveText("∅Not formalized · Definitions · main statement");
+  await expect(page.locator("#p-3fa91c07 .articles-p-meta")).toHaveText("✓Formalized · Statement · subject of the article");
+  await expect(page.getByRole("heading", { level: 3, name: "Theorem" })).toHaveCount(2);
+  // The status is in words; its colour is the bar's, never alone.
+  await expect(page.locator("#p-91aa02de .articles-p-head")).toHaveCSS("border-left-style", "double");
+  await expect(page.locator("#p-3fa91c07 .articles-p-head")).toHaveCSS("border-left-style", "solid");
   await page.goto(GADGET);
-  await expect(page.locator("#p-7d2c9e10 h3")).toHaveAccessibleName("Definition · Subject of the article");
+  await expect(page.locator("#p-7d2c9e10 .articles-p-meta")).toHaveText("✓Formalized · subject of the article");
 });
 
 // The export quotes at most a passage's first 12 words; a capped head ends in
@@ -217,21 +229,21 @@ test("the by-library table leads with the libraries that hold passages and lists
 test("a passage permalink is not hidden under the sticky header", async ({ page }) => {
   await page.goto(`${WIDGET}#p-5b0e44a1`);
   const header = await page.locator(".wl-header").boundingBox();
-  const pill = await page.locator("#p-5b0e44a1 .articles-pill").boundingBox();
-  expect(header && pill && pill.y >= header.y + header.height).toBe(true);
+  const head = await page.locator("#p-5b0e44a1 .articles-p-head").boundingBox();
+  expect(header && head && head.y >= header.y + header.height).toBe(true);
 });
 
 test("the About fold's Subject row links the article's subject passage", async ({ page }) => {
   await page.goto(WIDGET);
   const subject = page.locator(".articles-passage.is-subject");
   await expect(subject).toHaveCount(1);
-  await expect(subject.locator(".articles-subject")).toHaveText("Subject of the article");
+  await expect(subject.locator(".articles-standing")).toHaveText("subject of the article");
   await openAbout(page);
   await page.getByRole("list", { name: "Subject" }).getByRole("link").click();
   await expect(page).toHaveURL(new RegExp(`${WIDGET}#p-3fa91c07$`));
   const header = await page.locator(".wl-header").boundingBox();
-  const pill = await page.locator("#p-3fa91c07 .articles-pill").boundingBox();
-  expect(header && pill && pill.y >= header.y + header.height).toBe(true);
+  const head = await page.locator("#p-3fa91c07 .articles-p-head").boundingBox();
+  expect(header && head && head.y >= header.y + header.height).toBe(true);
 });
 
 test("the legend filters by status, and the fold beside it by library", async ({ page }) => {
@@ -407,7 +419,7 @@ test("a signed-in reader confirms and reports a location", async ({ page }) => {
   const errors = collectPageErrors(page);
   await page.goto(`/login?returnTo=${encodeURIComponent(WIDGET)}`);
   await expect(page).toHaveURL(new RegExp(`${WIDGET}$`));
-  const card = page.locator('.articles-card[data-library="mathlib"]');
+  const card = await controlsRow(page.locator("#p-3fa91c07"), "Widget.exists_spanning_gadget");
   await card.getByRole("button", { name: "Confirm" }).click();
   await expect(card.getByRole("status")).toHaveText("Thanks: you confirmed this link.");
   await expect(card.getByRole("button", { name: "Confirm" })).toHaveAttribute("aria-pressed", "true");
@@ -417,7 +429,7 @@ test("a signed-in reader confirms and reports a location", async ({ page }) => {
   await expect(card.getByRole("status")).toHaveText("Thanks: your report was recorded.");
   await expect(card.getByRole("button", { name: "Report" })).toHaveAttribute("aria-pressed", "true");
   await page.reload();
-  await expect(page.locator('.articles-card[data-library="mathlib"]').getByRole("status")).toHaveText("You reported this link.");
+  await expect(await controlsRow(page.locator("#p-3fa91c07"), "Widget.exists_spanning_gadget")).toContainText("You reported this link.");
   expect(errors).toEqual([]);
 });
 
@@ -616,7 +628,7 @@ test("the reader's flows work under its enforced policy, and the article box und
   await expect(page.locator(".articles-passage:visible")).toHaveCount(1);
   await page.getByRole("button", { name: "Show all passages" }).click();
   await expect(page.locator(".articles-passage:visible")).toHaveCount(3);
-  const card = page.locator('.articles-card[data-library="mathlib"]');
+  const card = await controlsRow(page.locator("#p-3fa91c07"), "Widget.exists_spanning_gadget");
   await card.getByRole("button", { name: "Confirm" }).click();
   await expect(card.getByRole("status")).toHaveText("Thanks: you confirmed this link.");
   expect(await violations()).toEqual([]);
@@ -844,7 +856,7 @@ test.describe("the article reader", () => {
     expect(panel && panel.y + panel.height <= 800 + 1).toBe(true);
   });
 
-  test("selecting a highlight shows its status and its cards in the panel, Lean code first and Details closed", async ({ page }) => {
+  test("selecting a highlight shows its passage quietly in the panel: title, one line, the declarations, More detail closed", async ({ page }) => {
     const errors = collectPageErrors(page);
     await page.goto(WIDGET);
     await expect(page.locator("#atlr-index")).toBeVisible();
@@ -853,14 +865,22 @@ test.describe("the article reader", () => {
     await expect(page).toHaveURL(new RegExp(`${WIDGET}#p-3fa91c07$`));
     const shown = panelPassage(page);
     await expect(shown).toHaveAttribute("id", "atlr-pp-3fa91c07");
-    await expect(shown.locator(".articles-pill")).toHaveText("✓Formalized");
-    // The sentence names the location, not the status again: the pill above it says that.
-    await expect(shown.locator(".articles-why")).toHaveText("Mathlib states this exactly (proved).");
+    // The viewer's selected item (2026-12-09): the kind as the title, the status in words with
+    // the section and standing on one line, and nothing else above the declarations.
+    await expect(shown.locator("h3")).toHaveText("Theorem");
+    await expect(shown).toHaveAccessibleName("Theorem Formalized · § Statement · subject of the article");
+    await expect(shown.locator(".articles-pill, .articles-lib, .articles-commit:visible, .articles-rel")).toHaveCount(0);
+    // Beside the article the passage is highlighted, so the panel does not quote it again.
+    await expect(shown.locator(".articles-quote")).toBeHidden();
+    // More detail is closed: the status sentence and each card's facts wait behind it.
+    await expect(shown.locator(".articles-detail")).not.toHaveAttribute("open", "");
+    await expect(shown.locator(".articles-why")).toBeHidden();
     const card = shown.locator(".articles-card").first();
-    await expect(card.locator(".articles-decl-line")).toContainText("Widget.exists_spanning_gadget");
-    await expect(card.locator(".articles-rel")).toHaveText("exact match");
-    await expect(card.locator("details.articles-prov")).not.toHaveAttribute("open", "");
-    await expect(card.locator("details.articles-prov .articles-prov-list")).toBeHidden();
+    await expect(card.locator(".articles-decl-line")).toHaveText("Widget.exists_spanning_gadget");
+    await expect(card.locator(".articles-card-links a")).toHaveText(["View in source ↗ (opens Mathlib at commit bcb35bd, lines 612–640)", "LitGraph ↗ (opens Widget.exists_spanning_gadget in LitGraph)"]);
+    await expect(card.locator(".articles-card-words")).toHaveText("");
+    await expect(shown.locator(".articles-card").nth(1).locator(".articles-card-words")).toHaveText("close match");
+    await expect(card.locator(".articles-card-detail")).toBeHidden();
     // Signing in from the panel comes back to this passage.
     await expect(shown.locator("a.articles-fb-signin")).toHaveCount(1);
     await expect(shown.locator("a.articles-fb-signin")).toHaveAttribute("href", `/login?returnTo=${encodeURIComponent(`${WIDGET}#p-3fa91c07`)}`);
@@ -883,6 +903,88 @@ test.describe("the article reader", () => {
     await expect(page.locator("#atlr-index")).toBeVisible();
     await expect(page).not.toHaveURL(/#p-/);
     expect(errors).toEqual([]);
+  });
+
+  // "More detail" (2026-12-09) holds everything the card used to show and no longer does: the
+  // status sentence, the absence's search, and in each card its library, module, lines,
+  // commit, proof status, note and provenance, beside its declaration. It stays open from
+  // passage to passage, as the viewer's does.
+  test("More detail holds each fact the card moved out of view, beside its declaration, and stays open", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(WIDGET);
+    await page.locator('#atlr-article mark.atl[data-p="3fa91c07"]').click();
+    const shown = panelPassage(page);
+    const toggle = shown.locator(".articles-detail > summary");
+    // It names itself both ways; the other word is not displayed, so it is not read either.
+    await expect(toggle).toHaveAccessibleName("More detail");
+    const [mathlib, ff] = [shown.locator(".articles-card").nth(0), shown.locator(".articles-card").nth(1)];
+    for (const hidden of [shown.locator(".articles-why"), mathlib.locator(".articles-card-detail"), ff.locator(".articles-note")]) {
+      await expect(hidden).toBeHidden();
+    }
+    await toggle.click();
+    await expect(toggle).toHaveAccessibleName("Less detail");
+    await expect(shown.locator(".articles-why")).toBeVisible();
+    await expect(shown.locator(".articles-why")).toHaveText("Mathlib states this exactly (proved).");
+    await expect(mathlib.locator(".articles-module")).toBeVisible();
+    await expect(mathlib.locator(".articles-module")).toHaveText("Mathlib · Mathlib.Combinatorics.Widget.Basic · lines 612–640 · commit bcb35bd · proved");
+    await expect(mathlib.locator(".articles-lib-name")).toHaveAttribute("title", "Mathlib · https://github.com/leanprover-community/mathlib4");
+    await expect(mathlib.locator(".articles-prov-list li").first()).toHaveText("Found in campaign fixture-2026-10: candidate 1 for this passage, high confidence.");
+    await expect(mathlib.locator(".articles-prov-list li").last()).toHaveText(/^Location key [0-9a-f]{12}\.$/);
+    await expect(ff.locator(".articles-module")).toHaveText(/^FormalFrontier · WidgetTheory · WidgetTheory\.Spanning · line 88 · commit 4b544d8 · proved$/);
+    await expect(ff.locator(".articles-note")).toHaveText("Why close, not exact: Counts gadgets from 1, where the article counts from 0.");
+    await expect(ff.locator(".articles-prov-list li").nth(1)).toHaveText("Re-checked in challenge run (unnamed), which downgraded it.");
+    // Each fact sits in its own card, under its declaration's name and above the next card.
+    const name = await mathlib.locator(".articles-decl-line").boundingBox();
+    const facts = await mathlib.locator(".articles-card-detail").boundingBox();
+    const next = await ff.boundingBox();
+    expect(name && facts && next && facts.y > name.y && facts.y + facts.height <= next.y).toBe(true);
+    // The next passage opens with More detail open too: its search's receipt and its re-check.
+    await page.locator("#atlr-next").click();
+    const absent = panelPassage(page);
+    await expect(absent).toHaveAttribute("id", "atlr-pp-91aa02de");
+    await expect(absent.locator(".articles-detail")).toHaveAttribute("open", "");
+    await expect(absent.locator(".articles-absence-prov")).toBeVisible();
+    await expect(absent.locator(".articles-absence-prov li").first()).toContainText("the search receipt lists 4 queries and 2 candidates examined");
+    await expect(absent.locator(".articles-prominence")).toHaveCount(0);
+    await absent.locator(".articles-detail > summary").click();
+    await expect(absent.locator(".articles-absence-prov")).toBeHidden();
+    await page.locator("#atlr-next").click();
+    await expect(panelPassage(page).locator(".articles-detail")).not.toHaveAttribute("open", "");
+    // The card list's passages are the same card, and its More detail works without the reader's script.
+    await page.goto(`${WIDGET}?view=cards`);
+    const item = page.locator("#p-5b0e44a1");
+    await expect(item.locator(".articles-prominence")).toBeHidden();
+    await item.locator(".articles-detail > summary").click();
+    await expect(item.locator(".articles-prominence")).toHaveText("A supporting passage of the article.");
+    await expect(item.locator(".articles-module")).toHaveText(/^TauCeti · TauCeti\.Widget\.Bounds · lines 41–57 · commit 7a3642b · statement only$/);
+  });
+
+  test("with a passage selected, the keyboard moves from its title through its card in reading order", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(GIZMO);
+    await page.locator('a.atlr-row[data-p="7a01c0de"]').focus();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#atlr-pp-h-7a01c0de")).toBeFocused();
+    const stops: string[] = [];
+    for (let i = 0; i < 10; i++) {
+      await page.keyboard.press("Tab");
+      stops.push(String(await page.evaluate(`(() => { const a = document.activeElement; return a.tagName.toLowerCase() + ":" + a.textContent.replace(/\\s+/g, " ").trim().slice(0, 24); })()`)));
+    }
+    expect(stops).toEqual([
+      "summary:More detailLess detail",
+      "a:View in source ↗ (opens ", "a:LitGraph ↗ (opens Gizmo.", "pre:theorem Gizmo.exists_uni",
+      "a:View in source ↗ (opens ", "a:LitGraph ↗ (opens Widget", "pre:theorem WidgetTheory.Giz",
+      "a:Sign in to confirm or re", "button:Copy link", "a:Read on Wikipedia ↗",
+    ]);
+    // Backwards from the title: the nav strip above it, the stepper then the back control (the
+    // first passage's "previous" is disabled, so focus passes it by).
+    await page.locator("#atlr-pp-h-7a01c0de").focus();
+    await page.keyboard.press("Shift+Tab");
+    await expect(page.locator("#atlr-next")).toBeFocused();
+    await expect(page.locator("#atlr-prev")).toBeDisabled();
+    await page.keyboard.press("Shift+Tab");
+    await expect(page.locator("#atlr-back")).toBeFocused();
+    await expect(page.locator("#atlr-back")).toHaveText("← Lead");
   });
 
   // The panel is a column beside the article, narrower than the article and foldable
@@ -1055,7 +1157,7 @@ test.describe("the article reader", () => {
     await page.locator('#atlr-article mark.atl[data-p="91aa02de"]').hover();
     await expect(page.locator("#atlr-peek")).toHaveText("∅ Not formalized · searched 5 libraries");
     await page.locator('#atlr-article mark.atl[data-p="91aa02de"]').click();
-    await expect(panelPassage(page).locator(".articles-pill")).toHaveText("∅Not formalized");
+    await expect(panelPassage(page).locator(".articles-p-st")).toHaveText("∅Not formalized");
     // The absence notice is marked with the status it states, not with a cross.
     await expect(panelPassage(page).locator(".articles-absence .articles-ico")).toHaveText("∅");
     // The one ✕ the reader still shows is the phone sheet's close icon, which is not a status.
@@ -1157,8 +1259,8 @@ test.describe("the article reader", () => {
     expect(saved).toEqual([null, "not_formalized"]);
     await page.getByRole("button", { name: "Show all passages" }).click();
     // On a phone, the sheet leaves the article the screen above it: the site header alone,
-    // with the context strip folded away, and the passage's text not repeated; its button
-    // reopens the index from the top. The chrome is the header plus the strip (the Ledger
+    // with the context strip folded away; its button reopens the index from the top. The sheet
+    // quotes the passage (2026-12-09): it covers half the screen, so the text is not beside it. The chrome is the header plus the strip (the Ledger
     // restyle, 2026-11-19) — never a second header row.
     await page.setViewportSize({ width: 375, height: 812 });
     await page.goto(WIDGET);
@@ -1171,7 +1273,10 @@ test.describe("the article reader", () => {
     await page.locator('#atlr-article mark.atl[data-p="91aa02de"]').click();
     await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-91aa02de");
     await expect(page.locator(".wl-ctx")).toBeHidden();
-    await expect(panelPassage(page).locator(".atlr-clamp")).toBeHidden();
+    await expect(panelPassage(page).locator(".atlr-clamp")).toBeVisible();
+    await expect(panelPassage(page).locator(".atlr-clamp mark")).toHaveText("a widget is balanced if every gadget has equal weight");
+    // The view switch is folded away with the strip, so the card list's link is in the foot.
+    await expect(panelPassage(page).getByRole("link", { name: "Open in card list" })).toBeVisible();
     await expect(panelPassage(page).locator(".articles-absence")).toBeVisible();
     expect(await chrome()).toBeLessThan(closed - 20);
     await page.locator("#atlr-panel").evaluate((panel) => { panel.scrollTop = 200; });
@@ -1295,9 +1400,10 @@ test.describe("the article reader", () => {
   });
 
   // Signed out, a passage asks to sign in once, at its foot — not under its pill and again under
-  // each of its cards — and the link comes back to the passage. Signed in, the head keeps its
-  // line and each card its own Confirm and Report, which say which link a verdict is on.
-  test("signed out a passage asks to sign in once, at its foot; signed in each card has its buttons", async ({ page }) => {
+  // each of its cards — and the link comes back to the passage. Signed in, the foot is one
+  // "Confirm or report…" that opens every card's own Confirm and Report, each beside the
+  // declaration it is on (2026-12-09).
+  test("signed out a passage asks to sign in once, at its foot; signed in its one control has every card's buttons", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(WIDGET);
     await page.locator('#atlr-article mark.atl[data-p="3fa91c07"]').click();
@@ -1313,17 +1419,27 @@ test.describe("the article reader", () => {
     const at = await ask.boundingBox();
     const links = await shown.locator(".atlr-links").boundingBox();
     expect(lastCard && at && links && at.y >= lastCard.y + lastCard.height && at.y < links.y).toBe(true);
-    // Signing in comes back to the passage, and the cards' controls are there, one pair each.
+    // Signing in comes back to the passage, and its one control is there, closed, at its foot.
     await ask.click();
     await expect(page).toHaveURL(new RegExp(`${WIDGET}#p-3fa91c07$`));
     const signedIn = panelPassage(page);
     await expect(signedIn).toHaveAttribute("id", "atlr-pp-3fa91c07");
     await expect(signedIn.getByText(/Sign in to/)).toHaveCount(0);
-    await expect(signedIn.locator(".atlr-cta")).toHaveText("Confirm or report a link below.");
-    for (const card of await signedIn.locator(".articles-card").all()) {
-      await expect(card.getByRole("button", { name: "Confirm" })).toHaveCount(1);
-      await expect(card.getByRole("button", { name: "Report" })).toHaveCount(1);
+    await expect(signedIn.locator(".atlr-cta")).toHaveCount(0);
+    const control = signedIn.locator("details.articles-act");
+    await expect(control).toHaveCount(1);
+    await expect(control.locator("> summary")).toHaveText("Confirm or report…");
+    await expect(signedIn.getByRole("button", { name: "Confirm" })).toHaveCount(0);
+    // Opened, it has each card's Confirm and Report, unchanged, named by its declaration.
+    await control.locator("> summary").click();
+    await expect(control.locator(".articles-act-row")).toHaveCount(2);
+    await expect(control.locator(".articles-act-name")).toHaveText(["Widget.exists_spanning_gadget", "WidgetTheory.spanning_gadget_exists"]);
+    for (const row of await control.locator(".articles-act-row").all()) {
+      await expect(row.getByRole("button", { name: "Confirm" })).toHaveCount(1);
+      await expect(row.getByRole("button", { name: "Report" })).toHaveCount(1);
+      await expect(row.getByRole("button", { name: "Confirm" })).toHaveAttribute("aria-pressed", "false");
     }
+    for (const card of await signedIn.locator(".articles-card").all()) await expect(card.getByRole("button")).toHaveCount(0);
   });
 
   test("a signed-in reader confirms a location from the panel", async ({ page }) => {
@@ -1331,7 +1447,7 @@ test.describe("the article reader", () => {
     await page.goto(`/login?returnTo=${encodeURIComponent(WIDGET)}`);
     await expect(page).toHaveURL(new RegExp(`${WIDGET}$`));
     await page.locator('#atlr-article mark.atl[data-p="3fa91c07"]').click();
-    const card = panelPassage(page).locator('.articles-card[data-library="mathlib"]');
+    const card = await controlsRow(panelPassage(page), "Widget.exists_spanning_gadget");
     await card.getByRole("button", { name: "Confirm" }).click();
     await expect(card.getByRole("status")).toHaveText("Thanks: you confirmed this link.");
     expect(errors).toEqual([]);
@@ -1359,6 +1475,8 @@ test.describe("the coverage bundle form", () => {
     await expect(passage).toHaveAttribute("data-status", "partial");
     await expectNoSeriousViolations(page);
 
+    // The bundle form, like the Tag form, is in the passage's one control at its foot.
+    await passage.locator("details.articles-act > summary").click();
     await passage.getByRole("button", { name: "These together state the passage" }).click();
     const form = passage.locator(".articles-bundle-form");
     await expect(form).toBeVisible();
@@ -1473,10 +1591,14 @@ test.describe("a statement-only article", () => {
     await page.locator('#atlr-article mark.atl[data-p="b2c3d4e5"]').click();
     const shown = panelPassage(page);
     await expect(shown).toHaveAttribute("id", "atlr-pp-b2c3d4e5");
-    await expect(shown.locator(".articles-pill")).toHaveText("○Not checked yet");
+    await expect(shown.locator(".articles-p-st")).toHaveText("○Not checked yet");
     await expect(shown.locator(".articles-unchecked")).toHaveText("○Not checked yet — no library has been searched for this statement.");
     await expect(shown.locator(".articles-fb")).toHaveCount(0);
     await expect(shown.locator(".articles-card")).toHaveCount(0);
+    // Its one control offers the Tag form, and names nothing to confirm or report.
+    const control = shown.locator("details.articles-act > summary");
+    await expect(control).toHaveText("Add the first Lean declaration…");
+    await control.click();
     await expect(shown.getByRole("button", { name: "Tag this passage" })).toBeVisible();
     await expectNoSeriousViolations(page);
     expect(errors).toEqual([]);

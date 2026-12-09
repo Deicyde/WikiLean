@@ -58,12 +58,12 @@ import {
 import type { MergedArticle, MergedBundle, MergedLocation } from "./articles-overlay.js";
 
 // Asset versions: bump with any change to site/assets/articles.{css,js}.
-export const ARTICLES_CSS = "/assets/articles.css?v=22";
+export const ARTICLES_CSS = "/assets/articles.css?v=23";
 export const ARTICLES_JS = "/assets/articles.js?v=16";
 // The article reader (articlesReaderPage) and the view switch on its card list: bump with any
 // change to site/assets/articles-reader.{css,js}.
-export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=18";
-export const ARTICLES_READER_JS = "/assets/articles-reader.js?v=13";
+export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=19";
+export const ARTICLES_READER_JS = "/assets/articles-reader.js?v=14";
 // The shared layer (the restyle of 2026-11-19): the token set, the one site header and
 // the status token. home.ts and pages.ts pin the same version.
 const STYLE_CSS = "/assets/style.css?v=13";
@@ -733,11 +733,6 @@ function auditLines(raw: unknown): string[] {
   ];
 }
 
-function detailsFold(cls: string, summary: string, lines: string[]): string {
-  return `<details class="${cls}"><summary>${text(summary)}</summary><ul class="articles-prov-list">` +
-    lines.map((line) => `<li>${line}</li>`).join("") + `</ul></details>`;
-}
-
 function sha7(commit: string): string {
   return String(commit ?? "").slice(0, 7);
 }
@@ -1289,10 +1284,10 @@ function passageView(passage: ArticlesPassage): PassageView | null {
   return html === null ? null : { html, before: contextHtml(t.before, "before"), after: contextHtml(t.after, "after") };
 }
 
-// A location's provenance, specific and behind a closed fold: the run that found
-// it (with its rank and confidence there), the run that re-checked it, the
-// export, what the record set does not record, and the keys an audit uses.
-function locationDetails(loc: ArticlesLocation, ctx: CardContext): string {
+// A location's provenance, specific, for its card's detail (behind its passage's closed "More
+// detail"): the run that found it (with its rank and confidence there), the run that re-checked
+// it, the export, what the record set does not record, and the keys an audit uses.
+function locationProvenance(loc: ArticlesLocation, ctx: CardContext): string[] {
   const runs = campaignRuns(ctx.campaign);
   const found = ctx.runs ? `Found ${runCite(ctx.runs.locate, "locate")}`
     : runs ? `Found in locate run <code>${text(runs.locate)}</code>` : `Found in campaign <code>${text(ctx.campaign)}</code>`;
@@ -1314,7 +1309,7 @@ function locationDetails(loc: ArticlesLocation, ctx: CardContext): string {
   }
   lines.push(`Location key <code title="${attr(loc.location_key)}">${text(String(loc.location_key ?? "").slice(0, 12))}</code>` +
     (typeof loc.pair_key === "string" ? ` · pair key <code title="${attr(loc.pair_key)}">${text(loc.pair_key.slice(0, 12))}</code>` : "") + ".");
-  return detailsFold("articles-prov", "Details", lines);
+  return lines;
 }
 
 // How the declaration relates to the passage, as a badge beside its name (a
@@ -1721,12 +1716,16 @@ export function pageNeedsTurnstile(overlay: OverlayView | null | undefined): boo
     && !!overlay.turnstileSiteKey;
 }
 
-// A location card leads with the Lean code: the declaration, its signature when
-// the store has one (the export names the declaration only; build_store
-// --signatures adds the header), then its module and lines. Then the library,
-// commit, relation, proof status and the pinned source link; the convention
-// note; provenance under a closed Details fold; and the reader's own
-// Confirm/Report (never anyone else's).
+// A location card is quiet, as the Formal Companions viewer's are: a head with the relation in
+// one muted word when the link is not exact (nothing when it is) and the source and LitGraph
+// links on the right; the declaration's name; its Lean signature when the store has one
+// (build_store --signatures). Everything else it used to show (library, module and lines,
+// commit, proof status, the convention note, who in the community touched it, and its
+// provenance) is its passage's "More detail", which the stylesheet shows in the card itself, so
+// each fact stays beside its declaration (articles.css .articles-card-detail). The reader's own
+// Confirm and Report, and the overlay's Change and Remove, are the passage's one "Confirm or
+// report…" control at its foot (cardControls); only a removed card keeps its Restore, inside the
+// fold that holds it.
 function locationCard(m: MergedLocation, ctx: CardContext, passageKey = ""): string {
   const loc = m.loc;
   const view = ctx.libs.get(loc.library);
@@ -1742,46 +1741,73 @@ function locationCard(m: MergedLocation, ctx: CardContext, passageKey = ""): str
   // which names no place in the source, has neither (litgraph.ts).
   const declarationName = String(loc.declaration ?? "");
   const graph = community ? null : litgraphDeclHref(info.repo, declarationName);
+  const links = [
+    src ? `<a class="articles-src" href="${attr(src)}" rel="noopener" target="_blank">View in source<span aria-hidden="true"> ↗</span>` +
+      `<span class="articles-sr"> (opens ${text(info.name)} at commit ${text(short)}, ${text(lines)})</span></a>` : "",
+    graph ? `<a class="articles-litgraph" href="${attr(graph)}" rel="noopener">LitGraph<span aria-hidden="true"> ↗</span>` +
+      `<span class="articles-sr"> (opens ${text(declarationName)} in LitGraph)</span></a>` : "",
+  ].filter(Boolean).join("");
+  const words = [
+    loc.relation !== "exactMatch" ? relationWord(loc.relation) : "",
+    overlayWord(m),
+  ].filter(Boolean).join(" ");
+  // The library by name, its repository in the title, as its chip had it.
+  const library = `<span class="articles-lib-name" title="${attr(`${info.name} · ${info.repo}`)}">${text(info.name)}</span>`;
+  const facts = community
+    ? `<p class="articles-module">${library} · no module or line: an editor named the declaration, not a place in the source.</p>`
+    : `<p class="articles-module">${library} · ${text(loc.module)} · ${text(lines)} · ` +
+      `commit <code class="articles-commit" title="${attr(`commit ${loc.commit}`)}">${text(short)}</code> · ` +
+      `<span class="articles-ps${proof.alert ? " is-alert" : ""}" data-proof="${attr(loc.proof_status)}" title="${attr(capital(proof.phrase))}">${text(proof.label)}</span>` +
+      `${src ? "" : " · no source link"}</p>`;
+  const detail = `<div class="articles-card-detail">${facts}` +
+    `${overlayLine(m)}${loc.note ? `<p class="articles-note"><span class="articles-k">${text(NOTE_LABEL[loc.relation] ?? "Note")}:</span> ${text(loc.note)}</p>` : ""}` +
+    `${community ? "" : provList(locationProvenance(loc, ctx))}</div>`;
+  const classes = `articles-card${community ? " is-community" : ""}${m.state === "removed" ? " is-removed" : ""}`;
+  // A removed card is folded away under "Removed by an editor"; its one action stays with it.
+  const restore = m.state === "removed" ? cardActions(m, ctx, passageKey) : "";
+  return `<article class="${classes}" data-library="${attr(loc.library)}" data-relation="${attr(loc.relation)}" data-proof="${attr(loc.proof_status)}"${m.tag ? ` data-origin="${attr(m.origin)}" data-state="${attr(m.state)}"` : ""}>
+${words || links ? `<div class="articles-card-head"><span class="articles-card-words">${words}</span>${links ? `<span class="articles-card-links">${links}</span>` : ""}</div>\n` : ""}<p class="articles-decl-line">${declName(declarationName)}</p>
+${signatureBlock(loc)}${detail}
+${restore ? `<div class="articles-card-foot">${restore}</div>\n` : ""}</article>`;
+}
+
+// The relation, when it is not exact, as one muted word beside the card's links; its title says
+// what it means, as the relation legend does.
+function relationWord(relation: string): string {
+  return `<span class="articles-rel-word" data-relation="${attr(relation)}" title="${attr(`${capital(RELATION_PHRASE[relation] ?? relation)} (${relation})`)}">${text(RELATION_WORD[relation] ?? relation)}</span>`;
+}
+
+// Who in the community touched a card, as one muted word in its head (the byline itself is in the
+// card's detail): attribution stays in view, as the community plan asks, without a badge.
+function overlayWord(m: MergedLocation): string {
+  if (!m.tag || m.state === "removed") return "";
+  const agent = m.tag.actor_type === "agent" ? " by an agent" : "";
+  const word = m.origin === "community" ? "community edit" : m.confirms ? "confirmed" : "edited";
+  return `<span class="articles-community-word" title="${attr(m.origin === "community"
+    ? "Added by a WikiLean editor, not by the locate pipeline. It is live, attributed and one edit away from being corrected."
+    : "A WikiLean editor changed or confirmed this link; More detail says who.")}">${text(word + agent)}</span>`;
+}
+
+// One live card's controls, for the passage's "Confirm or report…" at its foot: the declaration
+// it is about (so a verdict says which link it is on), the reader's own Confirm and Report on a
+// sealed location, and the overlay's Change and "This link is wrong". Each control is today's,
+// byte for byte; articles.js finds them by class and puts a form beside them in this row.
+// Confirm and Report are a verdict on a SEALED location: they seed the benchmark and their
+// provenance CHECK keeps them human labels. A community card has no sealed record behind it, so
+// it carries no verdict buttons; disagreeing with one is an overlay edit, labelled and revertable.
+function cardControls(m: MergedLocation, ctx: CardContext, passageKey: string): string {
+  const loc = m.loc;
   const verdict = ctx.verdicts.get(loc.location_key);
-  // Confirm and Report are a verdict on a SEALED location: they seed the
-  // benchmark and their provenance CHECK keeps them human labels. A community
-  // card has no sealed record behind it, so it carries no verdict buttons —
-  // disagreeing with one is an overlay edit, which is labelled and revertable.
-  // Signed out, a card carries no sign-in link of its own: the passage says it once, at its
-  // foot (passageBlock), where every card's link used to repeat it.
-  const feedback = community ? ""
-    : ctx.user
-    ? `<div class="articles-fb" data-location-key="${attr(loc.location_key)}">` +
+  const feedback = m.origin === "community" || !ctx.user ? ""
+    : `<div class="articles-fb" data-location-key="${attr(loc.location_key)}">` +
       `<button type="button" class="articles-fb-btn" data-verdict="confirm" aria-pressed="${verdict === "confirm"}">` +
       `<span aria-hidden="true">✓ </span>Confirm</button>` +
       `<button type="button" class="articles-fb-btn" data-verdict="report" aria-pressed="${verdict === "report"}">` +
       `<span aria-hidden="true">⚑ </span>Report</button>` +
-      `<span class="articles-fb-msg" role="status">${verdict ? `You ${verdict === "confirm" ? "confirmed" : "reported"} this link.` : ""}</span></div>`
-    : "";
-  const where = community
-    ? `<p class="articles-module articles-muted">No module or line: an editor named the declaration, not a place in the source.</p>`
-    : `<p class="articles-module">${text(loc.module)} · ${text(lines)}</p>`;
-  const top = community
-    ? `<div class="articles-card-top">
-<span class="articles-lib" title="${attr(`${info.name} · ${info.repo}`)}">${text(info.short)}</span>
-</div>`
-    : `<div class="articles-card-top">
-<span class="articles-lib" title="${attr(`${info.name} · ${info.repo}`)}">${text(info.short)}</span>
-<code class="articles-commit" title="${attr(`commit ${loc.commit}`)}">@${text(short)}</code>
-<span class="articles-ps${proof.alert ? " is-alert" : ""}" data-proof="${attr(loc.proof_status)}" title="${attr(capital(proof.phrase))}">${proof.alert ? `<span aria-hidden="true">! </span>` : ""}${text(proof.label)}</span>
-${src ? `<a class="articles-src" href="${attr(src)}" rel="noopener" target="_blank">Source @${text(short)}<span aria-hidden="true"> ↗</span><span class="articles-sr"> (opens ${text(info.name)} at commit ${text(short)}, ${text(lines)})</span></a>` : `<span class="articles-src is-none">No source link</span>`}
-${graph ? `<a class="articles-litgraph" href="${attr(graph)}" rel="noopener">LitGraph<span class="articles-sr"> (opens ${text(declarationName)} in LitGraph)</span></a>\n` : ""}</div>`;
-  const classes = `articles-card${community ? " is-community" : ""}${m.state === "removed" ? " is-removed" : ""}`;
-  const foot = `${feedback}${cardActions(m, ctx, passageKey)}`;
-  return `<article class="${classes}" data-library="${attr(loc.library)}" data-relation="${attr(loc.relation)}" data-proof="${attr(loc.proof_status)}"${m.tag ? ` data-origin="${attr(m.origin)}" data-state="${attr(m.state)}"` : ""}>
-<p class="articles-decl-line">${declName(String(loc.declaration ?? ""))} ${relationBadge(loc.relation)}</p>
-${signatureBlock(loc)}${where}
-${top}
-${overlayLine(m)}${loc.note ? `<p class="articles-note"><span class="articles-k">${text(NOTE_LABEL[loc.relation] ?? "Note")}:</span> ${text(loc.note)}</p>\n` : ""}${community ? "" : locationDetails(loc, ctx)}
-<div class="articles-card-foot">
-${foot}
-</div>
-</article>`;
+      `<span class="articles-fb-msg" role="status">${verdict ? `You ${verdict === "confirm" ? "confirmed" : "reported"} this link.` : ""}</span></div>`;
+  const actions = cardActions(m, ctx, passageKey);
+  if (!feedback && !actions) return "";
+  return `<li class="articles-act-row"><p class="articles-act-name">${declName(String(loc.declaration ?? ""))}</p>${feedback}${actions}</li>`;
 }
 
 // The sealed status the store published. A statement set's passage carries no status at all
@@ -1827,10 +1853,6 @@ function passageHex(passage: ArticlesPassage): string {
 function isSubject(passage: ArticlesPassage): boolean {
   return passage.prominence === "subject";
 }
-
-// Between the pieces of a passage heading: read, never seen (the flex gap
-// separates them on screen).
-const HEADING_SEPARATOR = `<span class="articles-sr"> · </span>`;
 
 // The shown location that gives a passage its shown status, or null: the
 // store's own basis when it is still live, else the best-ranked shown card
@@ -1917,30 +1939,38 @@ function readerData(passage: ArticlesPassage, status: SummaryStatus, ctx: CardCo
     ` data-first="${attr(plainHead(passage))}"`;
 }
 
-// The passage's contribution ask: signed in, the panel's line under the status pill, the one
-// action the site wants where a reader on a 900px window sees it (the UX audit of 2026-12-02,
-// B6); signed out, the passage's one sign-in link, at its foot (passageBlock). It is a
-// function of what the card below it actually carries, and nothing else — `verdict` is a
-// sealed location to confirm or report, `tag` the overlay's Tag form, `unsearched` a
-// statement no locate run has looked for. null where the card offers neither action.
+// The passage's contribution ask: its ONE control, at its foot, in the panel and in the card list
+// alike (2026-12-09). Signed in, `control` is the words of the fold that opens every card's
+// Confirm and Report and the Tag form; signed out, `signIn` is the words of the one sign-in link.
+// It is a function of what the card actually carries, and nothing else — `verdict` is a sealed
+// location to confirm or report, `tag` the overlay's Tag form, `unsearched` a statement no
+// locate run has looked for. null where the card offers neither action.
 export function contributionAsk(verdict: boolean, tag: boolean, unsearched: boolean):
-  { said: string; signIn: string } | null {
-  // "this search missed" is a claim that a search ran; an unchecked statement makes none.
-  const add = unsearched ? "add the first one" : "add one this search missed";
-  if (verdict && tag) {
-    return { said: `Confirm or report a link below, or ${add}.`, signIn: "Sign in to confirm, report or add a link" };
-  }
-  if (verdict) return { said: "Confirm or report a link below.", signIn: "Sign in to confirm or report a link" };
+  { control: string; signIn: string } | null {
+  if (verdict && tag) return { control: "Confirm, report or add a link…", signIn: "Sign in to confirm, report or add a link" };
+  if (verdict) return { control: "Confirm or report…", signIn: "Sign in to confirm or report a link" };
   if (!tag) return null;
+  // "this search missed" is a claim that a search ran; an unchecked statement makes none.
   return unsearched
-    ? { said: "No library has been searched for this statement: add the first Lean declaration.",
-        signIn: "Sign in to add the first Lean declaration for this statement" }
-    : { said: "Add a link this search missed.", signIn: "Sign in to add a link this search missed" };
+    ? { control: "Add the first Lean declaration…", signIn: "Sign in to add the first Lean declaration for this statement" }
+    : { control: "Add a link this search missed…", signIn: "Sign in to add a link this search missed" };
 }
 
 // One passage: an item of the card list (`panel` false), or the reader's panel for it, a
-// hidden section the reader's script shows when the passage is selected (`panel` true).
-// Both hold the same heading, status sentence, text, cards and Details.
+// hidden section the reader's script shows when the passage is selected (`panel` true). Both
+// are the same card, laid out as the Formal Companions viewer lays out a selected passage
+// (2026-12-09), so that nothing on it is said twice:
+//   - a title, the passage's kind, with a bar beside it in the status's colour and stroke, and
+//     under it one muted line: the status in words, "§ section", and "subject of the article"
+//     (or "main statement") when it is one. Colour is never the only signal: the words say it;
+//   - "More detail", closed: the status sentence, the absence's search, the prominence, and in
+//     each card its library, module, lines, commit, proof status, note, attribution and
+//     provenance (the stylesheet opens those in place, beside their declaration);
+//   - the passage's text: in the card list always, and in the panel where the article does not
+//     show it highlighted beside it (on a phone, and for a passage the revision leaves unmarked);
+//   - each declaration: its name, its links, its signature;
+//   - at the foot, its one "Confirm or report…" (signed in) or its one sign-in link (signed out),
+//     and in the panel "Copy link · Read on Wikipedia ↗".
 function passageBlock(passage: ArticlesPassage, article: ArticlesArticle, ctx: CardContext, panel = false): string {
   const status = shownStatus(passage, ctx);
   const sealedStatus = passageStatus(passage);
@@ -1954,53 +1984,74 @@ function passageBlock(passage: ArticlesPassage, article: ArticlesArticle, ctx: C
   const ownKey = typeof passage.passage_key === "string" ? passage.passage_key : "";
   const hex = passageHex(passage);
   const subject = isSubject(passage);
-  // A subject passage says so in its own tag, so its eyebrow is the kind alone.
-  const eyebrow = [capital(passage.kind), subject ? "" : PROMINENCE_WORD[String(passage.prominence ?? "")] ?? passage.prominence]
-    .filter(Boolean).join(" · ");
+  const prominence = String(passage.prominence ?? "");
   const section = Array.isArray(passage.section) && passage.section.length ? passage.section.join(" › ") : "";
   const context = inContextUrl(passage);
   const quote = passage.quote;
   const parts: string[] = [];
-  const prominence = typeof passage.prominence === "string" ? ` data-prominence="${attr(passage.prominence)}"` : "";
+  const prominenceAttr = typeof passage.prominence === "string" ? ` data-prominence="${attr(passage.prominence)}"` : "";
   // The producer's item id stays in the markup (data-item), not in the text.
   if (panel) {
-    parts.push(`<section class="articles-passage atlr-pp${subject ? " is-subject" : ""}" id="atlr-pp-${hex}" data-p="${hex}" data-status="${status}"${prominence} data-libraries="${attr(libraries.join(" "))}" data-item="${attr(passage.item)}"${readerData(passage, status, ctx)} aria-labelledby="atlr-pp-h-${hex}" hidden>`);
+    parts.push(`<section class="articles-passage atlr-pp${subject ? " is-subject" : ""}" id="atlr-pp-${hex}" data-p="${hex}" data-status="${status}"${prominenceAttr} data-libraries="${attr(libraries.join(" "))}" data-item="${attr(passage.item)}"${readerData(passage, status, ctx)} aria-labelledby="atlr-pp-h-${hex} atlr-pp-m-${hex}" hidden>`);
   } else {
-    parts.push(`<li class="articles-passage${subject ? " is-subject" : ""}" id="p-${hex}" data-status="${status}"${prominence} data-libraries="${attr(libraries.join(" "))}" data-item="${attr(passage.item)}">`);
+    parts.push(`<li class="articles-passage${subject ? " is-subject" : ""}" id="p-${hex}" data-status="${status}"${prominenceAttr} data-libraries="${attr(libraries.join(" "))}" data-item="${attr(passage.item)}">`);
   }
-  // The heading's pieces are flex items with a visual gap only, and the section's
-  // "§ " is CSS generated content, so a visually hidden " · " between them keeps
-  // its accessible name from running together ("Theorem · central · § Statement").
-  const heading = [
-    `<span class="articles-eyebrow">${text(eyebrow)}</span>`,
-    subject ? `<span class="articles-subject">Subject of the article</span>` : "",
+  // The title and its one line. The status's word leads the line, with its glyph, in the
+  // status's ink; the section and the passage's standing follow, separated by real dots, which a
+  // screen reader reads as the pause they are.
+  const standing = subject ? "subject of the article" : prominence === "central" ? PROMINENCE_WORD.central : "";
+  const meta = [
+    `<span class="articles-p-st" data-status="${status}"><span class="articles-ico" aria-hidden="true">${STATUS[status].icon}</span>${text(STATUS[status].label)}</span>`,
     section ? `<span class="articles-section">${text(section)}</span>` : "",
-  ].filter(Boolean).join(HEADING_SEPARATOR);
-  parts.push(`<div class="articles-p-head"><h3 class="articles-p-h"${panel ? ` id="atlr-pp-h-${hex}" tabindex="-1"` : ""}>${heading}</h3>${pill(status)}</div>`);
-  // Signed in, the panel's contribution ask rides directly under the status pill, not at the
-  // foot of the first card: on a 900px window that foot opened below the fold of a column
-  // the reader had to scroll (the UX audit of 2026-12-02, B6), so the one action the site
-  // asks for was never seen on first contact. The card list, which is wide and already
-  // reads well, keeps its own ordering.
-  // It names only what THIS card offers. Confirm and Report are a verdict on a sealed
-  // location (locationCard: a community card carries neither, and a passage with no
-  // location has no card at all); the Tag form is the overlay's (tagForm/taggable). And
-  // a statement nothing has searched for has no search that missed it: saying so would
-  // contradict the "no library has been searched" box directly under it
-  // (docs/ARTICLES.md §9a) and fold not_checked into not_formalized, which are opposite
-  // claims. With neither action on offer the panel says nothing.
-  // Signed out, the ask is the passage's ONE sign-in link, at its foot (below), in the panel and
-  // in the card list alike: the panel's head, every card and the Tag form each used to say it,
-  // three times in one passage. Signed in, the head keeps its line and each card its buttons,
-  // which say which link a verdict is on.
-  const cta = contributionAsk(liveShown.some((m) => m.origin !== "community"),
-    taggable(passage, ctx), sealedStatus === "not_checked");
-  if (panel && cta && ctx.user) parts.push(`<p class="atlr-cta articles-muted">${text(cta.said)}</p>`);
+    standing ? `<span class="articles-standing">${text(standing)}</span>` : "",
+  ].filter(Boolean).join(" · ");
+  parts.push(`<div class="articles-p-head"><h3 class="articles-p-h"${panel ? ` id="atlr-pp-h-${hex}" tabindex="-1"` : ""}>${text(capital(passage.kind))}</h3>` +
+    `<p class="articles-p-meta"${panel ? ` id="atlr-pp-m-${hex}"` : ""}>${meta}</p></div>`);
   // The merged status is labelled as merged, and the published one is said
-  // beside it, so a reader always knows which they are looking at (§2.8).
+  // beside it, so a reader always knows which they are looking at (§2.8). It stays in view.
   if (status !== sealedStatus) {
     parts.push(`<p class="articles-overlay-line">With community edits: ${text(STATUS[status].label)}.` +
       ` As published it is ${text(STATUS[sealedStatus].label)}.</p>`);
+  }
+  // More detail. A located passage says, in words, which location gives it its status; when a
+  // survived coverage claim gives it its status (D1), the claim's line, with the parts listed,
+  // is that sentence, and otherwise it follows the sentence. A community removal of one part
+  // withdraws the claim: it no longer states every clause, so the page stops showing it as one.
+  const detail: string[] = [];
+  const goneKeys = new Set(gravestones.map((m) => m.loc.location_key));
+  const covering = located ? coverageParts(passage).filter((loc) => !goneKeys.has(loc.location_key)) : [];
+  const claimWhole = covering.length === coverageParts(passage).length;
+  const byClaim = claimWhole && covering.length > 0 && passage.coverage?.basis === true && passage.coverage.status === status;
+  if (located && !byClaim) {
+    const basis = shownBasis(passage, status, ctx);
+    const why = statusSentence(passage, status, ctx.libs, ctx.statusRule, basis ? basis.loc : null, basis !== null && basis.tag !== null);
+    if (why) detail.push(`<p class="articles-why">${text(why)}</p>`);
+  }
+  if (covering.length && claimWhole) detail.push(coverageBlock(passage, covering, ctx.libs));
+  if (prominence && !standing) {
+    detail.push(`<p class="articles-prominence">A ${text(PROMINENCE_WORD[prominence] ?? prominence)} passage of the article.</p>`);
+  }
+  // The search an absence ran: which run, how many queries and candidates, and its re-check.
+  if (passage.absence) {
+    const a = passage.absence;
+    const runs = campaignRuns(ctx.campaign);
+    const searched = ctx.runs ? `Searched ${runCite(ctx.runs.locate, "locate")}`
+      : runs ? `Searched in locate run <code>${text(runs.locate)}</code>` : `Searched in campaign <code>${text(ctx.campaign)}</code>`;
+    detail.push(`<div class="articles-absence-prov">${provList([
+      `${searched}: ` +
+        `the search receipt lists ${int(a.receipt?.queries)} queries and ${int(a.receipt?.candidates)} candidates examined` +
+        ` (receipt <code title="${attr(String(a.receipt?.sha256 ?? ""))}">${text(String(a.receipt?.sha256 ?? "").slice(0, 12))}</code>).`,
+      ctx.runs ? challengeCitation(String(a.challenge ?? ""), ctx.runs.challenge, runs, "upheld")
+        : challengeSentence(String(a.challenge ?? ""), runs),
+      ...(ctx.runs ? [] : [UNRECORDED]),
+    ])}</div>`);
+  }
+  // The toggle names itself both ways, as the viewer's does; with no detail of its own it still
+  // opens the cards' (each card always has some).
+  if (detail.length || liveShown.length || gravestones.length) {
+    parts.push(`<details class="articles-detail"><summary><span class="articles-detail-more">More detail</span>` +
+      `<span class="articles-detail-less">Less detail</span></summary>` +
+      (detail.length ? `<div class="articles-detail-body">${detail.join("\n")}</div>` : "") + `</details>`);
   }
   // A statement nothing has searched for says exactly that, in its own neutral box: the cut
   // found it and no locate run has run. It is said whenever the SEALED status is not_checked,
@@ -2010,23 +2061,6 @@ function passageBlock(passage: ArticlesPassage, article: ArticlesArticle, ctx: C
     parts.push(`<p class="articles-unchecked"><span class="articles-ico" aria-hidden="true">${STATUS.not_checked.icon}</span>` +
       `Not checked yet — no library has been searched for this statement.</p>`);
   }
-  // A located passage says, in words, which location gives it its status. An
-  // absence says so in its own box below (a passage with no status is set aside,
-  // articleParts, and never reaches here). When a
-  // survived coverage claim gives it its status (D1), the claim's line, with
-  // the parts listed, is that sentence; otherwise the line follows it.
-  // A community removal of one part withdraws the claim: it no longer states
-  // every clause, so the page stops showing it as one.
-  const goneKeys = new Set(gravestones.map((m) => m.loc.location_key));
-  const covering = located ? coverageParts(passage).filter((loc) => !goneKeys.has(loc.location_key)) : [];
-  const claimWhole = covering.length === coverageParts(passage).length;
-  const byClaim = claimWhole && covering.length > 0 && passage.coverage?.basis === true && passage.coverage.status === status;
-  if (located && !byClaim) {
-    const basis = shownBasis(passage, status, ctx);
-    const why = statusSentence(passage, status, ctx.libs, ctx.statusRule, basis ? basis.loc : null, basis !== null && basis.tag !== null);
-    if (why) parts.push(`<p class="articles-why">${text(why)}</p>`);
-  }
-  if (covering.length && claimWhole) parts.push(coverageBlock(passage, covering, ctx.libs));
   // The quote verbatim, with its prefix and suffix as context. An ellipsis
   // after it means that the passage continues, and nothing else: it follows a
   // capped head (the passage goes on past the export's 12-word cap), outside
@@ -2048,15 +2082,17 @@ function passageBlock(passage: ArticlesPassage, article: ArticlesArticle, ctx: C
       (full.after ? `<span class="articles-affix">${full.after}</span>` : "") + `</blockquote>`;
   } else {
     const capped = quoteCapped(passage);
-    const shown = renderQuote(quote, capped && !endsInSuffix(passage));
+    const shownQuote = renderQuote(quote, capped && !endsInSuffix(passage));
     shownText = `<blockquote class="articles-quote" data-quote="${capped ? "head" : "whole"}">` +
-      (shown.prefix ? `<span class="articles-affix">…${shown.prefix}</span>` : "") +
-      `<mark>${shown.exact}</mark>` +
-      (shown.suffix ? `<span class="articles-affix">${shown.suffix}</span>` : "") +
+      (shownQuote.prefix ? `<span class="articles-affix">…${shownQuote.prefix}</span>` : "") +
+      `<mark>${shownQuote.exact}</mark>` +
+      (shownQuote.suffix ? `<span class="articles-affix">${shownQuote.suffix}</span>` : "") +
       (capped && !endsInSuffix(passage) ? QUOTE_CONTINUES : "") +
       `</blockquote>`;
   }
-  // In the panel the text is clamped to three lines, with a button the script shows when it is longer.
+  // In the panel the text is clamped to three lines, with a button the script shows when it is
+  // longer; beside the article, where the passage is highlighted and scrolled into view, the
+  // stylesheet leaves it out (articles-reader.css .atlr-in-text).
   parts.push(panel ? `<div class="atlr-clamp">${shownText}</div><button type="button" class="atlr-more" aria-expanded="false" hidden>Show all</button>` : shownText);
   const wikipedia = context ? `<a href="${attr(context)}" rel="noopener" target="_blank">Read it in context on Wikipedia<span aria-hidden="true"> ↗</span></a>` : "";
   if (!panel && ctx.readerHref) {
@@ -2069,7 +2105,8 @@ function passageBlock(passage: ArticlesPassage, article: ArticlesArticle, ctx: C
   }
   // The absence box stays whatever the overlay says: the sealed set is always
   // shown as the sealed set (plan section 2.8). What moves is the status above
-  // it, and the community card beside it says who disagreed.
+  // it, and the community card beside it says who disagreed. Its search's
+  // receipt is in More detail.
   if (passage.absence) {
     const a = passage.absence;
     // The glyph is the status's own (∅, the Ledger restyle): "searched and not found" is
@@ -2079,17 +2116,6 @@ function passageBlock(passage: ArticlesPassage, article: ArticlesArticle, ctx: C
       `Searched ${int(a.libraries)} libraries — not found. ` +
       `<a href="/articles/universe/${attr(a.universe_sha256)}">Which libraries, at which commits</a> ` +
       `(pinned ${text(article.universe.frozen)}).</p>`);
-    const runs = campaignRuns(ctx.campaign);
-    const searched = ctx.runs ? `Searched ${runCite(ctx.runs.locate, "locate")}`
-      : runs ? `Searched in locate run <code>${text(runs.locate)}</code>` : `Searched in campaign <code>${text(ctx.campaign)}</code>`;
-    parts.push(detailsFold("articles-prov articles-absence-prov", "Details", [
-      `${searched}: ` +
-        `the search receipt lists ${int(a.receipt?.queries)} queries and ${int(a.receipt?.candidates)} candidates examined` +
-        ` (receipt <code title="${attr(String(a.receipt?.sha256 ?? ""))}">${text(String(a.receipt?.sha256 ?? "").slice(0, 12))}</code>).`,
-      ctx.runs ? challengeCitation(String(a.challenge ?? ""), ctx.runs.challenge, runs, "upheld")
-        : challengeSentence(String(a.challenge ?? ""), runs),
-      ...(ctx.runs ? [] : [UNRECORDED]),
-    ]));
   }
   if (related.length && panel) {
     parts.push(`<details class="atlr-related"><summary class="articles-related-h">Related, but states something else (${int(related.length)})</summary>` +
@@ -2105,32 +2131,43 @@ function passageBlock(passage: ArticlesPassage, article: ArticlesArticle, ctx: C
       `Removed by an editor (${int(gravestones.length)})</summary>` +
       `<div class="articles-cards is-removed">${gravestones.map((m) => locationCard(m, ctx, ownKey)).join("\n")}</div></details>`);
   }
-  // The community's coverage bundles over the cards above (issue #173), and the
-  // form that makes one. Both are the merged view's: "As published" shows the
-  // sealed set alone, which has no bundle of this kind in it.
+  // The community's coverage bundles over the cards above (issue #173). They are the merged
+  // view's: "As published" shows the sealed set alone, which has no bundle of this kind in it.
   const merged = ctx.overlay?.show ? ctx.overlay.merged.byPassage.get(passage.id) : null;
   for (const bundle of merged?.bundles ?? []) parts.push(bundleBlock(bundle, ctx));
+  // The foot: the passage's ONE contribution control. Signed in, it is a fold that opens every
+  // live card's Confirm and Report (and Change, and "This link is wrong"), each beside the
+  // declaration it is about, then the bundle form and the Tag form that add a missing link.
+  // Signed out, it is the passage's one sign-in link, which comes back to this passage
+  // (#p-…), as the reader selects it and the card list scrolls to it (articles-reader.js keeps
+  // the class's links pointing there). Either way, every card used to repeat it.
+  const cta = contributionAsk(liveShown.some((m) => m.origin !== "community"),
+    taggable(passage, ctx), sealedStatus === "not_checked");
   const bundleParts = liveShown.filter((m) => m.loc.relation === BUNDLE_PART_RELATION
     && typeof m.loc.pair_key === "string" && m.loc.pair_key !== "");
-  const bundling = bundleForm(passage, bundleParts, ctx);
-  if (bundling) parts.push(bundling);
-  const form = tagForm(passage, ctx);
-  if (form) parts.push(form);
-  // Signing in comes back to this passage (#p-…), which the reader selects and the card list
-  // scrolls to; articles-reader.js keeps the class's links pointing there.
+  const rows = [...strong, ...related].map((m) => cardControls(m, ctx, ownKey)).filter(Boolean).join("");
+  const forms = `${bundleForm(passage, bundleParts, ctx)}${tagForm(passage, ctx)}`;
+  const foot: string[] = [];
+  if (ctx.user && (rows || forms)) {
+    foot.push(`<details class="articles-act"><summary>${text(cta?.control ?? "Edit the links…")}</summary>` +
+      (rows ? `<ul class="articles-act-list">${rows}</ul>` : "") + forms + `</details>`);
+  } else if (forms) {
+    foot.push(forms);
+  }
   if (cta && !ctx.user) {
-    parts.push(`<p class="articles-login"><a class="articles-fb-signin" href="${attr(ctx.loginHref + encodeURIComponent(`#p-${hex}`))}">` +
+    foot.push(`<p class="articles-login"><a class="articles-fb-signin" href="${attr(ctx.loginHref + encodeURIComponent(`#p-${hex}`))}">` +
       `${text(cta.signIn)}</a></p>`);
   }
   if (panel) {
-    parts.push(`<p class="atlr-links"><a href="${attr(ctx.cardsHref ?? "")}#p-${hex}">Open in card list</a>` +
-      ` · <button type="button" class="atlr-copy" data-p="${hex}">Copy link</button>` +
-      (context ? ` · <a href="${attr(context)}" rel="noopener" target="_blank">Read on Wikipedia<span aria-hidden="true"> ↗</span></a>` : "") +
+    // "Open in card list" is for a phone, where the sheet covers the view switch that already
+    // carries the passage (articles-reader.css hides it beside the article).
+    foot.push(`<p class="atlr-links"><button type="button" class="atlr-copy" data-p="${hex}">Copy link</button>` +
+      (context ? `<span> · <a href="${attr(context)}" rel="noopener" target="_blank">Read on Wikipedia<span aria-hidden="true"> ↗</span></a></span>` : "") +
+      `<span class="atlr-open-cards"> · <a href="${attr(ctx.cardsHref ?? "")}#p-${hex}">Open in card list</a></span>` +
       ` <span class="atlr-copy-msg" role="status"></span></p>`);
-    parts.push(`</section>`);
-  } else {
-    parts.push(`</li>`);
   }
+  if (foot.length) parts.push(`<div class="articles-p-foot">${foot.join("\n")}</div>`);
+  parts.push(panel ? `</section>` : `</li>`);
   return parts.join("\n");
 }
 
@@ -2245,7 +2282,7 @@ function aboutFold(sections: Array<{ h: string; body: string; id?: string }>, su
     `<div class="articles-about-body">${body}</div></details>`;
 }
 
-// A list of "About" lines, the shape detailsFold gives them inside its own fold.
+// A list of provenance lines: an About section's, a card's detail's, an absence's search.
 function provList(lines: string[]): string {
   return lines.length ? `<ul class="articles-prov-list">${lines.map((line) => `<li>${line}</li>`).join("")}</ul>` : "";
 }

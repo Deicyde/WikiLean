@@ -677,7 +677,13 @@
     var free = window.innerHeight - headerH - sheetHeight();
     return headerH + Math.max(24, free / 3);
   }
+  // While a passage is selected and on screen, its section is the one in view: the reader is
+  // looking at it, wherever the reading line falls (a passage tapped low on the screen).
   function sectionAt() {
+    if (current && current.sec && current.marks.length) {
+      var r = current.marks[0].getBoundingClientRect();
+      if (r.bottom > headerH && r.top < window.innerHeight - sheetHeight()) return current.sec;
+    }
     var line = readingLine(), at = sections[0];
     for (var i = 1; i < sections.length; i++) {
       if (sections[i].head.getBoundingClientRect().top <= line) at = sections[i];
@@ -792,6 +798,11 @@
 
   // ---- selection ----
   var current = null;
+  var detailOpen = false;
+  slot.addEventListener("toggle", function (e) {
+    var t = e.target;
+    if (t && t.classList && t.classList.contains("articles-detail") && current && current.el.contains(t)) detailOpen = t.open;
+  }, true);
   function updateStepper() {
     var list = visible();
     var at = list.indexOf(current);
@@ -828,8 +839,11 @@
     }
     current = p;
     p.marks.forEach(function (m) { m.classList.add("is-sel"); });
-    // On a phone the sheet leaves out the passage's text when the article shows it above.
+    // Beside the article the panel leaves out the passage's text, which is highlighted there.
     p.el.classList.toggle("atlr-in-text", p.marks.length > 0);
+    // "More detail" stays as the reader left it, from passage to passage, as the viewer's does.
+    var detail = p.el.querySelector(".articles-detail");
+    if (detail) detail.open = detailOpen;
     // Signing in from the panel comes back to this passage, not to the top of the article.
     each(p.el.querySelectorAll("a.articles-fb-signin[href]"), function (a) {
       var href = a.getAttribute("href"), at = href.indexOf("returnTo=");
@@ -839,6 +853,8 @@
     if (p.row) p.row.setAttribute("aria-current", "true");
     index.hidden = true;
     nav.hidden = false;
+    // The selected passage is about to be in view (it is scrolled there if it is not).
+    if (p.sec && p.sec !== inView) { inView = p.sec; renderList(); }
     backBtn.textContent = backWords();
     missing.hidden = true;
     updateStepper();
@@ -868,11 +884,12 @@
       if (current.row) current.row.removeAttribute("aria-current");
     }
     var was = current;
+    // Back to the section in view, which is the passage's own while it is on screen.
+    inView = sectionAt();
     current = null;
     index.hidden = false;
     nav.hidden = true;
     mbar.hidden = true;
-    inView = sectionAt();
     renderList();
     setHash(sectionHash());
     return was;
