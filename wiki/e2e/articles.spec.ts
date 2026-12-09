@@ -696,11 +696,20 @@ test.describe("the article reader", () => {
   // passages, lists their rows, and the address names the section. The Gizmo theorem
   // (test/helpers/articles.ts longReaderFiles) is long enough to scroll through its sections.
   const GIZMO = "/articles/1007/Gizmo_theorem";
+  // A wheel tick over the article, and the page has seen it: the reader's own listener (on the
+  // window, in the capture phase, registered at load) runs before this one, so once the flag is
+  // set the page knows the reader has moved. Waiting on the event, not on time: the tick can
+  // reach the page after a scroll sent later (review fix pass 2, defect 1).
+  const wheelTick = async (page: Page, dy: number) => {
+    await page.mouse.move(400, 500);
+    await page.evaluate(`window.__e2eWheel = false; window.addEventListener("wheel", () => { window.__e2eWheel = true; }, { capture: true, once: true })`);
+    await page.mouse.wheel(0, dy);
+    await page.waitForFunction(() => Reflect.get(globalThis, "__e2eWheel") === true);
+  };
   // The heading near the top of the window, well above the reading line (a third of the way down),
   // as a reader scrolls there: a wheel tick first, so the page knows the reader has moved.
   const scrollToHeading = async (page: Page, id: string) => {
-    await page.mouse.move(400, 500);
-    await page.mouse.wheel(0, 1);
+    await wheelTick(page, 1);
     await page.evaluate(`(() => { const h = document.getElementById(${JSON.stringify(id)}); window.scrollTo(0, h.getBoundingClientRect().top + window.scrollY - 160); })()`);
   };
   const shownRows = (page: Page) => page.locator("#atlr-index a.atlr-row:visible");
@@ -736,7 +745,7 @@ test.describe("the article reader", () => {
     await expect(meta).toHaveText("1 passage · 0 formalized");
     expect(await attributes(shownRows(page), "data-p")).toEqual(["7a08c0de"]);
     // Back at the top, the lead, and an address with no section.
-    await page.mouse.wheel(0, -1);
+    await wheelTick(page, -1);
     await page.evaluate("window.scrollTo(0, 0)");
     await expect(heading).toHaveText("Lead");
     await expect(page).toHaveURL(new RegExp(`${GIZMO}$`));
@@ -753,6 +762,32 @@ test.describe("the article reader", () => {
     await scrollToHeading(page, "History");
     await expect(page.locator("#atlr-h-index")).toHaveText("History");
     await expect(page).toHaveURL(new RegExp(`${GIZMO}#History$`));
+    // A footnote followed from the text is a jump of the same kind (review fix pass 2, defect 2):
+    // its anchor stays in the address, and Back returns to where the reader was, until the
+    // reader moves again. Clicking scrolls the lead's link into view first, and that scroll is
+    // the reader's (the address names the lead, which has no fragment).
+    await page.locator('#atlr-article a[href="#cite_note-1"]').click();
+    await expect(page.locator("#atlr-h-index")).toHaveText("Generalizations");
+    await expect(page).toHaveURL(new RegExp(`${GIZMO}#cite_note-1$`));
+    await scrollToHeading(page, "Properties");
+    await expect(page.locator("#atlr-h-index")).toHaveText("Properties");
+    await expect(page).toHaveURL(new RegExp(`${GIZMO}#Properties$`));
+  });
+
+  // Review fix pass 2, defect 1: the address follows the section whenever it differs, not only on
+  // the frame where the list changes. Here the list changes first, before the reader has moved
+  // (a scroll the page makes itself), and the address catches up on the reader's next scroll
+  // inside the same section.
+  test("the address catches up with the section in view on the reader's next scroll", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(GIZMO);
+    await expect(page.locator("#atlr-h-index")).toHaveText("Lead");
+    await page.evaluate(`(() => { const h = document.getElementById("Definitions"); window.scrollTo(0, h.getBoundingClientRect().top + window.scrollY - 160); })()`);
+    await expect(page.locator("#atlr-h-index")).toHaveText("Definitions");
+    await expect(page).toHaveURL(new RegExp(`${GIZMO}$`));
+    await wheelTick(page, 40);
+    await expect(page).toHaveURL(new RegExp(`${GIZMO}#Definitions$`));
+    await expect(page.locator("#atlr-h-index")).toHaveText("Definitions");
   });
 
   test("the full list is one press away and remembered, and a passage goes back to the section in view", async ({ page }) => {
@@ -813,6 +848,35 @@ test.describe("the article reader", () => {
     await expect(page.locator("#atlr-pp-h-7a02c0de")).toBeFocused();
     await page.locator("#atlr-back").click();
     await expect(page.locator('a.atlr-row[data-p="7a02c0de"]')).toBeFocused();
+    // A focused row whose section scrolls away hands focus to the heading, which names the
+    // section now in view, and the next Tab goes on from there (review fix pass 2, defect 3).
+    await scrollToHeading(page, "Properties");
+    await expect(page.locator("#atlr-h-index")).toHaveText("Properties");
+    await expect(page.locator("#atlr-h-index")).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(page.locator("#atlr-scope")).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(page.locator('a.atlr-row[data-p="7a05c0de"]')).toBeFocused();
+  });
+
+  // Review fix pass 2, defect 4: a passage whose only highlight is in content the reader hides
+  // (a navigation box) is not "in the text", so the panel keeps its quote.
+  test("a passage whose highlight the page hides keeps its quote in the panel", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.route(`**${GIZMO}`, async (route) => {
+      const response = await route.fetch();
+      const body = (await response.text()).replace(
+        /(<p>(?:(?!<\/p>).)*?<mark class="atl" data-p="7a04c0de"(?:(?!<\/p>).)*?<\/p>)/s, '<div class="navbox">$1</div>');
+      await route.fulfill({ response, body });
+    });
+    await page.goto(`${GIZMO}#p-7a04c0de`);
+    await expect(page.locator('#atlr-article mark.atl[data-p="7a04c0de"]')).toBeHidden();
+    await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-7a04c0de");
+    await expect(panelPassage(page).locator(".articles-quote")).toBeVisible();
+    await expect(panelPassage(page).locator(".articles-quote")).toContainText("a gizmo is tame if each of its frames is finite");
+    // A passage marked where the reader can see it still leaves its quote to the article.
+    await page.locator('#atlr-article mark.atl[data-p="7a05c0de"]').click();
+    await expect(panelPassage(page).locator(".articles-quote")).toBeHidden();
   });
 
   // The UX audit of 2026-12-02, item 1 (B1/B2): the index used to render quote.exact, the

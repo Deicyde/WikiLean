@@ -751,6 +751,9 @@
   }
   function renderList() {
     var view = !listAll;
+    // A row with keyboard focus that this hides (its section scrolled away) hands focus to the
+    // heading, which now names the section in view, rather than dropping it to the page.
+    var had = index.contains(document.activeElement) ? document.activeElement : null;
     index.classList.toggle("is-inview", view);
     if (scopeBtn) {
       scopeBtn.hidden = false;
@@ -767,6 +770,7 @@
     indexMeta.textContent = view ? sectionCounts(inView) : "";
     renderJump(view);
     backBtn.textContent = backWords();
+    if (had && !index.hidden && !had.getClientRects().length && tocHead) tocHead.focus({ preventScroll: true });
   }
   // The address follows the section too, as the viewer's #page= does: #<heading id>, or none in
   // the lead. Only while nothing is selected (a selected passage's address is #p-<hex>), and only
@@ -780,12 +784,19 @@
   ["wheel", "touchstart", "keydown", "pointerdown"].forEach(function (type) {
     window.addEventListener(type, function () { readerMoved = true; }, { capture: true, passive: true });
   });
+  // Following a footnote or any other in-page link is a jump of the same kind: the anchor it
+  // goes to stays in the address until the reader moves again (a #p- link selects instead).
+  art.addEventListener("click", function (e) {
+    var a = e.target.closest ? e.target.closest('a[href^="#"]') : null;
+    if (a && !/^#p-/.test(a.getAttribute("href"))) readerMoved = false;
+  }, true);
+  // The list follows the section the moment it changes; the address is written whenever it
+  // differs from the section's, so it catches up on the next scroll if the change was first
+  // seen by a layout pass or before the reader moved.
   function followReader(moved) {
     var sec = sectionAt();
-    if (sec === inView) return;
-    inView = sec;
-    renderList();
-    if (moved && readerMoved && !current) setHash(sectionHash());
+    if (sec !== inView) { inView = sec; renderList(); }
+    if (moved && readerMoved && !current && location.hash !== sectionHash()) setHash(sectionHash());
   }
   var following = false;
   window.addEventListener("scroll", function () {
@@ -846,7 +857,8 @@
     current = p;
     p.marks.forEach(function (m) { m.classList.add("is-sel"); });
     // Beside the article the panel leaves out the passage's text, which is highlighted there.
-    p.el.classList.toggle("atlr-in-text", p.marks.length > 0);
+    // A highlight the reader hides (inside a navigation box) does not count: its text is shown.
+    p.el.classList.toggle("atlr-in-text", p.marks.some(function (m) { return m.getClientRects().length > 0; }));
     // "More detail" stays as the reader left it, from passage to passage, as the viewer's does.
     var detail = p.el.querySelector(".articles-detail");
     if (detail) detail.open = detailOpen;

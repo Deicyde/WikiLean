@@ -540,6 +540,7 @@ export function longReaderHtml(): string {
   return `<div class="mw-parser-output">
 ${p("7a01c0de")}
 ${p("7a02c0de")}
+<p>The name is due to Jones.<sup class="reference" id="cite_ref-1"><a href="#cite_note-1">[1]</a></sup></p>
 <h2 id="Definitions">Definitions</h2>
 ${p("7a03c0de")}
 ${p("7a04c0de")}
