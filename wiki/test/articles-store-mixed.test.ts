@@ -204,6 +204,9 @@ describe("the Worker over the builder's own mixed store", () => {
     expect(view).toEqual(cutArticle());
     const page = await (await get(h.env, BUILT_CUT_PATH, { user: "u-human" })).text();
     expect(page).toContain("With community edits: Statement only. As published it is Not checked yet.");
+    // A tag gives it a status, which the line under the title says; "Not checked yet" is in the box.
+    expect(page).toContain('<span class="articles-p-st" data-status="statement_only">');
+    expect(page).not.toContain('<span class="articles-p-st" data-status="not_checked">');
     expect(page).toContain("Not checked yet — no library has been searched for this statement.");
 
     // Withdrawing it leaves the statement not checked — never not formalized.

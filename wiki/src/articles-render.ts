@@ -2000,8 +2000,11 @@ function passageBlock(passage: ArticlesPassage, article: ArticlesArticle, ctx: C
   // status's ink; the section and the passage's standing follow, separated by real dots, which a
   // screen reader reads as the pause they are.
   const standing = subject ? "subject of the article" : prominence === "central" ? PROMINENCE_WORD.central : "";
+  // A statement nothing has searched leaves its status out of the line: the box under it says
+  // "Not checked yet" in words already (and the title's bar in its pattern), so it is said once.
   const meta = [
-    `<span class="articles-p-st" data-status="${status}"><span class="articles-ico" aria-hidden="true">${STATUS[status].icon}</span>${text(STATUS[status].label)}</span>`,
+    status === "not_checked" && sealedStatus === "not_checked" ? "" :
+      `<span class="articles-p-st" data-status="${status}"><span class="articles-ico" aria-hidden="true">${STATUS[status].icon}</span>${text(STATUS[status].label)}</span>`,
     section ? `<span class="articles-section">${text(section)}</span>` : "",
     standing ? `<span class="articles-standing">${text(standing)}</span>` : "",
   ].filter(Boolean).join(" · ");

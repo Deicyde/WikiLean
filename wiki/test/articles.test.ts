@@ -3945,6 +3945,8 @@ describe("a statement-only article", () => {
     expect(html).toContain('<span class="articles-pill" data-status="not_checked"><span class="wl-tok" data-status="not_checked" aria-hidden="true">○</span>Not checked yet</span>');
     // The card's exact words (the design, section 3).
     expect(html.match(/Not checked yet — no library has been searched for this statement\./g)).toHaveLength(3);
+    // The box says it, so the line under the title does not say it again (review fix pass 2).
+    expect(html).not.toContain('<span class="articles-p-st" data-status="not_checked">');
     // No Confirm/Report: they are a verdict on a sealed location, and there is none.
     expect(html).not.toContain('class="articles-fb"');
     expect(html).not.toContain("Sign in to confirm or report");

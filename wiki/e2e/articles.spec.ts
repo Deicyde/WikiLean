@@ -1672,7 +1672,8 @@ test.describe("a statement-only article", () => {
     await page.locator('#atlr-article mark.atl[data-p="b2c3d4e5"]').click();
     const shown = panelPassage(page);
     await expect(shown).toHaveAttribute("id", "atlr-pp-b2c3d4e5");
-    await expect(shown.locator(".articles-p-st")).toHaveText("○Not checked yet");
+    // The box under the title says it, so the title's line does not say it again.
+    await expect(shown.locator(".articles-p-st")).toHaveCount(0);
     await expect(shown.locator(".articles-unchecked")).toHaveText("○Not checked yet — no library has been searched for this statement.");
     await expect(shown.locator(".articles-fb")).toHaveCount(0);
     await expect(shown.locator(".articles-card")).toHaveCount(0);
