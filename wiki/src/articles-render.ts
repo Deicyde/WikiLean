@@ -63,7 +63,7 @@ export const ARTICLES_JS = "/assets/articles.js?v=16";
 // The article reader (articlesReaderPage) and the view switch on its card list: bump with any
 // change to site/assets/articles-reader.{css,js}.
 export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=18";
-export const ARTICLES_READER_JS = "/assets/articles-reader.js?v=12";
+export const ARTICLES_READER_JS = "/assets/articles-reader.js?v=13";
 // The shared layer (the restyle of 2026-11-19): the token set, the one site header and
 // the status token. home.ts and pages.ts pin the same version.
 const STYLE_CSS = "/assets/style.css?v=13";
@@ -2184,8 +2184,8 @@ function countsLine(byStatus: Record<SummaryStatus, number>, nUnread: number, le
 // means is the button's title and the "About this page" fold's first section.
 // "Not checked yet" is offered only where there is one: an article nobody left uncut
 // gains no fifth, always-empty chip.
-function statusKey(byStatus: Record<SummaryStatus, number>): string {
-  const chips = shownStatuses(byStatus).map((s) => {
+function statusChips(byStatus: Record<SummaryStatus, number>): string {
+  return shownStatuses(byStatus).map((s) => {
     // The swatch is the coverage bar's fill; the token is the status's sign. Both, so
     // the chip is the bar's legend and reads at a glance.
     const mark = `${swatch(s)}${tok(s)}`;
@@ -2195,7 +2195,9 @@ function statusKey(byStatus: Record<SummaryStatus, number>): string {
     return `<button type="button" class="articles-chip" data-filter="status:${s}" data-status="${s}" aria-pressed="false"` +
       ` title="${attr(`${STATUS[s].label}: ${READER_LEGEND[s]}. Show only these passages.`)}">${mark}${text(STATUS[s].label)}</button>`;
   }).join("");
-  return `<div class="articles-chips articles-key" role="group" aria-label="Show passages by status">${chips}</div>`;
+}
+function statusKey(byStatus: Record<SummaryStatus, number>): string {
+  return `<div class="articles-chips articles-key" role="group" aria-label="Show passages by status">${statusChips(byStatus)}</div>`;
 }
 
 // The line a filter writes, and the button that clears it. The reader's script finds
@@ -2210,13 +2212,16 @@ function filterNote(ids: boolean, noun = { one: "passage", many: "passages" }): 
 
 // The filters that are not the legend — by library, and, in the reader, the
 // article's own statements and the dimming of the text around them — folded away,
-// so the page opens with the article and not with a bar of eleven buttons.
-function moreFilters(libraryChips: string, extra: string): string {
-  if (!libraryChips && !extra) return "";
-  const row = (id: string, label: string, chips: string) =>
+// so the page opens with the article and not with a bar of eleven buttons. In the
+// reader the status filter is folded here too, first (2026-12-09): the panel's foot
+// carries the legend, so the article's head is its title and its counts.
+function moreFilters(libraryChips: string, extra: string, status = ""): string {
+  if (!libraryChips && !extra && !status) return "";
+  const row = (id: string, label: string, chips: string, cls = "") =>
     `<div class="articles-strip-row"><span class="articles-strip-h" id="${id}">${text(label)}</span>` +
-    `<div class="articles-chips" role="group" aria-labelledby="${id}">${chips}</div></div>`;
+    `<div class="articles-chips${cls}" role="group" aria-labelledby="${id}">${chips}</div></div>`;
   return `<details class="articles-filters"><summary>More ways to filter</summary>` +
+    (status ? row("articles-h-status", "Status", status, " articles-key") : "") +
     (libraryChips ? row("articles-h-where", "Library", libraryChips) : "") +
     (extra ? row("articles-h-more", "Passages", extra) : "") + `</details>`;
 }
@@ -2319,6 +2324,7 @@ function articleParts(input: ArticlePageInput) {
     : "";
   const counts = countsLine(byStatus, nUnread);
   const key = statusKey(byStatus);
+  const statusRow = statusChips(byStatus);
   const libraryChips = [...libs.values()]
     .filter((view) => summary.by_library?.[view.id])
     .map((view) => {
@@ -2429,7 +2435,7 @@ function articleParts(input: ArticlePageInput) {
   // Only what a view places: the figures themselves are already built into `counts`,
   // `key` and `about` above, so neither page can say one of them a second time.
   return {
-    ctx, n, counts, key, libraryChips, nText, about, description, readerHref, passages, nUnread,
+    ctx, n, counts, key, statusRow, libraryChips, nText, about, description, readerHref, passages, nUnread,
     overlayRow, agreement, unchecked, noun, statuses: shownStatuses(byStatus),
   };
 }
@@ -2597,7 +2603,7 @@ function readerLegend(statuses: SummaryStatus[]): string {
 export function articlesReaderPage(input: ArticlePageInput & { html: string }): string {
   const { article, user, selfHref, html } = input;
   const parts = articleParts({ ...input, readerHref: selfHref });
-  const { ctx, n, counts, key, libraryChips, about, description, overlayRow, agreement, unchecked, noun, statuses } = parts;
+  const { ctx, n, counts, statusRow, libraryChips, about, description, overlayRow, agreement, unchecked, noun, statuses } = parts;
   const passages = readingOrder(parts.passages, html);
   const placed = new Set<string>();
   for (const m of html.matchAll(/<mark class="atl" data-p="([0-9a-f]{8,16})"/g)) placed.add(m[1]);
@@ -2639,9 +2645,8 @@ export function articlesReaderPage(input: ArticlePageInput & { html: string }): 
 <div class="atlr-head">
 <h1 class="articles-h1">${text(article.title)}</h1>
 ${counts}
-${key}
 ${filterNote(true, noun)}
-${moreFilters(libraryChips, extraChips)}
+${moreFilters(libraryChips, extraChips, statusRow)}
 ${about}
 <p class="atlr-hint${gap ? " is-gap" : ""}">${gap || `${unchecked ? "Select a highlighted statement to read it on its own; no library has been searched for it yet" : "Select a highlighted passage to see where Lean formalizes it"}${unplaced ? `. ${plural(unplaced, `${noun.one} is`, `${noun.many} are`)} listed in the panel only` : ""}.`} ${NOTICE_SPAN}</p>
 <p class="atlr-to-panel"><a href="#atlr-panel" id="atlr-to-panel">${text(`See the ${n} ${n === 1 ? noun.one : noun.many} as a list`)}<span aria-hidden="true"> ↓</span></a></p>

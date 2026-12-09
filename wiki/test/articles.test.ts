@@ -3514,6 +3514,26 @@ describe("the article reader", () => {
     expect(section(reader, "91aa02de")).toContain('<details class="atlr-related"><summary class="articles-related-h">Related, but states something else (1)</summary>');
   });
 
+  // The reader's head is its title, the counts line, the filter fold and one hint line
+  // (2026-12-09): the status chips are the fold's first row, since the panel's foot carries the
+  // legend. The card list, which has no panel, keeps its chips under its title as its legend.
+  it("folds the reader's status filter into More ways to filter, first, and leaves the card list's in place", async () => {
+    const h = withReader();
+    const html = await (await get(h.env, WIDGET_PATH)).text();
+    const head = html.slice(html.indexOf('<div class="atlr-head">'), html.indexOf('<article class="wl-article-body atlr-article"'));
+    expect(head).toMatch(/<\/h1>\n<p class="articles-counts" id="articles-counts">[^\n]*<\/p>\n<p class="articles-filter-note" role="status">/);
+    expect(head).toContain('<details class="articles-filters"><summary>More ways to filter</summary>' +
+      '<div class="articles-strip-row"><span class="articles-strip-h" id="articles-h-status">Status</span>' +
+      '<div class="articles-chips articles-key" role="group" aria-labelledby="articles-h-status">' +
+      '<button type="button" class="articles-chip" data-filter="status:formalized"');
+    expect(head.indexOf('id="articles-h-status"')).toBeLessThan(head.indexOf('id="articles-h-where"'));
+    expect(head).not.toContain('aria-label="Show passages by status"');
+    expect(head.match(/<p class="atlr-hint/g)).toHaveLength(1);
+    const list = await (await get(h.env, `${WIDGET_PATH}?view=cards`)).text();
+    expect(list).toMatch(/<p class="articles-counts" id="articles-counts">[^\n]*<\/p>\n<div class="articles-chips articles-key" role="group" aria-label="Show passages by status">/);
+    expect(list).not.toContain('id="articles-h-status"');
+  });
+
   // The panel follows the reader (2026-12-09): the script turns the index into the section in
   // view. The server writes what it needs — the scope button and the counts line, hidden until
   // the script shows them — and the legend at the list's foot, before the keys.

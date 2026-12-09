@@ -1076,8 +1076,17 @@ test.describe("the article reader", () => {
 
   test("a status filter leaves the other passages as plain text and the stepper among the rest", async ({ page }) => {
     await page.goto(WIDGET);
-    await page.locator('.articles-key .articles-chip[data-filter="status:not_formalized"]').click();
-    await expect(page.locator('.articles-key .articles-chip[data-filter="status:not_formalized"]')).toHaveAttribute("aria-pressed", "true");
+    // The status filter is the first row of the fold under the title (2026-12-09): the article's
+    // head is its title and its counts, and the legend is at the panel's foot.
+    const statusChip = page.locator('.articles-key .articles-chip[data-filter="status:not_formalized"]');
+    await expect(statusChip).toBeHidden();
+    await expect(page.locator(".atlr-head > .articles-key")).toHaveCount(0);
+    const fold = page.locator(".atlr-head details.articles-filters");
+    await fold.locator("summary").focus();
+    await page.keyboard.press("Enter");
+    await expect(fold.locator(".articles-strip-row").first().locator(".articles-strip-h")).toHaveText("Status");
+    await statusChip.click();
+    await expect(statusChip).toHaveAttribute("aria-pressed", "true");
     await expect(page.locator("#atlr-filter-text")).toHaveText("Showing 1 of 3 passages: Not formalized.");
     await expect(page.locator("#atlr-article mark.atl.is-off")).toHaveCount(4);
     // The section in view (the lead) has no such passage: the panel says so and points to the one that has.
@@ -1139,6 +1148,7 @@ test.describe("the article reader", () => {
     await expect(apply).toHaveAttribute("rspace", "0.1667em");
     await expect(page.locator("#atlr-article annotation").first()).toHaveText("{\\displaystyle \\mathbb {R} }");
     // A filter is this article's: kept under its page id, never the tab's.
+    await page.getByText("More ways to filter", { exact: true }).click();
     await page.locator('.articles-key .articles-chip[data-filter="status:not_formalized"]').click();
     const saved = await page.evaluate(() => {
       const store = Reflect.get(globalThis, "sessionStorage") as { getItem(key: string): string | null };
@@ -1492,6 +1502,7 @@ test.describe("a statement-only article", () => {
     await page.goto(SPROCKET);
     await expect(page.locator("#articles-counts")).toHaveText("3 statements·○none checked yet");
     const chip = page.locator('.articles-key .articles-chip[data-filter="status:not_checked"]');
+    await page.getByText("More ways to filter", { exact: true }).click();
     await expect(chip).toBeVisible();
     await chip.click();
     await expect(page.locator("#atlr-filter-text")).toHaveText("Showing 3 of 3 statements: Not checked yet.");

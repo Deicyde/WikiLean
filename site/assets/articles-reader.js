@@ -8,7 +8,7 @@
 // (its name, its counts and its rows, and the address #<heading>), and selects a passage (click,
 // tap, Enter or Space on a highlight, a row of the
 // index, the stepper, the left and right arrow keys, a #p-<hex> link), shows its section in the panel, outlines
-// its highlight with a bar in the margin, filters by status (the legend under the title),
+// its highlight with a bar in the margin, filters by status (the first row of the filter fold),
 // by library and by prominence (the fold beside it), hides and shows the panel itself and
 // remembers which, peeks on hover, and on a phone turns the panel into a bottom sheet. It
 // also draws the revision's MathML the way Wikipedia does where MathML Core leaves
@@ -464,8 +464,9 @@
   // Kept per article for the tab's session: another article opens unfiltered.
   var filterKey = "atlr-filter:" + (root.getAttribute("data-pageid") || location.pathname);
   var active = { status: null, library: null, central: false, dim: false };
-  // The legend under the title is the status filter; the rest (library, the article's own
-  // statements, dimming) is in the "More ways to filter" fold beside it.
+  // The status filter is the first row of the "More ways to filter" fold under the title, with
+  // the rest (library, the article's own statements, dimming); the card list keeps its status
+  // chips under its title, as its legend.
   var chips = Array.prototype.slice.call(
     document.querySelectorAll(".articles-key .articles-chip[data-filter], .articles-filters .articles-chip[data-filter]"));
   var chipWords = {};
