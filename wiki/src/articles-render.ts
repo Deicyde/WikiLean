@@ -1917,8 +1917,9 @@ function readerData(passage: ArticlesPassage, status: SummaryStatus, ctx: CardCo
     ` data-first="${attr(plainHead(passage))}"`;
 }
 
-// The panel's contribution ask, under the status pill: the one action the site wants,
-// where a reader on a 900px window sees it (the UX audit of 2026-12-02, B6). It is a
+// The passage's contribution ask: signed in, the panel's line under the status pill, the one
+// action the site wants where a reader on a 900px window sees it (the UX audit of 2026-12-02,
+// B6); signed out, the passage's one sign-in link, at its foot (passageBlock). It is a
 // function of what the card below it actually carries, and nothing else — `verdict` is a
 // sealed location to confirm or report, `tag` the overlay's Tag form, `unsearched` a
 // statement no locate run has looked for. null where the card offers neither action.
@@ -1976,7 +1977,7 @@ function passageBlock(passage: ArticlesPassage, article: ArticlesArticle, ctx: C
     section ? `<span class="articles-section">${text(section)}</span>` : "",
   ].filter(Boolean).join(HEADING_SEPARATOR);
   parts.push(`<div class="articles-p-head"><h3 class="articles-p-h"${panel ? ` id="atlr-pp-h-${hex}" tabindex="-1"` : ""}>${heading}</h3>${pill(status)}</div>`);
-  // In the panel the contribution ask rides directly under the status pill, not at the
+  // Signed in, the panel's contribution ask rides directly under the status pill, not at the
   // foot of the first card: on a 900px window that foot opened below the fold of a column
   // the reader had to scroll (the UX audit of 2026-12-02, B6), so the one action the site
   // asks for was never seen on first contact. The card list, which is wide and already
