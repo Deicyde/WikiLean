@@ -210,8 +210,9 @@ mark.atl.is-off, mark.atl.is-off .mwe-math-element-block { background: none; bor
 .atlr-nav { position: sticky; top: calc(-1 * var(--s5)); z-index: 2; display: flex; align-items: center; justify-content: space-between; gap: var(--s2); margin: calc(-1 * var(--s5)) calc(-1 * var(--s5)) var(--s3); padding: var(--s2) var(--s5); background: var(--paper); }
 .atlr-more, .atlr-close { font: var(--t-xs)/1.6 var(--sans); color: var(--accent); background: var(--surface); border: 1px solid var(--line-strong); border-radius: 3px; padding: 3px 10px; cursor: pointer; }
 .atlr-more:hover { border-color: var(--accent); }
-/* The nav strip is the viewer's: "← <section>" and "‹ i of n ›" as quiet text buttons. */
-.atlr-back, .atlr-stepbtn, .atlr-copy { font: var(--t-xs)/1.6 var(--sans); color: var(--muted); background: none; border: 0; border-radius: 3px; padding: 3px 8px; cursor: pointer; }
+/* The nav strip is the viewer's: "← <section>" and "‹ i of n ›" as quiet text buttons,
+   frameless and in the accent (8:1 on paper), as the page's other text buttons are. */
+.atlr-back, .atlr-stepbtn, .atlr-copy { font: var(--t-xs)/1.6 var(--sans); color: var(--accent); background: none; border: 0; border-radius: 3px; padding: 3px 8px; cursor: pointer; }
 .atlr-back { margin-left: -8px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .atlr-back:hover, .atlr-stepbtn:hover, .atlr-copy:hover { background: var(--accent-soft); color: var(--ink); }
 .atlr-back:focus-visible, .atlr-stepbtn:focus-visible, .atlr-copy:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -288,6 +289,13 @@ mark.atl.is-off, mark.atl.is-off .mwe-math-element-block { background: none; bor
 .atlr-pp.articles-passage { margin: 0; padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; scroll-margin-top: 0; }
 .atlr-pp.is-subject { box-shadow: none; }
 .atlr-pp .articles-p-h { font-size: 1.6rem; line-height: 1.15; }
+/* The passage has no surface of its own here, so its muted lines sit on paper: a darker grey
+   keeps them at 7:1 in light mode, as on the card's surface (dark mode's muted already is). */
+.atlr-panel .articles-section, .atlr-panel .articles-why { color: #57514a; }
+[data-theme="dark"] .atlr-panel .articles-section, [data-theme="dark"] .atlr-panel .articles-why { color: var(--muted); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) .atlr-panel .articles-section, :root:not([data-theme]) .atlr-panel .articles-why { color: var(--muted); }
+}
 .atlr-pp .articles-p-h:focus { outline: none; }
 .atlr-pp .articles-p-h:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .atlr-clamp:not(.is-open) .articles-quote { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
@@ -299,8 +307,8 @@ mark.atl.is-off, mark.atl.is-off .mwe-math-element-block { background: none; bor
 .atlr-related { margin: 12px 0 0; }
 .atlr-related > summary { cursor: pointer; width: max-content; max-width: 100%; }
 .atlr-links { margin: 0; color: var(--muted); }
-.atlr-links a { color: var(--muted); }
-.atlr-links a:hover { color: var(--accent); }
+.atlr-links a { color: var(--accent); }
+.atlr-links a:hover { color: var(--ink); }
 .atlr-copy { padding: 0; font-size: inherit; text-decoration: underline; text-underline-offset: 2px; }
 /* The view switch beside the article already carries the passage to the card list. */
 @media (min-width: 1000px) { .atlr-js .atlr-open-cards { display: none; } }
