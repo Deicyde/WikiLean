@@ -1594,7 +1594,15 @@ statuses with ONE figure beside it, the share of its checked passages that is fo
 and how many libraries hold a match (named in the cell's title). The bar is one image whose
 accessible name gives all four counts, zeros too ("3 passages: 1 formalized, 1 statement
 only, 0 partial, 1 not formalized", then "; 2 not checked yet" where statements wait), and
-each segment's title is its count ("1 formalized"). Since the declutter pass of 2026-12-09
+each segment's title is its count ("1 formalized"). The same counts, only those the row has,
+are a tip under the bar ("1 formalized · 1 statement only · 1 not formalized"), shown while the
+row's link has keyboard focus, while the bar's cell is tapped (it takes focus with
+`tabindex="-1"`, never a Tab stop) or under a pointer; it is `aria-hidden`, since the bar's
+name says it. At 600px and narrower the Passages and Libraries columns are hidden and their
+figures are one muted line under the article's name ("3 passages · 3 libraries"), so a row
+fits a phone with no sideways scroll; sorting by those two columns is then a wide screen's,
+and only one of the two forms is ever displayed, so a screen reader reads the figures once.
+Since the declutter pass of 2026-12-09
 no count words sit under the bars and there is no separate Key fold: the status chips over
 the list are the bars' legend (swatch, sign and word, with what the status means in each
 chip's title) and its filter, and the long form is the About fold's "What the colours mean".
@@ -1607,11 +1615,13 @@ The reader's side panel is a narrower column (`clamp(300px, 26vw, 400px)`), can 
 away ("Hide the passage list", remembered in `localStorage` under `wl-atlr-panel`, wrapped
 in try/catch), and comes back when a passage is selected, because that is where its cards
 are. Each row is a status mark (the highlight's swatch), a one-line excerpt cut at the end
-of its line with an ellipsis, and under it the lead declaration and its "+N"; a row with no
+of its line with an ellipsis (a formula in it is never cut: one that does not fit moves whole
+behind the ellipsis), and under it the lead declaration and its "+N"; a row with no
 location has no second line (since 2026-12-09 an absence no longer repeats "not formalized ·
 N libraries searched" on every row: the mark and the screen reader's status word say the
 status, and the card's absence box and the highlight's peek give the scope). The whole
-passage is the row's `title`, a screen reader reads the row's whole text, which the
+passage is the excerpt's `title` (not the link's, which made it the link's description too,
+so a screen reader read it twice), a screen reader reads the row's whole text, which the
 stylesheet only clips, and a keyboard focus unfolds the excerpt in place. On a phone the
 panel is the bottom sheet it always was, and a row stays one line there too.
 
@@ -1959,8 +1969,7 @@ list, which `?view=cards` always gives.
   draws the viewer's 4px bar in the margin from its first line to its last, writes `#p-<hex>`
   with `replaceState` and fills the panel. A filtered-out passage reads as plain text.
 - **Panel.** With nothing selected: the passages in the article's reading order under its
-  section headings (status mark, a one-line excerpt with the whole passage as the row's
-  `title`, lead declaration and "+N" where there is one), the community-edit switch when the
+  section headings (status mark, a one-line excerpt with the whole passage as its `title`, lead declaration and "+N" where there is one), the community-edit switch when the
   article has one, the fold of relation labels and the data links. The counts, the legend
   and every other figure are in the page head beside the article, said once. With a passage selected: "← All passages",
   a stepper "‹ 2 of 58 ›" over the passages the filters show, and the passage's section, which
@@ -1969,8 +1978,10 @@ list, which `?view=cards` always gives.
   card list's cards, Lean code first, the relation badge, the note, Details closed, Confirm or
   Report), the absence box, related declarations folded, and "Open in card list",
   "Copy link" and "Read on Wikipedia". `articles.js` binds Confirm and Report there as on the card
-  list, and its "Sign in to confirm or report" comes back to the passage (`returnTo` carries its
-  `#p-<hex>`). Esc closes the peek, then leaves the passage (focus returns to its highlight). A filter
+  list. Signed out, a passage asks to sign in once, at its foot (since 2026-12-09; it used to
+  ask under the status pill and again under every card, and the Tag form a third time), in the
+  panel and in the card list alike, and the link comes back to the passage (`returnTo` carries
+  its `#p-<hex>`). Signed in, the panel's head line and each card's Confirm and Report stay. Esc closes the peek, then leaves the passage (focus returns to its highlight). A filter
   is kept per article for the tab's session (`atlr-filter:<pageid>`), so another article opens
   unfiltered. A smooth jump to a passage is placed again where it ends when the page moved under
   it (an image that does not load gives way to its description, in the image's own box).
