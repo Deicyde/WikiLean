@@ -73,6 +73,15 @@ EXIT_BROKEN = 3
 REJECTED_MARK = "VALIDATION FAILED"
 BROKEN_MARK = "FAIL:"
 
+#: What :func:`slots` writes for an optional directory the run does not stage. Every
+#: template names ``{{candidates_dir}}`` and ``{{index_dir}}`` unconditionally (the
+#: worker system prompt in every mode), so a prompt that holds one of these sends its
+#: worker to a directory that does not exist; ``contribute/publish_package.py`` refuses
+#: such a plan by these exact strings.
+NO_CANDIDATES = "(this run hands out no candidates)"
+NO_SEARCH = "(this run stages no declaration search)"
+NO_GATE_VERDICT = "(no gate verdict was staged)"
+
 _SLOT = re.compile(r"\{\{([a-z_][a-z0-9_]*)\}\}")
 
 
@@ -154,9 +163,9 @@ def slots(*, run_id: str, mode: str, sources_dir: str, findings_dir: str,
         "schema": vocab.DOCUMENT_SCHEMA,
         "sources_dir": sources_dir,
         "findings_dir": findings_dir,
-        "candidates_dir": candidates_dir or "(this run hands out no candidates)",
-        "index_dir": index_dir or "(this run stages no declaration search)",
-        "gate_verdict_file": gate_verdict_file or "(no gate verdict was staged)",
+        "candidates_dir": candidates_dir or NO_CANDIDATES,
+        "index_dir": index_dir or NO_SEARCH,
+        "gate_verdict_file": gate_verdict_file or NO_GATE_VERDICT,
         "universe": universe,
         "universe_sha256": universe_sha256,
         "max_locations": vocab.MAX_LOCATIONS,

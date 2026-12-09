@@ -38,7 +38,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -51,6 +51,7 @@ for _path in (str(HERE), str(PIPELINE)):
 import collect_results  # noqa: E402
 import envelope  # noqa: E402
 import package as package_mod  # noqa: E402
+import prompts as prompts_mod  # noqa: E402 — scripts/pipeline/prompts.py
 import publish_package  # noqa: E402
 import results as results_mod  # noqa: E402
 import run_package  # noqa: E402
@@ -73,6 +74,19 @@ def quiet(call, *args, **kwargs):
     """Run a command, keeping its chatter out of the test output."""
     with io.StringIO() as sink, redirect_stdout(sink):
         return call(*args, **kwargs)
+
+
+def search_corpus(directory: Path) -> Path:
+    """A declaration search corpus, the files ``index_from_corpus.py --search`` writes.
+
+    Every mode's prompts send the worker to Grep it, so a plan whose prompts are rendered
+    is made with one (``plan.py --search``), or the publisher refuses it
+    (``publish_package.check_prompts``).
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    for name in workdir_mod.SEARCH_FILES:
+        (directory / name).write_text(f"{name}\n", encoding="utf-8")
+    return directory
 
 
 class WorkRepoCase(unittest.TestCase):
@@ -489,7 +503,8 @@ class MiddleTests(WorkRepoCase):
                       inventory_run=run_tests.fixture.INV_RUN,
                       universe=workspace.universe, manifest=workspace.manifest,
                       sources=workspace.sources, candidates=workspace.candidates,
-                      index=workspace.index, per_task=8, render_prompts=True,
+                      index=workspace.index, search=search_corpus(workspace.root / "search"),
+                      per_task=8, render_prompts=True,
                       # what the package NAMES; the contributor fills these three
                       sources_as="../sources", candidates_as="../candidates",
                       index_as="../index/decls.jsonl")
@@ -505,6 +520,8 @@ class MiddleTests(WorkRepoCase):
         shutil.copytree(workspace.candidates, root / "candidates", dirs_exist_ok=True)
         (root / "index").mkdir(exist_ok=True)
         shutil.copyfile(workspace.index, root / "index" / "decls.jsonl")
+        shutil.copytree(workspace.root / "search", work_mod.search_dir(root),
+                        dirs_exist_ok=True)
 
     def stub_worker(self, root: Path, task: str, document: dict) -> str:
         """A local command that writes ``document`` where the worker would, and nothing else."""
@@ -783,8 +800,13 @@ class ShippedCase(WorkRepoCase):
     makes the gate's comparisons before it stages anything.
     """
 
-    def shipped_plan(self, run_id: str = "loc-7"):
-        """``(plan root, workspace, sources.jsonl, raw)``: a plan over a real rendering."""
+    def shipped_plan(self, run_id: str = "loc-7", *, search: bool = True,
+                     candidates: bool = True):
+        """``(plan root, workspace, sources.jsonl, raw)``: a plan over a real rendering.
+
+        ``search`` and ``candidates`` say whether it is planned with ``plan.py --search``
+        and ``--candidates``; a package's plan needs both (``check_prompts``).
+        """
         for path in (str(PIPELINE / "run"), str(PIPELINE / "gate"), str(ROOT / "site")):
             if path not in sys.path:
                 sys.path.insert(0, path)
@@ -823,9 +845,13 @@ class ShippedCase(WorkRepoCase):
                       inventory=workspace.corpus / self.inventory_run,
                       inventory_run=self.inventory_run,
                       universe=workspace.universe, manifest=workspace.manifest,
-                      sources=workspace.sources, candidates=workspace.candidates,
-                      index=workspace.index, per_task=8, render_prompts=True,
-                      sources_as="../sources", candidates_as="../candidates",
+                      sources=workspace.sources,
+                      candidates=workspace.candidates if candidates else None,
+                      index=workspace.index,
+                      search=search_corpus(workspace.root / "search") if search else None,
+                      per_task=8, render_prompts=True,
+                      sources_as="../sources",
+                      candidates_as="../candidates" if candidates else None,
                       index_as="../index/decls.jsonl")
         return plan_root, workspace, sources, raw
 
@@ -980,12 +1006,15 @@ class ShippedTests(ShippedCase):
         # the inventory is where the seal reads it
         self.assertTrue((workdir / work_mod.CORPUS_DIR / self.inventory_run /
                          "RECEIPT.json").is_file())
-        # what is left is the declaration index, which travels as a bundle of its own
-        self.assertEqual(len(done["missing_inputs"]), 1, done["missing_inputs"])
-        self.assertIn("declaration index", done["missing_inputs"][0])
+        # what is left is the declaration index and its search corpus, which travel as a
+        # bundle of their own
+        self.assertEqual(len(done["missing_inputs"]), 2, done["missing_inputs"])
+        self.assertIn("declaration search corpus", done["missing_inputs"][0])
+        self.assertIn("declaration index", done["missing_inputs"][1])
         self.assertEqual(done["staged"], {})
         (root / "index").mkdir(exist_ok=True)
         shutil.copyfile(workspace.index, root / "index" / "decls.jsonl")
+        shutil.copytree(workspace.root / "search", work_mod.search_dir(root))
         done = quiet(run_package.run_stage, repo=clone, workdir=workdir, package="loc-7")
         self.assertEqual((done["refused"], done["missing_inputs"]), ([], []))
         self.assertTrue(done["staged"])
@@ -1153,8 +1182,9 @@ class PublishApiTests(ShippedCase):
                                            + "\n", encoding="utf-8")
         return out
 
-    def envelope_fields(self, run_id: str = "loc-7", bundle: dict | None = None) -> dict:
-        plan_root, workspace, sources, _raw = self.shipped_plan(run_id)
+    def envelope_fields(self, run_id: str = "loc-7", bundle: dict | None = None,
+                        planned: dict | None = None) -> dict:
+        plan_root, workspace, sources, _raw = self.shipped_plan(run_id, **(planned or {}))
         return {"run_id": run_id, "plan": plan_root, "sources": sources,
                 "universe": workspace.universe, "out": self.tmp / "out" / f"{run_id}.json",
                 "sources_dir": workspace.sources, "candidates_dir": workspace.candidates,
@@ -1222,6 +1252,59 @@ class PublishApiTests(ShippedCase):
         with self.assertRaises(package_mod.PackageProblem) as caught:
             publish_package.publish_envelope(**fields)
         self.assertIn("the plan was made for universe", str(caught.exception))
+
+    def test_a_plan_rendered_without_search_is_refused_and_one_with_it_passes(self):
+        # loc-tierA-b2p1 (2026-12-09) was planned without --search: its prompts sent every
+        # worker to Grep a corpus nobody staged, and every offline check passed it
+        bare = self.envelope_fields("loc-8", planned={"search": False})
+        prompts = bare["plan"] / "prompts"
+        self.assertIn(prompts_mod.NO_SEARCH, (prompts / "worker.md").read_text())
+        with self.assertRaises(package_mod.PackageProblem) as caught:
+            publish_package.publish_envelope(**bare)
+        message = str(caught.exception)
+        for name in ("prompts/worker-system.md", "prompts/worker.md"):
+            self.assertIn(f"{name} fills {{{{index_dir}}}}", message)
+        self.assertIn(repr(prompts_mod.NO_SEARCH), message)
+        self.assertIn("planned without --search", message)
+        self.assertNotIn("--candidates", message)
+        self.assertNotIn("reviewer", message)
+        self.assertFalse(bare["out"].exists())
+
+        # the same inputs planned with --search are published, and the prompts name it
+        fields = self.envelope_fields("loc-9")
+        manifest = publish_package.publish_envelope(**fields)
+        self.assertEqual(manifest["envelope"]["sha256"], sha(fields["out"].read_bytes()))
+        run = json.loads((fields["plan"] / "run.json").read_text(encoding="utf-8"))
+        self.assertTrue(run["work"]["search"])
+        worker = (fields["plan"] / "prompts" / "worker.md").read_text(encoding="utf-8")
+        self.assertIn(f"`{workdir_mod.INDEX_DIR}/`", worker)
+        self.assertNotIn(prompts_mod.NO_SEARCH, worker)
+
+    def test_a_plan_rendered_without_candidates_is_refused_by_name(self):
+        fields = self.envelope_fields("loc-8", planned={"candidates": False})
+        with self.assertRaises(package_mod.PackageProblem) as caught:
+            publish_package.publish_envelope(**fields)
+        message = str(caught.exception)
+        self.assertIn("prompts/worker.md fills {{candidates_dir}}", message)
+        self.assertIn(repr(prompts_mod.NO_CANDIDATES), message)
+        self.assertIn("planned without --candidates", message)
+        self.assertNotIn("--search", message)
+        self.assertFalse(fields["out"].exists())
+
+    def test_the_work_repo_publisher_refuses_it_too_and_exits_two(self):
+        plan_root, workspace, sources, _raw = self.shipped_plan("loc-8", search=False,
+                                                                candidates=False)
+        err = io.StringIO()
+        with redirect_stderr(err):
+            code = quiet(publish_package.main, [
+                "--run-id", "loc-8", "--plan", str(plan_root), "--sources", str(sources),
+                "--universe", str(workspace.universe), "--repo", str(self.coordinator),
+                "--no-commit"])
+        self.assertEqual(code, 2, err.getvalue())
+        self.assertIn("planned without --search and --candidates", err.getvalue())
+        self.assertIn("run/plan.py --search <search corpus> --candidates <candidates dir>",
+                      err.getvalue())
+        self.assertFalse(package_mod.package_dir(self.coordinator, "loc-8").exists())
 
     def test_register_sends_the_body_as_the_pipeline_bearer_and_dry_runs_by_default(self):
         fields = self.envelope_fields()

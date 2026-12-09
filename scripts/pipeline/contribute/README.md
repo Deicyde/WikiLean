@@ -40,7 +40,8 @@ write and verify local result bundles. `--stage seal` always writes its local se
 set and sends nothing, with or without `--execute`.
 
 ```bash
-# the coordinator
+# the coordinator. Plan with run/plan.py --render-prompts --search <corpus> --candidates <dir>:
+# a plan whose prompts name a search corpus or candidates it never staged is refused.
 python3 scripts/pipeline/contribute/publish_package.py --run-id loc-7 \
     --plan <planned-run dir> --sources <sources.jsonl> --universe <universe.json> \
     --repo <work-repo clone> --max-cost 20
