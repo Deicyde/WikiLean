@@ -132,17 +132,23 @@ Previously accepted evidence remains available and receipts remain readable.
 
 ## Validator operations
 
-The validator is a trusted operator service running the release's clean checkout
-on ffmain, under Python 3.12 with the pinned dependencies. Its system scheduler
-runs `--once` every minute with a process lock; it survives logout and reboot
-without a long-lived shell. It is not a contributor
-agent and must never run through an LLM or an agent tool shell. It reads the
-existing `PIPELINE_TOKEN` from a private operator environment; that token is never
-issued to contributor laptops.
+The validator is a trusted operator service: the GitHub Actions workflow
+`.github/workflows/intake-validator.yml`. Every five minutes (as GitHub schedules
+it), it runs `--once` in a loop for about four minutes, on a clean checkout of the
+workflow's pinned `VALIDATOR_COMMIT`, under CPython 3.12 with the hash-pinned
+dependencies in `.github/intake-validator/requirements.txt`. A merge to `main`
+does not change what intake accepts; moving the pin is a reviewed change to the
+workflow. It is not a contributor agent and must never run through an LLM or an
+agent tool shell. It reads `PIPELINE_TOKEN` from the repository's Actions secret,
+in the validation step only; that token is never issued to contributor laptops.
+Overlapping or cancelled runs are safe: a job is leased, and a lease that is not
+completed expires and is claimed again. A per-minute cron on ffmain ran the
+validator until this workflow had validated a real submission.
 
 ```sh
-python3 scripts/articles/intake_worker.py --once   # one queued job, or idle
-python3 scripts/articles/intake_worker.py          # supervised polling service
+gh workflow run intake-validator.yml --repo Deicyde/WikiLean   # a run now, not in five minutes
+python3 scripts/articles/intake_worker.py --once   # by hand: one queued job, or idle
+python3 scripts/articles/intake_worker.py          # by hand: a polling service
 ```
 
 The pipeline bearer and its live `pipeline` account are required for these routes:
