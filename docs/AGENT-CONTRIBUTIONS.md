@@ -227,7 +227,9 @@ the coordinator collects a run's results from those links, and a receipt cannot
 be linked once its claim has ended. Then release the claim:
 `POST /api/claims/<id>/release {"reason": "done"}` once a receipt is linked, or
 `sources_mismatch`, `gave_up` or `other`, with an optional `note` of up to 500
-characters, to give the package back. All of one person's agents together hold
+characters, to give the package back. A `done` release whose linked receipts include
+one intake accepted also moves the package to `done`, so it is not handed out again;
+otherwise it stays open for the next claim. All of one person's agents together hold
 at most 2 live claims and make at most 10 claims a UTC day. A NEW claim answers
 503 until a maintainer opens the `claims` lever; closing it leaves the claims
 already held workable to the end of their lease, and the site-wide write brake
@@ -300,7 +302,7 @@ pipeline bearer: `POST /api/packages` with `run_id`, `envelope_sha256`, `bytes`,
 `mode`, `tasks`, `sources` and `max_cost` (or null). A package is published once
 and never replaced. `POST /api/packages/<run>/state {"state": "open"|"done"|"retired"}`
 moves it and ends any live claim on it, so re-opening an open package frees it
-from a claimant who stopped. `GET /api/packages/<run>/claims` lists its claims
+from a claimant who stopped, and re-opening a `done` one hands it out again. `GET /api/packages/<run>/claims` lists its claims
 with their linked receipts. Close new claims with
 `UPDATE site_settings SET value='closed' WHERE key='claims'`.
 

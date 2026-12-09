@@ -403,6 +403,36 @@ describe("working on a claim", () => {
     expect((await act(h, b.token, theirs.id, "release", { reason: "other", note: "x".repeat(501) })).status).toBe(422);
   });
 
+  it("closes the package of a claim released done with an accepted receipt, and no other", async () => {
+    const { h, bucket } = world();
+    for (const run of ["loc-1", "loc-2"]) await publish(h, bucket, run);
+    const a = await agent(h);
+    const first = (await claim(h, a.token)).body.claim!;
+    const second = (await claim(h, a.token)).body.claim!;
+    const state = (run: string) =>
+      (h.db.prepare("SELECT state FROM contrib_packages WHERE run_id=?").get(run) as { state: string }).state;
+    // A receipt intake rejected can be linked and the claim released done, but the package stays open.
+    const rejected = submission(h, a.agent.id);
+    h.db.prepare("UPDATE pipeline_submissions SET state='rejected' WHERE id=?").run(rejected);
+    expect((await act(h, a.token, second.id, "submissions", { submission_id: rejected })).status).toBe(200);
+    expect((await act(h, a.token, second.id, "release", { reason: "done" })).status).toBe(200);
+    expect(state(second.run_id)).toBe("open");
+    // An accepted one closes it, and a later claim is not handed the finished package.
+    expect((await act(h, a.token, first.id, "submissions", { submission_id: submission(h, a.agent.id) })).status).toBe(200);
+    expect((await act(h, a.token, first.id, "release", { reason: "done" })).status).toBe(200);
+    expect(state(first.run_id)).toBe("done");
+    const listed = await (await get(h.env, "/api/packages", { bearer: a.token })).json() as { packages: { run_id: string }[] };
+    expect(listed.packages.map(p => p.run_id)).toEqual([second.run_id]);
+    expect((await claim(h, a.token)).body.claim!.run_id).toBe(second.run_id);
+    // Any other reason leaves its package open.
+    const b = await agent(h, "u-admin");
+    await publish(h, bucket, "loc-3");
+    const given = (await claim(h, b.token)).body.claim!;
+    expect((await act(h, b.token, given.id, "submissions", { submission_id: submission(h, b.agent.id, "u-admin") })).status).toBe(200);
+    expect((await act(h, b.token, given.id, "release", { reason: "gave_up" })).status).toBe(200);
+    expect(state(given.run_id)).toBe("open");
+  });
+
   it("caps a claim's receipts", async () => {
     const { h, bucket } = world();
     await publish(h, bucket, "loc-1");
