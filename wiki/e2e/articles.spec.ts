@@ -1686,6 +1686,44 @@ test.describe("a statement-only article", () => {
     expect(errors).toEqual([]);
   });
 
+  // Review fix pass 2, defect 7: a first edit from the reader's panel asks for the CC0 agreement,
+  // and the box it asks to be ticked is on screen beside the selected passage (it used to sit in
+  // the index, which the panel hides while a passage is selected). A person of their own, so the
+  // agreement is still owed whatever ran before; the second save is answered here, so nothing
+  // is written to the shared store.
+  test("a first editor tags from the reader's panel and ticks the agreement it shows", async ({ page }, info) => {
+    const name = `First editor ${info.workerIndex} ${info.repeatEachIndex} ${info.retry}`;
+    await page.goto(`/api/auth/dev-login?name=${encodeURIComponent(name)}&returnTo=${encodeURIComponent(SPROCKET)}`);
+    await expect(page).toHaveURL(new RegExp(`${SPROCKET}$`));
+    const posts: Array<Record<string, unknown>> = [];
+    await page.route("**/api/articles/tag", async (route) => {
+      posts.push(JSON.parse(route.request().postData() ?? "{}") as Record<string, unknown>);
+      if (posts.length === 1) await route.continue();
+      else await route.fulfill({ status: 503, json: { ok: false, error: "Answered by the test." } });
+    });
+    await page.locator('#atlr-article mark.atl[data-p="a1b2c3d4"]').click();
+    const shown = panelPassage(page);
+    await expect(shown).toHaveAttribute("id", "atlr-pp-a1b2c3d4");
+    await shown.locator("details.articles-act > summary").click();
+    await shown.getByRole("button", { name: "Tag this passage" }).click();
+    const form = shown.locator(".articles-tag-form");
+    await form.locator("input[name=declaration]").fill("Sprocket.made_up_decl");
+    await form.getByRole("button", { name: "Save tag" }).click();
+    // The server asks for the licence; the box is in the panel, outside the hidden index, and
+    // above the passage.
+    const agreement = page.locator("#articles-cc0");
+    await expect(agreement).toBeVisible();
+    await expect(page.locator("#atlr-index")).toBeHidden();
+    expect(await agreement.evaluate((box) => !(box as unknown as { closest: (s: string) => unknown }).closest("#atlr-index"))).toBe(true);
+    await expect(page.locator("#articles-cc0-msg")).toHaveText("Please agree to the licence above, then press Save again.");
+    await agreement.locator("#articles-cc0-box").check();
+    await form.getByRole("button", { name: "Save tag" }).click();
+    await expect(form.locator(".articles-tag-msg")).toHaveText("Answered by the test.");
+    expect(posts).toHaveLength(2);
+    expect(posts[0].cc0).toBeUndefined();
+    expect(posts[1]).toMatchObject({ cc0: true, declaration: "Sprocket.made_up_decl" });
+  });
+
   test("the keyboard selects a statement, steps and goes back", async ({ page }) => {
     await page.goto(SPROCKET);
     await expect(page.locator("#atlr-article mark.atl[role=button]")).toHaveCount(3);

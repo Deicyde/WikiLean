@@ -2707,11 +2707,11 @@ ${html}
 <div class="atlr-jump" id="atlr-jump" hidden></div>
 ${readerLegend(statuses)}
 <p class="atlr-keys"><kbd>←</kbd> <kbd>→</kbd> previous and next passage · <kbd>Esc</kbd> back to this list</p>
-${overlayRow}${agreement ? `${agreement}\n` : ""}${readerRelations}
+${overlayRow}${readerRelations}
 <p class="articles-data">Data: ${dataLinks(article)} · <a href="${attr(selfHref)}?view=cards">card list</a></p>
 ${user ? `<p class="articles-muted articles-fb-help">Confirm says the link is right as stated (library, declaration and relation); Report says it is wrong. A report can carry a short note, which the WikiLean maintainers read when they audit the locate and challenge runs.</p>` : ""}
 </div>
-<div class="atlr-slot" id="articles-article" data-pageid="${int(article.pageid)}" data-campaign="${attr(article.campaign)}">
+${agreement ? `${agreement}\n` : ""}<div class="atlr-slot" id="articles-article" data-pageid="${int(article.pageid)}" data-campaign="${attr(article.campaign)}">
 ${passages.map((p) => passageBlock(p, article, ctx, true)).join("\n")}
 </div>
 </aside>

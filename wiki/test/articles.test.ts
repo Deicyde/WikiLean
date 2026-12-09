@@ -3572,6 +3572,23 @@ describe("the article reader", () => {
     expect(at('<ul class="atlr-legend"')).toBeLessThan(at('<p class="atlr-keys">'));
   });
 
+  // Review fix pass 2, defect 7: the CC0 agreement a first edit asks for sits beside the index,
+  // not inside it, because the script hides the index while a passage is selected, and the box
+  // has to be ticked from the selected passage's Tag form.
+  it("puts a first editor's agreement outside the index the script hides, just before the passages", async () => {
+    const h = setup();
+    bindArticles(h.env, articlesPairedFiles(articlesReaderFiles()));
+    const html = await (await get(h.env, WIDGET_PATH, { user: "u-human" })).text();
+    expect(html).toContain('id="articles-cc0-box"');
+    const index = html.indexOf('<div class="atlr-index" id="atlr-index">');
+    const cc0 = html.indexOf('<section class="articles-cc0" id="articles-cc0"');
+    const slot = html.indexOf('<div class="atlr-slot" id="articles-article"');
+    expect(index).toBeGreaterThan(0);
+    expect(html.indexOf("</section>\n<div class=\"atlr-slot\"", cc0)).toBe(slot - "</section>\n".length);
+    // The index's own div closes before it: its last child is the data line or the help.
+    expect(html.slice(index, cc0)).toMatch(/<\/p>\n<\/div>\n$/);
+  });
+
   // The declutter pass of 2026-12-09: a row's visible text is a one-line excerpt, so its
   // title is the whole passage — never a head of it cut at 220 characters, as it was while
   // the row showed two lines of its own.
