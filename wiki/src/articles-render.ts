@@ -2527,7 +2527,7 @@ function readingOrder(passages: ArticlesPassage[], html: string): ArticlesPassag
 // The panel's index with nothing selected: the passages under the article's section headings,
 // in reading order, each row its status, its first words and its lead declaration. A row's
 // words are clamped to one line (articles-reader.css), where the browser's ellipsis may cut the
-// last word but never a formula, and the row's title carries the whole of what the quote
+// last word but never a formula, and the excerpt's title carries the whole of what the quote
 // has, for a reader who hovers it; a keyboard focus unfolds it.
 function readerIndex(passages: ArticlesPassage[], placed: Set<string>, ctx: CardContext): string {
   const groups: { label: string; rows: string[] }[] = [];
@@ -2557,13 +2557,14 @@ function readerIndex(passages: ArticlesPassage[], placed: Set<string>, ctx: Card
     const note = placed.has(hex) ? "" : `<span class="atlr-row-note">not marked in the text</span>`;
     const leadHtml = [head ? `${declName(String(head.loc.declaration ?? ""))}${head.more ? ` +${int(head.more)}` : ""}` : "", note]
       .filter(Boolean).join(" ");
-    // The whole passage is the row's title, uncut, for a pointer; a keyboard focus unfolds
+    // The whole passage is the excerpt's title, uncut, for a pointer; a keyboard focus unfolds
     // the one-line excerpt to the whole text (articles-reader.css), and a screen reader reads
-    // the row's full text, which the stylesheet only clips.
-    groups[groups.length - 1].rows.push(`<li><a class="atlr-row" href="#p-${hex}" data-p="${hex}" data-status="${status}"` +
-      ` title="${attr(plainHead(passage, Number.POSITIVE_INFINITY))}">` +
+    // the row's full text, which the stylesheet only clips. The title sits on the excerpt, not
+    // on the link: on the link it became the link's description, and a screen reader read a
+    // long passage twice.
+    groups[groups.length - 1].rows.push(`<li><a class="atlr-row" href="#p-${hex}" data-p="${hex}" data-status="${status}">` +
       `<span class="atlr-swatch" data-status="${status}" aria-hidden="true"></span>` +
-      `<span class="atlr-row-text"><span class="articles-sr">${text(STATUS[status].label)}: </span>${rowText}</span>` +
+      `<span class="atlr-row-text" title="${attr(plainHead(passage, Number.POSITIVE_INFINITY))}"><span class="articles-sr">${text(STATUS[status].label)}: </span>${rowText}</span>` +
       `${leadHtml ? `<span class="atlr-row-lead">${leadHtml}</span>` : ""}</a></li>`);
   }
   return `<ol class="atlr-groups">${groups.map((group) =>

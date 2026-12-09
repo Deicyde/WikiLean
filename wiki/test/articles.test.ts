@@ -3525,9 +3525,12 @@ describe("the article reader", () => {
     files.set(key, JSON.stringify(article));
     bindArticles(h.env, files);
     const html = await (await get(h.env, WIDGET_PATH)).text();
-    expect(html).toContain(`<a class="atlr-row" href="#p-${READER_FULL_TEXT_HEX}" data-p="${READER_FULL_TEXT_HEX}" data-status="statement_only" title="${long}">`);
+    // The title is the excerpt's, not the link's: on the link it was the link's description,
+    // and a screen reader read the passage twice.
+    expect(html).toContain(`<a class="atlr-row" href="#p-${READER_FULL_TEXT_HEX}" data-p="${READER_FULL_TEXT_HEX}" data-status="statement_only">`);
     // The row's own text is the whole passage too; the stylesheet only clips it to a line.
-    expect(html).toContain(`<span class="atlr-row-text"><span class="articles-sr">Statement only: </span>${long}</span>`);
+    expect(html).toContain(`<span class="atlr-row-text" title="${long}"><span class="articles-sr">Statement only: </span>${long}</span>`);
+    expect(html).not.toMatch(/<a class="atlr-row"[^>]* title=/);
   });
 
   it("lists the passages in the article's reading order, under its section headings", async () => {
@@ -3540,8 +3543,7 @@ describe("the article reader", () => {
     // The conjecture, with no status, is set aside: no row, no section, no heading of its own.
     expect([...html.matchAll(/<h3 class="atlr-group-h">([^<]*)<\/h3>/g)].map((m) => m[1]))
       .toEqual(["Statement", "Definitions", "Statement › Bounds"]);
-    expect(html).toContain('<a class="atlr-row" href="#p-91aa02de" data-p="91aa02de" data-status="not_formalized"' +
-      ' title="a widget is balanced if every gadget has equal weight">');
+    expect(html).toContain('<a class="atlr-row" href="#p-91aa02de" data-p="91aa02de" data-status="not_formalized">');
     // An absence's row is its status mark and its excerpt, and nothing repeated after them
     // (the declutter pass of 2026-12-09): no "not formalized · 5 libraries searched" on every
     // such row. The status is still the row's: the mark draws it, a screen reader hears its
@@ -3551,14 +3553,16 @@ describe("the article reader", () => {
     expect(html).not.toContain("atlr-row-st");
     const absent = html.slice(html.indexOf('<a class="atlr-row" href="#p-91aa02de"'), html.indexOf("</a>", html.indexOf('<a class="atlr-row" href="#p-91aa02de"')));
     expect(absent).toContain('<span class="atlr-swatch" data-status="not_formalized" aria-hidden="true"></span>' +
-      '<span class="atlr-row-text"><span class="articles-sr">Not formalized: </span>a widget is balanced if every gadget has equal weight</span>');
+      '<span class="atlr-row-text" title="a widget is balanced if every gadget has equal weight"><span class="articles-sr">Not formalized: </span>a widget is balanced if every gadget has equal weight</span>');
     expect(absent).not.toContain("atlr-row-lead");
     expect(html).toContain('data-p="91aa02de" data-status="not_formalized"');
     expect(html).toMatch(/id="atlr-pp-91aa02de"[^>]* data-searched="5"/);
     expect(html).toContain("Searched 5 libraries — not found.");
-    // A row's title is the WHOLE passage, never a head of it: the excerpt is one line.
-    expect(html).toContain('<a class="atlr-row" href="#p-5b0e44a1" data-p="5b0e44a1" data-status="statement_only"' +
-      ' title="Moreover, the number of spanning gadgets of a widget is at most its rank.">');
+    // A row's title is the WHOLE passage, never a head of it: the excerpt is one line. It is
+    // the excerpt's title, so the link has no description that repeats its name.
+    expect(html).toContain('<a class="atlr-row" href="#p-5b0e44a1" data-p="5b0e44a1" data-status="statement_only">' +
+      '<span class="atlr-swatch" data-status="statement_only" aria-hidden="true"></span>' +
+      '<span class="atlr-row-text" title="Moreover, the number of spanning gadgets of a widget is at most its rank.">');
     // A located row keeps the declaration's namespace, not its final segment alone.
     expect(html).toContain('<span class="articles-ns">Widget.<wbr></span><b>exists_<wbr>spanning_<wbr>gadget</b>');
   });

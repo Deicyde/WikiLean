@@ -582,7 +582,7 @@ test.describe("the article reader", () => {
     // The quote alone stopped at "at most"; nothing in the row now ends there, and the row
     // carries no ellipsis, because nothing was cut.
     await expect(row.locator(".atlr-row-text")).not.toContainText("…");
-    await expect(row).toHaveAttribute("title", "Moreover, the number of spanning gadgets of a widget is at most its rank.");
+    await expect(row.locator(".atlr-row-text")).toHaveAttribute("title", "Moreover, the number of spanning gadgets of a widget is at most its rank.");
     // A passage the store has no text for keeps the quote, and a capped one says it is cut.
     const capped = page.locator('.atlr-row[data-p="3fa91c07"] .atlr-row-text');
     await expect(capped).toHaveText("Formalized: every finite widget admits a spanning gadget");
@@ -707,7 +707,11 @@ test.describe("the article reader", () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(WIDGET);
     const row = page.locator('a.atlr-row[data-p="91aa02de"]');
-    await expect(row).toHaveAttribute("title", "a widget is balanced if every gadget has equal weight");
+    // The whole passage is the excerpt's title, not the link's: on the link it was also the
+    // link's description, and a screen reader read the passage twice.
+    await expect(row.locator(".atlr-row-text")).toHaveAttribute("title", "a widget is balanced if every gadget has equal weight");
+    await expect(row).not.toHaveAttribute("title");
+    await expect(row).toHaveAccessibleDescription("");
     // An absence's row repeats nothing after its excerpt; its status is the mark's and the
     // screen reader's word, and its scope is the card's.
     await expect(row.locator(".atlr-row-lead")).toHaveCount(0);
