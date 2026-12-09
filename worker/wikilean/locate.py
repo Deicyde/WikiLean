@@ -1,8 +1,8 @@
 """The locate unit: the whole contributor pipeline on one claimed package, then intake.
 
 This unit is **off unless the contributor turns it on twice** — ``locate_enabled``
-in the config file and ``--enable-locate`` on the command line — because
-docs/START-CONTRIBUTING.md path 3 says to open an issue before running it. Nothing
+in the config file and ``--enable-locate`` on the command line — because one
+round is a paid run of many model calls (docs/START-CONTRIBUTING.md section 3). Nothing
 here is a reimplementation: the unit drives the script the repository already ships,
 
     scripts/pipeline/contribute/run_package.py --claims
@@ -462,8 +462,8 @@ def run_locate(config: Config, options, *, log=print):
 
     if not (config.locate_enabled and options.enable_locate):
         return Outcome(EX_NOTHING, unit="locate",
-                       summary="locate is off: it needs --enable-locate and \"locate_enabled\": true, "
-                               "and docs/START-CONTRIBUTING.md asks you to open an issue first")
+                       summary="locate is off: it needs --enable-locate and \"locate_enabled\": true "
+                               "(docs/START-CONTRIBUTING.md section 3)")
     gaps = preconditions(config)
     if gaps:
         for gap in gaps:
