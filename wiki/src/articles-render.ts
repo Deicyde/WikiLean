@@ -58,7 +58,7 @@ import {
 import type { MergedArticle, MergedBundle, MergedLocation } from "./articles-overlay.js";
 
 // Asset versions: bump with any change to site/assets/articles.{css,js}.
-export const ARTICLES_CSS = "/assets/articles.css?v=21";
+export const ARTICLES_CSS = "/assets/articles.css?v=22";
 export const ARTICLES_JS = "/assets/articles.js?v=16";
 // The article reader (articlesReaderPage) and the view switch on its card list: bump with any
 // change to site/assets/articles-reader.{css,js}.
@@ -1635,8 +1635,9 @@ function tagForm(passage: ArticlesPassage, ctx: CardContext): string {
   const key = typeof passage.passage_key === "string" ? passage.passage_key : "";
   if (!taggable(passage, ctx) || !overlay) return "";
   const hex = passageHex(passage) || key.slice(0, 8);
+  // Signed out, the passage's one sign-in link (passageBlock) covers tagging too.
   if (!overlay.canEdit) {
-    return `<p class="articles-tag-signin"><a href="${attr(ctx.loginHref)}">Sign in to tag this passage</a></p>`;
+    return ctx.user ? `<p class="articles-tag-signin"><a href="${attr(ctx.loginHref)}">Sign in to tag this passage</a></p>` : "";
   }
   const libs = overlay.libraries.map((lib) =>
     `<option value="${attr(lib.id)}">${text(lib.label)}</option>`).join("");
@@ -1746,6 +1747,8 @@ function locationCard(m: MergedLocation, ctx: CardContext, passageKey = ""): str
   // benchmark and their provenance CHECK keeps them human labels. A community
   // card has no sealed record behind it, so it carries no verdict buttons —
   // disagreeing with one is an overlay edit, which is labelled and revertable.
+  // Signed out, a card carries no sign-in link of its own: the passage says it once, at its
+  // foot (passageBlock), where every card's link used to repeat it.
   const feedback = community ? ""
     : ctx.user
     ? `<div class="articles-fb" data-location-key="${attr(loc.location_key)}">` +
@@ -1754,7 +1757,7 @@ function locationCard(m: MergedLocation, ctx: CardContext, passageKey = ""): str
       `<button type="button" class="articles-fb-btn" data-verdict="report" aria-pressed="${verdict === "report"}">` +
       `<span aria-hidden="true">⚑ </span>Report</button>` +
       `<span class="articles-fb-msg" role="status">${verdict ? `You ${verdict === "confirm" ? "confirmed" : "reported"} this link.` : ""}</span></div>`
-    : `<a class="articles-fb-signin" href="${attr(ctx.loginHref)}">Sign in to confirm or report</a>`;
+    : "";
   const where = community
     ? `<p class="articles-module articles-muted">No module or line: an editor named the declaration, not a place in the source.</p>`
     : `<p class="articles-module">${text(loc.module)} · ${text(lines)}</p>`;
@@ -1985,15 +1988,13 @@ function passageBlock(passage: ArticlesPassage, article: ArticlesArticle, ctx: C
   // contradict the "no library has been searched" box directly under it
   // (docs/ARTICLES.md §9a) and fold not_checked into not_formalized, which are opposite
   // claims. With neither action on offer the panel says nothing.
-  if (panel) {
-    const cta = contributionAsk(liveShown.some((m) => m.origin !== "community"),
-      taggable(passage, ctx), sealedStatus === "not_checked");
-    if (cta) {
-      parts.push(ctx.user
-        ? `<p class="atlr-cta articles-muted">${text(cta.said)}</p>`
-        : `<p class="atlr-cta"><a href="${attr(ctx.loginHref)}">${text(cta.signIn)}</a></p>`);
-    }
-  }
+  // Signed out, the ask is the passage's ONE sign-in link, at its foot (below), in the panel and
+  // in the card list alike: the panel's head, every card and the Tag form each used to say it,
+  // three times in one passage. Signed in, the head keeps its line and each card its buttons,
+  // which say which link a verdict is on.
+  const cta = contributionAsk(liveShown.some((m) => m.origin !== "community"),
+    taggable(passage, ctx), sealedStatus === "not_checked");
+  if (panel && cta && ctx.user) parts.push(`<p class="atlr-cta articles-muted">${text(cta.said)}</p>`);
   // The merged status is labelled as merged, and the published one is said
   // beside it, so a reader always knows which they are looking at (§2.8).
   if (status !== sealedStatus) {
@@ -2114,6 +2115,12 @@ function passageBlock(passage: ArticlesPassage, article: ArticlesArticle, ctx: C
   if (bundling) parts.push(bundling);
   const form = tagForm(passage, ctx);
   if (form) parts.push(form);
+  // Signing in comes back to this passage (#p-…), which the reader selects and the card list
+  // scrolls to; articles-reader.js keeps the class's links pointing there.
+  if (cta && !ctx.user) {
+    parts.push(`<p class="articles-login"><a class="articles-fb-signin" href="${attr(ctx.loginHref + encodeURIComponent(`#p-${hex}`))}">` +
+      `${text(cta.signIn)}</a></p>`);
+  }
   if (panel) {
     parts.push(`<p class="atlr-links"><a href="${attr(ctx.cardsHref ?? "")}#p-${hex}">Open in card list</a>` +
       ` · <button type="button" class="atlr-copy" data-p="${hex}">Copy link</button>` +

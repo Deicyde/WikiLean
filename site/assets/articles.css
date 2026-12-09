@@ -282,6 +282,9 @@
 .articles-fb-form textarea { width: 100%; box-sizing: border-box; min-height: 56px; padding: 6px 8px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface); color: var(--ink); font: inherit; font-size: 13px; }
 .articles-fb-form .articles-fb-actions { display: flex; gap: 6px; }
 .articles-fb-signin { font-size: 12px; }
+/* Signed out, a passage's one sign-in link, at its foot. */
+.articles-login { margin: var(--s3) 0 0; font: var(--t-xs)/1.6 var(--sans); }
+.articles-login .articles-fb-signin { font-size: inherit; }
 .articles-fb-help { font-size: 12px; max-width: 75ch; }
 
 /* A statement no library has been searched for: the neutral counterpart of the absence box,

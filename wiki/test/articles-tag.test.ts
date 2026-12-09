@@ -851,7 +851,10 @@ describe("the reader shows the merge", () => {
   it("a signed-out reader is offered sign-in, not a form", async () => {
     const h = bound();
     const html = await (await get(h.env, WIDGET_PATH)).text();
-    expect(html).toContain("Sign in to tag this passage");
+    // The passage's one sign-in link covers tagging (the declutter pass of 2026-12-09): no
+    // second "Sign in to tag this passage" beside it.
+    expect(html).toContain("Sign in to confirm, report or add a link</a></p>");
+    expect(html).not.toContain("Sign in to tag this passage");
     expect(html).not.toContain('class="articles-tag-form"');
   });
 

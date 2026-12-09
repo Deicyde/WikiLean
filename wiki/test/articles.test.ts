@@ -338,7 +338,7 @@ describe("articles pages with the fixture store", () => {
     }
     expect(html).toContain('<a class="wl-navlink" href="/articles" aria-current="page">Articles</a>');
     expect(html).toContain('<script src="/assets/articles.js?v=16"></script>');
-    expect(html).toContain('<link rel="stylesheet" href="/assets/articles.css?v=21">');
+    expect(html).toContain('<link rel="stylesheet" href="/assets/articles.css?v=22">');
     expect(html).not.toMatch(/\son[a-z]+=/i); // no inline event handlers
     expect(html).not.toMatch(/\bAI\b|pipeline/); // no generic label anywhere a reader sees
   });
@@ -852,9 +852,9 @@ describe("articles pages with the fixture store", () => {
     // Quote, in context at the pinned revision.
     expect(html).toContain("<mark>every finite widget admits a spanning gadget</mark>");
     expect(html).toContain("https://en.wikipedia.org/w/index.php?title=Widget_lemma&amp;oldid=2002#:~:text=every%20finite%20widget");
-    // Anonymous: no feedback buttons, a sign-in link back to this page.
+    // Anonymous: no feedback buttons, a sign-in link back to this page, at the passage.
     expect(html).not.toContain('class="articles-fb"');
-    expect(html).toContain(`href="/login?returnTo=${encodeURIComponent(WIDGET_PATH)}"`);
+    expect(html).toContain(`href="/login?returnTo=${encodeURIComponent(`${WIDGET_PATH}#p-3fa91c07`)}"`);
     expect(html).not.toMatch(/\son[a-z]+=/i);
   });
 
@@ -2508,7 +2508,7 @@ describe("articles security headers and CSP", () => {
     expect(start).toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(start);
     const box = loads(article.slice(start, end));
-    expect(box.urls).toEqual(["/assets/articles.css?v=21"]);
+    expect(box.urls).toEqual(["/assets/articles.css?v=22"]);
     expect(box.embeds).toEqual([]);
     expect(box.handlers).toEqual([]);
   });
@@ -3654,7 +3654,7 @@ describe("the article reader", () => {
     const scripts = [...html.matchAll(/<script\b[^>]*\ssrc="([^"]*)"/g)].map((m) => m[1]);
     expect(scripts).toEqual([ARTICLES_JS, ARTICLES_READER_JS]);
     const sheets = [...html.matchAll(/<link\b[^>]*\srel="stylesheet"[^>]*\shref="([^"]*)"/g)].map((m) => m[1]);
-    expect(sheets).toEqual(["/assets/style.css?v=13", "/assets/articles.css?v=21", ARTICLES_READER_CSS]);
+    expect(sheets).toEqual(["/assets/style.css?v=13", "/assets/articles.css?v=22", ARTICLES_READER_CSS]);
     expect([...html.matchAll(/<[a-z][^>]*\s(on[a-z]+)\s*=/gi)]).toEqual([]);
     const js = readFileSync(new URL("../../site/assets/articles-reader.js", import.meta.url), "utf8");
     const css = readFileSync(new URL("../../site/assets/articles-reader.css", import.meta.url), "utf8");
@@ -3746,12 +3746,48 @@ describe("the article reader", () => {
     // This store's pages render no Tag surface at all (no "Tag this passage", no
     // "Sign in to tag this passage"), so the ask must not offer to add a link.
     expect(html).not.toMatch(/Tag this passage|articles-tag-signin/);
-    const asks = [...html.matchAll(/<p class="atlr-cta[^"]*">([\s\S]*?)<\/p>/g)].map((m) => m[1]);
+    // Signed out, the ask is each passage's one sign-in link, at its foot.
+    const asks = [...html.matchAll(/<p class="articles-login">([\s\S]*?)<\/p>/g)].map((m) => m[1]);
     expect(asks).toHaveLength(3);
     for (const ask of asks) {
       expect(ask).toContain(">Sign in to confirm or report a link</a>");
       expect(ask).not.toMatch(/add|missed/i);
     }
+  });
+
+  // The declutter pass of 2026-12-09: signed out, a passage said "Sign in to confirm or report"
+  // under its status pill and again under every card, three times for a passage with two
+  // links. It now says it once, at the passage's foot, and signing in comes back to that
+  // passage. Signed in, nothing changes: the head's line and each card's Confirm and Report.
+  it("signed out, a passage asks to sign in once, at its foot; signed in, each card keeps its buttons", async () => {
+    const h = setup();
+    bindArticles(h.env, articlesReaderFiles());
+    const out = await (await get(h.env, WIDGET_PATH)).text();
+    const panel = section(out, "3fa91c07");
+    expect(panel.match(/Sign in to/g)).toHaveLength(1);
+    expect(panel).not.toContain("atlr-cta");
+    expect(panel).not.toContain('class="articles-fb"');
+    const link = `<p class="articles-login"><a class="articles-fb-signin" href="/login?returnTo=${encodeURIComponent(`${WIDGET_PATH}#p-3fa91c07`)}">` +
+      "Sign in to confirm or report a link</a></p>";
+    expect(panel).toContain(link);
+    // At the foot: after the cards, before the panel's own links.
+    expect(panel.indexOf(link)).toBeGreaterThan(panel.lastIndexOf('class="articles-card'));
+    expect(panel.indexOf(link)).toBeLessThan(panel.indexOf('<p class="atlr-links">'));
+    // The card list says it once per passage too.
+    const cards = await (await get(h.env, `${WIDGET_PATH}?view=cards`)).text();
+    const from = cards.indexOf('id="p-3fa91c07"');
+    expect(from).toBeGreaterThan(-1);
+    const item = cards.slice(from, cards.indexOf('<li class="articles-passage', from + 1));
+    expect(item.match(/Sign in to/g)).toHaveLength(1);
+    // It comes back to the reader with this passage selected (the card list's sign-in has always
+    // returned to the reader).
+    expect(item).toContain(`href="/login?returnTo=${encodeURIComponent(`${WIDGET_PATH}#p-3fa91c07`)}"`);
+    // Signed in: the head's line, and Confirm and Report on each of the passage's two cards.
+    const signedIn = section(await (await get(h.env, WIDGET_PATH, { user: "u-human" })).text(), "3fa91c07");
+    expect(signedIn).not.toContain("Sign in to");
+    expect(signedIn).toContain('<p class="atlr-cta articles-muted">Confirm or report a link below.</p>');
+    expect(signedIn.match(/class="articles-fb" data-location-key=/g)).toHaveLength(2);
+    expect(signedIn.match(/data-verdict="confirm"/g)).toHaveLength(2);
   });
 });
 
@@ -3973,12 +4009,20 @@ describe("the article reader on a statement-only article", () => {
     // Review of 2026-12-02, F1: the panel's contribution ask must not name Confirm or
     // Report — this card carries neither (docs/ARTICLES.md §9a) — and must not say a
     // search missed the statement, which is the not_formalized claim, not this one.
-    const asks = [...html.matchAll(/<p class="atlr-cta[^"]*">([\s\S]*?)<\/p>/g)].map((m) => m[1]);
-    expect(asks).toHaveLength(3);
+    // Signed out the ask is each statement's one sign-in link, at its foot: it covers the Tag
+    // form too, which says no sign-in of its own.
+    const asks = [...html.matchAll(/<p class="articles-login">([\s\S]*?)<\/p>/g)].map((m) => m[1]);
+    expect(asks.length % 3).toBe(0);
+    expect(asks.length).toBeGreaterThan(0);
     for (const ask of asks) {
       expect(ask).not.toMatch(/confirm|report|search missed/i);
       expect(ask).toContain("Sign in to add the first Lean declaration for this statement");
     }
+    expect(html).not.toContain("Sign in to tag this passage");
+    const signedIn = await (await get(h.env, SPROCKET_PATH, { user: "u-human" })).text();
+    const signedInAsks = [...signedIn.matchAll(/<p class="atlr-cta[^"]*">([\s\S]*?)<\/p>/g)].map((m) => m[1]);
+    expect(signedInAsks).toHaveLength(3);
+    for (const ask of signedInAsks) expect(ask).toBe("No library has been searched for this statement: add the first Lean declaration.");
     expect(html).toContain('<link rel="stylesheet" href="' + ARTICLES_READER_CSS + '">');
   });
 

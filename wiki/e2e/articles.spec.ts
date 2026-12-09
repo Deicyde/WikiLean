@@ -755,7 +755,8 @@ test.describe("the article reader", () => {
     await expect(card.locator("details.articles-prov")).not.toHaveAttribute("open", "");
     await expect(card.locator("details.articles-prov .articles-prov-list")).toBeHidden();
     // Signing in from the panel comes back to this passage.
-    await expect(shown.locator("a.articles-fb-signin").first()).toHaveAttribute("href", `/login?returnTo=${encodeURIComponent(`${WIDGET}#p-3fa91c07`)}`);
+    await expect(shown.locator("a.articles-fb-signin")).toHaveCount(1);
+    await expect(shown.locator("a.articles-fb-signin")).toHaveAttribute("href", `/login?returnTo=${encodeURIComponent(`${WIDGET}#p-3fa91c07`)}`);
     await expect(page.locator("#atlr-index")).toBeHidden();
     await expect(page.locator("#atlr-pos")).toHaveText("1 of 3");
     await expect(page.locator("#atlr-mbar")).toBeVisible();
@@ -1160,6 +1161,38 @@ test.describe("the article reader", () => {
     // From a card-list passage, the switch keeps the passage.
     await page.goto(`${WIDGET}?view=cards#p-91aa02de`);
     await expect(page.locator("#atlr-to-article")).toHaveAttribute("href", `${WIDGET}#p-91aa02de`);
+  });
+
+  // Signed out, a passage asks to sign in once, at its foot — not under its pill and again under
+  // each of its cards — and the link comes back to the passage. Signed in, the head keeps its
+  // line and each card its own Confirm and Report, which say which link a verdict is on.
+  test("signed out a passage asks to sign in once, at its foot; signed in each card has its buttons", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(WIDGET);
+    await page.locator('#atlr-article mark.atl[data-p="3fa91c07"]').click();
+    const shown = panelPassage(page);
+    await expect(shown.locator(".articles-card")).toHaveCount(2);
+    await expect(shown.getByText(/Sign in to/)).toHaveCount(1);
+    const ask = shown.getByRole("link", { name: "Sign in to confirm or report a link" });
+    await expect(ask).toHaveAttribute("href", `/login?returnTo=${encodeURIComponent(`${WIDGET}#p-3fa91c07`)}`);
+    await expect(shown.locator(".atlr-cta")).toHaveCount(0);
+    await expect(shown.getByRole("button", { name: "Confirm" })).toHaveCount(0);
+    // At the foot: below the last card, above the panel's own links.
+    const lastCard = await shown.locator(".articles-card").last().boundingBox();
+    const at = await ask.boundingBox();
+    const links = await shown.locator(".atlr-links").boundingBox();
+    expect(lastCard && at && links && at.y >= lastCard.y + lastCard.height && at.y < links.y).toBe(true);
+    // Signing in comes back to the passage, and the cards' controls are there, one pair each.
+    await ask.click();
+    await expect(page).toHaveURL(new RegExp(`${WIDGET}#p-3fa91c07$`));
+    const signedIn = panelPassage(page);
+    await expect(signedIn).toHaveAttribute("id", "atlr-pp-3fa91c07");
+    await expect(signedIn.getByText(/Sign in to/)).toHaveCount(0);
+    await expect(signedIn.locator(".atlr-cta")).toHaveText("Confirm or report a link below.");
+    for (const card of await signedIn.locator(".articles-card").all()) {
+      await expect(card.getByRole("button", { name: "Confirm" })).toHaveCount(1);
+      await expect(card.getByRole("button", { name: "Report" })).toHaveCount(1);
+    }
   });
 
   test("a signed-in reader confirms a location from the panel", async ({ page }) => {
