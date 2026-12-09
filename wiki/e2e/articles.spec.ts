@@ -281,7 +281,8 @@ test("each row of the list is a name, a bar and its share, a passage count and h
   // count words sit beside it — so it is never colour alone; the one figure is the share.
   await expect(cells.nth(0).getByRole("img"))
     .toHaveAccessibleName("3 passages: 1 formalized, 1 statement only, 0 partial, 1 not formalized");
-  await expect(cells.nth(0)).toHaveText("33%");
+  await expect(cells.nth(0).locator(".articles-pct")).toHaveText("33%");
+  await expect(cells.nth(0).locator(".articles-cov-tip")).toBeHidden();
   await expect(cells.nth(1)).toHaveText("3");
   await expect(cells.nth(2)).toHaveText("3 libraries");
   await expect(cells.nth(2).locator("span")).toHaveAttribute("title", "FormalFrontier · WidgetTheory, Mathlib, TauCeti");
@@ -292,6 +293,31 @@ test("each row of the list is a name, a bar and its share, a passage count and h
   // Importance is a figure in the fold's own table, not a column of the list.
   await expect(page.locator("#articles-list")).not.toContainText("Importance");
   await expect(page.locator("#articles-about")).toContainText("By WikiProject importance");
+});
+
+// A row's counts are not hover-only: a keyboard focus on the row's link shows them in words
+// under the bar, and so does a tap on the bar (its cell takes focus, never a Tab stop). The tip
+// is aria-hidden, because the bar's accessible name already says the same counts.
+test("a row's counts show in words on keyboard focus and on a tap, not only on hover", async ({ page }) => {
+  await page.goto("/articles");
+  const row = page.locator("#articles-list tbody tr").filter({ hasText: "Widget lemma" });
+  const tip = row.locator(".articles-cov-tip");
+  await expect(tip).toBeHidden();
+  await expect(tip).toHaveAttribute("aria-hidden", "true");
+  await row.getByRole("link", { name: "Widget lemma" }).focus();
+  await expect(tip).toBeVisible();
+  await expect(tip).toHaveText("1 formalized · 1 statement only · 1 not formalized");
+  // The tip floats: showing it moves nothing and widens nothing.
+  const wrap = page.locator(".articles-table-wrap").filter({ has: page.locator("#articles-list") });
+  expect(await wrap.evaluate((node) => (node as unknown as { scrollWidth: number; clientWidth: number }).scrollWidth
+    - (node as unknown as { clientWidth: number }).clientWidth)).toBeLessThanOrEqual(0);
+  await page.locator("body").click({ position: { x: 2, y: 2 } });
+  await page.mouse.move(0, 0);
+  await expect(tip).toBeHidden();
+  // A tap on the bar's cell focuses it, which shows the tip; the cell is no Tab stop.
+  await expect(row.locator("td.articles-cov")).toHaveAttribute("tabindex", "-1");
+  await row.locator("td.articles-cov").evaluate((node) => (node as unknown as { focus(): void }).focus());
+  await expect(tip).toBeVisible();
 });
 
 test("the list's columns sort, and the server's order stands without the script", async ({ page }) => {
@@ -385,6 +411,8 @@ test("a row rebuilt from the index shards is the row the server sent: one figure
     segments: await attributes(cov(p).locator(".articles-seg"), "title"),
     share: await cov(p).locator(".articles-pct").textContent(),
     shareTitle: await cov(p).locator(".articles-pct").getAttribute("title"),
+    tip: await cov(p).locator(".articles-cov-tip").textContent(),
+    tabindex: await cov(p).getAttribute("tabindex"),
   });
   await page.goto("/articles");
   await expect(page.locator(".wl-key")).toHaveCount(0);
@@ -397,6 +425,8 @@ test("a row rebuilt from the index shards is the row the server sent: one figure
     segments: ["1 formalized", "1 statement only", "1 not formalized"],
     share: "33%",
     shareTitle: "1 of 3 checked passages formalized",
+    tip: "1 formalized · 1 statement only · 1 not formalized",
+    tabindex: "-1",
   });
   // The bar and its figure sit on one line, and no row grows a second line of count words.
   const bar = await cov(page).locator(".articles-bar").boundingBox();
@@ -412,6 +442,43 @@ test("a row rebuilt from the index shards is the row the server sent: one figure
   // The legend is the status chips, with the server's own glyphs (STATUS_DATA), still there.
   await expect(page.locator('.articles-chip[data-list="status:not_formalized"] .wl-tok')).toHaveText("∅");
   await expect(page.locator(".wl-key")).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+// The rebuilt row's tail: a row with checked passages AND statements waiting names them after
+// its four counts, in the bar's name and in its tip, as the server's row does
+// (test/articles.test.ts). No fixture store has such a row, so the shard is rewritten in flight,
+// on the built mixed store (e2e/server.ts, the sixth listener): its build has statements waiting,
+// so its pages carry the "not checked yet" words (statusData), as a real such build's would.
+test("a row rebuilt from a shard names the statements still waiting, after its four counts", async ({ page }) => {
+  const errors = collectPageErrors(page);
+  const built = `http://127.0.0.1:${Number.parseInt(process.env.WIKILEAN_E2E_PORT ?? "4173", 10) + 5}`;
+  await page.route("**/api/articles/index/*", async (route) => {
+    const response = await route.fetch();
+    const shard = await response.json() as { fields: string[]; articles: unknown[][] };
+    if (!shard.fields.includes("not_checked")) {
+      shard.fields.push("not_checked");
+      for (const row of shard.articles) row.push(0);
+    }
+    const at = (name: string) => shard.fields.indexOf(name);
+    for (const row of shard.articles) {
+      if (row[at("title")] !== "Widget lemma") continue;
+      row[at("not_checked")] = 2;
+      row[at("passages")] = Number(row[at("passages")]) + 2;
+    }
+    await route.fulfill({ response, json: shard });
+  });
+  await page.goto(`${built}/articles?q=zzzz`);
+  await expect(page.locator("#articles-list tbody tr")).toHaveCount(0);
+  await page.getByLabel("Search covered articles").fill("widget");
+  const row = page.locator("#articles-list tbody tr").filter({ hasText: "Widget lemma" });
+  await expect(row).toHaveCount(1);
+  await expect(row.locator(".articles-bar"))
+    .toHaveAccessibleName("3 checked passages: 1 formalized, 1 statement only, 0 partial, 1 not formalized; 2 not checked yet");
+  await expect(row.locator(".articles-pct")).toHaveText("33%");
+  await expect(row.locator(".articles-cov-tip")).toHaveText("1 formalized · 1 statement only · 1 not formalized · 2 not checked yet");
+  await expect(row).toHaveAttribute("data-not-checked", "2");
+  await expect(row.locator("td.num").first()).toHaveText("3 of 5 checked");
   expect(errors).toEqual([]);
 });
 

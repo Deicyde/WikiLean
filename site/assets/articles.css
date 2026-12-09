@@ -314,8 +314,15 @@
 .articles-list thead th.num { white-space: normal; min-width: 4em; }
 .articles-list .articles-cov { width: 34%; min-width: 150px; }
 /* The bar and its one figure (the formalized share) on one line; the counts are the
-   segments' titles and the bar's accessible name. */
-.articles-cov-line { display: flex; align-items: center; gap: var(--s2); }
+   segments' titles, the bar's accessible name and the tip under the bar. */
+.articles-cov-line { position: relative; display: flex; align-items: center; gap: var(--s2); }
+/* The row's counts in words, for a reader with no hover: shown while the row's link has the
+   keyboard focus, while its bar's cell is tapped (focused), or under a pointer. It floats
+   under the bar, as wide as the cell, so it never widens the table. */
+.articles-cov-tip { display: none; position: absolute; z-index: 2; top: 100%; left: 0; right: 0; margin-top: 2px; padding: 2px 6px; border: 1px solid var(--line-strong); border-radius: 4px; background: var(--surface); color: var(--ink); font: var(--t-xs)/1.4 var(--sans); box-shadow: 0 1px 3px rgba(0, 0, 0, .12); pointer-events: none; }
+.articles-list tbody tr:hover .articles-cov-tip, .articles-list tbody tr:focus-within .articles-cov-tip { display: block; }
+/* The last row's tip floats above its bar, so it never makes the table's region scroll. */
+.articles-list tbody tr:last-child .articles-cov-tip { top: auto; bottom: 100%; margin: 0 0 2px; }
 .articles-list .articles-cov .articles-bar { flex: 1 1 auto; min-width: 0; margin: 0; }
 .articles-pct { flex: none; min-width: 3.2em; text-align: right; font: 600 var(--t-xs)/1.5 var(--sans); color: var(--c-formalized-ink); font-variant-numeric: tabular-nums; }
 .articles-list .articles-libtag { margin: 0 0 2px; }

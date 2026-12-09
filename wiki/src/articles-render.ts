@@ -58,8 +58,8 @@ import {
 import type { MergedArticle, MergedBundle, MergedLocation } from "./articles-overlay.js";
 
 // Asset versions: bump with any change to site/assets/articles.{css,js}.
-export const ARTICLES_CSS = "/assets/articles.css?v=19";
-export const ARTICLES_JS = "/assets/articles.js?v=14";
+export const ARTICLES_CSS = "/assets/articles.css?v=20";
+export const ARTICLES_JS = "/assets/articles.js?v=15";
 // The article reader (articlesReaderPage) and the view switch on its card list: bump with any
 // change to site/assets/articles-reader.{css,js}.
 export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=17";
@@ -2720,11 +2720,22 @@ function listHeads(): string {
     ` data-sort="${col.key}" data-sort-title="${attr(col.title)}">${text(col.label)}</th>`).join("");
 }
 
+// The row's counts in words, for a reader who cannot hover a segment: a keyboard focus on the
+// row's link, a tap on its bar, or a pointer over the row shows them (articles.css). Only the
+// statuses the row has, then the statements still waiting. It is aria-hidden, because the
+// bar's accessible name already says all of it.
+function countsTip(byStatus: Record<SummaryStatus, number>, notChecked: number): string {
+  const parts = CHECKED_STATUSES.filter((s) => count(byStatus[s]) > 0).map((s) => `${int(count(byStatus[s]))} ${STATUS[s].plural}`);
+  if (notChecked > 0) parts.push(`${int(notChecked)} ${STATUS.not_checked.plural}`);
+  return parts.length ? `<span class="articles-cov-tip" aria-hidden="true">${parts.join(" · ")}</span>` : "";
+}
+
 // Beside a row's bar: ONE figure, the share of its checked passages that is formalized
 // (the declutter pass of 2026-12-09, which took the count words out from under every
-// bar). The counts themselves are each segment's title and the bar's accessible name;
-// the status chips above the list are the bar's legend. The column sorts by this share
-// (articles.js). An article with nothing checked has no share and shows none.
+// bar). The counts themselves are each segment's title, the bar's accessible name and the
+// row's tip (countsTip); the status chips above the list are the bar's legend. The column
+// sorts by this share (articles.js). An article with nothing checked has no share and shows
+// none.
 function formalizedShare(byStatus: Record<SummaryStatus, number>, checked: number): string {
   if (checked <= 0) return "";
   const n = count(byStatus.formalized);
@@ -2774,7 +2785,9 @@ function listRow(row: DashboardRow, libs: Map<string, LibraryView>, universeLibr
     ` data-has="${attr(has.join(" "))}"` +
     ` data-libraries="${int(ids.length)}" data-importance="${attr(String(row.importance ?? ""))}">` +
     `<th scope="row"><a href="${attr(row.href)}">${text(row.title)}</a></th>` +
-    `<td class="articles-cov"><div class="articles-cov-line">${bar}${formalizedShare(byStatus, checked)}</div></td>` +
+    // tabindex -1: a tap on the cell focuses it, which shows the tip, and Tab never stops there.
+    `<td class="articles-cov" tabindex="-1"><div class="articles-cov-line">${bar}${formalizedShare(byStatus, checked)}` +
+    `${countsTip(byStatus, notChecked)}</div></td>` +
     `<td class="num">${notChecked > 0 ? `${int(checked)} of ${int(shown)} checked` : int(checked)}</td>` +
     `<td class="num">${ids.length ? `<span title="${attr(names)}">${plural(ids.length, "library", "libraries")}</span>`
       : emptyLibraryCell(checked, notChecked, universeLibraries)}</td></tr>`;

@@ -613,6 +613,21 @@
       pct.setAttribute("title", n + " of " + checked + (checked === 1 ? " checked passage" : " checked passages") + " formalized");
       return pct;
     };
+    // The row's counts in words, shown on focus, tap or hover (articles-render.ts countsTip):
+    // only the statuses the row has, then the statements waiting; aria-hidden, as the bar's
+    // name says it all.
+    var tipFor = function (entry, notChecked) {
+      var parts = [];
+      STATUSES.forEach(function (s) {
+        var n = Number(entry[s]) || 0;
+        if (n) parts.push(n + " " + statusPlural(s));
+      });
+      if (notChecked) parts.push(notChecked + " " + statusPlural("not_checked"));
+      if (!parts.length) return null;
+      var tip = el("span", "articles-cov-tip", parts.join(" \u00b7 "));
+      tip.setAttribute("aria-hidden", "true");
+      return tip;
+    };
     var rowFor = function (entry) {
       var tr = el("tr");
       var shown = Math.max(0, (Number(entry.passages) || 0) - (Number(entry.unresolved) || 0));
@@ -638,10 +653,13 @@
       th.appendChild(a);
       tr.appendChild(th);
       var cov = el("td", "articles-cov");
+      cov.setAttribute("tabindex", "-1");
       var line = el("div", "articles-cov-line");
       line.appendChild(barFor(entry));
       var share = shareFor(entry, checked);
       if (share) line.appendChild(share);
+      var tip = tipFor(entry, notChecked);
+      if (tip) line.appendChild(tip);
       cov.appendChild(line);
       tr.appendChild(cov);
       tr.appendChild(el("td", "num", notChecked ? checked + " of " + shown + " checked" : checked));

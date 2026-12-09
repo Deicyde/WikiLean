@@ -275,7 +275,7 @@ describe("articles pages with the fixture store", () => {
     // By importance and per article: the passages that have a status, and four status columns.
     expect(html).toContain('<tr><th scope="row">High</th><td class="num">1</td><td class="num">3</td><td class="num" data-status="formalized">1</td>' +
       '<td class="num" data-status="statement_only">1</td><td class="num" data-status="partial">0</td><td class="num" data-status="not_formalized">1</td></tr>');
-    expect(html).toMatch(/<a href="\/articles\/1001\/Widget_lemma">Widget lemma<\/a><\/th><td class="articles-cov"><div class="articles-cov-line"><div class="articles-bar" role="img" aria-label="3 passages: 1 formalized, 1 statement only, 0 partial, 1 not formalized">/);
+    expect(html).toMatch(/<a href="\/articles\/1001\/Widget_lemma">Widget lemma<\/a><\/th><td class="articles-cov" tabindex="-1"><div class="articles-cov-line"><div class="articles-bar" role="img" aria-label="3 passages: 1 formalized, 1 statement only, 0 partial, 1 not formalized">/);
     expect(html).toContain('data-title="widget lemma" data-passages="3" data-formalized="1" data-has="formalized statement_only not_formalized" data-libraries="3" data-importance="high"');
     // By library: most passages first, then most complete locations, then by
     // name (FormalFrontier and TauCeti hold one passage each, and only
@@ -337,8 +337,8 @@ describe("articles pages with the fixture store", () => {
       expect(html).toContain(`<div class="articles-table-wrap" role="region" tabindex="0" aria-label="Table: ${name}">`);
     }
     expect(html).toContain('<a class="wl-navlink" href="/articles" aria-current="page">Articles</a>');
-    expect(html).toContain('<script src="/assets/articles.js?v=14"></script>');
-    expect(html).toContain('<link rel="stylesheet" href="/assets/articles.css?v=19">');
+    expect(html).toContain('<script src="/assets/articles.js?v=15"></script>');
+    expect(html).toContain('<link rel="stylesheet" href="/assets/articles.css?v=20">');
     expect(html).not.toMatch(/\son[a-z]+=/i); // no inline event handlers
     expect(html).not.toMatch(/\bAI\b|pipeline/); // no generic label anywhere a reader sees
   });
@@ -408,10 +408,15 @@ describe("articles pages with the fixture store", () => {
     for (const title of ["1 formalized", "1 statement only", "1 not formalized"]) {
       expect(row, title).toContain(`style="width:33.33%" title="${title}"></span>`);
     }
-    expect(row).toContain('<span class="articles-pct" title="1 of 3 checked passages formalized">33%</span></div></td>');
+    // The counts in words, for a reader with no hover: the statuses the row has, shown on focus,
+    // tap or hover by the stylesheet, and aria-hidden, as the bar's name already says them.
+    expect(row).toContain('<td class="articles-cov" tabindex="-1"><div class="articles-cov-line">');
+    expect(row).toContain('<span class="articles-pct" title="1 of 3 checked passages formalized">33%</span>' +
+      '<span class="articles-cov-tip" aria-hidden="true">1 formalized · 1 statement only · 1 not formalized</span></div></td>');
     const gadget = html.slice(html.indexOf('data-title="gadget (mathematics)"'), html.indexOf("</tr>", html.indexOf('data-title="gadget (mathematics)"')));
     expect(gadget).toContain('aria-label="3 passages: 3 formalized, 0 statement only, 0 partial, 0 not formalized"');
-    expect(gadget).toContain('<span class="articles-pct" title="3 of 3 checked passages formalized">100%</span>');
+    expect(gadget).toContain('<span class="articles-pct" title="3 of 3 checked passages formalized">100%</span>' +
+      '<span class="articles-cov-tip" aria-hidden="true">3 formalized</span>');
     // No count words under the bar, no Key fold: the chips carry the swatch, the sign, the word
     // and, in their title, what the status means.
     expect(html).not.toContain("articles-cov-words");
@@ -2495,7 +2500,7 @@ describe("articles security headers and CSP", () => {
       expect(urls.filter((url) => !sameOrigin(url)), path).toEqual([]);
       expect(embeds, path).toEqual([]);
       expect(handlers, path).toEqual([]);
-      expect(html, path).toContain('<script src="/assets/articles.js?v=14"></script>');
+      expect(html, path).toContain('<script src="/assets/articles.js?v=15"></script>');
     }
     const article = await (await get(h.env, `/${SLUG}`)).text();
     const start = article.indexOf('<link rel="stylesheet" href="/assets/articles.css');
@@ -2503,7 +2508,7 @@ describe("articles security headers and CSP", () => {
     expect(start).toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(start);
     const box = loads(article.slice(start, end));
-    expect(box.urls).toEqual(["/assets/articles.css?v=19"]);
+    expect(box.urls).toEqual(["/assets/articles.css?v=20"]);
     expect(box.embeds).toEqual([]);
     expect(box.handlers).toEqual([]);
   });
@@ -3649,7 +3654,7 @@ describe("the article reader", () => {
     const scripts = [...html.matchAll(/<script\b[^>]*\ssrc="([^"]*)"/g)].map((m) => m[1]);
     expect(scripts).toEqual([ARTICLES_JS, ARTICLES_READER_JS]);
     const sheets = [...html.matchAll(/<link\b[^>]*\srel="stylesheet"[^>]*\shref="([^"]*)"/g)].map((m) => m[1]);
-    expect(sheets).toEqual(["/assets/style.css?v=13", "/assets/articles.css?v=19", ARTICLES_READER_CSS]);
+    expect(sheets).toEqual(["/assets/style.css?v=13", "/assets/articles.css?v=20", ARTICLES_READER_CSS]);
     expect([...html.matchAll(/<[a-z][^>]*\s(on[a-z]+)\s*=/gi)]).toEqual([]);
     const js = readFileSync(new URL("../../site/assets/articles-reader.js", import.meta.url), "utf8");
     const css = readFileSync(new URL("../../site/assets/articles-reader.css", import.meta.url), "utf8");
@@ -4128,11 +4133,13 @@ describe("a build of both kinds of article", () => {
     const row = html.slice(html.indexOf('data-title="widget lemma"'), html.indexOf("</tr>", html.indexOf('data-title="widget lemma"')));
     expect(row).toContain('aria-label="3 checked passages: 1 formalized, 1 statement only, 0 partial, 1 not formalized; 2 not checked yet"');
     expect(row).toContain('<span class="articles-pct" title="1 of 3 checked passages formalized">33%</span>');
+    expect(row).toContain('<span class="articles-cov-tip" aria-hidden="true">1 formalized · 1 statement only · 1 not formalized · 2 not checked yet</span>');
     expect(row).toContain('<td class="num">3 of 5 checked</td>');
     // The row of statements alone has no share to give: its bar is the empty track.
     const sprocket = html.slice(html.indexOf('data-not-checked="3"'), html.indexOf("</tr>", html.indexOf('data-not-checked="3"')));
     expect(sprocket).toContain('aria-label="3 statements: none checked yet"');
     expect(sprocket).not.toContain("articles-pct");
+    expect(sprocket).toContain('<span class="articles-cov-tip" aria-hidden="true">3 not checked yet</span>');
   });
 
   it("the summary box counts the checked passages and names the statements apart", () => {
