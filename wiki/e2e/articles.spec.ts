@@ -696,9 +696,13 @@ test.describe("the article reader", () => {
   // passages, lists their rows, and the address names the section. The Gizmo theorem
   // (test/helpers/articles.ts longReaderFiles) is long enough to scroll through its sections.
   const GIZMO = "/articles/1007/Gizmo_theorem";
-  // The heading near the top of the window, well above the reading line (a third of the way down).
-  const scrollToHeading = (page: Page, id: string) => page.evaluate(
-    `(() => { const h = document.getElementById(${JSON.stringify(id)}); window.scrollTo(0, h.getBoundingClientRect().top + window.scrollY - 160); })()`);
+  // The heading near the top of the window, well above the reading line (a third of the way down),
+  // as a reader scrolls there: a wheel tick first, so the page knows the reader has moved.
+  const scrollToHeading = async (page: Page, id: string) => {
+    await page.mouse.move(400, 500);
+    await page.mouse.wheel(0, 1);
+    await page.evaluate(`(() => { const h = document.getElementById(${JSON.stringify(id)}); window.scrollTo(0, h.getBoundingClientRect().top + window.scrollY - 160); })()`);
+  };
   const shownRows = (page: Page) => page.locator("#atlr-index a.atlr-row:visible");
 
   test("with nothing selected the panel names the section in view and follows the reader down the article", async ({ page }) => {
@@ -732,10 +736,23 @@ test.describe("the article reader", () => {
     await expect(meta).toHaveText("1 passage · 0 formalized");
     expect(await attributes(shownRows(page), "data-p")).toEqual(["7a08c0de"]);
     // Back at the top, the lead, and an address with no section.
+    await page.mouse.wheel(0, -1);
     await page.evaluate("window.scrollTo(0, 0)");
     await expect(heading).toHaveText("Lead");
     await expect(page).toHaveURL(new RegExp(`${GIZMO}$`));
     expect(errors).toEqual([]);
+  });
+
+  test("an anchor the page was opened at stays in the address until the reader moves", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`${GIZMO}#cite_note-1`);
+    // The page's own jump took it to the end, and the panel follows it there (the references are
+    // too short to reach the reading line, so the section in view is the one above them).
+    await expect(page.locator("#atlr-h-index")).toHaveText("Generalizations");
+    await expect(page).toHaveURL(new RegExp(`${GIZMO}#cite_note-1$`));
+    await scrollToHeading(page, "History");
+    await expect(page.locator("#atlr-h-index")).toHaveText("History");
+    await expect(page).toHaveURL(new RegExp(`${GIZMO}#History$`));
   });
 
   test("the full list is one press away and remembered, and a passage goes back to the section in view", async ({ page }) => {

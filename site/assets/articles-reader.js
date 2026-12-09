@@ -774,12 +774,18 @@
   function sectionHash() {
     return inView.id ? "#" + inView.id : "";
   }
+  // The reader has moved once they have used a wheel, a touch, a key or a pointer: the page's own
+  // jump to the anchor it was opened at also scrolls, and must not rewrite that anchor.
+  var readerMoved = false;
+  ["wheel", "touchstart", "keydown", "pointerdown"].forEach(function (type) {
+    window.addEventListener(type, function () { readerMoved = true; }, { capture: true, passive: true });
+  });
   function followReader(moved) {
     var sec = sectionAt();
     if (sec === inView) return;
     inView = sec;
     renderList();
-    if (moved && !current) setHash(sectionHash());
+    if (moved && readerMoved && !current) setHash(sectionHash());
   }
   var following = false;
   window.addEventListener("scroll", function () {
