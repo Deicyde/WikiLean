@@ -1672,7 +1672,9 @@ the head and the About fold above.
   a bar beside it in the status's colour and stroke (solid, dashed, dotted, double), and one
   muted line under it (`articles-p-meta`): the status in words with its glyph, "§ section" and
   "subject of the article" for a subject passage (or "main statement" for a central one), with
-  real " · " between them. No pill. A subject passage also has the class `is-subject` (an
+  real " · " between them. No pill. A statement no library has been searched for leaves the
+  status out of the line, because the "Not checked yet" box under it says so (section 9a); a
+  community tag that gives it a status puts that status back in the line. A subject passage also has the class `is-subject` (an
   accent frame in the card list) and `data-prominence="subject"`; a supporting passage says so
   in its More detail. Under the line, **"More detail"**, a closed fold (it reads "Less detail"
   open) that holds what the card no longer shows by default: the status sentence below, a
@@ -2007,7 +2009,12 @@ list, which `?view=cards` always gives.
   checked yet") and the rows of that section's passages alone (status mark, a one-line excerpt
   with the whole passage as its `title`, lead declaration and "+N" where there is one). The
   address follows too: `#<heading id>`, none in the lead, written with `replaceState` while
-  nothing is selected and only once the reader moves. A section with no passage (or none the
+  nothing is selected and only once the reader moves (a wheel, a touch, a key or a pointer).
+  It is written whenever it differs from the section in view, so it catches up on the next
+  scroll when a layout pass saw the change first. The page's own jump to the anchor it was
+  opened at, and a jump that follows a footnote or other in-page link from the text, keep that
+  anchor until the reader moves again. A focused row whose section scrolls away hands focus to
+  the heading. A section with no passage (or none the
   filter shows) offers buttons to the nearest sections before and after it that have one, and
   passages the revision leaves unmarked are named in one line, since they are in no section.
   One quiet button beside the heading switches to "All N passages", the full list under the
@@ -2017,10 +2024,19 @@ list, which `?view=cards` always gives.
   switch when the article has one, the fold of relation labels and the data links. With the
   arrows and nothing selected, ← and → start from the section in view. Without the script the
   panel is the full list. With a passage selected: "← <section>" (or "← All passages") and a
-  stepper "‹ 2 of 58 ›" over the passages the filters show, as quiet text buttons, and the
-  passage's section, which the server renders hidden for every passage: exactly the card list's
+  stepper that counts within the passage's section, as the viewer's counts within its page,
+  "‹ Properties · 2 of 3 ›", over the passages the filters show (since 2026-12-10). Its
+  buttons and ← → still walk the whole reading order, so past a section's last passage "›"
+  goes on to the next section that has one and the strip names that section; a passage
+  unmarked in the text is counted under "Not marked in the text". A long section name is cut
+  with an ellipsis (its whole name is the title), never the count. At the article's first or
+  last passage the disabled button hands keyboard focus to the other. They are quiet text
+  buttons in the accent. Then the passage's section, which the server renders hidden for every passage: exactly the card list's
   block (see "Passage block", "Location card" and "The passage's foot" above), named by its
-  title and its line (`aria-labelledby`). `articles.js` binds Confirm and Report there as on the
+  title and its line (`aria-labelledby`). Beside the article the panel leaves out the passage's
+  quote, which is highlighted there, unless its every highlight is one the page hides (inside a
+  navigation box). A first edit's CC0 agreement sits between the index and the passages, not
+  in the index, which is hidden while a passage is selected. `articles.js` binds Confirm and Report there as on the
   card list. Esc closes the peek, then leaves the passage (focus returns to its highlight). A filter
   is kept per article for the tab's session (`atlr-filter:<pageid>`), so another article opens
   unfiltered. A smooth jump to a passage is placed again where it ends when the page moved under
