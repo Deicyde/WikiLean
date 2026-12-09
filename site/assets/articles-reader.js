@@ -821,24 +821,32 @@
     if (t && t.classList && t.classList.contains("articles-detail") && current && current.el.contains(t)) detailOpen = t.open;
   }, true);
   // The stepper counts within the selected passage's section, as the viewer's counts within its
-  // page: "Properties \u00b7 2 of 3". Its buttons still walk the whole reading order, in which a
-  // section's passages are adjacent, so past a section's last passage "\u203a" goes on to the
-  // first of the next section that has one, and the strip then names that section.
+  // page. The back link names the section ("\u2190 Properties"), so the strip shows only the
+  // count ("2 of 3"), whose text for a screen reader names it ("2 of 3 in Properties"). Where
+  // the back link names no section (the full list, or a passage not marked in the text), the
+  // count carries the name: "Definitions \u00b7 2 of 2". The buttons still walk the whole
+  // reading order, in which a section's passages are adjacent, so past a section's last
+  // passage "\u203a" goes on to the first of the next section that has one, and the strip then
+  // names that section.
   function updateStepper() {
     var list = visible();
     var at = list.indexOf(current);
     var sec = current ? current.sec : null;
     var group = list.filter(function (p) { return p.sec === sec; });
     var i = group.indexOf(current);
+    var name = sec ? sec.label : "Not marked in the text";
+    var named = !!current && (listAll || !sec);
     pos.textContent = "";
-    if (current) {
-      var label = el("span", "atlr-pos-sec", sec ? sec.label : "Not marked in the text");
+    pos.parentNode.classList.toggle("is-named", named);
+    if (named) {
+      var label = el("span", "atlr-pos-sec", name);
       // A long name is cut with an ellipsis in the strip; the whole of it is the title.
-      label.title = label.textContent;
+      label.title = name;
       pos.appendChild(label);
       pos.appendChild(document.createTextNode(" \u00b7 "));
     }
-    pos.appendChild(document.createTextNode((i >= 0 ? i + 1 : "\u2013") + " of " + (current ? group.length : list.length)));
+    pos.appendChild(el("span", "atlr-pos-n", (i >= 0 ? i + 1 : "\u2013") + " of " + (current ? group.length : list.length)));
+    if (current && !listAll && sec) pos.appendChild(el("span", "articles-sr", " in " + name));
     // A passage a filter hides is no stop of the stepper: from it, both buttons lead back in.
     var noPrev = !list.length || at === 0;
     var noNext = !list.length || at === list.length - 1;

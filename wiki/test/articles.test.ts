@@ -25,7 +25,7 @@ import {
   parsePageid, staticReader, titleKey, titleShard, wikileanSlugFor, type ArticlesLocation,
 } from "../src/articles.js";
 import {
-  ARTICLES_JS, ARTICLES_NOTICE, ARTICLES_READER_CSS, ARTICLES_READER_JS, NO_LOCATE_RUN, UNMEASURED, articlesSummaryBox,
+  ARTICLES_CSS, ARTICLES_JS, ARTICLES_NOTICE, ARTICLES_READER_CSS, ARTICLES_READER_JS, NO_LOCATE_RUN, UNMEASURED, articlesSummaryBox,
   campaignLabel, campaignRuns, challengeSentence, contributionAsk, coverageStatus, locationStatus, plainHead,
   statusData,
 } from "../src/articles-render.js";
@@ -3573,11 +3573,24 @@ describe("the article reader", () => {
   });
 
   // The stepper counts within the section (review fix pass 2): the script fills the position
-  // ("Properties · 2 of 3") into the polite live region between the two buttons, and the keys
-  // line says the arrows go through each section in turn.
+  // into the polite live region between the two buttons, and the keys line says the arrows go
+  // through each section in turn. Since fix pass 3 the back link names the section and the
+  // count shows only "2 of 3", as the Formal Companions viewer's strip does; the section's name
+  // stays in the count's screen-reader text ("2 of 3 in Properties"), which needs articles.css's
+  // .articles-sr on the page.
   it("writes the nav strip's stepper and a key line that says what the arrows do", async () => {
     const h = withReader();
     const html = await (await get(h.env, WIDGET_PATH)).text();
+    expect(html).toContain(`<link rel="stylesheet" href="${ARTICLES_CSS}">`);
+    const js = readFileSync(new URL("../../site/assets/articles-reader.js", import.meta.url), "utf8");
+    expect(js).toContain('el("span", "atlr-pos-n", ');
+    expect(js).toContain('if (current && !listAll && sec) pos.appendChild(el("span", "articles-sr", " in " + name));');
+    expect(js).toContain("var named = !!current && (listAll || !sec);");
+    expect(js).toContain('pos.parentNode.classList.toggle("is-named", named);');
+    // Only a stepper that names its section may shrink; the count alone keeps its width.
+    const css = readFileSync(new URL("../../site/assets/articles-reader.css", import.meta.url), "utf8");
+    expect(css).toContain(".atlr-step { display: inline-flex; flex: none;");
+    expect(css).toContain(".atlr-step.is-named { flex: 0 1 auto; min-width: 0; }");
     expect(html).toContain('<div class="atlr-nav" id="atlr-nav" hidden><button type="button" class="atlr-back" id="atlr-back">← All passages</button>' +
       '<span class="atlr-step"><button type="button" class="atlr-stepbtn" id="atlr-prev" aria-label="Previous passage">‹</button>' +
       '<span class="atlr-pos" id="atlr-pos" aria-live="polite"></span>' +

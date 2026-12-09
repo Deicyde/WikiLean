@@ -37,6 +37,18 @@ async function controlsRow(passage: Locator, declaration: string): Promise<Locat
 }
 
 // One attribute of every element a locator matches, in document order.
+// The reader's stepper (#atlr-pos): what the strip shows, which leaves out the text kept for
+// screen readers (.articles-sr), and what the accessibility tree reads out of the live region.
+async function expectStepper(page: Page, shown: string, heard = shown): Promise<void> {
+  const pos = page.locator("#atlr-pos");
+  await expect.poll(() => pos.evaluate((node) => {
+    const copy = (node as unknown as { cloneNode(deep: boolean): { querySelectorAll(s: string): Array<{ remove(): void }>; textContent: string } }).cloneNode(true);
+    copy.querySelectorAll(".articles-sr").forEach((n) => n.remove());
+    return copy.textContent;
+  })).toBe(shown);
+  await expect(pos).toMatchAriaSnapshot(`- text: ${heard}`);
+}
+
 async function attributes(locator: Locator, name: string): Promise<Array<string | null>> {
   const count = await locator.count();
   const values: Array<string | null> = [];
@@ -881,42 +893,46 @@ test.describe("the article reader", () => {
 
   // Item 8 of review fix pass 2: the stepper counts within the selected passage's section, as the
   // viewer's counts within its page, and goes on into the next section at the last one; the
-  // back link, the list and the stepper name the same section.
+  // back link and the list name the same section. Fix pass 3: as in the viewer's strip
+  // ("← Page 4 … ‹ 1 of 2 ›"), the back link names the place and the stepper only counts; the
+  // count's screen-reader text names the section. With the full list on, the back link names
+  // none, so the count does.
   test("the stepper counts within the passage's section and goes on into the next one", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(GIZMO);
     const pos = page.locator("#atlr-pos");
     const back = page.locator("#atlr-back");
     await page.locator('#atlr-article mark.atl[data-p="7a01c0de"]').click();
-    await expect(pos).toHaveText("Lead · 1 of 2");
-    await expect(pos.locator(".atlr-pos-sec")).toHaveText("Lead");
-    await expect(pos.locator(".atlr-pos-sec")).toHaveAttribute("title", "Lead");
+    await expectStepper(page, "1 of 2", "1 of 2 in Lead");
+    await expect(pos.locator(".atlr-pos-sec")).toHaveCount(0);
     await expect(back).toHaveText("← Lead");
     await expect(page.locator("#atlr-prev")).toBeDisabled();
     await page.locator("#atlr-next").click();
     await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-7a02c0de");
-    await expect(pos).toHaveText("Lead · 2 of 2");
+    await expectStepper(page, "2 of 2", "2 of 2 in Lead");
     // Past the section's last passage, "›" goes on to the next section's first, and the strip
     // names that section.
     await page.locator("#atlr-next").click();
     await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-7a03c0de");
-    await expect(pos).toHaveText("Definitions · 1 of 2");
+    await expectStepper(page, "1 of 2", "1 of 2 in Definitions");
     await expect(back).toHaveText("← Definitions");
     // "‹" goes back across the boundary the same way.
     await page.locator("#atlr-prev").click();
     await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-7a02c0de");
-    await expect(pos).toHaveText("Lead · 2 of 2");
+    await expectStepper(page, "2 of 2", "2 of 2 in Lead");
+    await expect(back).toHaveText("← Lead");
     // The arrow keys step the same way, and a section with no passage (History) is passed by.
     await page.locator('#atlr-article mark.atl[data-p="7a06c0de"]').click();
-    await expect(pos).toHaveText("Properties · 2 of 3");
+    await expectStepper(page, "2 of 3", "2 of 3 in Properties");
+    await expect(back).toHaveText("← Properties");
     await page.keyboard.press("ArrowRight");
-    await expect(pos).toHaveText("Properties · 3 of 3");
+    await expectStepper(page, "3 of 3", "3 of 3 in Properties");
     await page.keyboard.press("ArrowRight");
     await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-7a08c0de");
-    await expect(pos).toHaveText("Generalizations · 1 of 1");
+    await expectStepper(page, "1 of 1", "1 of 1 in Generalizations");
     await expect(back).toHaveText("← Generalizations");
     await page.keyboard.press("ArrowLeft");
-    await expect(pos).toHaveText("Properties · 3 of 3");
+    await expectStepper(page, "3 of 3", "3 of 3 in Properties");
     await expect(back).toHaveText("← Properties");
     // Back goes to the section the strip named, and its list says the same (once the glide to
     // the passage has brought it on screen).
@@ -926,8 +942,52 @@ test.describe("the article reader", () => {
     // With the full list on, the strip still counts within the section.
     await page.locator("#atlr-scope").click();
     await page.locator('a.atlr-row[data-p="7a04c0de"]').click();
-    await expect(pos).toHaveText("Definitions · 2 of 2");
+    await expectStepper(page, "Definitions · 2 of 2");
+    await expect(pos.locator(".atlr-pos-sec")).toHaveAttribute("title", "Definitions");
+    await expect(pos.locator(".articles-sr")).toHaveCount(0);
     await expect(back).toHaveText("← All passages");
+    // Stepping keeps the full list's form, into the next section too.
+    await page.locator("#atlr-next").click();
+    await expectStepper(page, "Properties · 1 of 3");
+    await expect(back).toHaveText("← All passages");
+  });
+
+  // Fix pass 3: with only the count in the stepper, a long section name in the back link gives
+  // way, never the count; with the full list on, the stepper's own name is cut, never the count.
+  test("a long section name is cut in the strip, never the count, at 390 px", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.route(`**${GIZMO}`, async (route) => {
+      const response = await route.fetch();
+      const body = (await response.text()).replace('<h2 id="Properties">Properties</h2>',
+        '<h2 id="Properties">Properties of tame gizmos and their frames</h2><h3 id="Products_and_embeddings_of_tame_gizmos">Products and embeddings of tame gizmos</h3>');
+      await route.fulfill({ response, body });
+    });
+    await page.goto(GIZMO);
+    const strip = () => page.locator("#atlr-nav").evaluate((nav) => {
+      type Box = { scrollWidth: number; clientWidth: number; getBoundingClientRect(): { left: number; right: number } };
+      const q = (s: string) => (nav as unknown as { querySelector(s: string): Box | null }).querySelector(s);
+      const box = (s: string) => { const e = q(s); if (!e) return null; const r = e.getBoundingClientRect(); return { cut: e.scrollWidth > e.clientWidth + 1, left: r.left, right: r.right }; };
+      return { back: box("#atlr-back"), count: box(".atlr-pos-n"), name: box(".atlr-pos-sec"), next: box("#atlr-next") };
+    });
+    await page.locator('#atlr-article mark.atl[data-p="7a06c0de"]').click();
+    const label = "Properties of tame gizmos and their frames › Products and embeddings of tame gizmos";
+    await expectStepper(page, "2 of 3", `2 of 3 in ${label}`);
+    let got = await strip();
+    expect(got.back?.cut).toBe(true);
+    expect(got.count?.cut).toBe(false);
+    expect(got.count!.right).toBeLessThanOrEqual(got.next!.left);
+    expect(got.next!.right).toBeLessThanOrEqual(390);
+    // The full list: the stepper's own name gives way (the back link shares the cut, as before).
+    await page.locator("#atlr-back").click();
+    await page.locator("#atlr-scope").click();
+    await page.locator('a.atlr-row[data-p="7a06c0de"]').click();
+    await expect(page.locator("#atlr-back")).toHaveText("← All passages");
+    await expectStepper(page, `${label} · 2 of 3`);
+    got = await strip();
+    expect(got.name?.cut).toBe(true);
+    expect(got.count?.cut).toBe(false);
+    expect(got.count!.right).toBeLessThanOrEqual(got.next!.left);
+    expect(got.next!.right).toBeLessThanOrEqual(390);
   });
 
   test("at the article's last passage, focus stays on the stepper", async ({ page }) => {
@@ -936,18 +996,18 @@ test.describe("the article reader", () => {
     await page.locator('#atlr-article mark.atl[data-p="7a07c0de"]').click();
     await page.locator("#atlr-next").focus();
     await page.keyboard.press("Enter");
-    await expect(page.locator("#atlr-pos")).toHaveText("Generalizations · 1 of 1");
+    await expectStepper(page, "1 of 1", "1 of 1 in Generalizations");
     // "›" is disabled now; focus moved to "‹" before it was, rather than falling to the page.
     await expect(page.locator("#atlr-next")).toBeDisabled();
     await expect(page.locator("#atlr-prev")).toBeFocused();
     await page.keyboard.press("Enter");
-    await expect(page.locator("#atlr-pos")).toHaveText("Properties · 3 of 3");
+    await expectStepper(page, "3 of 3", "3 of 3 in Properties");
     await expect(page.locator("#atlr-prev")).toBeFocused();
     // And at the first passage, "‹" hands it to "›".
     await page.locator('#atlr-article mark.atl[data-p="7a02c0de"]').click();
     await page.locator("#atlr-prev").focus();
     await page.keyboard.press("Enter");
-    await expect(page.locator("#atlr-pos")).toHaveText("Lead · 1 of 2");
+    await expectStepper(page, "1 of 2", "1 of 2 in Lead");
     await expect(page.locator("#atlr-prev")).toBeDisabled();
     await expect(page.locator("#atlr-next")).toBeFocused();
   });
@@ -1039,7 +1099,8 @@ test.describe("the article reader", () => {
     await expect(shown.locator("a.articles-fb-signin")).toHaveCount(1);
     await expect(shown.locator("a.articles-fb-signin")).toHaveAttribute("href", `/login?returnTo=${encodeURIComponent(`${WIDGET}#p-3fa91c07`)}`);
     await expect(page.locator("#atlr-index")).toBeHidden();
-    await expect(page.locator("#atlr-pos")).toHaveText("Lead · 1 of 1");
+    await expectStepper(page, "1 of 1", "1 of 1 in Lead");
+    await expect(page.locator("#atlr-back")).toHaveText("← Lead");
     await expect(page.locator("#atlr-mbar")).toBeVisible();
     await expect(page.locator('#atlr-article mark.atl[data-p="3fa91c07"]')).toHaveClass(/is-sel/);
     // The switch to the card list carries the passage.
@@ -1048,7 +1109,7 @@ test.describe("the article reader", () => {
     await page.locator("#atlr-next").click();
     await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-91aa02de");
     await expect(panelPassage(page).locator(".articles-absence")).toContainText("Searched 5 libraries");
-    await expect(page.locator("#atlr-pos")).toHaveText("Definitions · 1 of 1");
+    await expectStepper(page, "1 of 1", "1 of 1 in Definitions");
     // Back goes to the section in view, which it names; the address names that section too,
     // and no longer the passage.
     const back = page.locator("#atlr-back");
@@ -1358,7 +1419,9 @@ test.describe("the article reader", () => {
     await off.click();
     await expect(page.locator("#atlr-index")).toBeVisible();
     await page.locator('#atlr-article mark.atl[data-p="91aa02de"]').click();
-    await expect(page.locator("#atlr-pos")).toHaveText("Definitions · 1 of 1");
+    // The full list is on (above), so the back link names no section and the count does.
+    await expectStepper(page, "Definitions · 1 of 1");
+    await expect(page.locator("#atlr-back")).toHaveText("← All passages");
     await expect(page.locator("#atlr-next")).toBeDisabled();
     await page.locator("#atlr-back").click();
     await page.getByRole("button", { name: "Show all passages" }).click();
@@ -1806,7 +1869,8 @@ test.describe("a statement-only article", () => {
     await stop.focus();
     await page.keyboard.press("Enter");
     await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-a1b2c3d4");
-    await expect(page.locator("#atlr-pos")).toHaveText(/^Lead · 1 of \d$/);
+    await expect(page.locator("#atlr-pos")).toHaveText(/^1 of \d in Lead$/);
+    await expect(page.locator("#atlr-back")).toHaveText("← Lead");
     await page.keyboard.press("ArrowRight");
     await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-b2c3d4e5");
     await page.keyboard.press("Escape");
