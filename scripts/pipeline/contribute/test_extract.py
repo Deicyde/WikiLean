@@ -625,6 +625,101 @@ class IntakeTests(ClaimedCase):
                          "envelope")
 
 
+class WaveTests(ExtractCase):
+    """plan_wave.py: the catalog's priority order, the packing, the kit."""
+
+    def catalog(self, rows: list[dict]) -> Path:
+        path = self.tmp / "articles.jsonl"
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+        return path
+
+    def row(self, pageid: int, cls: str, importance: str, **extra) -> dict:
+        return {"title": f"Article {pageid}", "pageid": pageid, "class": cls,
+                "importance": importance, "is_human": False, "article_missing": False, **extra}
+
+    def test_the_priority_order_is_the_catalogs_tiers_then_importance_then_class(self):
+        import plan_wave  # noqa: PLC0415
+
+        rows = [self.row(1, "C", "Low"), self.row(2, "C", "High"), self.row(3, "B", "Mid"),
+                self.row(4, "GA", "High"), self.row(5, "FA", "Top"), self.row(6, "B", "Top"),
+                self.row(7, "Start", "Top")]
+        ordered = sorted(enumerate(rows), key=lambda pair: plan_wave.priority(pair[1], pair[0]))
+        # inside tier 2, High (2) before Mid (3): importance first, then class
+        self.assertEqual([row["pageid"] for _i, row in ordered], [5, 6, 4, 2, 3, 7, 1])
+        self.assertEqual([plan_wave.tier(row) for row in rows], [3, 2, 2, 1, 1, 1, 3])
+
+    def test_packing_keeps_the_order_and_defers_what_is_too_long(self):
+        import plan_wave  # noqa: PLC0415
+
+        articles = [{"pageid": n, "text_bytes": size} for n, size in
+                    enumerate([10, 20, 70, 30, 5, 5, 5, 40], 1)]
+        packages, deferred, full = plan_wave.pack(articles, packages=3, per_package=3,
+                                                  max_package_text=50, max_article_text=60)
+        self.assertEqual([[a["pageid"] for a in p] for p in packages], [[1, 2], [4, 5, 6], [7, 8]])
+        self.assertEqual([a["pageid"] for a in deferred], [3])
+        self.assertFalse(full)
+        packages, _deferred, full = plan_wave.pack(articles, packages=1, per_package=3,
+                                                   max_package_text=50, max_article_text=60)
+        self.assertTrue(full)
+        self.assertEqual(len(packages), 1)
+
+    def test_a_wave_is_built_checked_and_kitted_and_the_next_wave_leaves_it_out(self):
+        import plan_wave  # noqa: PLC0415
+
+        catalog = self.catalog([self.row(33, "B", "Top"), self.row(11, "C", "High"),
+                                self.row(77, "FA", "Top", is_human=True)])
+        exclude = self.tmp / "exclude.txt"
+        exclude.write_text("# nothing\n", encoding="utf-8")
+        record = quiet(plan_wave.build, wave="t1", out=self.tmp / "wave", sourceset_dir=self.sourceset,
+                       universe=self.universe, bundle_dir=self.bundle, producer_commit=self.commit,
+                       created=CREATED, catalog=catalog, exclude=[exclude], packages=2,
+                       per_package=1, checkout=self.checkout)
+        self.assertEqual([p["run_id"] for p in record["packages"]], ["ext-t1-001", "ext-t1-002"])
+        self.assertEqual([p["articles"][0]["pageid"] for p in record["packages"]], [33, 11])
+        kit = self.tmp / "wave" / "publish-kit"
+        sql = (kit / "publish.sql").read_text(encoding="utf-8")
+        self.assertEqual(sql.count("INSERT INTO contrib_packages"), 2)
+        self.assertIn("state='live'", sql)
+        self.assertIn("ON CONFLICT DO NOTHING", sql)
+        expected = json.loads((kit / "expected.json").read_text(encoding="utf-8"))
+        self.assertEqual(expected["ext-t1-001"]["mode"], "extract")
+        self.assertIsNone(expected["ext-t1-001"]["index_sha256"])
+        for run, row in expected.items():
+            data = (kit / "envelopes" / f"{run}.json").read_bytes()
+            self.assertEqual(keys.sha256_bytes(data), row["envelope_sha256"])
+        self.assertEqual(subprocess.run(["bash", "-n", str(kit / "publish.sh")]).returncode, 0)
+        self.assertIn(self.commit, (kit / "README.md").read_text(encoding="utf-8"))
+        # the next wave is built the same way and leaves the first one out: here that is
+        # every article there is, so there is nothing left to pack
+        self.assertEqual(plan_wave.excluded([self.tmp / "wave" / "wave.json"]), {11, 33})
+        with self.assertRaises(plan_wave.WaveProblem) as caught:
+            plan_wave.build(wave="t2", out=self.tmp / "wave2", sourceset_dir=self.sourceset,
+                            universe=self.universe, bundle_dir=self.bundle,
+                            producer_commit=self.commit, created=CREATED, catalog=catalog,
+                            exclude=[self.tmp / "wave" / "wave.json"], checkout=self.checkout,
+                            log=lambda _l: None)
+        self.assertIn("no article", str(caught.exception))
+
+    def test_an_unfetched_article_is_named_without_fetch(self):
+        import plan_wave  # noqa: PLC0415
+
+        ss = sourceset_mod.Sourceset.open(self.sourceset)
+        entries = dict(ss.latest().entries)
+        entries[sid(88, 99)] = {**entries[self.sources[0]], "pageid": 88, "revision": 99,
+                                "source_id": sid(88, 99), "html_sha256": None,
+                                "layer_sha256": None, "raw_sha256": None, "renderer": None,
+                                "title": "Article 88"}
+        ss.write_version(entries, created=CREATED)
+        catalog = self.catalog([self.row(88, "FA", "Top"), self.row(11, "C", "High")])
+        with self.assertRaises(plan_wave.WaveProblem) as caught:
+            plan_wave.build(wave="t3", out=self.tmp / "wave3", sourceset_dir=self.sourceset,
+                            universe=self.universe, bundle_dir=self.bundle,
+                            producer_commit=self.commit, created=CREATED, catalog=catalog,
+                            log=lambda _l: None)
+        self.assertIn("--fetch", str(caught.exception))
+        self.assertIn(sid(88, 99), str(caught.exception))
+
+
 class LoopbackRoundTests(ExtractCase):
     """The round against the real Worker, its migrations and the real intake validator."""
 

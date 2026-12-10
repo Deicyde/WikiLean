@@ -340,6 +340,13 @@ def _try_extract(site: Site, config: Config, options: Options, *, log=print) -> 
         return None
     if not (in_progress(config) or open_package(site)):
         return None
+    gaps = preconditions(config)
+    if gaps:
+        # a package is open and this machine cannot cut it yet: say so once a round,
+        # and leave the round to review and tag (`--unit extract` refuses loudly)
+        log("  an extraction package is open, but this machine cannot cut it: "
+            + "; ".join(f"{gap.what} ({gap.detail})" for gap in gaps))
+        return None
     outcome = run_extract(config, options, log=log)
     return None if outcome.code == EX_NOTHING else outcome
 

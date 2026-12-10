@@ -269,6 +269,19 @@ class WorkChoosesExtractTest(ExtractCase):
         self.assertEqual(called, [])
         self.assertFalse(any(call["path"] == "/api/packages" for call in self.site.calls))
 
+    def test_an_open_package_this_machine_cannot_cut_leaves_the_round_to_review(self):
+        self.site.packages = [{"run_id": "ext-1", "mode": "extract", "available": True}]
+        printed: list[str] = []
+        with mock.patch.object(extract, "preconditions",
+                               side_effect=lambda cfg, sdk=True:
+                               [locate.Missing("the Claude Agent SDK", "pip install")] if sdk else []), \
+                mock.patch.object(extract, "run_extract") as ran, \
+                mock.patch.object(work, "find_candidate", return_value=None):
+            outcome = work.run_round(self.client, self.ready_config(), Options(), log=printed.append)
+        ran.assert_not_called()
+        self.assertEqual(outcome.code, EX_NOTHING)
+        self.assertTrue(any("cannot cut it" in line for line in printed), printed)
+
     def test_unit_extract_forces_it(self):
         outcome, called = self.run_round(self.ready_config(), Options(unit="extract"))
         self.assertEqual(called, ["extract"])
