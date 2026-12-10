@@ -1,5 +1,5 @@
 // Loopback-only fixture for a whole contributor round: the claims API, intake and the
-// receipts, the real Worker over the real migrations. scripts/pipeline/contribute/
+// receipts, the real Worker over the real migrations. scripts/articles/
 // test_extract_loopback.py drives it (an extraction package claimed, cut, sealed, sent and
 // accepted), and so does the one real round on a maintainer's machine.
 //
