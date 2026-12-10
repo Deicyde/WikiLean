@@ -338,8 +338,8 @@ describe("articles pages with the fixture store", () => {
       expect(html).toContain(`<div class="articles-table-wrap" role="region" tabindex="0" aria-label="Table: ${name}">`);
     }
     expect(html).toContain('<a class="wl-navlink" href="/articles" aria-current="page">Articles</a>');
-    expect(html).toContain('<script src="/assets/articles.js?v=16"></script>');
-    expect(html).toContain('<link rel="stylesheet" href="/assets/articles.css?v=24">');
+    expect(html).toContain('<script src="/assets/articles.js?v=17"></script>');
+    expect(html).toContain('<link rel="stylesheet" href="/assets/articles.css?v=25">');
     expect(html).not.toMatch(/\son[a-z]+=/i); // no inline event handlers
     expect(html).not.toMatch(/\bAI\b|pipeline/); // no generic label anywhere a reader sees
   });
@@ -754,7 +754,7 @@ describe("articles pages with the fixture store", () => {
       '<p class="articles-p-meta" id="p-m-3fa91c07">' +
       '<span class="articles-p-st" data-status="formalized"><span class="articles-ico" aria-hidden="true">✓</span>Formalized</span> · ' +
       '<span class="articles-section">Statement</span> · <span class="articles-standing">subject of the article</span></p></div>');
-    expect(html).toContain('<li class="articles-passage is-subject" id="p-3fa91c07" data-status="formalized" data-prominence="subject"');
+    expect(html).toContain('<li class="articles-passage is-subject" id="p-3fa91c07" data-status="formalized" data-sealed="formalized" data-prominence="subject"');
     expect(html.match(/class="articles-passage is-subject"/g)).toHaveLength(1);
     expect(html.match(/class="articles-standing">subject of the article</g)).toHaveLength(1);
     // The record's prominence reads in plain words ("central" is the store's token, not a
@@ -765,7 +765,7 @@ describe("articles pages with the fixture store", () => {
       '<span class="articles-ico" aria-hidden="true">∅</span>Not formalized</span> · <span class="articles-section">Definitions</span> · ' +
       '<span class="articles-standing">main statement</span></p>');
     expect(html).toContain('<p class="articles-prominence">A supporting passage of the article.</p>');
-    expect(html).toContain('<li class="articles-passage" id="p-5b0e44a1" data-status="statement_only" data-prominence="supporting"');
+    expect(html).toContain('<li class="articles-passage" id="p-5b0e44a1" data-status="statement_only" data-sealed="statement_only" data-prominence="supporting"');
     expect(html).toContain('<div class="articles-strip-row"><span class="articles-strip-h" id="articles-h-subject">Subject</span>' +
       '<ul class="articles-subject-list" aria-labelledby="articles-h-subject"><li><a href="#p-3fa91c07">Theorem: “every finite widget admits a spanning gadget”</a> ' +
       '<span class="articles-pill" data-status="formalized">');
@@ -2588,7 +2588,7 @@ describe("articles security headers and CSP", () => {
       expect(urls.filter((url) => !sameOrigin(url)), path).toEqual([]);
       expect(embeds, path).toEqual([]);
       expect(handlers, path).toEqual([]);
-      expect(html, path).toContain('<script src="/assets/articles.js?v=16"></script>');
+      expect(html, path).toContain('<script src="/assets/articles.js?v=17"></script>');
     }
     const article = await (await get(h.env, `/${SLUG}`)).text();
     const start = article.indexOf('<link rel="stylesheet" href="/assets/articles.css');
@@ -2596,7 +2596,7 @@ describe("articles security headers and CSP", () => {
     expect(start).toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(start);
     const box = loads(article.slice(start, end));
-    expect(box.urls).toEqual(["/assets/articles.css?v=24"]);
+    expect(box.urls).toEqual(["/assets/articles.css?v=25"]);
     expect(box.embeds).toEqual([]);
     expect(box.handlers).toEqual([]);
   });
@@ -2741,8 +2741,12 @@ describe("articles security headers and CSP", () => {
     const css = readFileSync(new URL("../../site/assets/articles.css", import.meta.url), "utf8");
     const targets = [...js.matchAll(/\bfetch\(\s*(["'`])([^"'`]*)/g)].map((m) => m[2]);
     expect(targets).toEqual(["/api/articles/feedback", "/api/articles/index/"]);
-    // The one fetch of a variable is postTag's, and every URL it is handed is a tag route's.
-    expect(js.match(/\bfetch\(/g)).toHaveLength(targets.length + 1);
+    // The one fetch of a variable is postTag's, and every URL it is handed is a tag route's; the
+    // other two are the declaration index's, whose base is one of two same-origin asset paths.
+    expect(js.match(/\bfetch\(/g)).toHaveLength(targets.length + 3);
+    expect([...js.matchAll(/\bfetch\(([^,]+),/g)].map((m) => m[1]).filter((arg) => /^base\b/.test(arg)))
+      .toEqual(['base + "manifest.json"', 'base + encodeURIComponent(key) + ".json"']);
+    expect([...js.matchAll(/\bmakeIndex\(([^)]*)\)/g)].map((m) => m[1])).toEqual(['"/assets/decl-index/"', '"/assets/suffix-index/"']);
     expect([...js.matchAll(/\bfetch\(\s*([A-Za-z_$][\w$]*)\s*,/g)].map((m) => m[1])).toEqual(["url"]);
     expect(js).toMatch(/var postTag = function \(url, /);
     const tagUrls = [...js.matchAll(/\bpostTag\(\s*([^,]+),/g)].map((m) => m[1].trim());
@@ -3835,7 +3839,7 @@ describe("the article reader", () => {
     const scripts = [...html.matchAll(/<script\b[^>]*\ssrc="([^"]*)"/g)].map((m) => m[1]);
     expect(scripts).toEqual([ARTICLES_JS, ARTICLES_READER_JS]);
     const sheets = [...html.matchAll(/<link\b[^>]*\srel="stylesheet"[^>]*\shref="([^"]*)"/g)].map((m) => m[1]);
-    expect(sheets).toEqual(["/assets/style.css?v=13", "/assets/articles.css?v=24", ARTICLES_READER_CSS]);
+    expect(sheets).toEqual(["/assets/style.css?v=13", "/assets/articles.css?v=25", ARTICLES_READER_CSS]);
     expect([...html.matchAll(/<[a-z][^>]*\s(on[a-z]+)\s*=/gi)]).toEqual([]);
     const js = readFileSync(new URL("../../site/assets/articles-reader.js", import.meta.url), "utf8");
     const css = readFileSync(new URL("../../site/assets/articles-reader.css", import.meta.url), "utf8");
@@ -4078,7 +4082,9 @@ describe("a statement-only article", () => {
     expect(html).not.toContain("articles-legend-rel");
     // Signed in, the one write this page offers is the tag form.
     const signedIn = await (await get(h.env, SPROCKET_PATH, { user: "u-human" })).text();
-    expect(signedIn.match(/class="articles-tag-open"/g)).toHaveLength(3);
+    // With nothing to confirm, each statement's one control opens straight onto its form.
+    expect(signedIn.match(/<form class="articles-tag-form" id="tagform-[0-9a-f]+" aria-label="Add a Lean link" novalidate>/g)).toHaveLength(3);
+    expect(signedIn).not.toContain('class="articles-tag-open"');
     expect(signedIn).not.toContain('class="articles-fb-btn"');
   });
 
@@ -4228,7 +4234,7 @@ describe("the article reader on a statement-only article", () => {
     for (const hex of SPROCKET_HEXES) {
       expect(html, hex).toContain(`<mark class="atl" data-p="${hex}" data-status="unchecked" id="p-${hex}">`);
       // The panel section the script shows carries the page's status token.
-      expect(html, hex).toContain(`id="atlr-pp-${hex}" data-p="${hex}" data-status="not_checked"`);
+      expect(html, hex).toContain(`id="atlr-pp-${hex}" data-p="${hex}" data-status="not_checked" data-sealed="not_checked"`);
     }
     expect(html).toContain("Select a highlighted statement to read it on its own; no library has been searched for it yet.");
     expect(html).toContain('<h2 class="articles-h2 atlr-h2" id="atlr-h-index" tabindex="-1">Statements</h2>' +

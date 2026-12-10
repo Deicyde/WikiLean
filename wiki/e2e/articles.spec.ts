@@ -2032,6 +2032,55 @@ test.describe("the coverage bundle form", () => {
     expect(errors.filter((e) => !e.includes("403"))).toEqual([]);
     expect(errors.filter((e) => e.startsWith("response 403: ") && e.endsWith("/api/articles/coverage"))).toHaveLength(1);
   });
+  // The Gadget's page links Gadget.connected in Mathlib; the made-up index puts a declaration of
+  // the same name in TauCeti. The form fills in neither: it says so and asks.
+  test("a name the page and the index place in two libraries asks which; Change uses the same segments", async ({ page }) => {
+    const errors = collectPageErrors(page);
+    const posts: Array<Record<string, unknown>> = [];
+    await page.route("**/api/articles/tag", async (route) => {
+      posts.push(JSON.parse(route.request().postData() ?? "{}") as Record<string, unknown>);
+      await route.fulfill({ status: 409, json: { ok: false, error: "Answered by the test." } });
+    });
+    await page.goto(`/login?returnTo=${encodeURIComponent(GADGET)}`);
+    const passage = page.locator(PASSAGE);
+    await passage.locator("details.articles-act > summary").click();
+    const open = passage.getByRole("button", { name: "Add a Lean link" });
+    await open.click();
+    const form = passage.locator(".articles-tag-form");
+    const field = form.getByRole("combobox", { name: "Declaration" });
+    await expect(field).toBeFocused();
+    await page.keyboard.type("Gadget.conn");
+    await expect(form.getByRole("option")).toHaveText(["Gadget.connectedMathlib", "Gadget.connectedTauCeti", "Gadget.connected_iffMathlib"]);
+    await page.keyboard.type("ected");
+    await expect(form.locator(".articles-tag-libline")).toHaveText("This name is in more than one library: choose which.");
+    await expect(form.getByLabel("Library")).toBeVisible();
+    await expect(form.getByLabel("Library")).toHaveValue("");
+    // Esc closes the list, then the form.
+    await page.keyboard.press("Escape");
+    await expect(form.getByRole("listbox")).toBeHidden();
+    await page.keyboard.press("Escape");
+    await expect(form).toBeHidden();
+    await expect(open).toBeFocused();
+    // Change: the add form's six segments, the link's own relation checked, its meaning beside it.
+    const row = await controlsRow(passage, "Gadget.connected");
+    await row.getByRole("button", { name: "Change" }).click();
+    const change = row.locator(".articles-card-form");
+    await expect(change.getByRole("group", { name: "How does this declaration match the passage?" }).getByRole("radio")).toHaveCount(6);
+    await expect(change.getByRole("radio", { name: "Part" })).toBeChecked();
+    await expect(change.getByRole("radio", { name: "Part" })).toBeFocused();
+    await expect(change.locator(".articles-seg-hint")).toHaveText("States one part of it.");
+    await page.keyboard.press("ArrowLeft");
+    await expect(change.getByRole("radio", { name: "Special case" })).toBeChecked();
+    await change.locator("label", { hasText: "More general" }).click();
+    await expect(change.locator(".articles-seg-hint")).toHaveText("States a more general result, which implies it.");
+    await change.getByRole("button", { name: "Save change" }).click();
+    await expect(row.locator(".articles-tag-msg")).toHaveText("Answered by the test.");
+    // The request the Change form always sent, for this choice.
+    expect(posts).toHaveLength(1);
+    expect(Object.keys(posts[0]).sort()).toEqual(["base_version", "campaign", "declaration", "library", "pageid", "passage_key", "relation"]);
+    expect(posts[0]).toMatchObject({ pageid: 1003, library: "mathlib", declaration: "Gadget.connected", relation: "broadMatch", base_version: 0 });
+    expect(errors.filter((e) => !e.includes("409"))).toEqual([]);
+  });
 });
 
 // ---- phase 1: statements, cut and not checked ------------------------------------------------
@@ -2110,7 +2159,10 @@ test.describe("a statement-only article", () => {
     const control = shown.locator("details.articles-act > summary");
     await expect(control).toHaveText("Add the first Lean declaration…");
     await control.click();
-    await expect(shown.getByRole("button", { name: "Tag this passage" })).toBeVisible();
+    // With nothing to confirm, the control opens straight onto the form, its field focused.
+    await expect(shown.getByRole("form", { name: "Add a Lean link" })).toBeVisible();
+    await expect(shown.locator(".articles-tag-open")).toHaveCount(0);
+    await expect(shown.getByRole("combobox", { name: "Declaration" })).toBeFocused();
     await expectNoSeriousViolations(page);
     expect(errors).toEqual([]);
   });
@@ -2134,10 +2186,12 @@ test.describe("a statement-only article", () => {
     const shown = panelPassage(page);
     await expect(shown).toHaveAttribute("id", "atlr-pp-a1b2c3d4");
     await shown.locator("details.articles-act > summary").click();
-    await shown.getByRole("button", { name: "Tag this passage" }).click();
     const form = shown.locator(".articles-tag-form");
     await form.locator("input[name=declaration]").fill("Sprocket.made_up_decl");
-    await form.getByRole("button", { name: "Save tag" }).click();
+    // A name no index knows is still saved; the form asks which library it is in.
+    await expect(form.locator(".articles-tag-libline")).toHaveText("Not in WikiLean’s index (Mathlib, Lean core, Batteries). Choose its library.");
+    await form.getByLabel("Library").selectOption("tauceti");
+    await form.getByRole("button", { name: "Save link" }).click();
     // The server asks for the licence; the box is in the panel, outside the hidden index, and
     // above the passage.
     const agreement = page.locator("#articles-cc0");
@@ -2146,11 +2200,173 @@ test.describe("a statement-only article", () => {
     expect(await agreement.evaluate((box) => !(box as unknown as { closest: (s: string) => unknown }).closest("#atlr-index"))).toBe(true);
     await expect(page.locator("#articles-cc0-msg")).toHaveText("Please agree to the licence above, then press Save again.");
     await agreement.locator("#articles-cc0-box").check();
-    await form.getByRole("button", { name: "Save tag" }).click();
+    await form.getByRole("button", { name: "Save link" }).click();
     await expect(form.locator(".articles-tag-msg")).toHaveText("Answered by the test.");
     expect(posts).toHaveLength(2);
     expect(posts[0].cc0).toBeUndefined();
-    expect(posts[1]).toMatchObject({ cc0: true, declaration: "Sprocket.made_up_decl" });
+    expect(posts[1]).toMatchObject({ cc0: true, declaration: "Sprocket.made_up_decl", library: "tauceti" });
+  });
+
+  // ---- "Add a Lean link" (2026-12-10): declaration first, suggestions from the declaration index --
+  //
+  // The harness serves a made-up index (e2e/server.ts DECL_FIXTURE) in the shape build-public
+  // ships, so these run against the same static files the site serves, with no endpoint of their own.
+  const signInFresh = async (page: Page, label: string) => {
+    const name = `${label} ${Date.now()} ${Math.random().toString(36).slice(2, 8)}`;
+    await page.goto(`/api/auth/dev-login?name=${encodeURIComponent(name)}&returnTo=${encodeURIComponent(SPROCKET)}`);
+    await expect(page).toHaveURL(new RegExp(`${SPROCKET}$`));
+  };
+  const openForm = async (page: Page, hex: string) => {
+    await page.locator(`#atlr-article mark.atl[data-p="${hex}"]`).click();
+    const shown = panelPassage(page);
+    await expect(shown).toHaveAttribute("id", `atlr-pp-${hex}`);
+    await shown.locator("details.articles-act > summary").click();
+    const form = shown.locator(".articles-tag-form");
+    await expect(form.getByRole("combobox", { name: "Declaration" })).toBeFocused();
+    return form;
+  };
+
+  test("the form opens on its field and suggests declarations with their libraries; a pick fills the library", async ({ page }) => {
+    test.setTimeout(120_000);
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: width > 600 ? 900 : 844 });
+      const errors = collectPageErrors(page);
+      await signInFresh(page, `Suggest ${width}`);
+      const form = await openForm(page, "b2c3d4e5");
+      const field = form.getByRole("combobox", { name: "Declaration" });
+      await expect(field).toBeFocused();
+      await expect(form.getByLabel("Library")).toBeHidden();
+      // By whole-name prefix: each suggestion names its library, read off its module's roots.
+      await page.keyboard.type("Sprocket.bal");
+      const list = form.getByRole("listbox", { name: "Suggested declarations" });
+      await expect(list.getByRole("option")).toHaveText(["Sprocket.balanced_cogMathlib", "Sprocket.balanced_cog_finiteMathlib"]);
+      await expect(field).toHaveAttribute("aria-expanded", "true");
+      await page.keyboard.press("ArrowDown");
+      await expect(list.getByRole("option").first()).toHaveAttribute("aria-selected", "true");
+      await expect(field).toHaveAttribute("aria-activedescendant", "tagsugg-b2c3d4e5-0");
+      // Enter picks the highlighted suggestion; it does not save.
+      await page.keyboard.press("Enter");
+      await expect(field).toHaveValue("Sprocket.balanced_cog");
+      await expect(list).toBeHidden();
+      await expect(form.locator(".articles-tag-libline")).toHaveText("In Mathlib · Mathlib.Mechanics.Sprocket");
+      await expect(form.getByLabel("Library")).toBeHidden();
+      await expect(form.getByLabel("Library")).toHaveValue("mathlib");
+      // By the name's last segment, from the suffix index.
+      await field.fill("");
+      await page.keyboard.type("cog_we");
+      await expect(list.getByRole("option")).toHaveText(["Sprocket.cog_weight_eqBatteries"]);
+      await list.getByRole("option").first().click();
+      await expect(form.getByLabel("Library")).toHaveValue("batteries");
+      // A module no library of the universe claims: no guess, the picker asks.
+      await field.fill("");
+      await page.keyboard.type("Sprocket.gho");
+      await expect(list.getByRole("option")).toHaveText(["Sprocket.ghost_coglibrary unknown"]);
+      await expect(list.locator(".articles-tag-option-lib")).toHaveAttribute("title", "Aesop.Sprocket");
+      await page.keyboard.press("ArrowDown");
+      await page.keyboard.press("Enter");
+      await expect(form.locator(".articles-tag-libline")).toHaveText("Indexed in Aesop.Sprocket, which no library here claims: choose its library.");
+      await expect(form.getByLabel("Library")).toBeVisible();
+      await expect(form.getByLabel("Library")).toHaveValue("");
+      // A name with the characters a page must escape is text, never markup.
+      await field.fill("");
+      await page.keyboard.type("Sprocket.«odd");
+      await expect(list.locator("code")).toHaveText(['Sprocket.«odd<&"cog»']);
+      await expect(list.locator("li *:not(code):not(span):not(b)")).toHaveCount(0);
+      // Esc closes the list first, then the form.
+      await page.keyboard.press("Escape");
+      await expect(list).toBeHidden();
+      await expect(form).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(panelPassage(page).locator("details.articles-act")).not.toHaveAttribute("open", "");
+      await expect(panelPassage(page).locator("details.articles-act > summary")).toBeFocused();
+      expect(errors).toEqual([]);
+    }
+  });
+
+  test("errors show beside their field, Enter saves, the new link shows at once, and Undo takes it off", async ({ page }) => {
+    test.setTimeout(120_000);
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: width > 600 ? 900 : 844 });
+      const errors = collectPageErrors(page);
+      await signInFresh(page, `Undo ${width}`);
+      const posts: Array<{ path: string; body: Record<string, unknown> }> = [];
+      page.on("request", (request) => {
+        if (request.method() === "POST" && new URL(request.url()).pathname.startsWith("/api/articles/tag")) {
+          posts.push({ path: new URL(request.url()).pathname, body: JSON.parse(request.postData() ?? "{}") as Record<string, unknown> });
+        }
+      });
+      const form = await openForm(page, "c3d4e5f6");
+      const field = form.getByRole("combobox", { name: "Declaration" });
+      // Enter with nothing typed: the error is beside the field, which says it is invalid.
+      await page.keyboard.press("Enter");
+      await expect(form.locator("#tagdecl-err-c3d4e5f6")).toHaveText("Name the Lean declaration first.");
+      await expect(field).toHaveAttribute("aria-invalid", "true");
+      await expect(field).toBeFocused();
+      await page.keyboard.type("Sprocket.made up");
+      await expect(field).not.toHaveAttribute("aria-invalid", "true");
+      await page.keyboard.press("Enter");
+      await expect(form.locator("#tagdecl-err-c3d4e5f6")).toHaveText("A Lean name has no spaces and no empty part between dots.");
+      // A name no index knows is never refused; the library is asked for beside the picker.
+      const decl = `Sprocket.made_up_${Date.now()}_${width}`;
+      await field.fill(decl);
+      await expect(form.locator(".articles-tag-libline")).toHaveText("Not in WikiLean’s index (Mathlib, Lean core, Batteries). Choose its library.");
+      await field.press("Enter");
+      await expect(form.locator("#taglib-err-c3d4e5f6")).toHaveText("Choose the library this declaration is in.");
+      await expect(form.getByLabel("Library")).toBeFocused();
+      expect(posts).toEqual([]);
+      await form.getByLabel("Library").selectOption("tauceti");
+      await expect(form.locator("#taglib-err-c3d4e5f6")).toBeHidden();
+      // How it matches: a segment, and its meaning in the one hint line.
+      const segments = form.getByRole("group", { name: "How it matches" }).getByRole("radio");
+      await expect(segments).toHaveCount(6);
+      await expect(form.getByRole("radio", { name: "Exact" })).toBeChecked();
+      await form.locator("label", { hasText: "Special case" }).click();
+      await expect(form.getByRole("radio", { name: "Special case" })).toBeChecked();
+      await expect(form.locator(".articles-seg-hint")).toHaveText("States a special case of it.");
+      // The note is behind "Add a note", with its licence line only when it is open.
+      await expect(form.getByText("No Lean source")).toBeHidden();
+      await form.getByRole("button", { name: "Add a note" }).click();
+      await expect(form.getByLabel("Note")).toBeFocused();
+      await expect(form.getByText("No Lean source")).toBeVisible();
+      await page.keyboard.type("Only for finite cogs.");
+      // Saving: the licence first (a person of their own), then the link.
+      await field.press("Enter");
+      await expect(page.locator("#articles-cc0")).toBeVisible();
+      await page.locator("#articles-cc0-box").check();
+      await form.getByRole("button", { name: "Save link" }).click();
+      const shown = panelPassage(page);
+      const card = shown.locator(".articles-card.is-new");
+      await expect(card).toHaveCount(1);
+      await expect(card.locator(".articles-decl")).toHaveText(decl);
+      await expect(card.locator(".articles-rel-word")).toHaveText("special case");
+      await expect(card.getByRole("button", { name: "Undo" })).toBeFocused();
+      await expect(card.locator(".articles-tag-saved")).toContainText("Saved");
+      await expect(shown.locator(".articles-p-head + .articles-overlay-line")).toContainText("With community edits:");
+      await expect(page.locator("#articles-cc0")).toBeHidden();
+      // The request is the one the form always sent, for these choices.
+      expect(posts.map((p) => p.path)).toEqual(["/api/articles/tag", "/api/articles/tag"]);
+      expect(posts[1].body).toEqual({
+        pageid: 1005, campaign: "run:cut-fixture-2026-11", passage_key: posts[0].body.passage_key,
+        library: "tauceti", declaration: decl, relation: "narrowMatch", note: "Only for finite cogs.", cc0: true,
+      });
+      // Undo removes it, on the server too: a reload shows it among the removed links, not the live ones.
+      await card.getByRole("button", { name: "Undo" }).click();
+      await expect(card).toHaveCount(0);
+      await expect(shown).toHaveAttribute("data-status", "not_checked");
+      await expect(shown.locator(".articles-p-head + .articles-overlay-line")).toHaveCount(0);
+      expect(posts).toHaveLength(3);
+      expect(posts[2].path).toMatch(/^\/api\/articles\/tag\/[0-9a-f]{64}\/state$/);
+      expect(posts[2].body).toEqual({
+        pageid: 1005, campaign: "run:cut-fixture-2026-11", state: "removed", reason: "Undone by its author right after saving.", base_version: 1,
+      });
+      // The address carries the passage (#p-…), so the reloaded reader opens on it.
+      await page.reload();
+      await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-c3d4e5f6");
+      await expect(panelPassage(page).locator(".articles-cards:not(.is-removed) .articles-decl", { hasText: decl })).toHaveCount(0);
+      await expect(panelPassage(page).locator(".articles-removed .articles-decl", { hasText: decl })).toHaveCount(1);
+      // The one refusal is the licence the first save asks for.
+      expect(errors.filter((e) => !/403/.test(e))).toEqual([]);
+    }
   });
 
   test("the keyboard selects a statement, steps and goes back", async ({ page }) => {

@@ -240,8 +240,11 @@
 
     // The CC0 checkbox and, where one is configured, the Turnstile token. Both
     // are asked for once — at a person's first edit — and never again.
+    // Once a save has gone through, the licence (and the check) are on file: later saves on
+    // this page send neither, as they would after a reload.
+    var agreed = false;
     var agreement = function () {
-      if (!cc0Box) return {};
+      if (!cc0Box || agreed) return {};
       var box = document.getElementById("articles-cc0-box");
       var out = {};
       if (box && box.checked) out.cc0 = true;
@@ -264,7 +267,10 @@
       if (msgEl) msgEl.textContent = "Waiting for the agreement above.";
     };
 
-    var postTag = function (url, body, msgEl, buttons) {
+    // `hooks` (optional): onSaved(data) replaces the reload, for a save the page can show in
+    // place; onRefused(status, data) may take a refusal (true when it did) to show it beside
+    // the field it is about.
+    var postTag = function (url, body, msgEl, buttons, hooks) {
       Array.prototype.forEach.call(buttons || [], function (b) { b.disabled = true; });
       if (msgEl) msgEl.textContent = "Saving…";
       var payload = {};
@@ -281,12 +287,20 @@
       }).then(function (r) {
         Array.prototype.forEach.call(buttons || [], function (b) { b.disabled = false; });
         if (r.res.ok && r.data && r.data.ok) {
+          // The licence is on file now: its box has done its work.
+          agreed = true;
+          if (cc0Box) cc0Box.hidden = true;
+          if (hooks && hooks.onSaved && hooks.onSaved(r.data) !== false) return;
           if (msgEl) msgEl.textContent = "Saved. Reloading…";
           window.location.reload();
           return;
         }
         if (r.data && (r.data.cc0_required || r.data.turnstile_required)) {
           askAgreement(r.data, msgEl);
+          return;
+        }
+        if (hooks && hooks.onRefused && hooks.onRefused(r.res.status, r.data || {})) {
+          if (msgEl) msgEl.textContent = "";
           return;
         }
         if (msgEl) {
@@ -298,41 +312,584 @@
       });
     };
 
-    // "Tag this passage": the server-rendered form, shown on demand.
-    Array.prototype.forEach.call(article.querySelectorAll(".articles-tag"), function (wrap) {
-      var open = wrap.querySelector(".articles-tag-open");
-      var form = wrap.querySelector(".articles-tag-form");
-      if (!open || !form) return;
-      var msg = form.querySelector(".articles-tag-msg");
-      var cancel = form.querySelector(".articles-tag-cancel");
-      var show = function (on) {
-        form.hidden = !on;
-        open.setAttribute("aria-expanded", on ? "true" : "false");
-        if (on) {
-          var first = form.querySelector("select, input");
-          if (first) first.focus();
-        } else {
-          open.focus();
+    // ---- "Add a Lean link": the server-rendered form, declaration first ----
+    //
+    // Suggestions come from what the site already serves, with no endpoint of their own: the
+    // declarations this page links (each with its library), and the static declaration index
+    // build-public ships for /decl — /assets/decl-index by whole-name prefix and
+    // /assets/suffix-index by the name's last segment. That index is doc-gen4's Mathlib build,
+    // so it holds Lean core and Batteries too. An entry names a module; the article's universe
+    // gives each library its Lake module roots (the Library picker's data-roots), and the longest
+    // root that holds the module names its library: worker/wikilean/store.py module_library, the
+    // same rule. A name nothing knows is still saved — the other libraries are not indexed — and
+    // the picker asks which library it is in.
+    var makeIndex = function (base) {
+      var manifest = null;
+      var shards = {};
+      return {
+        manifest: function () {
+          if (!manifest) {
+            manifest = fetch(base + "manifest.json", { credentials: "same-origin" })
+              .then(function (res) { return res.ok ? res.json() : null; })
+              .then(function (m) { return m && m.shards && typeof m.shards === "object" ? m : null; })
+              .catch(function () { return null; });
+          }
+          return manifest;
+        },
+        shard: function (key) {
+          if (!Object.prototype.hasOwnProperty.call(shards, key)) {
+            shards[key] = fetch(base + encodeURIComponent(key) + ".json", { credentials: "same-origin" })
+              .then(function (res) { return res.ok ? res.json() : null; })
+              .catch(function () { return null; });
+          }
+          return shards[key];
         }
       };
-      open.addEventListener("click", function () { show(form.hidden); });
+    };
+    var declIndex = makeIndex("/assets/decl-index/");
+    var suffixIndex = makeIndex("/assets/suffix-index/");
+    // The index's shard-key rule (wiki/src/decl.ts declShardKey): lowercase [a-z0-9], "_" else.
+    var keyChar = function (ch) { var l = ch.toLowerCase(); return /[a-z0-9]/.test(l) ? l : "_"; };
+    var norm = function (s) { var k = ""; for (var i = 0; i < s.length; i++) k += keyChar(s[i]); return k; };
+    // The one shard that holds a name (decl.ts declShardFor, with its upward padded retry).
+    var shardFor = function (m, name) {
+      var maxLen = (m.scheme && m.scheme.max_len) || 2;
+      var padded = function (len) { var k = norm(name.slice(0, len)); while (k.length < len) k += "_"; return k; };
+      for (var len = Math.min(maxLen, Math.max(name.length, 2)); len >= 2; len--) {
+        if (m.shards[padded(len)] !== undefined) return padded(len);
+      }
+      for (var up = Math.max(name.length, 2) + 1; up <= maxLen; up++) {
+        if (m.shards[padded(up)] !== undefined) return padded(up);
+      }
+      return null;
+    };
+    // Every shard that may hold a name starting with `prefix`: the one leaf that covers it, or
+    // the leaves under it — and none while there are more than four (type a little more).
+    var shardsUnder = function (m, prefix) {
+      var key = norm(prefix);
+      if (key.length < 2) return [];
+      var keys = Object.keys(m.shards);
+      for (var i = 0; i < keys.length; i++) if (key.indexOf(keys[i]) === 0) return [keys[i]];
+      var under = keys.filter(function (k) { return k.indexOf(key) === 0; });
+      return under.length > 4 ? [] : under;
+    };
+    var lastSegment = function (name) { var cut = name.lastIndexOf("."); return cut === -1 ? name : name.slice(cut + 1); };
+    var pairs = function (bucket) {
+      var list = Array.isArray(bucket) ? bucket : (bucket && Array.isArray(bucket.entries) ? bucket.entries : []);
+      return list.filter(function (p) { return Array.isArray(p) && typeof p[0] === "string" && typeof p[1] === "string"; });
+    };
+    var findExact = function (list, name) {
+      var lo = 0, hi = list.length - 1;
+      while (lo <= hi) {
+        var mid = (lo + hi) >> 1;
+        var d = list[mid] && list[mid][0];
+        if (d === name) return typeof list[mid][1] === "string" ? list[mid][1] : null;
+        if (d < name) lo = mid + 1; else hi = mid - 1;
+      }
+      return null;
+    };
+    // The declarations this page already links, each with its library.
+    var pageNames = function () {
+      var out = [];
+      Array.prototype.forEach.call(article.querySelectorAll("[data-declaration][data-library]"), function (node) {
+        var name = node.getAttribute("data-declaration"), lib = node.getAttribute("data-library");
+        if (name && lib) out.push({ name: name, lib: lib, module: "", page: true });
+      });
+      return out;
+    };
+    // The longest module root that holds a module names its library (or none does).
+    var libraryOf = function (select, module) {
+      if (!module) return "";
+      var best = "", bestLen = 0;
+      Array.prototype.forEach.call(select.options, function (option) {
+        if (!option.value) return;
+        (option.getAttribute("data-roots") || "").split(/\s+/).forEach(function (root) {
+          var strict = /\.\+$/.test(root);
+          var bare = strict || /\.\*$/.test(root) ? root.slice(0, -2) : root;
+          if (!bare) return;
+          if ((module.indexOf(bare + ".") === 0 || (module === bare && !strict)) && bare.length > bestLen) {
+            best = option.value;
+            bestLen = bare.length;
+          }
+        });
+      });
+      return best;
+    };
+    var libraryLabel = function (select, id) {
+      for (var i = 0; i < select.options.length; i++) if (select.options[i].value === id) return select.options[i].textContent;
+      return id;
+    };
+    var NAME_SHAPE = /^[^\s.]+(?:\.[^\s.]+)*$/;
+    var MAX_SUGGESTIONS = 8;
+
+    // What the index and the page say of one exact name: the libraries it is in, its module,
+    // and whether the index could be read at all.
+    var resolveName = function (select, name) {
+      var libs = [];
+      pageNames().forEach(function (n) { if (n.name === name && libs.indexOf(n.lib) === -1) libs.push(n.lib); });
+      return declIndex.manifest().then(function (m) {
+        if (!m) return { libs: libs, module: "", indexed: false };
+        var key = shardFor(m, name);
+        return (key === null ? Promise.resolve([]) : declIndex.shard(key)).then(function (list) {
+          if (!Array.isArray(list)) return { libs: libs, module: "", indexed: false };
+          var module = findExact(list, name) || "";
+          var lib = libraryOf(select, module);
+          if (lib && libs.indexOf(lib) === -1) libs.push(lib);
+          return { libs: libs, module: module, indexed: true };
+        });
+      });
+    };
+
+    // Suggestions for what has been typed: the page's own links by substring, then the index by
+    // whole-name prefix and by last-segment prefix. Exact first, then the page's, then shorter.
+    var suggest = function (select, typed) {
+      var q = typed.toLowerCase();
+      var seen = {};
+      var out = [];
+      var add = function (name, module, lib, rank) {
+        var id = name + "\u0000" + lib;
+        if (seen[id] !== undefined) { if (rank < out[seen[id]].rank) out[seen[id]].rank = rank; return; }
+        seen[id] = out.length;
+        out.push({ name: name, module: module, lib: lib, rank: name === typed ? 0 : rank });
+      };
+      pageNames().forEach(function (n) { if (n.name.toLowerCase().indexOf(q) !== -1) add(n.name, "", n.lib, 1); });
+      if (typed.length < 3) return Promise.resolve(out);
+      var seg = lastSegment(typed);
+      var whole = declIndex.manifest().then(function (m) {
+        if (!m) return;
+        return Promise.all(shardsUnder(m, typed).map(declIndex.shard)).then(function (lists) {
+          lists.forEach(function (list) {
+            if (!Array.isArray(list)) return;
+            for (var i = 0, n = 0; i < list.length && n < 60; i++) {
+              var p = list[i];
+              if (!Array.isArray(p) || typeof p[0] !== "string" || p[0].toLowerCase().indexOf(q) !== 0) continue;
+              add(p[0], String(p[1] || ""), libraryOf(select, String(p[1] || "")), 2);
+              n++;
+            }
+          });
+        });
+      });
+      var bySegment = seg.length < 2 ? Promise.resolve() : suffixIndex.manifest().then(function (m) {
+        if (!m) return;
+        var segKey = norm(seg), segLow = seg.toLowerCase();
+        return Promise.all(shardsUnder(m, seg).map(suffixIndex.shard)).then(function (shards) {
+          shards.forEach(function (shard) {
+            if (!shard || typeof shard !== "object") return;
+            var n = 0;
+            Object.keys(shard).forEach(function (bucket) {
+              if (n >= 60 || bucket.indexOf(segKey) !== 0) return;
+              pairs(shard[bucket]).forEach(function (p) {
+                if (n >= 60) return;
+                if (lastSegment(p[0]).toLowerCase().indexOf(segLow) !== 0 || p[0].toLowerCase().indexOf(q) === -1) return;
+                add(p[0], p[1], libraryOf(select, p[1]), 3);
+                n++;
+              });
+            });
+          });
+        });
+      });
+      return Promise.all([whole, bySegment]).then(function () {
+        out.sort(function (a, b) { return a.rank - b.rank || a.name.length - b.name.length || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0); });
+        return out.slice(0, MAX_SUGGESTIONS);
+      });
+    };
+
+    // A declaration's name as the cards write it: the namespace faint, the last segment bold.
+    var declCode = function (name) {
+      var code = el("code", "articles-decl");
+      var cut = name.lastIndexOf(".");
+      if (cut > 0) code.appendChild(el("span", "articles-ns", name.slice(0, cut + 1)));
+      code.appendChild(el("b", null, cut > 0 ? name.slice(cut + 1) : name));
+      return code;
+    };
+
+    // A passage's shown status, after a save the page shows in place (and back, after Undo):
+    // its line's word, the "With community edits" line beside the published status, and the
+    // article's own highlights and the panel's row, as the server renders them after a reload.
+    var showStatus = function (passage, status, marks) {
+      var sealed = passage.getAttribute("data-sealed") || "";
+      var hex = passage.getAttribute("data-p") || (passage.id || "").replace(/^p-/, "");
+      passage.setAttribute("data-status", status);
+      var meta = passage.querySelector(".articles-p-meta");
+      var word = meta && meta.querySelector(".articles-p-st");
+      var info = STATUS[status] || { label: statusPlural(status), icon: "" };
+      if (status === "not_checked" && sealed === "not_checked") {
+        if (word) {
+          var next = word.nextSibling;
+          if (next && next.nodeType === 3) next.remove();
+          word.remove();
+        }
+      } else if (meta) {
+        if (!word) {
+          word = el("span", "articles-p-st");
+          if (meta.firstChild) meta.insertBefore(document.createTextNode(" · "), meta.firstChild);
+          meta.insertBefore(word, meta.firstChild);
+        }
+        word.setAttribute("data-status", status);
+        word.textContent = "";
+        var icon = el("span", "articles-ico", info.icon || "");
+        icon.setAttribute("aria-hidden", "true");
+        word.appendChild(icon);
+        word.appendChild(document.createTextNode(info.label || status));
+      }
+      var line = passage.querySelector(".articles-p-head + .articles-overlay-line");
+      if (status !== sealed && STATUS[sealed]) {
+        if (!line) {
+          line = el("p", "articles-overlay-line");
+          var head = passage.querySelector(".articles-p-head");
+          if (head) head.parentNode.insertBefore(line, head.nextSibling);
+        }
+        line.textContent = "With community edits: " + (info.label || status) + ". As published it is " + STATUS[sealed].label + ".";
+      } else if (line) {
+        line.remove();
+      }
+      if (!hex) return;
+      Array.prototype.forEach.call(document.querySelectorAll('mark.atl[data-p="' + hex + '"], .atlr-row[data-p="' + hex + '"], .atlr-row[data-p="' + hex + '"] .atlr-swatch'), function (node) {
+        node.setAttribute("data-status", marks && marks.has(node) ? marks.get(node) : status);
+      });
+    };
+    var statusMarks = function (passage) {
+      var hex = passage.getAttribute("data-p") || (passage.id || "").replace(/^p-/, "");
+      var saved = new Map();
+      if (hex) {
+        Array.prototype.forEach.call(document.querySelectorAll('mark.atl[data-p="' + hex + '"], .atlr-row[data-p="' + hex + '"], .atlr-row[data-p="' + hex + '"] .atlr-swatch'), function (node) {
+          saved.set(node, node.getAttribute("data-status"));
+        });
+      }
+      return saved;
+    };
+
+    Array.prototype.forEach.call(article.querySelectorAll(".articles-tag"), function (wrap) {
+      var form = wrap.querySelector(".articles-tag-form");
+      if (!form) return;
+      var open = wrap.querySelector(".articles-tag-open");
+      // With no button, the passage's one control opens straight onto the form.
+      var fold = open ? null : wrap.closest("details.articles-act");
+      var msg = form.querySelector(".articles-tag-msg");
+      var cancel = form.querySelector(".articles-tag-cancel");
+      var input = form.querySelector('[name="declaration"]');
+      var list = form.querySelector(".articles-tag-suggest");
+      var select = form.querySelector('[name="library"]');
+      var libBox = form.querySelector(".articles-tag-lib");
+      var libLine = form.querySelector(".articles-tag-libline");
+      var declErr = input ? document.getElementById(input.id.replace("tagdecl-", "tagdecl-err-")) : null;
+      var libErr = select ? document.getElementById(select.id.replace("taglib-", "taglib-err-")) : null;
+      var hint = form.querySelector(".articles-seg-hint");
+      var addNote = form.querySelector(".articles-tag-addnote");
+      var noteBox = form.querySelector(".articles-tag-note");
+      var note = form.querySelector('[name="note"]');
+      var passage = wrap.closest(".articles-passage");
+      if (!input || !list || !select || !libBox || !libLine) return;
+      // What a save or an Undo did, for a screen reader: outside the passage's control, which
+      // closes after a save, so the region is never inside hidden content.
+      var done = el("p", "articles-sr articles-tag-done");
+      done.setAttribute("role", "status");
+      (wrap.closest(".articles-p-foot") || wrap).appendChild(done);
+      var picked = false; // the person chose the library in the picker themselves
+      var active = -1;
+      var shown = [];
+      var token = 0;
+
+      var setError = function (field, box, text) {
+        if (!box) { if (msg) msg.textContent = text; return; }
+        box.textContent = text;
+        box.hidden = !text;
+        if (text) field.setAttribute("aria-invalid", "true"); else field.removeAttribute("aria-invalid");
+      };
+      var clearErrors = function () { setError(input, declErr, ""); setError(select, libErr, ""); if (msg) msg.textContent = ""; };
+      var closeList = function () {
+        list.hidden = true;
+        list.textContent = "";
+        shown = [];
+        active = -1;
+        input.setAttribute("aria-expanded", "false");
+        input.removeAttribute("aria-activedescendant");
+      };
+      var mark = function (i) {
+        active = i;
+        Array.prototype.forEach.call(list.children, function (li, j) { li.setAttribute("aria-selected", j === i ? "true" : "false"); });
+        if (i >= 0 && list.children[i]) {
+          input.setAttribute("aria-activedescendant", list.children[i].id);
+          if (list.children[i].scrollIntoView) list.children[i].scrollIntoView({ block: "nearest" });
+        } else {
+          input.removeAttribute("aria-activedescendant");
+        }
+      };
+      // The library line and the picker, from what is known of the exact name typed.
+      var applyName = function (name, known) {
+        if (!name) { libLine.textContent = ""; libBox.hidden = true; if (!picked) select.value = ""; return; }
+        if (known.libs.length === 1) {
+          select.value = known.libs[0];
+          picked = false;
+          libBox.hidden = true;
+          setError(select, libErr, "");
+          libLine.textContent = "In " + libraryLabel(select, known.libs[0]) + (known.module ? " · " + known.module : "");
+          return;
+        }
+        if (!picked) select.value = "";
+        if (known.libs.length > 1) {
+          libLine.textContent = "This name is in more than one library: choose which.";
+          libBox.hidden = false;
+        } else if (known.module) {
+          libLine.textContent = "Indexed in " + known.module + ", which no library here claims: choose its library.";
+          libBox.hidden = false;
+        } else if (shown.length && !known.exactOnly) {
+          // Still typing towards a suggestion: say nothing yet.
+          libLine.textContent = "";
+        } else if (!known.indexed) {
+          libLine.textContent = "WikiLean cannot check this name here. Choose its library.";
+          libBox.hidden = false;
+        } else {
+          libLine.textContent = "Not in WikiLean’s index (Mathlib, Lean core, Batteries). Choose its library.";
+          libBox.hidden = false;
+        }
+      };
+      var render = function (items) {
+        list.textContent = "";
+        shown = items;
+        active = -1;
+        items.forEach(function (item, i) {
+          var li = el("li", "articles-tag-option");
+          li.id = list.id + "-" + i;
+          li.setAttribute("role", "option");
+          li.setAttribute("aria-selected", "false");
+          li.appendChild(declCode(item.name));
+          var where = el("span", "articles-tag-option-lib", item.lib ? libraryLabel(select, item.lib) : "library unknown");
+          if (item.module) where.title = item.module;
+          li.appendChild(where);
+          li.addEventListener("mousedown", function (e) { e.preventDefault(); });
+          li.addEventListener("click", function () { pick(i); });
+          list.appendChild(li);
+        });
+        list.hidden = items.length === 0;
+        input.setAttribute("aria-expanded", items.length ? "true" : "false");
+        input.removeAttribute("aria-activedescendant");
+      };
+      var lookup = function () {
+        var typed = input.value.trim();
+        var mine = ++token;
+        if (!typed) { closeList(); applyName("", null); return Promise.resolve(); }
+        return Promise.all([suggest(select, typed), resolveName(select, typed)]).then(function (got) {
+          if (mine !== token) return;
+          // An exact match alone is no list to choose from.
+          var items = got[0].filter(function (item) { return !(item.name === typed && got[0].length === 1); });
+          if (document.activeElement === input) render(items); else closeList();
+          applyName(typed, got[1]);
+        });
+      };
+      var pick = function (i) {
+        var item = shown[i];
+        if (!item) return;
+        input.value = item.name;
+        closeList();
+        setError(input, declErr, "");
+        ++token;
+        resolveName(select, item.name).then(function (known) {
+          if (item.lib && known.libs.indexOf(item.lib) === -1) known.libs.push(item.lib);
+          known.module = known.module || item.module;
+          known.exactOnly = true;
+          applyName(item.name, known);
+        });
+        input.focus();
+      };
+      var timer = null;
+      input.addEventListener("input", function () {
+        setError(input, declErr, "");
+        // A library filled in for the name before this one is not this one's.
+        if (!picked) select.value = "";
+        clearTimeout(timer);
+        timer = setTimeout(lookup, 120);
+      });
+      input.addEventListener("keydown", function (e) {
+        if (e.key === "ArrowDown" && shown.length) { e.preventDefault(); mark(Math.min(shown.length - 1, active + 1)); }
+        else if (e.key === "ArrowUp" && shown.length) { e.preventDefault(); mark(Math.max(-1, active - 1)); }
+        else if (e.key === "Enter" && !list.hidden && active >= 0) { e.preventDefault(); pick(active); }
+        else if (e.key === "Escape" && !list.hidden) { e.preventDefault(); e.stopPropagation(); closeList(); }
+      });
+      input.addEventListener("blur", function () { setTimeout(function () { if (document.activeElement !== input) closeList(); }, 150); });
+      select.addEventListener("change", function () { picked = select.value !== ""; setError(select, libErr, ""); });
+      Array.prototype.forEach.call(form.querySelectorAll('.articles-seg-row input[type="radio"]'), function (radio) {
+        radio.addEventListener("change", function () {
+          var label = form.querySelector('label[for="' + radio.id + '"]');
+          if (hint && label) hint.textContent = label.getAttribute("data-hint") || "";
+        });
+      });
+      if (addNote && noteBox && note) {
+        addNote.addEventListener("click", function () {
+          noteBox.hidden = false;
+          addNote.hidden = true;
+          addNote.setAttribute("aria-expanded", "true");
+          note.focus();
+        });
+      }
+      var reset = function () {
+        form.reset();
+        picked = false;
+        closeList();
+        clearErrors();
+        applyName("", null);
+        if (noteBox && addNote) { noteBox.hidden = true; addNote.hidden = false; addNote.setAttribute("aria-expanded", "false"); }
+        var exact = form.querySelector('.articles-seg-row input[value="exactMatch"]');
+        if (exact) exact.dispatchEvent(new Event("change"));
+      };
+      var show = function (on) {
+        if (fold) {
+          if (!on) { fold.open = false; var summary = fold.querySelector("summary"); if (summary) summary.focus(); }
+          return;
+        }
+        form.hidden = !on;
+        if (open) open.setAttribute("aria-expanded", on ? "true" : "false");
+        if (on) input.focus();
+        else if (open) open.focus();
+      };
+      if (open) open.addEventListener("click", function () { show(form.hidden); });
+      if (fold) fold.addEventListener("toggle", function () { if (fold.open) input.focus(); });
       if (cancel) cancel.addEventListener("click", function () { show(false); });
-      form.addEventListener("keydown", function (e) { if (e.key === "Escape") show(false); });
+      // Esc closes the form and nothing more: the reader's own Esc (back to the list) waits.
+      form.addEventListener("keydown", function (e) { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); show(false); } });
+
+      // The new link, shown in the passage at once, with an Undo that takes it back off.
+      var showSaved = function (data, body) {
+        var before = passage ? passage.getAttribute("data-status") : null;
+        var marks = passage ? statusMarks(passage) : null;
+        var card = el("article", "articles-card is-community is-new");
+        card.setAttribute("data-library", body.library);
+        card.setAttribute("data-relation", body.relation);
+        card.setAttribute("data-origin", "community");
+        card.setAttribute("data-state", "live");
+        var head = el("div", "articles-card-head");
+        var words = el("span", "articles-card-words");
+        var kind = form.querySelector('label[for="' + (form.querySelector('[name="relation"]:checked') || {}).id + '"]');
+        if (body.relation !== "exactMatch" && kind) {
+          var rel = el("span", "articles-rel-word", kind.textContent.toLowerCase());
+          rel.setAttribute("data-relation", body.relation);
+          words.appendChild(rel);
+          words.appendChild(document.createTextNode(" "));
+        }
+        words.appendChild(el("span", "articles-community-word", "community edit"));
+        head.appendChild(words);
+        card.appendChild(head);
+        var line = el("p", "articles-decl-line");
+        line.appendChild(declCode(body.declaration));
+        card.appendChild(line);
+        var detail = el("div", "articles-card-detail");
+        var facts = el("p", "articles-module");
+        facts.appendChild(el("span", "articles-lib-name", libraryLabel(select, body.library)));
+        facts.appendChild(document.createTextNode(" · no module or line: an editor named the declaration, not a place in the source."));
+        detail.appendChild(facts);
+        if (body.note) {
+          var noteLine = el("p", "articles-note");
+          noteLine.appendChild(el("span", "articles-k", "Note:"));
+          noteLine.appendChild(document.createTextNode(" " + body.note));
+          detail.appendChild(noteLine);
+        }
+        card.appendChild(detail);
+        var foot = el("div", "articles-card-foot articles-tag-saved");
+        foot.appendChild(el("span", null, "Saved"));
+        var dot = el("span", null, " · ");
+        dot.setAttribute("aria-hidden", "true");
+        foot.appendChild(dot);
+        var undo = el("button", "articles-tag-btn articles-tag-undo", "Undo");
+        undo.type = "button";
+        foot.appendChild(undo);
+        var undoMsg = el("span", "articles-tag-msg");
+        undoMsg.setAttribute("role", "status");
+        foot.appendChild(undoMsg);
+        card.appendChild(foot);
+        var cards = passage && passage.querySelector(":scope > .articles-cards");
+        if (passage && !cards) {
+          cards = el("div", "articles-cards");
+          var after = passage.querySelector(":scope > .articles-absence, :scope > .atlr-related, :scope > .articles-related-h, :scope > .articles-removed, :scope > .articles-coverage, :scope > .articles-p-foot");
+          passage.insertBefore(cards, after);
+        }
+        (cards || wrap).appendChild(card);
+        if (passage && typeof data.status === "string") showStatus(passage, data.status, null);
+        reset();
+        show(false);
+        done.textContent = "Saved " + body.declaration + ", in " + libraryLabel(select, body.library) + ".";
+        undo.focus();
+        var stateUrl = "/api/articles/tag/" + encodeURIComponent(data.pair_key) + "/state";
+        undo.addEventListener("click", function () {
+          postTag(stateUrl, {
+            pageid: pageid, campaign: campaign, state: "removed",
+            reason: "Undone by its author right after saving.", base_version: data.version
+          }, undoMsg, [undo], {
+            onSaved: function () {
+              card.remove();
+              if (cards && !cards.children.length) cards.remove();
+              if (passage && before) showStatus(passage, before, marks);
+              done.textContent = "Removed " + body.declaration + ".";
+              if (fold) { var summary = fold.querySelector("summary"); if (summary) summary.focus(); }
+              else if (open) open.focus();
+            }
+          });
+        });
+      };
+
       form.addEventListener("submit", function (e) {
         e.preventDefault();
-        var decl = form.querySelector('[name="declaration"]').value.trim();
-        if (!decl) { if (msg) msg.textContent = "Name the Lean declaration first."; return; }
-        postTag("/api/articles/tag", {
-          pageid: pageid,
-          campaign: campaign,
-          passage_key: wrap.getAttribute("data-passage-key"),
-          library: form.querySelector('[name="library"]').value,
-          declaration: decl,
-          relation: form.querySelector('[name="relation"]').value,
-          note: form.querySelector('[name="note"]').value.trim() || undefined
-        }, msg, form.querySelectorAll("button"));
+        clearErrors();
+        closeList();
+        var decl = input.value.trim();
+        if (!decl) { setError(input, declErr, "Name the Lean declaration first."); input.focus(); return; }
+        if (!NAME_SHAPE.test(decl) || /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(decl)) {
+          setError(input, declErr, "A Lean name has no spaces and no empty part between dots.");
+          input.focus();
+          return;
+        }
+        var library = select.value
+          ? Promise.resolve(select.value)
+          : resolveName(select, decl).then(function (known) {
+            applyName(decl, known);
+            return known.libs.length === 1 ? known.libs[0] : "";
+          });
+        library.then(function (lib) {
+          if (!lib) {
+            libBox.hidden = false;
+            setError(select, libErr, "Choose the library this declaration is in.");
+            select.focus();
+            return;
+          }
+          var body = {
+            pageid: pageid,
+            campaign: campaign,
+            passage_key: wrap.getAttribute("data-passage-key"),
+            library: lib,
+            declaration: decl,
+            relation: (form.querySelector('[name="relation"]:checked') || { value: "exactMatch" }).value,
+            note: (note && noteBox && !noteBox.hidden && note.value.trim()) || undefined
+          };
+          postTag("/api/articles/tag", body, msg, form.querySelectorAll("button"), {
+            onSaved: function (data) {
+              // A link this passage already shows (the pipeline's, or one somebody removed) was
+              // changed, not added: the page reloads to show it as the server merges it.
+              var key = typeof data.pair_key === "string" && /^[0-9a-f]{64}$/.test(data.pair_key) ? data.pair_key : "";
+              if (!key || !passage || passage.querySelector('[data-pair-key="' + key + '"]')) return false;
+              showSaved(data, body);
+              return true;
+            },
+            onRefused: function (status, data) {
+              var said = String(data.error || "");
+              if (status === 400 && /declaration/.test(said)) { setError(input, declErr, said); input.focus(); return true; }
+              if (status === 400 && /library/.test(said)) { libBox.hidden = false; setError(select, libErr, said); select.focus(); return true; }
+              return false;
+            }
+          });
+        });
       });
     });
+
+    // The match kinds of the page's own add form: value, word and hint.
+    var matchKinds = function () {
+      var out = [];
+      var row = article.querySelector(".articles-tag-form .articles-seg-row");
+      if (!row) return out;
+      Array.prototype.forEach.call(row.querySelectorAll('input[type="radio"]'), function (radio) {
+        var label = row.querySelector('label[for="' + radio.id + '"]');
+        if (label) out.push({ value: radio.value, word: label.textContent, hint: label.getAttribute("data-hint") || "" });
+      });
+      return out;
+    };
 
     // Per-card actions: change this link, say it is wrong, or put it back. A
     // coverage bundle's own actions carry a bundle key instead and are wired
@@ -355,7 +912,32 @@
           ? "How does this declaration match the passage?"
           : "Why is this link wrong? (required, at most 500 characters)");
         var field;
-        if (action === "change") {
+        var kinds = action === "change" ? matchKinds() : [];
+        if (action === "change" && kinds.length) {
+          // The add form's segmented control, its words and hints read off that form, so the
+          // two never name a match kind differently.
+          field = el("fieldset", "articles-seg");
+          label = el("legend", null, "How does this declaration match the passage?");
+          field.appendChild(label);
+          var segRow = el("div", "articles-seg-row");
+          var segHint = el("p", "articles-seg-hint");
+          kinds.forEach(function (kind) {
+            var radio = el("input");
+            radio.type = "radio";
+            radio.name = "relation";
+            radio.value = kind.value;
+            radio.id = "cardrel-" + key.slice(0, 12) + "-" + kind.value;
+            var word = el("label", null, kind.word);
+            word.setAttribute("for", radio.id);
+            word.title = kind.hint;
+            if (kind.value === box.getAttribute("data-relation")) { radio.checked = true; segHint.textContent = kind.hint; }
+            radio.addEventListener("change", function () { segHint.textContent = kind.hint; });
+            segRow.appendChild(radio);
+            segRow.appendChild(word);
+          });
+          field.appendChild(segRow);
+          field.appendChild(segHint);
+        } else if (action === "change") {
           field = document.createElement("select");
           [["exactMatch", "exact"], ["closeMatch", "close"], ["broadMatch", "more general"],
             ["narrowMatch", "special case"], ["hasPart", "part"], ["relatedMatch", "related"]].forEach(function (pair) {
@@ -370,7 +952,7 @@
           field.rows = 2;
         }
         field.id = "cardfield-" + key.slice(0, 12) + "-" + action;
-        label.setAttribute("for", field.id);
+        if (field.tagName !== "FIELDSET") label.setAttribute("for", field.id);
         var submit = el("button", "articles-tag-btn is-primary", action === "change" ? "Save change" : "Remove this link");
         submit.type = "submit";
         var cancel = el("button", "articles-tag-btn", "Cancel");
@@ -379,20 +961,21 @@
         var row = el("div", "articles-tag-buttons");
         row.appendChild(submit);
         row.appendChild(cancel);
-        form.appendChild(label);
+        if (field.tagName !== "FIELDSET") form.appendChild(label);
         form.appendChild(field);
         form.appendChild(row);
         form.addEventListener("keydown", function (e) { if (e.key === "Escape") closeForm(); });
         form.addEventListener("submit", function (e) {
           e.preventDefault();
           if (action === "change") {
+            var chosen = field.tagName === "FIELDSET" ? field.querySelector("input:checked") : field;
             postTag("/api/articles/tag", {
               pageid: pageid,
               campaign: campaign,
               passage_key: box.getAttribute("data-passage-key"),
               library: box.getAttribute("data-library"),
               declaration: box.getAttribute("data-declaration"),
-              relation: field.value,
+              relation: chosen ? chosen.value : box.getAttribute("data-relation"),
               note: box.getAttribute("data-note") || undefined,
               base_version: version
             }, msg, form.querySelectorAll("button"));
@@ -406,7 +989,7 @@
         });
         box.parentNode.appendChild(form);
         button.setAttribute("aria-expanded", "true");
-        field.focus();
+        (field.tagName === "FIELDSET" ? field.querySelector("input:checked") || field.querySelector("input") : field).focus();
       };
       Array.prototype.forEach.call(buttons, function (button) {
         var action = button.getAttribute("data-action");

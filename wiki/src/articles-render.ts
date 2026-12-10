@@ -58,8 +58,8 @@ import {
 import type { MergedArticle, MergedBundle, MergedLocation } from "./articles-overlay.js";
 
 // Asset versions: bump with any change to site/assets/articles.{css,js}.
-export const ARTICLES_CSS = "/assets/articles.css?v=24";
-export const ARTICLES_JS = "/assets/articles.js?v=16";
+export const ARTICLES_CSS = "/assets/articles.css?v=25";
+export const ARTICLES_JS = "/assets/articles.js?v=17";
 // The article reader (articlesReaderPage) and the view switch on its card list: bump with any
 // change to site/assets/articles-reader.{css,js}.
 export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=23";
@@ -1236,7 +1236,8 @@ export interface OverlayView {
   cc0Version: string;
   turnstileSiteKey: string | null;
   // The universe's libraries, for the picker: a tag may name only one of them.
-  libraries: Array<{ id: string; label: string }>;
+  // Each carries its Lake module roots, which say which library an indexed module is in.
+  libraries: Array<{ id: string; label: string; roots?: string[] }>;
 }
 
 interface CardContext {
@@ -1614,8 +1615,8 @@ function bundleForm(passage: ArticlesPassage, parts: MergedLocation[], ctx: Card
 </div>`;
 }
 
-// "Tag this passage": the one new write of release R1. The form is server
-// rendered and inert until the page's script wires it, and it carries no inline
+// "Add a Lean link" (it was "Tag this passage"): the one new write of release R1. The form is
+// server rendered and inert until the page's script wires it, and it carries no inline
 // handler and no inline script (articlesCsp lists neither).
 // Whether the passage carries the Tag surface at all: the overlay is shown and the
 // producer gave the passage a key. tagForm's own guard, named so the panel's
@@ -1625,37 +1626,70 @@ function taggable(passage: ArticlesPassage, ctx: CardContext): boolean {
   return ctx.overlay?.show === true && key !== "";
 }
 
-function tagForm(passage: ArticlesPassage, ctx: CardContext): string {
+// The match kinds the form offers, as a segmented control: the short word on the segment, and
+// what it means in the segment's title and in the one hint line under the row. The values are
+// the record's own relations, so the form sends what it always sent.
+export const TAG_KINDS: ReadonlyArray<{ value: string; word: string }> = [
+  { value: "exactMatch", word: "Exact" },
+  { value: "closeMatch", word: "Close" },
+  { value: "broadMatch", word: "More general" },
+  { value: "narrowMatch", word: "Special case" },
+  { value: "hasPart", word: "Part" },
+  { value: "relatedMatch", word: "Related" },
+];
+
+// The form, declaration first. The script suggests declarations from the page's own links
+// and the site's static declaration index (/assets/decl-index, /assets/suffix-index), and a
+// suggestion fills the library; the Library picker is shown only when the name is unknown or
+// in more than one library. Every option carries its library's module roots, which say which
+// library an indexed module belongs to (store.py module_library's rule). `open` renders it
+// already shown, with no button: the passage's one control then opens straight onto it.
+function tagForm(passage: ArticlesPassage, ctx: CardContext, open = false): string {
   const overlay = ctx.overlay;
   const key = typeof passage.passage_key === "string" ? passage.passage_key : "";
   if (!taggable(passage, ctx) || !overlay) return "";
   const hex = passageHex(passage) || key.slice(0, 8);
   // Signed out, the passage's one sign-in link (passageBlock) covers tagging too.
   if (!overlay.canEdit) {
-    return ctx.user ? `<p class="articles-tag-signin"><a href="${attr(ctx.loginHref)}">Sign in to tag this passage</a></p>` : "";
+    return ctx.user ? `<p class="articles-tag-signin"><a href="${attr(ctx.loginHref)}">Sign in to add a Lean link</a></p>` : "";
   }
   const libs = overlay.libraries.map((lib) =>
-    `<option value="${attr(lib.id)}">${text(lib.label)}</option>`).join("");
-  const rels = RELATION_ORDER.map((rel) =>
-    `<option value="${attr(rel)}"${rel === "exactMatch" ? " selected" : ""}>${text(RELATION_WORD[rel] ?? rel)} — ${text(RELATION_LEGEND[rel])}</option>`).join("");
+    `<option value="${attr(lib.id)}" data-roots="${attr((lib.roots ?? []).join(" "))}">${text(lib.label)}</option>`).join("");
+  const kinds = TAG_KINDS.map((k) => {
+    const id = `tagrel-${attr(hex)}-${attr(k.value)}`;
+    return `<input type="radio" name="relation" id="${id}" value="${attr(k.value)}"${k.value === "exactMatch" ? " checked" : ""}>` +
+      `<label for="${id}" title="${attr(capital(RELATION_LEGEND[k.value]))}" data-hint="${attr(capital(RELATION_LEGEND[k.value]))}.">${text(k.word)}</label>`;
+  }).join("");
+  const opener = open ? "" :
+    `<button type="button" class="articles-tag-open" aria-expanded="false" aria-controls="tagform-${attr(hex)}">Add a Lean link</button>\n`;
   return `<div class="articles-tag" data-passage-key="${attr(key)}">
-<button type="button" class="articles-tag-open" aria-expanded="false" aria-controls="tagform-${attr(hex)}">Tag this passage</button>
-<form class="articles-tag-form" id="tagform-${attr(hex)}" hidden>
-<fieldset><legend>Add a Lean declaration for this passage</legend>
-<p class="articles-muted">Name the declaration that states this passage, and say how closely it matches. Your edit goes live at once, attributed to you, and anyone can correct it.</p>
-<label for="taglib-${attr(hex)}">Library</label>
-<select id="taglib-${attr(hex)}" name="library">${libs}</select>
+${opener}<form class="articles-tag-form" id="tagform-${attr(hex)}" aria-label="Add a Lean link" novalidate${open ? "" : " hidden"}>
+<p class="articles-tag-lead">Name the Lean declaration that states this passage.</p>
 <label for="tagdecl-${attr(hex)}">Declaration</label>
-<input id="tagdecl-${attr(hex)}" name="declaration" type="text" maxlength="${MAX_DECL_CHARS}" autocomplete="off" spellcheck="false" placeholder="e.g. AddCommGroup">
-<p class="articles-muted articles-tag-decl-note">The declaration&#x27;s full Lean name. WikiLean does not check that it exists before saving: the index it could check against covers Mathlib only, and you may be tagging another library.</p>
-<label for="tagrel-${attr(hex)}">How it matches</label>
-<select id="tagrel-${attr(hex)}" name="relation">${rels}</select>
-<label for="tagnote-${attr(hex)}">Note (optional)</label>
-<textarea id="tagnote-${attr(hex)}" name="note" maxlength="${MAX_TAG_NOTE}" rows="2"></textarea>
-<p class="articles-muted">Please do not paste Lean source into the note: it keeps its library&#x27;s licence, and this field does not. At most ${MAX_TAG_NOTE} characters.</p>
-<div class="articles-tag-buttons"><button type="submit" class="articles-tag-btn is-primary">Save tag</button><button type="button" class="articles-tag-btn articles-tag-cancel">Cancel</button></div>
-<p class="articles-tag-msg" role="status"></p>
+<div class="articles-tag-combo">
+<input id="tagdecl-${attr(hex)}" name="declaration" type="text" maxlength="${MAX_DECL_CHARS}" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="e.g. Nat.Prime" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="tagsugg-${attr(hex)}" aria-describedby="tagdecl-err-${attr(hex)} tagdecl-lib-${attr(hex)}">
+<ul class="articles-tag-suggest" id="tagsugg-${attr(hex)}" role="listbox" aria-label="Suggested declarations" hidden></ul>
+</div>
+<p class="articles-tag-err" id="tagdecl-err-${attr(hex)}" hidden></p>
+<p class="articles-tag-libline" id="tagdecl-lib-${attr(hex)}"></p>
+<div class="articles-tag-lib" hidden>
+<label for="taglib-${attr(hex)}">Library</label>
+<select id="taglib-${attr(hex)}" name="library" aria-describedby="taglib-err-${attr(hex)}"><option value="" selected>Choose a library</option>${libs}</select>
+<p class="articles-tag-err" id="taglib-err-${attr(hex)}" hidden></p>
+</div>
+<fieldset class="articles-seg"><legend>How it matches</legend>
+<div class="articles-seg-row">${kinds}</div>
+<p class="articles-seg-hint" id="tagrel-hint-${attr(hex)}">${text(capital(RELATION_LEGEND.exactMatch))}.</p>
 </fieldset>
+<button type="button" class="articles-tag-addnote" aria-expanded="false" aria-controls="tagnotebox-${attr(hex)}">Add a note</button>
+<div class="articles-tag-note" id="tagnotebox-${attr(hex)}" hidden>
+<label for="tagnote-${attr(hex)}">Note</label>
+<textarea id="tagnote-${attr(hex)}" name="note" maxlength="${MAX_TAG_NOTE}" rows="2" aria-describedby="tagnote-help-${attr(hex)}"></textarea>
+<p class="articles-muted" id="tagnote-help-${attr(hex)}">No Lean source: it keeps its library&#x27;s licence. At most ${MAX_TAG_NOTE} characters.</p>
+</div>
+<div class="articles-tag-buttons"><button type="submit" class="articles-tag-btn is-primary">Save link</button><button type="button" class="articles-tag-btn articles-tag-cancel">Cancel</button></div>
+<p class="articles-muted articles-tag-live">Goes live at once, under your name; anyone can correct it.</p>
+<p class="articles-tag-msg" role="status"></p>
 </form>
 </div>`;
 }
@@ -1949,11 +1983,13 @@ function readerData(passage: ArticlesPassage, status: SummaryStatus, ctx: CardCo
 // It is a function of what the card actually carries, and nothing else — `verdict` is a sealed
 // location to confirm or report, `tag` the overlay's Tag form, `unsearched` a statement no
 // locate run has looked for. null where the card offers neither action.
-export function contributionAsk(verdict: boolean, tag: boolean, unsearched: boolean):
+export function contributionAsk(verdict: boolean, tag: boolean, unsearched: boolean, linked = false):
   { control: string; signIn: string } | null {
   if (verdict && tag) return { control: "Confirm, report or add a link…", signIn: "Sign in to confirm, report or add a link" };
   if (verdict) return { control: "Confirm or report…", signIn: "Sign in to confirm or report a link" };
   if (!tag) return null;
+  // Only community links so far: the first one is no longer to be added, and each can be changed.
+  if (linked) return { control: "Change or add a link…", signIn: "Sign in to change or add a link" };
   // "this search missed" is a claim that a search ran; an unchecked statement makes none.
   return unsearched
     ? { control: "Add the first Lean declaration…", signIn: "Sign in to add the first Lean declaration for this statement" }
@@ -1994,11 +2030,12 @@ function passageBlock(passage: ArticlesPassage, article: ArticlesArticle, ctx: C
   const quote = passage.quote;
   const parts: string[] = [];
   const prominenceAttr = typeof passage.prominence === "string" ? ` data-prominence="${attr(passage.prominence)}"` : "";
-  // The producer's item id stays in the markup (data-item), not in the text.
+  // The producer's item id stays in the markup (data-item), not in the text. data-sealed is the
+  // published status, which the script names beside a merged one after a save it shows in place.
   if (panel) {
-    parts.push(`<section class="articles-passage atlr-pp${subject ? " is-subject" : ""}" id="atlr-pp-${hex}" data-p="${hex}" data-status="${status}"${prominenceAttr} data-libraries="${attr(libraries.join(" "))}" data-item="${attr(passage.item)}"${readerData(passage, status, ctx)} aria-labelledby="atlr-pp-h-${hex} atlr-pp-m-${hex}" hidden>`);
+    parts.push(`<section class="articles-passage atlr-pp${subject ? " is-subject" : ""}" id="atlr-pp-${hex}" data-p="${hex}" data-status="${status}" data-sealed="${sealedStatus}"${prominenceAttr} data-libraries="${attr(libraries.join(" "))}" data-item="${attr(passage.item)}"${readerData(passage, status, ctx)} aria-labelledby="atlr-pp-h-${hex} atlr-pp-m-${hex}" hidden>`);
   } else {
-    parts.push(`<li class="articles-passage${subject ? " is-subject" : ""}" id="p-${hex}" data-status="${status}"${prominenceAttr} data-libraries="${attr(libraries.join(" "))}" data-item="${attr(passage.item)}">`);
+    parts.push(`<li class="articles-passage${subject ? " is-subject" : ""}" id="p-${hex}" data-status="${status}" data-sealed="${sealedStatus}"${prominenceAttr} data-libraries="${attr(libraries.join(" "))}" data-item="${attr(passage.item)}">`);
   }
   // The title and its one line. The status's word leads the line, with its glyph, in the
   // status's ink; the section and the passage's standing follow, separated by real dots, which a
@@ -2154,11 +2191,14 @@ function passageBlock(passage: ArticlesPassage, article: ArticlesArticle, ctx: C
   // (#p-…), as the reader selects it and the card list scrolls to it (articles-reader.js keeps
   // the class's links pointing there). Either way, every card used to repeat it.
   const cta = contributionAsk(liveShown.some((m) => m.origin !== "community"),
-    taggable(passage, ctx), sealedStatus === "not_checked");
+    taggable(passage, ctx), sealedStatus === "not_checked", liveShown.length > 0);
   const bundleParts = liveShown.filter((m) => m.loc.relation === BUNDLE_PART_RELATION
     && typeof m.loc.pair_key === "string" && m.loc.pair_key !== "");
   const rows = [...strong, ...related].map((m) => cardControls(m, ctx, ownKey)).filter(Boolean).join("");
-  const forms = `${bundleForm(passage, bundleParts, ctx)}${tagForm(passage, ctx)}`;
+  const bundle = bundleForm(passage, bundleParts, ctx);
+  // With nothing else in the control (no card to confirm or change, no bundle to make), opening
+  // it opens the form itself: one press, not a fold and then a button inside it.
+  const forms = `${bundle}${tagForm(passage, ctx, !rows && !bundle)}`;
   const foot: string[] = [];
   if (ctx.user && (rows || forms)) {
     foot.push(`<details class="articles-act"><summary>${text(cta?.control ?? "Edit the links…")}</summary>` +

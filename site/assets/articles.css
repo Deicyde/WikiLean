@@ -479,12 +479,44 @@
 .articles-tag-open { font: inherit; font-size: 13px; padding: 3px 12px; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--surface); color: var(--accent); cursor: pointer; }
 .articles-tag-open:hover { border-color: var(--accent); }
 .articles-tag-form, .articles-card-form { margin: 10px 0 0; }
-.articles-tag-form fieldset { margin: 0; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); }
-.articles-tag-form legend { padding: 0 4px; font-weight: 700; font-size: 13px; }
+/* The add form: one box, the declaration first, then how it matches, then Save. */
+.articles-tag-form { padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); }
+.articles-tag-lead { margin: 0 0 4px; font-size: 13px; }
 .articles-tag-form label, .articles-card-form label { display: block; margin: 8px 0 2px; font-size: 12px; font-weight: 600; }
-.articles-tag-form input, .articles-tag-form select, .articles-tag-form textarea,
+.articles-tag-form input[type="text"], .articles-tag-form select, .articles-tag-form textarea,
 .articles-card-form select, .articles-card-form textarea { font: inherit; font-size: 13px; width: min(100%, 460px); box-sizing: border-box; padding: 5px 8px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--paper); color: var(--ink); }
-.articles-tag-decl-note { font-size: 11.5px; margin: 3px 0 0; }
+.articles-tag-form [aria-invalid="true"] { border-color: var(--c-not_formalized-ink, #a8604f); box-shadow: 0 0 0 1px var(--c-not_formalized-ink, #a8604f); }
+.articles-tag-err { margin: 3px 0 0; font-size: 12px; font-weight: 600; color: var(--c-not_formalized-ink, #a8604f); }
+.articles-tag-libline { margin: 3px 0 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.articles-tag-libline:empty { display: none; }
+/* The suggestions: a list under the field, each a name and its library. */
+.articles-tag-combo { position: relative; width: min(100%, 460px); }
+.articles-tag-combo input[type="text"] { width: 100%; }
+.articles-tag-suggest { position: absolute; z-index: 30; left: 0; right: 0; top: 100%; margin: 2px 0 0; padding: 3px 0; list-style: none; max-height: 15em; overflow-y: auto; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface); box-shadow: 0 4px 14px rgba(40, 30, 10, .16); }
+.articles-tag-option { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 10px; padding: 4px 9px; cursor: pointer; }
+.articles-tag-option .articles-decl { font-size: 12.5px; overflow-wrap: anywhere; min-width: 0; }
+.articles-tag-option-lib { font-size: 11.5px; color: var(--muted); }
+.articles-tag-option[aria-selected="true"], .articles-tag-option:hover { background: var(--line); }
+.articles-tag-option[aria-selected="true"] { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* How it matches: one row of segments (radio buttons), each meaning in its title and the hint. */
+.articles-seg { margin: 10px 0 0; padding: 0; border: 0; min-width: 0; }
+.articles-seg legend { padding: 0; margin: 0 0 3px; font-size: 12px; font-weight: 600; }
+.articles-seg-row { display: flex; flex-wrap: wrap; }
+.articles-seg-row input[type="radio"] { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; pointer-events: none; }
+.articles-seg-row label { margin: 0 0 -1px -1px; padding: 3px 7px; border: 1px solid var(--line-strong); background: var(--paper); font-size: 12px; font-weight: 500; color: var(--ink); cursor: pointer; }
+.articles-seg-row label:first-of-type { margin-left: 0; border-radius: 6px 0 0 6px; }
+.articles-seg-row label:last-of-type { border-radius: 0 6px 6px 0; }
+.articles-seg-row input:checked + label { position: relative; z-index: 1; background: var(--accent); border-color: var(--accent); color: var(--paper); font-weight: 700; }
+.articles-seg-row input:focus-visible + label { position: relative; z-index: 2; outline: 2px solid var(--accent); outline-offset: 2px; }
+.articles-seg-hint { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
+.articles-tag-addnote { margin: 8px 0 0; padding: 0; border: 0; background: none; font: inherit; font-size: 12.5px; color: var(--accent); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.articles-tag-note .articles-muted { margin: 3px 0 0; font-size: 11.5px; }
+.articles-tag-live { margin: 6px 0 0; font-size: 11.5px; }
+/* A link saved in place: its card, with Saved · Undo at its foot until the page reloads. */
+.articles-card.is-new { animation: articles-new 1.2s ease-out; }
+@keyframes articles-new { from { box-shadow: 0 0 0 3px var(--accent); } to { box-shadow: 0 0 0 0 transparent; } }
+.articles-card-foot.articles-tag-saved { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 4px; margin-top: 6px; font-size: 12px; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { .articles-card.is-new { animation: none; } }
 .articles-tag-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .articles-tag-btn { font: inherit; font-size: 12px; padding: 3px 12px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface); color: var(--accent); cursor: pointer; }
 .articles-tag-btn.is-primary { background: var(--accent); border-color: var(--accent); color: var(--paper); font-weight: 600; }
@@ -517,7 +549,7 @@
 .articles-cc0 .cf-turnstile { margin: 10px 0 0; }
 
 @media (max-width: 720px) {
-  .articles-tag-form input, .articles-tag-form select, .articles-tag-form textarea,
+  .articles-tag-form input[type="text"], .articles-tag-form select, .articles-tag-form textarea,
   .articles-bundle-form input[type="text"], .articles-bundle-form select,
   .articles-card-form select, .articles-card-form textarea { font-size: 16px; }
   .articles-overlay-count { margin-left: 0; flex-basis: 100%; }
@@ -531,6 +563,8 @@
 /* Forced colours paint every bar segment Canvas, so the bar says nothing: the row's counts
    are shown as text under it, in the flow, instead of on hover or focus. */
 @media (forced-colors: active) {
+  .articles-seg-row input:checked + label { forced-color-adjust: none; background: Highlight; border-color: Highlight; color: HighlightText; }
+  .articles-tag-option[aria-selected="true"] { outline-color: Highlight; }
   .articles-list .articles-cov-line { flex-wrap: wrap; }
   .articles-list .articles-cov-tip { display: block; position: static; flex-basis: 100%; margin: 0; padding: 0; border: 0; box-shadow: none; }
 }

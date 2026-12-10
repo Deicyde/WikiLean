@@ -56,8 +56,10 @@ paused site-wide, wait until maintenance finishes before trying again.
 To contribute:
 
 1. Click a passage on **[/articles](https://wikilean.jackmccarthy.org/articles)**.
-2. **Add a tag**: pick the library, type the declaration name (it autocompletes), pick
-   how closely it matches, and save. It is live immediately — no queue, no approval.
+2. **Add a Lean link**: type the declaration name (it suggests names from the declaration
+   index, and a suggestion fills in its library; for a name the index does not know, pick the
+   library), pick how closely it matches, and save. It is live immediately — no queue, no
+   approval — and **Undo** beside it takes it back off.
 3. **Or fix one**: if a link is wrong, change its relation or remove it with a reason.
 
 **How closely does it match?** The vocabulary is the pipeline's own, so your row and a

@@ -862,10 +862,48 @@ describe("the reader shows the merge", () => {
     const h = bound();
     agreed(h);
     const html = await (await get(h.env, WIDGET_PATH, { user: "u-human" })).text();
-    expect(html).toContain("Tag this passage");
-    expect(html).toContain('<option value="mathlib">Mathlib</option>');
-    expect(html).toContain('<option value="tauceti">TauCeti</option>');
-    expect(html).toContain('name="relation"');
+    expect(html).toContain('<button type="button" class="articles-tag-open" aria-expanded="false" aria-controls="tagform-3fa91c07">Add a Lean link</button>');
+    // Each library carries its module roots, which the suggestions read a module's library off.
+    expect(html).toContain('<option value="mathlib" data-roots="Mathlib">Mathlib</option>');
+    expect(html).toContain('<option value="tauceti" data-roots="TauCeti">TauCeti</option>');
+    expect(html).toContain('<option value="lean-core" data-roots="Init Std Lean">Lean 4 core (Init, Std, Lean)</option>');
+    expect(html).not.toContain("Tag this passage");
+  });
+
+  // The form, declaration first (2026-12-10): the field is a combobox over a listbox of
+  // suggestions; the Library picker is hidden behind a placeholder until a name needs it; how it
+  // matches is a row of six radio segments with Exact checked, each meaning in its title and
+  // the one hint line; the note is behind "Add a note"; one muted line beside Save.
+  it("the form leads with the declaration, then six match segments, the note folded away", async () => {
+    const h = bound();
+    agreed(h);
+    const html = await (await get(h.env, WIDGET_PATH, { user: "u-human" })).text();
+    const form = html.slice(html.indexOf('<form class="articles-tag-form" id="tagform-3fa91c07"'), html.indexOf("</form>", html.indexOf('id="tagform-3fa91c07"')));
+    expect(form).toContain(" hidden>");
+    const order = ["Name the Lean declaration that states this passage.", 'name="declaration"', 'name="library"', "How it matches", "Add a note", "Save link"]
+      .map((needle) => form.indexOf(needle));
+    expect(order.every((at) => at > 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(form).toContain('<input id="tagdecl-3fa91c07" name="declaration" type="text" maxlength="240" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="e.g. Nat.Prime" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="tagsugg-3fa91c07" aria-describedby="tagdecl-err-3fa91c07 tagdecl-lib-3fa91c07">');
+    expect(form).toContain('<ul class="articles-tag-suggest" id="tagsugg-3fa91c07" role="listbox" aria-label="Suggested declarations" hidden></ul>');
+    expect(form).toContain('<div class="articles-tag-lib" hidden>');
+    expect(form).toContain('<option value="" selected>Choose a library</option>');
+    const segments = [...form.matchAll(/<input type="radio" name="relation" id="tagrel-3fa91c07-(\w+)" value="(\w+)"( checked)?><label for="[^"]+" title="([^"]+)" data-hint="([^"]+)">([^<]+)<\/label>/g)]
+      .map((m) => [m[2], m[6], m[4], m[3] === " checked"]);
+    expect(segments).toEqual([
+      ["exactMatch", "Exact", "States the passage exactly", true],
+      ["closeMatch", "Close", "States it up to a convention or a difference the note names", false],
+      ["broadMatch", "More general", "States a more general result, which implies it", false],
+      ["narrowMatch", "Special case", "States a special case of it", false],
+      ["hasPart", "Part", "States one part of it", false],
+      ["relatedMatch", "Related", "States something related but different; never counted", false],
+    ]);
+    expect(form).toContain('<p class="articles-seg-hint" id="tagrel-hint-3fa91c07">States the passage exactly.</p>');
+    expect(form).toContain('<div class="articles-tag-note" id="tagnotebox-3fa91c07" hidden>');
+    expect(form).toContain("No Lean source: it keeps its library&#x27;s licence. At most 500 characters.");
+    expect(form).toContain('<p class="articles-muted articles-tag-live">Goes live at once, under your name; anyone can correct it.</p>');
+    // Three short lines of prose, where there were three paragraphs.
+    expect(form).not.toMatch(/does not check that it exists|Please do not paste/);
   });
 
   it("the CC0 block and the Turnstile widget appear only for a first edit, with a site key", async () => {

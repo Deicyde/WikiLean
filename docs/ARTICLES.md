@@ -2312,9 +2312,9 @@ GET  /api/articles/overlay/:pageid        the article's community rows          
 - `checkOrigin` on every write, and `added_by` comes from `getUser`, never from the body.
 - **Validation, all of it local:** `library` must be one of the article's own universe;
   `declaration` at most 240 characters against Lean's name grammar, with **no existence
-  check** — the site's autocomplete index is Mathlib-only and a contributor may be tagging
-  TauCeti or Lean core, so a declaration absent from it is marked "not found in the index",
-  never refused; `relation` is the locate vocabulary verbatim (`exactMatch`, `closeMatch`,
+  check** — the site's declaration index is Mathlib's (with Lean core and Batteries) and a
+  contributor may be tagging TauCeti or a FormalFrontier library, so the form says a name is
+  not in the index and asks for its library, and the route never refuses it; `relation` is the locate vocabulary verbatim (`exactMatch`, `closeMatch`,
   `broadMatch`, `narrowMatch`, `hasPart`, `relatedMatch`); `note` at most 500 characters;
   `campaign` must equal the store's, else **409 stale**; `passage_key` must be on the current
   store article, else 404. Body cap `MAX_JSON_BODY_BYTES.articlesTag`, 4 KiB, through
@@ -2323,6 +2323,48 @@ GET  /api/articles/overlay/:pageid        the article's community rows          
   location, never a pasted signature: the reader renders a signature only from the universe's
   own library data, under that library's licence. The note's 500-character cap and the form's
   own line say so.
+
+### The form: "Add a Lean link" (2026-12-10)
+
+The maintainer found the old form slow and wordy (a Library picker first, a free-text name
+with a paragraph saying it was not checked, a relation picker whose options carried their
+legends, a note with a paragraph on licences: four controls and three paragraphs before Save).
+It is now declaration first, and its request is unchanged: the same fields, the same values
+for the same choices, the same agreement and Turnstile flow.
+
+- **One press.** When a passage's control has nothing else in it (no card to confirm or
+  change, no bundle to make), opening it opens the form, its field focused; otherwise the
+  control holds an **Add a Lean link** button, which opens it. Esc closes it.
+- **Suggestions, with no endpoint of their own.** As the editor types, `articles.js` suggests
+  declarations from what the site already serves: the declarations the page links (each with
+  its library), and the static declaration index that build-public ships for `/decl` —
+  `/assets/decl-index/` by whole-name prefix and `/assets/suffix-index/` by the name's last
+  segment. That index is doc-gen4's Mathlib build, so it holds Lean core and Batteries too. An
+  entry names a module, and each library option carries its universe roots (`data-roots`): the
+  longest root that holds the module names the library, by `worker/wikilean/store.py`
+  `module_library`'s rule. A suggestion shows its library, and picking one fills it.
+- **The Library picker only when it is needed:** a name in more than one library, a module no
+  library of the universe claims, or a name the index does not know. It starts on "Choose a
+  library", never on a guess. A name the index does not know is **never refused** (one line
+  says so); other libraries are not in it. The KV blob of other libraries' declarations behind
+  `GET /decl/<name>` is not asked: it answers one exact name, with a 404 for every miss.
+- **How it matches** is a row of six radio segments — Exact (checked), Close, More general,
+  Special case, Part, Related — each meaning in the segment's title and in one hint line under
+  the row. The per-card **Change** form builds the same segments from the add form's own, so the
+  two never name a kind differently.
+- **The note** is behind "Add a note", with its one licence line shown only when it is open.
+- **Errors** show beside their field (`aria-invalid`, and the message in the field's
+  `aria-describedby`): an empty name, a name that is not Lean's shape, a library not chosen, and
+  the server's own refusals of a declaration or a library. Enter in the field picks the
+  highlighted suggestion, or saves.
+- **Saved in place, with Undo.** A new link is shown in the passage at once, as a community
+  card with **Saved · Undo** at its foot, and the passage's status follows the server's answer
+  ("With community edits: … As published it is …", the highlights and the panel's row); the page
+  no longer reloads. Undo is `POST …/tag/:pair_key/state` with `state: "removed"`, the reason
+  "Undone by its author right after saving." and the saved version: the API's soft delete, so
+  the row stays as a gravestone under "Removed by an editor". A save that changed a link the
+  passage already shows (the pipeline's, or a removed one) reloads, as before, so the merge is
+  the server's.
 
 ### How the reader shows it (§2.8, decision 4)
 

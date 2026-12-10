@@ -29,13 +29,49 @@ const SOURCE_ASSETS = new Map<string, { path: string; contentType: string }>([
   ["/assets/editor.js", { path: resolve(ROOT, "assets/editor.js"), contentType: "text/javascript; charset=utf-8" }],
 ]);
 
+// A made-up declaration index in the shape build-public ships (scripts/build-decl-index.ts and
+// build-suffix-index.ts): whole names by prefix shard, and the same names by their last segment.
+// The "Add a Lean link" form suggests from it (e2e/articles.spec.ts). Every name is invented;
+// one is also on the Gadget's page under another library, one is in a module no library of the
+// fixture universe claims, and one carries the characters a page must escape.
+const DECL_FIXTURE: Array<[string, string]> = [
+  ["Gadget.connected", "TauCeti.Gadget.Basic"],
+  ["Gadget.connected_iff", "Mathlib.Combinatorics.Widget.Gadget"],
+  ["Sprocket.balanced_cog", "Mathlib.Mechanics.Sprocket"],
+  ["Sprocket.balanced_cog_finite", "Mathlib.Mechanics.Sprocket"],
+  ["Sprocket.cog_weight_eq", "Batteries.Mechanics.Sprocket"],
+  ["Sprocket.ghost_cog", "Aesop.Sprocket"],
+  ["Sprocket.«odd<&\"cog»", "Mathlib.Mechanics.Sprocket"],
+  ["Sprocket.cog_ℵ₀", "Mathlib.Mechanics.Sprocket"],
+].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)) as Array<[string, string]>;
+const shardKeyOf = (s: string, len: number) =>
+  [...s.slice(0, len).padEnd(len, "_")].map((ch) => (/[a-z0-9]/.test(ch.toLowerCase()) ? ch.toLowerCase() : "_")).join("");
+const lastSegment = (name: string) => name.slice(name.lastIndexOf(".") + 1);
+const declShards = new Map<string, Array<[string, string]>>();
+const suffixShards = new Map<string, Record<string, Array<[string, string]>>>();
+for (const pair of DECL_FIXTURE) {
+  const key = shardKeyOf(pair[0], 2);
+  declShards.set(key, [...(declShards.get(key) ?? []), pair]);
+  const seg = lastSegment(pair[0]);
+  const bucket = [...seg].map((ch) => shardKeyOf(ch, 1)).join("");
+  const shard = suffixShards.get(shardKeyOf(seg, 2)) ?? {};
+  shard[bucket] = [...(shard[bucket] ?? []), pair];
+  suffixShards.set(shardKeyOf(seg, 2), shard);
+}
+const indexManifest = (shards: Map<string, unknown>) => JSON.stringify({
+  v: 1, scheme: { kind: "prefix", min_len: 2, max_len: 4, pad: "_" },
+  shards: Object.fromEntries([...shards.keys()].sort().map((key) => [key, 1])),
+});
+
 const GENERATED_ASSET_FIXTURES = new Map<string, { body: string; contentType: string }>([
   ["/favicon.ico", { body: "", contentType: "image/x-icon" }],
   ["/assets/mathlib-index.json", { body: "[]", contentType: "application/json" }],
-  [
-    "/assets/decl-index/manifest.json",
-    { body: JSON.stringify({ v: 1, scheme: { max_len: 2 }, shards: {} }), contentType: "application/json" },
-  ],
+  ["/assets/decl-index/manifest.json", { body: indexManifest(declShards), contentType: "application/json" }],
+  ...[...declShards].map(([key, pairs]) =>
+    [`/assets/decl-index/${key}.json`, { body: JSON.stringify(pairs), contentType: "application/json" }] as const),
+  ["/assets/suffix-index/manifest.json", { body: indexManifest(suffixShards), contentType: "application/json" }],
+  ...[...suffixShards].map(([key, shard]) =>
+    [`/assets/suffix-index/${key}.json`, { body: JSON.stringify(shard), contentType: "application/json" }] as const),
 ]);
 
 // Production serves /brain asset-first: the release-neutral page that
