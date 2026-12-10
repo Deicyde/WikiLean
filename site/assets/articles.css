@@ -540,7 +540,9 @@
 .articles-bundle.is-removed .articles-coverage-parts { text-decoration: line-through; }
 .articles-bundle-new { margin: 10px 0 0; }
 .articles-bundle-form { margin: 10px 0 0; }
-.articles-bundle-form fieldset { margin: 0; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); }
+/* min-width 0: a fieldset's default minimum is its content's, and the agreement's widget would
+   then widen it past its card on a phone. */
+.articles-bundle-form fieldset { min-width: 0; margin: 0; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); }
 .articles-bundle-form legend { padding: 0 4px; font-weight: 700; font-size: 13px; }
 .articles-bundle-form label { display: block; margin: 8px 0 2px; font-size: 12px; font-weight: 600; }
 .articles-bundle-form select, .articles-bundle-form input[type="text"] { font: inherit; font-size: 13px; width: min(100%, 460px); box-sizing: border-box; padding: 5px 8px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--paper); color: var(--ink); }
@@ -556,7 +558,9 @@
 .articles-cc0 p { margin: 0; }
 .articles-cc0 label { display: flex; gap: 8px; align-items: flex-start; margin: 0; font-size: 12.5px; font-weight: 400; line-height: 1.5; }
 .articles-cc0 input[type="checkbox"] { flex: none; margin: 3px 0 0; width: 16px; height: 16px; }
-.articles-cc0 .articles-turnstile { margin: 8px 0 0; }
+/* Never wider than its block: a narrow one gets the compact widget (articles.js drawWidget), and
+   anything wider still scrolls inside it. */
+.articles-cc0 .articles-turnstile { max-width: 100%; margin: 8px 0 0; overflow-x: auto; }
 .articles-cc0 .articles-tag-msg:not(:empty) { margin-top: 4px; font-weight: 600; color: var(--ink); }
 
 @media (max-width: 720px) {

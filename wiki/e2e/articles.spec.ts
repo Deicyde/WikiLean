@@ -3090,6 +3090,49 @@ test.describe("the agreement in the form, with its Turnstile widget", () => {
   });
 });
 
+// The second review's S-D: inside the bundle form's fieldset, the agreement and a 300 px widget
+// never widen the form past its card. The eighth harness listener is the bundle store with the
+// Turnstile keys; the stand-in's widget is 300 px whatever size it is asked for.
+test.describe("the agreement in the bundle form, on a phone", () => {
+  test.use({ baseURL: `http://127.0.0.1:${E2E_PORT + 7}` });
+  const GADGET = "/articles/1003/Gadget_(mathematics)";
+
+  test("a 300 px widget leaves the bundle form inside its card, with no sideways scroll, at 390, 360 and 320", async ({ page }) => {
+    test.setTimeout(90_000);
+    await routeTurnstile(page);
+    for (const width of [390, 360, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      const errors = collectPageErrors(page);
+      const name = `Bundle widget ${width} ${Date.now()} ${Math.random().toString(36).slice(2, 8)}`;
+      await page.goto(`/api/auth/dev-login?name=${encodeURIComponent(name)}&returnTo=${encodeURIComponent(GADGET)}`);
+      const passage = page.locator("#p-a41f6c2e");
+      const fold = passage.locator("details.articles-act");
+      if ((await fold.getAttribute("open")) === null) await fold.locator("> summary").click();
+      await passage.getByRole("button", { name: "These together state the passage" }).click();
+      const form = passage.locator(".articles-bundle-form");
+      await expect(form.locator("#articles-cc0 .articles-turnstile .ts-stub")).toBeVisible();
+      const box = await form.evaluate((f) => {
+        const el = f as unknown as { querySelector(s: string): { getBoundingClientRect(): { right: number }; clientWidth: number } | null; getBoundingClientRect(): { right: number } };
+        const doc = (globalThis as unknown as { document: { documentElement: { scrollWidth: number; clientWidth: number } } }).document.documentElement;
+        return {
+          form: el.getBoundingClientRect().right,
+          fieldset: el.querySelector("fieldset")!.getBoundingClientRect().right,
+          agreement: el.querySelector("#articles-cc0")!.getBoundingClientRect().right,
+          widget: el.querySelector("#articles-cc0 .articles-turnstile")!.clientWidth,
+          sideways: doc.scrollWidth - doc.clientWidth,
+        };
+      });
+      expect(box.sideways, `${width}`).toBe(0);
+      expect(box.fieldset, `${width}`).toBeLessThanOrEqual(box.form);
+      expect(box.agreement, `${width}`).toBeLessThanOrEqual(box.fieldset);
+      // Asked for the compact widget wherever a normal one would not fit.
+      const sizes = (await turnstileCounts(page)).sizes;
+      expect(sizes.at(-1), `${width}`).toBe(box.widget < 300 ? "compact" : "normal");
+      expect(errors).toEqual([]);
+    }
+  });
+});
+
 // ---- phase 1's two halves joined: the store the Python builder writes ------------------------
 //
 // Every fixture above is written by hand from the design. The sixth harness listener
