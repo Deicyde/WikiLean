@@ -12,7 +12,7 @@ if [ -z "${WIKILEAN_BASE_URL:-}" ]; then echo "intake-pass: WIKILEAN_BASE_URL is
 budget=${WIKILEAN_PASS_SECONDS:-45}
 case "$budget" in ''|*[!0-9]*) echo "intake-pass: WIKILEAN_PASS_SECONDS must be a whole number"; exit 3;; esac
 
-echo "intake-pass: validator $(cat VALIDATOR_COMMIT), $(python -c 'import sys; print(sys.version.split()[0])'), base $WIKILEAN_BASE_URL"
+echo "intake-pass: validator $(cat VALIDATOR_COMMIT), $(python -I -S -c 'import sys; print(sys.version.split()[0])'), base $WIKILEAN_BASE_URL"
 started=$(date +%s)
 while :; do
   if out=$(python -B -E -s scripts/articles/intake_worker.py --once --base-url "$WIKILEAN_BASE_URL"); then
