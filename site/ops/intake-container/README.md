@@ -164,3 +164,16 @@ month that is 2,592,000 s × 0.125 GB = 324,000 GB-s, inside Workers Paid's incl
 400,000 GB-s. The 43,200 cron invocations are a small part of the plan's included
 requests. Logs (observability is on) are billed under Cloudflare's Observability pricing,
 shared across the account, and are not estimated here.
+
+## Known limits
+
+- **Legacy container scheduling.** wrangler (4.172.1) warns on every deploy, the
+  maintainer's first Workers Builds log included: "DEPRECATED: Legacy container
+  scheduling … Migrate to Durable Object scheduling. Existing applications need code
+  changes and a replacement application; changing the setting alone will not migrate
+  them. This warning does not block deployment." The warning is expected. The fields
+  this Worker needs (`image`, `instance_type`, `max_instances`) are refused under
+  `"scheduling_policy": "durable_object"`, and `@cloudflare/containers` 0.3.7 (the latest)
+  has no support for it. Moving to `scheduling_policy: "durable_object"` needs a newer
+  `@cloudflare/containers` and a replacement application, so it is a later, separate
+  change.

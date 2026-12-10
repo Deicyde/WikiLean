@@ -95,6 +95,11 @@ second a pass is about $0.11 a month. Cloudflare's own start-up time is not in t
 figures; the README's "Cost" has the arithmetic, and the account's Containers usage is
 the check.
 
+**Known limits.** wrangler warns that this uses legacy container scheduling (expected,
+also in the first Workers Builds log); moving to `scheduling_policy: "durable_object"`
+needs a newer `@cloudflare/containers` and a replacement application, so it is a later,
+separate change.
+
 ## Log paths
 
 On the nightly host. Paths are relative to the checkout `$C` unless absolute.
