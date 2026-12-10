@@ -744,13 +744,14 @@ describe("articles pages with the fixture store", () => {
     expect(html.indexOf('id="articles-counts"')).toBeLessThan(html.indexOf('class="articles-chips articles-key"'));
     expect(html.indexOf('class="articles-chips articles-key"')).toBeLessThan(html.indexOf('id="articles-h-passages"'));
     // One h3 per passage with a status: the conjecture has none, so it is set aside until read.
-    expect(html.match(/<h3 class="articles-p-h">/g)).toHaveLength(3);
+    expect(html.match(/<h3 class="articles-p-h" id="p-h-[0-9a-f]{8}"/g)).toHaveLength(3);
     expect(html).not.toContain('id="p-0c4d77b1"');
     // A passage's title is its kind; the one muted line under it says its status in words,
     // its section and, for the article's subject, that it is (2026-12-09). Real dots separate
     // them, so the line reads as it looks. The block's class marks the subject too, and a
     // "Subject" row in the About fold links it.
-    expect(html).toContain('<div class="articles-p-head"><h3 class="articles-p-h">Theorem</h3><p class="articles-p-meta">' +
+    expect(html).toContain('<div class="articles-p-head"><h3 class="articles-p-h" id="p-h-3fa91c07" aria-labelledby="p-h-3fa91c07 p-m-3fa91c07">Theorem</h3>' +
+      '<p class="articles-p-meta" id="p-m-3fa91c07">' +
       '<span class="articles-p-st" data-status="formalized"><span class="articles-ico" aria-hidden="true">✓</span>Formalized</span> · ' +
       '<span class="articles-section">Statement</span> · <span class="articles-standing">subject of the article</span></p></div>');
     expect(html).toContain('<li class="articles-passage is-subject" id="p-3fa91c07" data-status="formalized" data-prominence="subject"');
@@ -759,7 +760,8 @@ describe("articles pages with the fixture store", () => {
     // The record's prominence reads in plain words ("central" is the store's token, not a
     // word a reader meets); the token itself stays in data-prominence. A supporting passage
     // says so only in its More detail.
-    expect(html).toContain('<h3 class="articles-p-h">Definition</h3><p class="articles-p-meta"><span class="articles-p-st" data-status="not_formalized">' +
+    expect(html).toContain('<h3 class="articles-p-h" id="p-h-91aa02de" aria-labelledby="p-h-91aa02de p-m-91aa02de">Definition</h3>' +
+      '<p class="articles-p-meta" id="p-m-91aa02de"><span class="articles-p-st" data-status="not_formalized">' +
       '<span class="articles-ico" aria-hidden="true">∅</span>Not formalized</span> · <span class="articles-section">Definitions</span> · ' +
       '<span class="articles-standing">main statement</span></p>');
     expect(html).toContain('<p class="articles-prominence">A supporting passage of the article.</p>');
@@ -925,10 +927,26 @@ describe("articles pages with the fixture store", () => {
     expect(html).not.toContain(`decl:Mathlib:Widget.foo'`);
   });
 
+  // Fix pass 4, nit 5: in the card list a passage's heading is named by its kind and its line
+  // together, as the panel's section is, so a screen reader's list of headings says which
+  // theorem each is, not "Theorem" again. The two ids are the passage's own and unique.
+  it("names each card-list heading by its kind and its line, with unique ids", async () => {
+    const h = bound();
+    const html = await (await get(h.env, WIDGET_PATH)).text();
+    const heads = [...html.matchAll(/<h3 class="articles-p-h" id="p-h-([0-9a-f]{8})" aria-labelledby="p-h-\1 p-m-\1">[^<]+<\/h3><p class="articles-p-meta" id="p-m-\1">/g)];
+    expect(heads.map((m) => m[1])).toEqual(["3fa91c07", "5b0e44a1", "91aa02de"]);
+    expect(html.match(/<h3 class="articles-p-h"/g)).toHaveLength(heads.length);
+    for (const [, hex] of heads) {
+      expect(html.match(new RegExp(`id="p-h-${hex}"`, "g"))).toHaveLength(1);
+      expect(html.match(new RegExp(`id="p-m-${hex}"`, "g"))).toHaveLength(1);
+    }
+  });
+
   it("a lead passage (section []) that is the article's subject renders without a section", async () => {
     const h = bound();
     const html = await (await get(h.env, `/articles/${GADGET_PAGEID}/Gadget_(mathematics)`)).text();
-    expect(html).toContain('<h3 class="articles-p-h">Definition</h3><p class="articles-p-meta"><span class="articles-p-st" data-status="formalized">' +
+    expect(html).toContain('<h3 class="articles-p-h" id="p-h-7d2c9e10" aria-labelledby="p-h-7d2c9e10 p-m-7d2c9e10">Definition</h3>' +
+      '<p class="articles-p-meta" id="p-m-7d2c9e10"><span class="articles-p-st" data-status="formalized">' +
       '<span class="articles-ico" aria-hidden="true">✓</span>Formalized</span> · <span class="articles-standing">subject of the article</span></p>');
     const lead = html.slice(html.indexOf('id="p-7d2c9e10"'), html.indexOf('<li class="articles-passage', html.indexOf('id="p-7d2c9e10"')));
     expect(lead.length).toBeGreaterThan(0);

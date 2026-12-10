@@ -132,10 +132,16 @@ test("a survived coverage claim names its parts under 'Formalized by 2 parts tog
 // its standing, with real dots between them, read as they are seen (2026-12-09).
 test("a passage's title is its kind, and its one line says its status, section and standing", async ({ page }) => {
   await page.goto(WIDGET);
-  await expect(page.locator("#p-91aa02de h3")).toHaveAccessibleName("Definition");
   await expect(page.locator("#p-91aa02de .articles-p-meta")).toHaveText("∅Not formalized · Definitions · main statement");
   await expect(page.locator("#p-3fa91c07 .articles-p-meta")).toHaveText("✓Formalized · Statement · subject of the article");
-  await expect(page.getByRole("heading", { level: 3, name: "Theorem" })).toHaveCount(2);
+  // The heading is named by its kind and its line together (fix pass 4, nit 5), as the panel's
+  // section is, so a list of headings tells the passages apart; the status's glyph is not read.
+  await expect(page.locator("#p-91aa02de h3")).toHaveAccessibleName("Definition Not formalized · § Definitions · main statement");
+  await expect(page.locator("#p-3fa91c07 h3")).toHaveAccessibleName("Theorem Formalized · § Statement · subject of the article");
+  await expect(page.locator("#p-91aa02de")).toMatchAriaSnapshot(`
+    - heading "Definition Not formalized · § Definitions · main statement" [level=3]
+  `);
+  await expect(page.getByRole("heading", { level: 3, name: /^Theorem / })).toHaveCount(2);
   // The status is in words; its colour is the bar's, never alone.
   await expect(page.locator("#p-91aa02de .articles-p-head")).toHaveCSS("border-left-style", "double");
   await expect(page.locator("#p-3fa91c07 .articles-p-head")).toHaveCSS("border-left-style", "solid");

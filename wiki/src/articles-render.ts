@@ -2012,8 +2012,12 @@ function passageBlock(passage: ArticlesPassage, article: ArticlesArticle, ctx: C
     section ? `<span class="articles-section">${text(section)}</span>` : "",
     standing ? `<span class="articles-standing">${text(standing)}</span>` : "",
   ].filter(Boolean).join(" · ");
-  parts.push(`<div class="articles-p-head"><h3 class="articles-p-h"${panel ? ` id="atlr-pp-h-${hex}" tabindex="-1"` : ""}>${text(capital(passage.kind))}</h3>` +
-    `<p class="articles-p-meta"${panel ? ` id="atlr-pp-m-${hex}"` : ""}>${meta}</p></div>`);
+  // The heading is the passage's kind. In the panel its section is named by the heading and the
+  // line together; in the card list, where a screen reader's list of headings would otherwise be
+  // "Theorem", "Theorem", …, the heading itself is.
+  const kind = capital(passage.kind);
+  parts.push(`<div class="articles-p-head"><h3 class="articles-p-h"${panel ? ` id="atlr-pp-h-${hex}" tabindex="-1"` : ` id="p-h-${hex}" aria-labelledby="p-h-${hex} p-m-${hex}"`}>${text(kind)}</h3>` +
+    `<p class="articles-p-meta" id="${panel ? "atlr-pp-m" : "p-m"}-${hex}">${meta}</p></div>`);
   // The merged status is labelled as merged, and the published one is said
   // beside it, so a reader always knows which they are looking at (§2.8). It stays in view.
   if (status !== sealedStatus) {
