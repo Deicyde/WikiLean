@@ -1172,11 +1172,13 @@
             },
             onRefused: function (status, data) {
               var said = String(data.error || "");
-              // Somebody saved this link here since the page loaded: theirs stands, and the message says so.
+              // This link was saved here since the form opened: by somebody else, or by this person's
+              // own Save whose answer never came back. What is saved stands, and the message says so in
+              // words true either way.
               if (status === 409 && data.tag && typeof data.tag === "object") {
                 return data.tag.state === "live"
-                  ? "Somebody else linked this here in " + libraryLabel(select, lib) + " while you were typing; reload the page to see their link."
-                  : "Somebody changed this link while you were typing; reload the page to see it.";
+                  ? "This link was saved here in " + libraryLabel(select, lib) + " while the form was open; reload the page to see it."
+                  : "This link was changed while the form was open; reload the page to see it.";
               }
               if (status === 400 && /declaration/.test(said)) { setError(input, declErr, said); input.focus(); return true; }
               if (status === 400 && /library/.test(said)) { libBox.hidden = false; setError(select, libErr, said); select.focus(); return true; }

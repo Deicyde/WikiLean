@@ -2362,8 +2362,9 @@ for the same choices, the same agreement and Turnstile flow.
   request carries `base_version`: the removed row's version when it puts a removed link back,
   else 0, "no row expected". So a link somebody else saves on the passage between the page
   load and the Save is not overwritten: the route's existing compare-and-set answers 409, and
-  the form says "Somebody else linked this here in <Library> while you were typing; reload the
-  page to see their link." The route is unchanged: `base_version` stays optional for a person,
+  the form says "This link was saved here in <Library> while the form was open; reload the page
+  to see it.", which is true too when the earlier save was the person's own whose answer was
+  lost. The route is unchanged: `base_version` stays optional for a person,
   and a client that omits it saves as before.
 - **The Library picker only when it is needed:** a name in more than one library, a module no
   library of the universe claims, or a name the index does not know. It starts on "Choose a

@@ -3003,7 +3003,7 @@ test.describe("a statement-only article", () => {
     const refused = page.waitForResponse((r) => r.request().method() === "POST" && new URL(r.url()).pathname === "/api/articles/tag");
     await form.getByRole("button", { name: "Save link" }).click();
     expect((await refused).status()).toBe(409);
-    await expect(form.locator(":scope > .articles-tag-msg")).toHaveText("Somebody else linked this here in TauCeti while you were typing; reload the page to see their link.");
+    await expect(form.locator(":scope > .articles-tag-msg")).toHaveText("This link was saved here in TauCeti while the form was open; reload the page to see it.");
     await page.screenshot({ path: `${process.env.FIX3_SHOTS ?? "test-results"}/fix3-race-409.png` }).catch(() => undefined);
     expect(posts).toHaveLength(1);
     expect(posts[0]).toMatchObject({ declaration: decl, library: "tauceti", relation: "exactMatch", base_version: 0, cc0: true });
@@ -3015,6 +3015,41 @@ test.describe("a statement-only article", () => {
     await expect(card).toContainText(`Added by ${bob}`);
     expect(errors.filter((e) => !/status of 409|response 409: .*\/api\/articles\/tag$/.test(e))).toEqual([]);
     await seedRemoval(page, bobs.pair_key, bobs.version, "Cleared by the test that added it.");
+  });
+
+  // CHECK2's "lost answer": the first Save reaches the server and saves, but its answer never comes
+  // back; the person presses Save again. That Save expected no row and finds the person's own, so
+  // it is refused (409) and the row is left as the first Save wrote it; the message is true for a
+  // save of the person's own as much as for somebody else's.
+  test("a Save whose answer was lost, pressed again, leaves the link as saved and says so", async ({ page }) => {
+    test.setTimeout(60_000);
+    await signInFresh(page, "Lost answer");
+    const errors = collectPageErrors(page);
+    const decl = `Sprocket.lost_answer_${Date.now()}`;
+    let first = true;
+    await page.route("**/api/articles/tag", async (route) => {
+      if (!first) return route.continue();
+      first = false;
+      await route.fetch();
+      await route.abort("connectionreset");
+    });
+    const form = await ensureForm(page, "b2c3d4e5");
+    await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
+    await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+    await form.locator("#articles-cc0-box").check();
+    await form.getByRole("button", { name: "Save link" }).click();
+    await expect(form.locator(":scope > .articles-tag-msg")).toHaveText("Could not reach WikiLean; try again.");
+    const again = page.waitForResponse((r) => r.request().method() === "POST" && new URL(r.url()).pathname === "/api/articles/tag");
+    await form.getByRole("button", { name: "Save link" }).click();
+    expect((await again).status()).toBe(409);
+    await expect(form.locator(":scope > .articles-tag-msg")).toHaveText("This link was saved here in TauCeti while the form was open; reload the page to see it.");
+    await page.unroute("**/api/articles/tag");
+    await page.reload();
+    const row = panelPassage(page).locator(".articles-act-row", { hasText: decl });
+    await expect(row.locator(".articles-tag-actions")).toHaveAttribute("data-version", "1");
+    await expect(cardOf(page, decl, "tauceti")).toHaveCount(1);
+    expect(errors.filter((e) => !/status of 409|response 409: .*\/api\/articles\/tag$|ERR_CONNECTION_RESET/.test(e))).toEqual([]);
+    await removeLink(page, "b2c3d4e5", decl);
   });
 
   // CHECK3's surviving mutant c3-n1-submit-unfiltered: Save's own lookup leaves out a library whose
