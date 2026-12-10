@@ -1580,10 +1580,16 @@ shows now, in this order:
 5. **"More ways to filter"**, a closed fold holding, in the reader, the status buttons, then the
    library chips and "The article's own statements" and "Dim the rest of the text" (the card
    list's holds the library chips);
-6. **"About this page"**, ONE closed fold (`aboutFold`) holding every other figure: the
-   pinned revision and the WikiProject assessment, the article's own statements and its
-   subject passages, what the colours mean, the libraries searched, what an audit measured
-   and which runs made the links, and how the text and the Lean code are shown;
+6. **"About this page"**, ONE closed fold (`aboutFold`) holding every other figure. Since
+   2026-12-10 it says four things in view: the pinned revision; the libraries searched, with
+   the commit of each library the page links, in one line; that a language model found the
+   links (the notice under the header already says they are preliminary, and the plane says
+   that once); and the data links (view model, records, the annotated article, LitGraph), which
+   used to be a line of their own under the passages. Everything else it held — the WikiProject
+   assessment, the counts, the article's own statements and its subject passages, what the
+   colours mean, what an audit measured and which runs made the links, and how the text and the
+   Lean code are shown — is one fold further in, **"More about this page"**
+   (`#articles-about-more`), so nothing it said is gone;
 7. then the article itself (the reader) or the passages (the card list).
 
 The words outside that fold are a reader's: "libraries searched", "pinned revision", "main

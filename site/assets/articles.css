@@ -64,6 +64,10 @@
 .articles-about-body p { margin: 4px 0; }
 .articles-about-body .articles-strip-row { margin: 6px 0 0; }
 .articles-about-body .articles-prov-list { margin: 2px 0 0; }
+/* Everything else the fold used to say, one fold further in. */
+.articles-about-more { margin: 10px 0 0; padding-top: 8px; border-top: 1px solid var(--line); }
+.articles-about-more > summary { cursor: pointer; width: max-content; max-width: 100%; color: var(--accent); }
+.articles-about-more > .articles-about-sec { margin-top: 10px; }
 /* What the colours mean: the legend's long form, a sample beside each word. */
 .articles-meanings { list-style: none; margin: 2px 0 0; padding: 0; }
 .articles-meanings li { margin: 4px 0; }

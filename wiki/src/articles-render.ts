@@ -58,7 +58,7 @@ import {
 import type { MergedArticle, MergedBundle, MergedLocation } from "./articles-overlay.js";
 
 // Asset versions: bump with any change to site/assets/articles.{css,js}.
-export const ARTICLES_CSS = "/assets/articles.css?v=25";
+export const ARTICLES_CSS = "/assets/articles.css?v=26";
 export const ARTICLES_JS = "/assets/articles.js?v=17";
 // The article reader (articlesReaderPage) and the view switch on its card list: bump with any
 // change to site/assets/articles-reader.{css,js}.
@@ -2326,12 +2326,19 @@ function colourLegend(byStatus: Record<SummaryStatus, number>): string {
 // One "About this page" fold, closed, holding every figure that is not the counts:
 // the pinned revision, the libraries searched, what an audit measured, the runs and
 // how the text is shown. Empty sections are left out rather than shown empty.
-function aboutFold(sections: Array<{ h: string; body: string; id?: string }>, summary = "About this page"): string {
-  const body = sections.filter((section) => section.body).map((section) =>
+type AboutSection = { h: string; body: string; id?: string };
+function aboutSections(sections: AboutSection[], tag = "h2"): string {
+  return sections.filter((section) => section.body).map((section) =>
     `<section class="articles-about-sec"${section.id ? ` aria-labelledby="${section.id}"` : ""}>` +
-    `<h2 class="articles-about-h"${section.id ? ` id="${section.id}"` : ""}>${text(section.h)}</h2>${section.body}</section>`).join("");
+    `<${tag} class="articles-about-h"${section.id ? ` id="${section.id}"` : ""}>${text(section.h)}</${tag}>${section.body}</section>`).join("");
+}
+function aboutFold(sections: AboutSection[], summary = "About this page", more: AboutSection[] = []): string {
+  const inner = aboutSections(more, "h3");
+  const fold = inner
+    ? `<details class="articles-about-more" id="articles-about-more"><summary>More about this page</summary>${inner}</details>`
+    : "";
   return `<details class="articles-about articles-page-about" id="articles-about"><summary>${text(summary)}</summary>` +
-    `<div class="articles-about-body">${body}</div></details>`;
+    `<div class="articles-about-body">${aboutSections(sections)}${fold}</div></details>`;
 }
 
 // A list of provenance lines: an About section's, a card's detail's, an absence's search.
@@ -2493,16 +2500,35 @@ function articleParts(input: ArticlePageInput) {
     : "";
   // The article's own node in LitGraph (litgraph.ts).
   const graph = litgraphPageHref(count(article.pageid));
+  // The library versions in one line: the commit of each library this page links, by name.
+  const linked = [...libs.values()].filter((view) => summary.by_library?.[view.id] && view.commit)
+    .sort(byName).map((view) => `${text(view.info.name)} <code title="${attr(`commit ${view.commit}`)}">${text(sha7(view.commit ?? ""))}</code>`);
+  const versions = linked.length ? ` Linked here: ${linked.join(", ")}.` : "";
+  const elsewhere = [
+    ...(wikileanSlug ? [`<a href="/${attr(encodeURIComponent(wikileanSlug))}">annotated article on WikiLean</a>`] : []),
+    ...(graph ? [`<a class="articles-litgraph" href="${attr(graph)}" rel="noopener">Open in LitGraph</a>`] : []),
+  ];
+  // The fold says only what a reader needs to trust the page: the pinned revision, the libraries
+  // and their versions, how preliminary the links are, and the data. The rest (the counts, what
+  // the colours mean, the runs and the audit, how the text is shown) is one fold further in,
+  // "More about this page", so nothing the fold said is gone.
   const about = aboutFold([
     { h: "This page", body: provList([
       `Wikipedia revision ${revisionLink}, pinned: the text here is that revision, not today&#x27;s article.`,
+      `${searched}${unchecked ? "" : versions}`,
+      // How preliminary the page is, without saying the notice's words a second time (the
+      // plane says them once, under its header): who made it, and where the runs are named.
+      unchecked
+        ? `A language model cut these statements; the run is named under More about this page.`
+        : `A language model found these links; the runs are named under More about this page.`,
+      `Data: ${dataLinks(article)}${elsewhere.length ? ` · ${elsewhere.join(" · ")}` : ""}.`,
+    ]) },
+  ], "About this page", [
+    { h: "This page", body: provList([
       ...(assessed ? [text(assessed)] : []),
-      ...(wikileanSlug ? [`<a href="/${attr(encodeURIComponent(wikileanSlug))}">Annotated article on WikiLean</a>.`] : []),
-      ...(graph ? [`<a class="articles-litgraph" href="${attr(graph)}" rel="noopener">Open in LitGraph</a>.`] : []),
       lead,
     ]) + centralRow + subjectRow },
     { h: "What the colours mean", body: colourLegend(byStatus) },
-    { h: unchecked ? "Libraries" : "Libraries searched", body: `<p>${searched}</p>` },
     { h: unchecked ? "How these statements were cut" : "How these links were made", body: provList([
       // An audit measures links; a page that has none says nothing about one.
       ...(unchecked && !asAudit(article.audit) ? [] : auditLines(article.audit)),
@@ -2583,7 +2609,6 @@ ${moreFilters(libraryChips, "")}
 ${about}
 ${overlayRow}${agreement ? `${agreement}\n` : ""}<h2 class="articles-h2" id="articles-h-passages">${text(heading)}</h2>
 ${passages.length ? `${relations}<ol class="articles-passages" aria-labelledby="articles-h-passages">\n${passages.map((p) => passageBlock(p, article, ctx)).join("\n")}\n</ol>` : empty}
-<p class="articles-data">Data: ${dataLinks(article)}</p>
 ${user ? `<p class="articles-muted articles-fb-help">Confirm says the link is right as stated (library, declaration and relation); Report says it is wrong. A report can carry a short note, which the WikiLean maintainers read when they audit the locate and challenge runs.</p>` : ""}
 </main>`;
   const footer = `<footer class="articles-foot">
@@ -2757,7 +2782,6 @@ ${html}
 ${readerLegend(statuses)}
 <p class="atlr-keys"><kbd>←</kbd> <kbd>→</kbd> previous and next passage, through each section in turn · <kbd>Esc</kbd> back to this list</p>
 ${overlayRow}${readerRelations}
-<p class="articles-data">Data: ${dataLinks(article)} · <a href="${attr(selfHref)}?view=cards">card list</a></p>
 ${user ? `<p class="articles-muted articles-fb-help">Confirm says the link is right as stated (library, declaration and relation); Report says it is wrong. A report can carry a short note, which the WikiLean maintainers read when they audit the locate and challenge runs.</p>` : ""}
 </div>
 ${agreement ? `${agreement}\n` : ""}<div class="atlr-slot" id="articles-article" data-pageid="${int(article.pageid)}" data-campaign="${attr(article.campaign)}">

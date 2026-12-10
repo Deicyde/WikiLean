@@ -339,7 +339,7 @@ describe("articles pages with the fixture store", () => {
     }
     expect(html).toContain('<a class="wl-navlink" href="/articles" aria-current="page">Articles</a>');
     expect(html).toContain('<script src="/assets/articles.js?v=17"></script>');
-    expect(html).toContain('<link rel="stylesheet" href="/assets/articles.css?v=25">');
+    expect(html).toContain('<link rel="stylesheet" href="/assets/articles.css?v=26">');
     expect(html).not.toMatch(/\son[a-z]+=/i); // no inline event handlers
     expect(html).not.toMatch(/\bAI\b|pipeline/); // no generic label anywhere a reader sees
   });
@@ -375,13 +375,26 @@ describe("articles pages with the fixture store", () => {
     const html = await (await get(h.env, WIDGET_PATH)).text();
     expect(html.match(/<details class="articles-about articles-page-about"/g)).toHaveLength(1);
     expect(html).not.toContain('<details class="articles-about articles-page-about" id="articles-about" open');
-    const about = html.slice(html.indexOf('id="articles-about"'), html.indexOf("</details>", html.indexOf('id="articles-about"')));
-    for (const heading of ["This page", "What the colours mean", "Libraries searched", "How these links were made", "How the text is shown"]) {
-      expect(about, heading).toContain(`<h2 class="articles-about-h">${heading}</h2>`);
+    const start = html.indexOf('id="articles-about"');
+    const more = html.indexOf('<details class="articles-about-more"', start);
+    const short = html.slice(start, more);
+    const about = html.slice(start, html.indexOf("</details></div></details>", start));
+    // The fold says four things (the maintainer, 2026-12-10: "too much text, especially in the
+    // About this page"): the pinned revision, the libraries and their versions in one line, who
+    // made the links, and the data. Everything else it said is one fold further in.
+    expect(short.match(/<li>/g)).toHaveLength(4);
+    expect(short).toContain("Wikipedia revision <a href=\"https://en.wikipedia.org/w/index.php?curid=1001&amp;oldid=2002\" rel=\"noopener\">2002</a>, pinned");
+    expect(short).toContain('Searched <a href="/articles/universe/' + FIXTURE_UNIVERSE_SHA + '">5 Lean libraries</a>, pinned 2026-10-17, 1 left out (library set <code>u-fixture</code>). ' +
+      'Linked here: Batteries <code title="commit df6f7862756b1c379fec82fe17d21343a9ad9622">df6f786</code>, FormalFrontier · WidgetTheory <code title="commit 4b544d8e10e33b0a8606c2eb7150f948885edfb8">4b544d8</code>, ' +
+      'Mathlib <code title="commit bcb35bd682db2d92ab4e8a54f5e183b8a0b6b795">bcb35bd</code>, TauCeti <code title="commit 7a3642b093c7f44eff30457ccefb6cee2e1b292e">7a3642b</code>.</li>');
+    expect(short).toContain("<li>A language model found these links; the runs are named under More about this page.</li>");
+    expect(short).toContain('<li>Data: <a href="/api/articles/article/1001">view model (JSON)</a> · <a href="/api/articles/records/1001">Literature Links records (JSONL)</a>');
+    expect(short).not.toContain("WikiProject");
+    expect(html).toContain('<details class="articles-about-more" id="articles-about-more"><summary>More about this page</summary>');
+    for (const heading of ["This page", "What the colours mean", "How these links were made", "How the text is shown"]) {
+      expect(about.slice(more - start), heading).toContain(`<h3 class="articles-about-h">${heading}</h3>`);
     }
-    // The pinned revision, the WikiProject assessment and the WikiLean article are in it.
-    expect(about).toContain("Wikipedia revision <a href=\"https://en.wikipedia.org/w/index.php?curid=1001&amp;oldid=2002\" rel=\"noopener\">2002</a>, pinned");
-    expect(about).toContain("WikiProject Mathematics: B-class, High importance");
+    expect(about.slice(more - start)).toContain("WikiProject Mathematics: B-class, High importance");
     // And not above it: the page's own head carries the title, the counts and the legend only.
     const head = html.slice(html.indexOf('<h1 class="articles-h1">'), html.indexOf('id="articles-about"'));
     expect(head).not.toMatch(/revision|WikiProject|Searched/);
@@ -771,12 +784,12 @@ describe("articles pages with the fixture store", () => {
       '<span class="articles-pill" data-status="formalized">');
     // Plain words, and only inside the fold: how many libraries were searched and when
     // they were pinned — never "universe" or "frozen" on a page a reader opens.
-    expect(html).toContain("Searched <a href=\"/articles/universe/" + FIXTURE_UNIVERSE_SHA + "\">5 Lean libraries</a>, pinned 2026-10-17, 1 left out (library set <code>u-fixture</code>).</p>");
+    expect(html).toContain("<li>Searched <a href=\"/articles/universe/" + FIXTURE_UNIVERSE_SHA + "\">5 Lean libraries</a>, pinned 2026-10-17, 1 left out (library set <code>u-fixture</code>). Linked here: ");
     expect(outsideAbout(html)).not.toMatch(/universe|frozen|\bcentral\b|campaign|coverage/i);
     // The revision, the record set and the runs are under the one closed "About this page" fold.
     const fixtureRecordSet = fixtureArticle().record_set;
     expect(html).toContain('<details class="articles-about articles-page-about" id="articles-about"><summary>About this page</summary>');
-    expect(html).toContain(`<h2 class="articles-about-h">How these links were made</h2><ul class="articles-prov-list"><li>${UNMEASURED}</li>` +
+    expect(html).toContain(`<h3 class="articles-about-h">How these links were made</h3><ul class="articles-prov-list"><li>${UNMEASURED}</li>` +
       `<li>Campaign <code>fixture-2026-10</code>.</li><li>Seal sha256 <code>${fixtureRecordSet}</code>.</li>` +
       "<li>The record set does not record the model or the operator that ran these runs.</li></ul>");
     expect(html).not.toContain(`record set <code title="${fixtureRecordSet}">`);
@@ -875,7 +888,7 @@ describe("articles pages with the fixture store", () => {
     h.db.prepare("UPDATE articles SET wikipedia_title = 'Widget lemma' WHERE slug = ?").run(SLUG);
     const html = await (await get(h.env, `/articles/${WIDGET_PAGEID}`)).text();
     expect(html).toContain(`<link rel="canonical" href="https://wikilean.jackmccarthy.org${WIDGET_PATH}">`);
-    expect(html).toContain(`<a href="/${SLUG}">Annotated article on WikiLean</a>`);
+    expect(html).toContain(`<a href="/${SLUG}">annotated article on WikiLean</a>`);
   });
 
   // src/litgraph.ts: the article's node in its About fold, and every located Lean end's node
@@ -887,7 +900,7 @@ describe("articles pages with the fixture store", () => {
     const pages: Array<[Harness, string]> = [[reader, WIDGET_PATH], [reader, `${WIDGET_PATH}?view=cards`], [bound(), WIDGET_PATH]];
     for (const [h, path] of pages) {
       const html = await (await get(h.env, path)).text();
-      expect(html, path).toContain(`<li><a class="articles-litgraph" href="${node}page:enwiki:${WIDGET_PAGEID}" rel="noopener">Open in LitGraph</a>.</li>`);
+      expect(html, path).toContain(` · <a class="articles-litgraph" href="${node}page:enwiki:${WIDGET_PAGEID}" rel="noopener">Open in LitGraph</a>.</li>`);
       expect(html, path).toContain(`<a class="articles-litgraph" href="${node}decl:Mathlib:Widget.exists_spanning_gadget" rel="noopener">LitGraph` +
         `<span aria-hidden="true"> ↗</span><span class="articles-sr"> (opens Widget.exists_spanning_gadget in LitGraph)</span></a></span></div>`);
       // FormalFrontier/WidgetTheory is not in LitGraph's registry: gh:<owner>/<repo>, lower case.
@@ -1449,7 +1462,7 @@ describe("articles pages with the fixture store", () => {
     expect(widget.match(/data-quote-cut=""/g)).toHaveLength(1);
     // Two whole quotes: the conjecture, the third, has no status and is set aside.
     expect(widget.match(/data-quote="whole"/g)).toHaveLength(2);
-    expect(widget).toContain('<h2 class="articles-about-h">How the text is shown</h2><p>' +
+    expect(widget).toContain('<h3 class="articles-about-h">How the text is shown</h3><p>' +
       "Quotes show at most the first 12 words of a passage (the record format's quotation cap; a formula's MathML text counts toward it). " +
       "A … after the highlighted quote means the passage continues; “Read it in context on Wikipedia” shows the rest. Hover a formula for its TeX.</p>");
     // A passage of exactly 12 words is quoted whole: at the cap, but no ellipsis and no note.
@@ -2145,7 +2158,7 @@ describe("a store built with the optional side files", () => {
     expect(bare).not.toContain("articles-sig");
     expect(bare).not.toContain("Lean code:");
     // The page says once what every card's code is, and that it is not the source text.
-    expect(html).toContain('<h2 class="articles-about-h">How the text is shown</h2>');
+    expect(html).toContain('<h3 class="articles-about-h">How the text is shown</h3>');
     expect(html).toContain('<p>Each card&#x27;s Lean code is its declaration&#x27;s type as Lean ' +
       "prints it, from the declaration corpus of library set u-fixture at the card&#x27;s commit, laid out as a header: binders before the " +
       "colon, then the hypotheses as arrows (the corpus keeps no hypothesis names) and the conclusion, in Mathlib&#x27;s notation " +
@@ -2173,7 +2186,7 @@ describe("a store built with the optional side files", () => {
     // Every other passage shows its quote as before, and the notes say which is which.
     expect(html).toContain('<blockquote class="articles-quote" data-quote="whole"><span class="articles-affix">…The widget lemma states that </span>' +
       "<mark>every finite widget admits a spanning gadget</mark>");
-    expect(html).toContain('<h2 class="articles-about-h">How the text is shown</h2><p>1 passage is shown in full, as revision 2002 states it ' +
+    expect(html).toContain('<h3 class="articles-about-h">How the text is shown</h3><p>1 passage is shown in full, as revision 2002 states it ' +
       "(checked against its record&#x27;s span hash when the store was built). Formulas are drawn from their TeX; hover one to see it.</p>");
     // The only capped quote is now shown in full, so the 12-word note goes.
     expect(html).not.toContain('id="articles-quote-note"');
@@ -2596,7 +2609,7 @@ describe("articles security headers and CSP", () => {
     expect(start).toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(start);
     const box = loads(article.slice(start, end));
-    expect(box.urls).toEqual(["/assets/articles.css?v=25"]);
+    expect(box.urls).toEqual(["/assets/articles.css?v=26"]);
     expect(box.embeds).toEqual([]);
     expect(box.handlers).toEqual([]);
   });
@@ -3008,7 +3021,7 @@ describe("the plane's licence statements", () => {
 describe("the plane says the links are preliminary, and what measured them", () => {
   // The lines on accuracy and provenance, inside the one "About this page" (or, on the
   // list, "About this build") fold, under the heading that says what they are.
-  const ABOUT = /<h2 class="articles-about-h">How these links were made<\/h2><ul class="articles-prov-list">(.*?)<\/ul>/s;
+  const ABOUT = /<h([23]) class="articles-about-h">How these links were made<\/h\1><ul class="articles-prov-list">(.*?)<\/ul>/s;
   // A made-up audit of the fixture build: its run, model, sample and two figures, one weighted.
   const AUDIT = {
     run_id: "audit-fx", operator: "alice", started: "2026-11-03T02:44:00Z", ended: "2026-11-03T05:07:00Z",
@@ -3066,8 +3079,8 @@ describe("the plane says the links are preliminary, and what measured them", () 
     for (const path of [WIDGET_PATH, `${WIDGET_PATH}?view=cards`, "/articles"]) {
       const about = ABOUT.exec(await (await get(h.env, path)).text());
       expect(about, path).not.toBeNull();
-      expect(about![1], path).toContain(`<li>${UNMEASURED}</li>`);
-      expect(about![1], path).not.toContain("Accuracy, from an audit");
+      expect(about![2], path).toContain(`<li>${UNMEASURED}</li>`);
+      expect(about![2], path).not.toContain("Accuracy, from an audit");
     }
     // A statement about the build, which says nothing of whether an audit of its links exists.
     expect(UNMEASURED).toBe("This build carries no accuracy figure from an audit of its links.");
@@ -3086,8 +3099,8 @@ describe("the plane says the links are preliminary, and what measured them", () 
       const html = await (await get(h.env, path)).text();
       const about = ABOUT.exec(html);
       expect(about, path).not.toBeNull();
-      expect(about![1].startsWith(lines.join("")), path).toBe(true);
-      expect(about![1], path).not.toContain(UNMEASURED);
+      expect(about![2].startsWith(lines.join("")), path).toBe(true);
+      expect(about![2], path).not.toContain(UNMEASURED);
       // The notice stays: the line under the header states the data's audit status, not the figure.
       expect(html, path).toMatch(new RegExp(`<(p|span) class="articles-notice" id="articles-notice">${ARTICLES_NOTICE.replace(/\./g, "\\.")}</\\1>`));
       // The figures are in the fold only, never on a card or a passage.
@@ -3097,14 +3110,14 @@ describe("the plane says the links are preliminary, and what measured them", () 
     for (const bad of [{ ...AUDIT, items: "20" }, { ...AUDIT, models: "Model Z" }, { ...AUDIT, run_id: 7 }, "audit", null]) {
       bindArticles(h.env, audited(bad));
       const about = ABOUT.exec(await (await get(h.env, WIDGET_PATH)).text());
-      expect(about![1]).toContain(`<li>${UNMEASURED}</li>`);
+      expect(about![2]).toContain(`<li>${UNMEASURED}</li>`);
     }
     // A figure is printed escaped, and one that is no estimate (a share outside its interval, or none)
     // is left out; without both flags the run's standing is not said.
     const figure = { share: 0.5, ci95: [0.2, 0.8], weights: null, n_eff: 2, drawn: 2, population: 9 };
     bindArticles(h.env, audited({ ...AUDIT, blind: "yes", figures: [{ ...figure, id: "x", label: "<b>bold</b>" },
       { ...figure, id: "y", label: "Off", share: 0.9 }, { ...figure, id: "z", label: "Counted", share: undefined, right: 1, of: 2 }] }));
-    const about = ABOUT.exec(await (await get(h.env, WIDGET_PATH)).text())![1];
+    const about = ABOUT.exec(await (await get(h.env, WIDGET_PATH)).text())![2];
     expect(about).toContain("from an audit of a sample of 20 items: &lt;b&gt;bold&lt;/b&gt;: 50% (95% interval 20–80%), from 2 drawn of 9.");
     expect(about).not.toContain("Off:");
     expect(about).not.toContain("Counted:");
@@ -3146,7 +3159,7 @@ describe("the WikiLean slug lookup (migration 0016 indexes articles.wikipedia_ti
     const sql = watchSql(h);
     for (let i = 0; i < 3; i += 1) {
       const html = await (await get(h.env, WIDGET_PATH)).text();
-      expect(html).toContain(`<a href="/${SLUG}">Annotated article on WikiLean</a>`);
+      expect(html).toContain(`<a href="/${SLUG}">annotated article on WikiLean</a>`);
     }
     expect(sql.slugs()).toBe(1);
     // Besides that one remembered lookup, an anonymous view reads D1 twice, and both reads are the
@@ -3160,7 +3173,7 @@ describe("the WikiLean slug lookup (migration 0016 indexes articles.wikipedia_ti
     // The Gadget has no WikiLean article: that answer is kept too.
     for (let i = 0; i < 3; i += 1) {
       const html = await (await get(h.env, `/articles/${GADGET_PAGEID}/Gadget_(mathematics)`)).text();
-      expect(html).not.toContain("Annotated article on WikiLean");
+      expect(html).not.toContain("annotated article on WikiLean");
     }
     expect(sql.slugs()).toBe(2);
     expect(overlayReads(sql.all)).toBe(12);
@@ -3839,7 +3852,7 @@ describe("the article reader", () => {
     const scripts = [...html.matchAll(/<script\b[^>]*\ssrc="([^"]*)"/g)].map((m) => m[1]);
     expect(scripts).toEqual([ARTICLES_JS, ARTICLES_READER_JS]);
     const sheets = [...html.matchAll(/<link\b[^>]*\srel="stylesheet"[^>]*\shref="([^"]*)"/g)].map((m) => m[1]);
-    expect(sheets).toEqual(["/assets/style.css?v=13", "/assets/articles.css?v=25", ARTICLES_READER_CSS]);
+    expect(sheets).toEqual(["/assets/style.css?v=13", "/assets/articles.css?v=26", ARTICLES_READER_CSS]);
     expect([...html.matchAll(/<[a-z][^>]*\s(on[a-z]+)\s*=/gi)]).toEqual([]);
     const js = readFileSync(new URL("../../site/assets/articles-reader.js", import.meta.url), "utf8");
     const css = readFileSync(new URL("../../site/assets/articles-reader.css", import.meta.url), "utf8");
@@ -4091,11 +4104,11 @@ describe("a statement-only article", () => {
   it("says in its About fold that no library was searched and no locate run has run", async () => {
     const h = statements();
     const html = await (await get(h.env, SPROCKET_PATH)).text();
-    const about = html.slice(html.indexOf('id="articles-about"'), html.indexOf("</details>", html.indexOf('id="articles-about"')));
-    expect(about).toContain("<h2 class=\"articles-about-h\">Libraries</h2>");
-    expect(about).toContain("No library has been searched for these statements. A tag may name any of the " +
+    const about = html.slice(html.indexOf('id="articles-about"'), html.indexOf("</details></div></details>", html.indexOf('id="articles-about"')));
+    expect(about).toContain("<li>A language model cut these statements; the run is named under More about this page.</li>");
+    expect(about).toContain("<li>No library has been searched for these statements. A tag may name any of the " +
       `<a href="/articles/universe/${FIXTURE_UNIVERSE_SHA}">5 Lean libraries</a>, pinned 2026-10-17, 1 left out (library set <code>u-fixture</code>).`);
-    expect(about).toContain('<h2 class="articles-about-h">How these statements were cut</h2>');
+    expect(about).toContain('<h3 class="articles-about-h">How these statements were cut</h3>');
     expect(about).toContain("Cut run <code>cut-fixture-2026-11</code>; no locate run has run over these statements.");
     expect(about).toContain("Statement set <code>fixture-statements</code> (wikilean.statement-set/1), cut 12 Nov 2026 by WikiLean at commit " +
       '<code title="7c1d9a2e5b4f6083a1cc27d4e9f0b3a85d6172ef">7c1d9a2</code>.');
@@ -4113,7 +4126,9 @@ describe("a statement-only article", () => {
   it("offers its view model and not records it has none of", async () => {
     const h = statements();
     const html = await (await get(h.env, SPROCKET_PATH)).text();
-    expect(html).toContain(`<p class="articles-data">Data: <a href="/api/articles/article/${SPROCKET_PAGEID}">view model (JSON)</a></p>`);
+    // In the About fold, beside the article's node in LitGraph; there is no records link to offer.
+    expect(html).toContain(`<li>Data: <a href="/api/articles/article/${SPROCKET_PAGEID}">view model (JSON)</a> · <a class="articles-litgraph"`);
+    expect(html).not.toContain('class="articles-data"');
     expect(html).not.toContain("Literature Links records");
     const res = await get(h.env, `/api/articles/records/${SPROCKET_PAGEID}`);
     expect(res.status).toBe(404);

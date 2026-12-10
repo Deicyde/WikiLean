@@ -27,6 +27,12 @@ async function openAbout(page: Page, name = "About this page"): Promise<void> {
   const fold = page.locator("#articles-about");
   await fold.getByText(name, { exact: true }).click();
   await expect(fold).toHaveAttribute("open", "");
+  // An article's fold says four things and keeps the rest one fold further in (2026-12-10).
+  const more = fold.locator("#articles-about-more");
+  if (await more.count()) {
+    await more.locator("> summary").click();
+    await expect(more).toHaveAttribute("open", "");
+  }
 }
 
 // A passage's one "Confirm or report…" control (2026-12-09), opened, and the row in it of the
@@ -1962,6 +1968,30 @@ test.describe("the article reader", () => {
     }
   });
 
+  test("the About fold says four things, keeps the rest one fold further in, and loses no link", async ({ page }) => {
+    await page.goto(WIDGET);
+    const fold = page.locator("#articles-about");
+    await fold.locator("> summary").click();
+    const first = fold.locator(".articles-about-body > .articles-about-sec").first();
+    await expect(first.locator("li")).toHaveText([
+      /^Wikipedia revision 2002, pinned/,
+      /^Searched 5 Lean libraries, pinned 2026-10-17.* Linked here: Batteries df6f786, .*Mathlib bcb35bd, TauCeti 7a3642b\.$/,
+      "A language model found these links; the runs are named under More about this page.",
+      /^Data: view model \(JSON\) · Literature Links records \(JSONL\) · annotated article on WikiLean · Open in LitGraph\.$/,
+    ]);
+    const more = fold.locator("#articles-about-more");
+    await expect(more).not.toHaveAttribute("open", "");
+    await expect(more.locator("#articles-central")).toBeHidden();
+    await more.locator("> summary").click();
+    await expect(more.locator("h3")).toHaveText(["This page", "What the colours mean", "How these links were made", "How the text is shown"]);
+    await expect(more.locator("#articles-central")).toBeVisible();
+    // Every link the fold and the panel's data line had is still on the page.
+    for (const href of ["/api/articles/article/1001", "/api/articles/records/1001", "https://litgraph.jackmccarthy.org/#/n/page:enwiki:1001",
+      "/articles/universe/0e6efcaae05b9aee11c90b919b55052636ee2932901127ea571268dc3a8d6a25", "#p-3fa91c07", `${WIDGET}?view=cards`]) {
+      expect(await page.locator(`a[href="${href}"]`).count(), href).toBeGreaterThan(0);
+    }
+    await expectNoSeriousViolations(page);
+  });
 });
 
 // ---- the community coverage bundle (issue #173) ----------------------------------------------
