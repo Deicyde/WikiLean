@@ -299,6 +299,67 @@ describe("POST /api/articles/tag refusals", () => {
   });
 });
 
+// ---- the add form's save, which expects no live row (the third review's B-1) --
+//
+// The reader's add form sends base_version: 0, "no row expected", or the removed
+// row's version when it puts a removed link back. The route needed no change: a
+// person's base_version was already optional and compared when sent.
+describe("POST /api/articles/tag from the add form, which expects no row", () => {
+  const key = () => pairKey(P0.passage_key, MATHLIB_REPO, "Widget.spanning_gadget_unique");
+  const bobSaves = async (h: Harness) => {
+    agreed(h);
+    agreed(h, "u-patroller");
+    const res = await post(h.env, TAG, tagBody({ relation: "closeMatch", note: "Up to a sign.", base_version: 0 }), { user: "u-human" });
+    expect(res.status).toBe(200);
+  };
+
+  it("finding somebody's live row → 409 with that row, which is untouched", async () => {
+    const h = bound();
+    await bobSaves(h);
+    const res = await post(h.env, TAG, tagBody({ base_version: 0 }), { user: "u-patroller" });
+    expect(res.status).toBe(409);
+    const body = await jsonOf(res);
+    expect(body.error).toBe("stale");
+    expect(body.tag.state).toBe("live");
+    const row = tagRow(h, await key())!;
+    expect([row.relation, row.note, row.added_by, row.version]).toEqual(["closeMatch", "Up to a sign.", "u-human", 1]);
+  });
+
+  it("a removed row is put back with its own version, and refused with 0", async () => {
+    const h = bound();
+    await bobSaves(h);
+    const k = await key();
+    const removed = await post(h.env, `${TAG}/${k}/state`,
+      { pageid: WIDGET_PAGEID, campaign: FIXTURE_CAMPAIGN, state: "removed", reason: "Wrong.", base_version: 1 }, { user: "u-human" });
+    expect(removed.status).toBe(200);
+    expect((await post(h.env, TAG, tagBody({ base_version: 0 }), { user: "u-patroller" })).status).toBe(409);
+    expect(tagRow(h, k)!.state).toBe("removed");
+    const back = await post(h.env, TAG, tagBody({ base_version: 2 }), { user: "u-patroller" });
+    expect(back.status).toBe(200);
+    expect(tagRow(h, k)).toMatchObject({ state: "live", added_by: "u-patroller", version: 3 });
+  });
+
+  it("a person's client that sends no base_version saves as before", async () => {
+    const h = bound();
+    await bobSaves(h);
+    const res = await post(h.env, TAG, tagBody(), { user: "u-patroller" });
+    expect(res.status).toBe(200);
+    expect(tagRow(h, await key())).toMatchObject({ relation: "exactMatch", added_by: "u-patroller", version: 2 });
+  });
+
+  it("an agent that omits it is refused as before, and one that sends 0 for a new pair saves", async () => {
+    const h = bound();
+    mintAgent(h);
+    agreed(h);
+    const omitted = await post(h.env, TAG, tagBody(), AGENT);
+    expect(omitted.status).toBe(400);
+    expect((await jsonOf(omitted)).error).toBe("base_version required");
+    expect(tagRows(h)).toHaveLength(0);
+    expect((await post(h.env, TAG, tagBody({ base_version: 0 }), AGENT)).status).toBe(200);
+    expect(tagRow(h, await key())!.actor_type).toBe("agent");
+  });
+});
+
 // ---- removing and restoring ---------------------------------------------------
 
 describe("POST /api/articles/tag/:pair_key/state", () => {

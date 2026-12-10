@@ -2352,8 +2352,19 @@ for the same choices, the same agreement and Turnstile flow.
   `module_library`'s rule. A suggestion shows its library, and picking one fills it. **A link an
   editor removed is no evidence**: the page's links are read from live cards only, never from a
   gravestone under "Removed by an editor", and a name typed that matches a link removed from
-  this passage says "This link was removed: <reason>" and leaves the library unchosen, so one
-  Enter cannot put a rejected link back.
+  this passage says "The <Library> link was removed: <reason>" and leaves that library unchosen,
+  so one Enter cannot put a rejected link back.
+- **Somebody's link is changed from its card, never by the add form** (2026-12-10, the third
+  review's B-1). A name live on this passage in the library the form would fill in fills
+  nothing: the line says "Already linked here in <Library>; change it from its card." ("its
+  card" scrolls to that card and focuses its Change), and "Another library" stays offered. Save
+  checks the same before it sends, so an Enter pressed before the line shows sends nothing. The
+  request carries `base_version`: the removed row's version when it puts a removed link back,
+  else 0, "no row expected". So a link somebody else saves on the passage between the page
+  load and the Save is not overwritten: the route's existing compare-and-set answers 409, and
+  the form says "Somebody else linked this here in <Library> while you were typing; reload the
+  page to see their link." The route is unchanged: `base_version` stays optional for a person,
+  and a client that omits it saves as before.
 - **The Library picker only when it is needed:** a name in more than one library, a module no
   library of the universe claims, or a name the index does not know. It starts on "Choose a
   library", never on a guess. A name the index does not know is **never refused** (one line
@@ -2378,10 +2389,11 @@ for the same choices, the same agreement and Turnstile flow.
   the published status, as the marked revision paints them after a reload); the page no longer
   reloads. Undo is `POST …/tag/:pair_key/state` with `state: "removed"`, the reason "Undone by
   its author right after saving." and the saved version: the API's soft delete, so the row
-  stays as a gravestone under "Removed by an editor". A save that changed a link the passage
-  already shows (the pipeline's, a removed one, or one saved in place moments before: the new
-  card carries its `data-pair-key`) reloads, as before, so the merge is the server's and the
-  passage never shows one link twice. A 409 says "Somebody edited this first; reload the page
+  stays as a gravestone under "Removed by an editor"; saved again before a reload, the form
+  sends the version the Undo left. A save that put back a link the passage shows as removed
+  reloads, as before, so the merge is the server's and the passage never shows one link twice;
+  a link saved in place moments before is live, so the form points to its card instead. Any
+  other 409 says "Somebody edited this first; reload the page
   to see their version.", never the server's word "stale".
 - **The CC0 agreement in the form.** A first editor sees the agreement (below) inside the form,
   just above Save, from the moment the form opens: ticking it and pressing Save once is the first

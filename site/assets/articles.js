@@ -382,7 +382,7 @@
 
     // `hooks` (optional): onSaved(data) replaces the reload, for a save the page can show in
     // place; onRefused(status, data) may take a refusal (true when it did) to show it beside
-    // the field it is about.
+    // the field it is about, or return the words the message shows instead.
     var postTag = function (url, body, msgEl, buttons, hooks) {
       Array.prototype.forEach.call(buttons || [], function (b) { b.disabled = true; });
       if (msgEl) msgEl.textContent = "Saving…";
@@ -421,8 +421,9 @@
           askAgreement(r.data, msgEl, !!payload.turnstile_token);
           return;
         }
-        if (hooks && hooks.onRefused && hooks.onRefused(r.res.status, r.data || {})) {
-          if (msgEl) msgEl.textContent = "";
+        var taken = hooks && hooks.onRefused ? hooks.onRefused(r.res.status, r.data || {}) : false;
+        if (taken) {
+          if (msgEl) msgEl.textContent = typeof taken === "string" ? taken : "";
           return;
         }
         if (msgEl) {
@@ -687,6 +688,11 @@
       });
     };
 
+    // The version an Undo on this page left a link's row at, by passage, name and library: saved
+    // again before a reload, the add form expects that row (expectedVersion).
+    var undoneVersions = {};
+    var undoneKey = function (passageKey, name, lib) { return passageKey + "\u0000" + name + "\u0000" + lib; };
+
     Array.prototype.forEach.call(article.querySelectorAll(".articles-tag"), function (wrap) {
       var form = wrap.querySelector(".articles-tag-form");
       if (!form) return;
@@ -761,6 +767,63 @@
       var fillable = function (known, removed) {
         return known.libs.filter(function (lib) { return !removed.some(function (r) { return r.lib === lib; }); });
       };
+      // The live links of a name on this passage in one library: a card's controls, or a card saved
+      // here in place. Somebody's link is changed from its card, never by the add form.
+      var liveHere = function (name, lib) {
+        var out = [];
+        if (!passage || !name) return out;
+        Array.prototype.forEach.call(passage.querySelectorAll(".articles-tag-actions[data-declaration], .articles-card.is-new[data-declaration]"), function (box) {
+          if (box.getAttribute("data-declaration") === name && box.getAttribute("data-library") === lib && !isRemoved(box)) out.push(box);
+        });
+        return out;
+      };
+      // The row a Save expects: the removed link it puts back (its card's version, or the version
+      // an Undo here left), or none. The server refuses a Save that finds another (409), so a link
+      // somebody saves here meanwhile is never overwritten.
+      var expectedVersion = function (name, lib) {
+        var undone = undoneVersions[undoneKey(wrap.getAttribute("data-passage-key"), name, lib)];
+        if (undone !== undefined) return undone;
+        var version = 0;
+        Array.prototype.forEach.call(passage ? passage.querySelectorAll(".articles-tag-actions[data-declaration]") : [], function (box) {
+          if (box.getAttribute("data-declaration") === name && box.getAttribute("data-library") === lib && isRemoved(box)) {
+            version = Number(box.getAttribute("data-version")) || 0;
+          }
+        });
+        return version;
+      };
+      // "Another library" after the line: the picker, with whatever the line filled in, focused.
+      var offerOther = function () {
+        var otherBox = el("span", null, " \u00b7 ");
+        var other = el("button", "articles-tag-other", "Another library");
+        other.type = "button";
+        other.addEventListener("click", function () {
+          libBox.hidden = false;
+          otherBox.hidden = true;
+          select.focus();
+        });
+        otherBox.appendChild(other);
+        libLine.appendChild(otherBox);
+      };
+      // The name is live here in that library already: nothing is filled in, so Enter sends
+      // nothing, and the line points to its card.
+      var showLinked = function (lib, box) {
+        if (!picked) { select.value = ""; libBox.hidden = true; }
+        setError(select, libErr, "");
+        libLine.textContent = "Already linked here in " + libraryLabel(select, lib) + "; change it from ";
+        var go = el("button", "articles-tag-other", "its card");
+        go.type = "button";
+        go.addEventListener("click", function () {
+          // Its controls: the row in the passage's control, or a card saved here in place.
+          for (var up = box.parentNode; up && up !== passage; up = up.parentNode) if (up.tagName === "DETAILS") up.open = true;
+          var row = box.closest(".articles-act-row") || box;
+          if (row.scrollIntoView) row.scrollIntoView({ block: "nearest" });
+          var change = box.querySelector('[data-action="change"]') || box.querySelector("button");
+          if (change) change.focus();
+        });
+        libLine.appendChild(go);
+        libLine.appendChild(document.createTextNode("."));
+        if (libBox.hidden) offerOther();
+      };
       // The reason Undo writes (showSaved): a link taken back off by whoever saved it, who may not
       // be the person typing now.
       var UNDO_REASON = "Undone by its author right after saving.";
@@ -774,6 +837,8 @@
         if (!name) { libLine.textContent = ""; libBox.hidden = true; if (!picked) select.value = ""; return; }
         var removed = removedHere(name);
         var libs = fillable(known, removed);
+        var linked = libs.length === 1 ? liveHere(name, libs[0]) : [];
+        if (linked.length) { showLinked(libs[0], linked[0]); return; }
         // Nothing else vouches for one library: say what was removed, and ask.
         if (removed.length && libs.length !== 1) {
           if (!picked) select.value = "";
@@ -789,16 +854,7 @@
           libLine.textContent = "In " + libraryLabel(select, libs[0]) + (known.module ? " · " + known.module : "");
           // The page or the index names one library; the person may know of another (the same
           // name in an unindexed library, say). The picker opens with this one chosen.
-          var otherBox = el("span", null, " · ");
-          var other = el("button", "articles-tag-other", "Another library");
-          other.type = "button";
-          other.addEventListener("click", function () {
-            libBox.hidden = false;
-            otherBox.hidden = true;
-            select.focus();
-          });
-          otherBox.appendChild(other);
-          libLine.appendChild(otherBox);
+          offerOther();
           return;
         }
         if (!picked) select.value = "";
@@ -935,6 +991,7 @@
         // changes this row, so that save takes the reload below instead of drawing a second card.
         card.setAttribute("data-pair-key", data.pair_key);
         card.setAttribute("data-library", body.library);
+        card.setAttribute("data-declaration", body.declaration);
         card.setAttribute("data-relation", body.relation);
         card.setAttribute("data-origin", "community");
         card.setAttribute("data-state", "live");
@@ -1032,6 +1089,10 @@
             reason: UNDO_REASON, base_version: data.version
           }, undoMsg, [undo], {
             onSaved: function (undone) {
+              // Saved here again, the row is this one, at the version the Undo left.
+              if (undone && typeof undone.version === "number") {
+                undoneVersions[undoneKey(body.passage_key, body.declaration, body.library)] = undone.version;
+              }
               card.remove();
               if (cards && !cards.children.length) {
                 // The group goes with its last card: the panel's fold, or the card list's heading
@@ -1087,6 +1148,9 @@
             select.focus();
             return;
           }
+          // Live here in that library already, whatever the line had time to say: its card changes it.
+          var linked = liveHere(decl, lib);
+          if (linked.length) { showLinked(lib, linked[0]); return; }
           var body = {
             pageid: pageid,
             campaign: campaign,
@@ -1094,7 +1158,8 @@
             library: lib,
             declaration: decl,
             relation: (form.querySelector('[name="relation"]:checked') || { value: "exactMatch" }).value,
-            note: (note && noteBox && !noteBox.hidden && note.value.trim()) || undefined
+            note: (note && noteBox && !noteBox.hidden && note.value.trim()) || undefined,
+            base_version: expectedVersion(decl, lib)
           };
           postTag("/api/articles/tag", body, msg, form.querySelectorAll("button"), {
             onSaved: function (data) {
@@ -1107,6 +1172,12 @@
             },
             onRefused: function (status, data) {
               var said = String(data.error || "");
+              // Somebody saved this link here since the page loaded: theirs stands, and the message says so.
+              if (status === 409 && data.tag && typeof data.tag === "object") {
+                return data.tag.state === "live"
+                  ? "Somebody else linked this here in " + libraryLabel(select, lib) + " while you were typing; reload the page to see their link."
+                  : "Somebody changed this link while you were typing; reload the page to see it.";
+              }
               if (status === 400 && /declaration/.test(said)) { setError(input, declErr, said); input.focus(); return true; }
               if (status === 400 && /library/.test(said)) { libBox.hidden = false; setError(select, libErr, said); select.focus(); return true; }
               return false;

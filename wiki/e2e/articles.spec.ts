@@ -2480,11 +2480,12 @@ test.describe("a statement-only article", () => {
       // The control no longer asks for the first declaration: it says what the server says of a
       // passage whose only links are the community's.
       await expect(shown.locator("details.articles-act > summary")).toHaveText("Change or add a link…");
-      // The request is the one the form always sent, for these choices.
+      // The request is the one the form always sent, for these choices, and since the third review's
+      // B-1 it says it expects no row (base_version 0).
       expect(posts.map((p) => p.path)).toEqual(["/api/articles/tag"]);
       expect(posts[0].body).toEqual({
         pageid: 1005, campaign: "run:cut-fixture-2026-11", passage_key: await form.locator("xpath=..").getAttribute("data-passage-key"),
-        library: "tauceti", declaration: decl, relation: "narrowMatch", note: "Only for finite cogs.", cc0: true,
+        library: "tauceti", declaration: decl, relation: "narrowMatch", note: "Only for finite cogs.", cc0: true, base_version: 0,
       });
       // Undo removes it, on the server too: a reload shows it among the removed links, not the live ones.
       await card.getByRole("button", { name: "Undo" }).click();
@@ -2556,7 +2557,7 @@ test.describe("a statement-only article", () => {
       await expect(card.locator(".articles-decl")).toHaveText(decl);
       expect(posts).toEqual([{ path: "/api/articles/tag", body: {
         pageid: 1005, campaign: "run:cut-fixture-2026-11", passage_key: key, library: "tauceti", declaration: decl,
-        relation: "exactMatch", cc0: true,
+        relation: "exactMatch", cc0: true, base_version: 0,
       } }]);
       // The second save, on another passage of the same page: no agreement anywhere, none sent.
       const second = await openForm(page, "b2c3d4e5");
@@ -2569,7 +2570,7 @@ test.describe("a statement-only article", () => {
       expect(posts).toHaveLength(2);
       expect(posts[1].body).toEqual({
         pageid: 1005, campaign: "run:cut-fixture-2026-11", passage_key: await second.locator("xpath=..").getAttribute("data-passage-key"),
-        library: "batteries", declaration: decl2, relation: "exactMatch",
+        library: "batteries", declaration: decl2, relation: "exactMatch", base_version: 0,
       });
       // Both taken off again (Undo), which needs no agreement either.
       await panelPassage(page).locator(".articles-card.is-new").getByRole("button", { name: "Undo" }).click();
@@ -2587,9 +2588,10 @@ test.describe("a statement-only article", () => {
     }
   });
 
-  // Review S1: saving the same link twice in one visit is one card, not two. The in-place card
-  // carries its pair key, so the second save is a change the server merges, and the page reloads.
-  // And a link saved, undone and saved again is one card whose Undo works (its own version).
+  // Review S1: saving the same link twice in one visit is one card, not two. The third review's
+  // B-1: the second save is not sent at all, since the add form never changes a live link; the
+  // line points to its card. And a link saved, undone and saved again is one card whose Undo works
+  // (its own version), the second save expecting the row the Undo left.
   test("the same name saved twice is one card; saved, undone and saved again, its Undo works", async ({ page }) => {
     test.setTimeout(120_000);
     for (const width of [1440, 390]) {
@@ -2604,23 +2606,37 @@ test.describe("a statement-only article", () => {
       });
       const marks = page.locator('#atlr-article mark.atl[data-p="c3d4e5f6"]');
       const painted = await attributes(marks, "data-status");
+      const adds: Array<Record<string, unknown>> = [];
+      page.on("request", (request) => {
+        if (request.method() === "POST" && new URL(request.url()).pathname === "/api/articles/tag") adds.push(JSON.parse(request.postData() ?? "{}") as Record<string, unknown>);
+      });
       let form = await openForm(page, "c3d4e5f6");
       await form.locator("#articles-cc0-box").check();
       const decl = `Sprocket.twice_${Date.now()}_${width}`;
       await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
       await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+      await form.locator("label", { hasText: "Related" }).click();
       await form.getByRole("button", { name: "Save link" }).click();
       const shown = panelPassage(page);
       await expect(shown.locator(".articles-card.is-new")).toHaveCount(1);
+      expect(adds.at(-1)!.base_version).toBe(0);
       // The article's own highlights keep the published status the server paints them with.
       expect(await attributes(marks, "data-status")).toEqual(painted);
-      // Again, the same name, now Related: the server changes the same row, and the page reloads.
+      // Again, the same name: it is live here in TauCeti, saved a moment ago, so nothing is filled
+      // in, nothing is sent, and the line points to its card.
       form = await ensureForm(page, "c3d4e5f6");
       await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
-      await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
-      await form.locator("label", { hasText: "Related" }).click();
+      const libline = form.locator(".articles-tag-libline");
+      await expect(libline).toHaveText("Already linked here in TauCeti; change it from its card. · Another library");
+      await expect(form.getByLabel("Library", { exact: true })).toHaveValue("");
       await form.getByRole("button", { name: "Save link" }).click();
-      await expect(panelPassage(page).locator(".articles-card.is-new")).toHaveCount(0);
+      await expect(libline).toContainText("Already linked here in TauCeti");
+      expect(adds).toHaveLength(1);
+      await expect(shown.locator(".articles-card.is-new")).toHaveCount(1);
+      // "its card" goes to it: here the card saved in place, its Undo focused.
+      await libline.getByRole("button", { name: "its card" }).click();
+      await expect(shown.locator(".articles-card.is-new").getByRole("button", { name: "Undo" })).toBeFocused();
+      await page.reload();
       await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-c3d4e5f6");
       const live = panelPassage(page).locator(".articles-cards:not(.is-removed) .articles-decl", { hasText: decl });
       await expect(live).toHaveCount(1);
@@ -2648,6 +2664,8 @@ test.describe("a statement-only article", () => {
         await expect(panelPassage(page).locator(".atlr-related > summary")).toHaveText("Related, but states something else (1)");
         expect(states.at(-1)!.status, `round ${round}`).toBe(200);
         expect(states.at(-1)!.body.base_version, `round ${round}`).toBe(round === 1 ? 1 : 3);
+        // The save expected no row, then the one the first Undo left.
+        expect(adds.at(-1)!.base_version, `round ${round}`).toBe(round === 1 ? 0 : 2);
       }
       await removeLink(page, "c3d4e5f6", decl);
       expect(errors).toEqual([]);
@@ -2696,7 +2714,10 @@ test.describe("a statement-only article", () => {
       // Chosen on purpose, it goes back: a link the passage shows (as removed) is changed, not
       // added, so the page reloads and shows it once, live.
       await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+      const putBack = page.waitForRequest((r) => r.method() === "POST" && new URL(r.url()).pathname === "/api/articles/tag");
       await form.getByRole("button", { name: "Save link" }).click();
+      // It expects the removed row, at the version the removal left.
+      expect(JSON.parse((await putBack).postData() ?? "{}")).toMatchObject({ library: "tauceti", base_version: 2 });
       await expect(panelPassage(page).locator(".articles-removed .articles-decl", { hasText: decl })).toHaveCount(0);
       await expect(panelPassage(page).locator(".articles-cards:not(.is-removed) .articles-decl", { hasText: decl })).toHaveCount(1);
       await expect(panelPassage(page).locator(".articles-card.is-new")).toHaveCount(0);
@@ -2771,21 +2792,23 @@ test.describe("a statement-only article", () => {
       await expect(panelPassage(page).locator(".articles-card.is-new")).toHaveCount(1);
       await page.reload();
       await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-b2c3d4e5");
-      // The name again: the page links it in TauCeti, so the form fills that in, picker hidden.
+      // The name again: the page links it in TauCeti, here, so the form fills nothing in (the third
+      // review's B-1) and points to its card, picker hidden, "Another library" offered.
       form = await ensureForm(page, "b2c3d4e5");
       await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
       const libline = form.locator(".articles-tag-libline");
-      await expect(libline).toHaveText("In TauCeti · Another library");
+      await expect(libline).toHaveText("Already linked here in TauCeti; change it from its card. · Another library");
       const picker = form.getByLabel("Library", { exact: true });
       await expect(picker).toBeHidden();
-      // "Another library": the picker, with TauCeti chosen, focused.
+      await expect(picker).toHaveValue("");
+      // "Another library": the picker, nothing chosen, focused.
       await libline.getByRole("button", { name: "Another library" }).click();
       await expect(picker).toBeVisible();
-      await expect(picker).toHaveValue("tauceti");
+      await expect(picker).toHaveValue("");
       await expect(picker).toBeFocused();
       await expect(libline.getByRole("button", { name: "Another library" })).toBeHidden();
       // The line keeps what it said, without the separator the button took with it.
-      await expect(libline).toHaveText("In TauCeti", { useInnerText: true });
+      await expect(libline).toHaveText("Already linked here in TauCeti; change it from its card.", { useInnerText: true });
       await picker.selectOption("mathlib");
       const before = posts.length;
       await form.getByRole("button", { name: "Save link" }).click();
@@ -2809,11 +2832,16 @@ test.describe("a statement-only article", () => {
       };
       await takeOff("tauceti", "Wrong library: TauCeti has no such name.", 1);
       // Review N-1: a removed link is matched on its name and its library. The live Mathlib link
-      // still vouches for its library, and nothing says "This link was removed".
+      // is the one the line speaks of, and nothing says "This link was removed"; it is live, so
+      // nothing is filled in and Enter sends nothing (the third review's B-1, live plus removed).
       form = await ensureForm(page, "b2c3d4e5");
       await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
-      await expect(libline).toHaveText("In Mathlib · Another library");
-      await expect(form.getByLabel("Library", { exact: true })).toHaveValue("mathlib");
+      await expect(libline).toHaveText("Already linked here in Mathlib; change it from its card. · Another library");
+      await expect(form.getByLabel("Library", { exact: true })).toHaveValue("");
+      const sent = posts.length;
+      await form.getByRole("combobox", { name: "Declaration" }).press("Enter");
+      await expect(libline).toContainText("Already linked here in Mathlib");
+      expect(posts.length).toBe(sent);
       await form.getByRole("button", { name: "Cancel" }).click();
       await takeOff("mathlib", "Cleared by the test that added it.", 2);
       // Both removed: the line names the library of the one it speaks of, and asks.
@@ -2824,6 +2852,193 @@ test.describe("a statement-only article", () => {
       await form.getByRole("button", { name: "Cancel" }).click();
       expect(errors).toEqual([]);
     }
+  });
+
+  // ---- the third review's B-1: the add form never overwrites somebody's live link -------------
+  //
+  // A link is seeded here as its editor's own browser would save it: the tag route, signed in, from
+  // the page's origin.
+  const seedTag = async (page: Page, hex: string, decl: string, library: string, extra: Record<string, unknown> = {}) => {
+    const passageKey = await page.locator(`#atlr-pp-${hex} .articles-tag`).first().getAttribute("data-passage-key");
+    const res = await page.request.post("/api/articles/tag", {
+      headers: { Origin: new URL(page.url()).origin },
+      data: { pageid: 1005, campaign: "run:cut-fixture-2026-11", passage_key: passageKey, library, declaration: decl, relation: "exactMatch", base_version: 0, cc0: true, ...extra },
+    });
+    expect(res.status()).toBe(200);
+    return (await res.json()) as { pair_key: string; version: number };
+  };
+  const seedRemoval = async (page: Page, key: string, version: number, reason: string) => {
+    const res = await page.request.post(`/api/articles/tag/${key}/state`, {
+      headers: { Origin: new URL(page.url()).origin },
+      data: { pageid: 1005, campaign: "run:cut-fixture-2026-11", state: "removed", reason, base_version: version, cc0: true },
+    });
+    expect(res.status()).toBe(200);
+  };
+  const watchAdds = (page: Page) => {
+    const posts: Array<Record<string, unknown>> = [];
+    page.on("request", (request) => {
+      if (request.method() === "POST" && new URL(request.url()).pathname.startsWith("/api/articles/tag")) {
+        posts.push(JSON.parse(request.postData() ?? "{}") as Record<string, unknown>);
+      }
+    });
+    return posts;
+  };
+  const cardOf = (page: Page, decl: string, library: string) =>
+    panelPassage(page).locator(`.articles-cards:not(.is-removed) .articles-card[data-library="${library}"]`, { has: page.locator(".articles-decl", { hasText: decl }) });
+  const signInAs = async (page: Page, name: string) => {
+    await page.goto(`/api/auth/dev-login?name=${encodeURIComponent(name)}&returnTo=${encodeURIComponent(SPROCKET)}`);
+    await expect(page).toHaveURL(new RegExp(`${SPROCKET}$`));
+  };
+
+  // Bob links a name as Close, with a note. Dana types the same name on the same passage and presses
+  // Enter at once, before the lookup has said anything: nothing is sent, the line points to Bob's
+  // card, and the card is Bob's still after a reload, its relation, its note and its attribution.
+  test("a name somebody linked here is never saved over by the add form, even with Enter pressed at once", async ({ page, browser }) => {
+    test.setTimeout(150_000);
+    for (const width of [1440, 390]) {
+      const viewport = { width, height: width > 600 ? 900 : 844 };
+      await page.setViewportSize(viewport);
+      const bob = `Bob ${width} ${Date.now()} ${Math.random().toString(36).slice(2, 8)}`;
+      await signInAs(page, bob);
+      const decl = `Sprocket.ow_live_${Date.now()}_${width}`;
+      let form = await ensureForm(page, "b2c3d4e5");
+      await form.locator("#articles-cc0-box").check();
+      await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
+      await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+      await form.locator("label", { hasText: "Close" }).click();
+      await form.getByRole("button", { name: "Add a note" }).click();
+      await form.getByLabel("Note", { exact: true }).fill("Up to the sign convention of Jones.");
+      await form.getByRole("button", { name: "Save link" }).click();
+      await expect(panelPassage(page).locator(".articles-card.is-new")).toHaveCount(1);
+      // Dana, in another browser.
+      const other = await browser.newContext({ viewport, baseURL: new URL(page.url()).origin });
+      const dana = await other.newPage();
+      const errors = collectPageErrors(dana);
+      await signInFresh(dana, `Dana ${width}`);
+      const posts = watchAdds(dana);
+      form = await ensureForm(dana, "b2c3d4e5");
+      const field = form.getByRole("combobox", { name: "Declaration" });
+      await field.fill(decl);
+      await field.press("Enter");
+      const libline = form.locator(".articles-tag-libline");
+      await expect(libline).toHaveText("Already linked here in TauCeti; change it from its card. · Another library");
+      await expect(form.getByLabel("Library", { exact: true })).toHaveValue("");
+      await dana.screenshot({ path: `${process.env.FIX3_SHOTS ?? "test-results"}/fix3-already-linked-${width}.png` }).catch(() => undefined);
+      // Enter again, after the line: still nothing.
+      await field.press("Enter");
+      expect(posts).toEqual([]);
+      // "its card": the card's Change, in view and focused.
+      await libline.getByRole("button", { name: "its card" }).click();
+      const change = panelPassage(dana).locator(".articles-act-row", { hasText: decl }).getByRole("button", { name: "Change" });
+      await expect(change).toBeFocused();
+      await expect(change).toBeInViewport();
+      // Bob's link, after a reload: Close, the note, and Bob's name.
+      await dana.reload();
+      await expect(panelPassage(dana)).toHaveAttribute("id", "atlr-pp-b2c3d4e5");
+      const card = cardOf(dana, decl, "tauceti");
+      await expect(card).toHaveCount(1);
+      await expect(card).toHaveAttribute("data-relation", "closeMatch");
+      await expect(card).toContainText("Up to the sign convention of Jones.");
+      await expect(card).toContainText(`Added by ${bob}`);
+      expect(posts).toEqual([]);
+      expect(errors).toEqual([]);
+      await other.close();
+      await page.reload();
+      await removeLink(page, "b2c3d4e5", decl);
+    }
+  });
+
+  // CHECK3's live-plus-removed case: live in Mathlib, removed as the wrong library in TauCeti, on one
+  // passage. The line speaks of the live one, and Enter at once sends nothing.
+  test("a name live in one library and removed in another is never saved over either", async ({ page, browser }) => {
+    test.setTimeout(90_000);
+    const bob = `Bob both ${Date.now()} ${Math.random().toString(36).slice(2, 8)}`;
+    await signInAs(page, bob);
+    const decl = `Sprocket.ow_both_${Date.now()}`;
+    const math = await seedTag(page, "b2c3d4e5", decl, "mathlib", { relation: "closeMatch", note: "Up to the sign convention of Jones." });
+    const tau = await seedTag(page, "b2c3d4e5", decl, "tauceti");
+    await seedRemoval(page, tau.pair_key, tau.version, "Wrong library: this is not TauCeti's.");
+    const other = await browser.newContext({ baseURL: new URL(page.url()).origin });
+    const dana = await other.newPage();
+    await signInFresh(dana, "Dana both");
+    const posts = watchAdds(dana);
+    const form = await ensureForm(dana, "b2c3d4e5");
+    const field = form.getByRole("combobox", { name: "Declaration" });
+    await field.fill(decl);
+    await field.press("Enter");
+    await expect(form.locator(".articles-tag-libline")).toHaveText("Already linked here in Mathlib; change it from its card. · Another library");
+    expect(posts).toEqual([]);
+    await dana.reload();
+    const card = cardOf(dana, decl, "mathlib");
+    await expect(card).toHaveAttribute("data-relation", "closeMatch");
+    await expect(card).toContainText("Up to the sign convention of Jones.");
+    await expect(card).toContainText(`Added by ${bob}`);
+    await expect(panelPassage(dana).locator(".articles-removed .articles-decl", { hasText: decl })).toHaveCount(1);
+    await other.close();
+    await seedRemoval(page, math.pair_key, math.version, "Cleared by the test that added it.");
+  });
+
+  // The race: Dana's form has looked the name up (nobody has linked it) and Dana has chosen its
+  // library; Bob saves the same link from another browser; then Dana presses Save. The save expected
+  // no row (base_version 0), so the server refuses it (409), the form says so in words, and Bob's
+  // link stands.
+  test("a link somebody saves while the form is open is not overwritten: the 409 is said in words", async ({ page, browser }) => {
+    test.setTimeout(90_000);
+    await signInFresh(page, "Dana race");
+    const errors = collectPageErrors(page);
+    const posts = watchAdds(page);
+    const decl = `Sprocket.ow_race_${Date.now()}`;
+    const form = await ensureForm(page, "b2c3d4e5");
+    await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
+    await expect(form.locator(".articles-tag-libline")).toHaveText("Not in WikiLean’s index (Mathlib, Lean core, Batteries). Choose its library.");
+    await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+    await form.locator("#articles-cc0-box").check();
+    // Bob, meanwhile.
+    const other = await browser.newContext({ baseURL: new URL(page.url()).origin });
+    const bobPage = await other.newPage();
+    const bob = `Bob race ${Date.now()} ${Math.random().toString(36).slice(2, 8)}`;
+    await signInAs(bobPage, bob);
+    const bobs = await seedTag(bobPage, "b2c3d4e5", decl, "tauceti", { relation: "closeMatch", note: "Up to the sign convention of Jones." });
+    await other.close();
+    const refused = page.waitForResponse((r) => r.request().method() === "POST" && new URL(r.url()).pathname === "/api/articles/tag");
+    await form.getByRole("button", { name: "Save link" }).click();
+    expect((await refused).status()).toBe(409);
+    await expect(form.locator(":scope > .articles-tag-msg")).toHaveText("Somebody else linked this here in TauCeti while you were typing; reload the page to see their link.");
+    await page.screenshot({ path: `${process.env.FIX3_SHOTS ?? "test-results"}/fix3-race-409.png` }).catch(() => undefined);
+    expect(posts).toHaveLength(1);
+    expect(posts[0]).toMatchObject({ declaration: decl, library: "tauceti", relation: "exactMatch", base_version: 0, cc0: true });
+    await expect(panelPassage(page).locator(".articles-card.is-new")).toHaveCount(0);
+    await page.reload();
+    const card = cardOf(page, decl, "tauceti");
+    await expect(card).toHaveAttribute("data-relation", "closeMatch");
+    await expect(card).toContainText("Up to the sign convention of Jones.");
+    await expect(card).toContainText(`Added by ${bob}`);
+    expect(errors.filter((e) => !/status of 409|response 409: .*\/api\/articles\/tag$/.test(e))).toEqual([]);
+    await seedRemoval(page, bobs.pair_key, bobs.version, "Cleared by the test that added it.");
+  });
+
+  // CHECK3's surviving mutant c3-n1-submit-unfiltered: Save's own lookup leaves out a library whose
+  // link was removed here, not only the line. The name is live in TauCeti on another passage (so the
+  // page vouches for TauCeti) and removed in TauCeti on this one; Enter pressed at once, before the
+  // line, sends nothing and asks for the library.
+  test("Enter pressed at once never puts back a link removed here, even one live on another passage", async ({ page }) => {
+    test.setTimeout(60_000);
+    await signInFresh(page, "Removed at once");
+    const decl = `Sprocket.removed_at_once_${Date.now()}`;
+    await seedTag(page, "a1b2c3d4", decl, "tauceti");
+    const here = await seedTag(page, "b2c3d4e5", decl, "tauceti");
+    await seedRemoval(page, here.pair_key, here.version, "Wrong library: this is not TauCeti's.");
+    await page.reload();
+    const posts = watchAdds(page);
+    const form = await ensureForm(page, "b2c3d4e5");
+    const field = form.getByRole("combobox", { name: "Declaration" });
+    await field.fill(decl);
+    await field.press("Enter");
+    await expect(form.locator("#taglib-err-b2c3d4e5")).toHaveText("Choose the library this declaration is in.");
+    await expect(form.locator(".articles-tag-libline")).toHaveText("The TauCeti link was removed: Wrong library: this is not TauCeti's.");
+    expect(posts).toEqual([]);
+    await form.getByRole("button", { name: "Cancel" }).click();
+    await removeLink(page, "a1b2c3d4", decl);
   });
 
   // Review S2: a match kind's meaning is in its radio's accessible name, in the add form and in
@@ -3191,6 +3406,7 @@ test.describe("the agreement in the form, with its Turnstile widget", () => {
     // The one refusal is the only error the page saw.
     expect(errors.filter((e) => !/status of 403|response 403: .*\/api\/articles\/tag$/.test(e))).toEqual([]);
   });
+
 });
 
 // CHECK3's S-1: a deployment with the site key and no secret (`wrangler dev`, a preview host the
@@ -3235,7 +3451,7 @@ test.describe("a site key with no secret", () => {
     await expect(shown.locator(".articles-card.is-new .articles-decl")).toHaveText(decl);
     expect(statuses).toEqual([200]);
     expect(posts).toHaveLength(1);
-    expect(posts[0]).toMatchObject({ declaration: decl, library: "tauceti", cc0: true });
+    expect(posts[0]).toMatchObject({ declaration: decl, library: "tauceti", cc0: true, base_version: 0 });
     expect(posts[0].turnstile_token).toBeUndefined();
     await page.screenshot({ path: `${process.env.FIX3_SHOTS ?? "test-results"}/fix3-no-secret-first-save.png` }).catch(() => undefined);
     await shown.locator(".articles-card.is-new").getByRole("button", { name: "Undo" }).click();
