@@ -10,7 +10,7 @@ import { migrateLegacyItems } from "../src/native-companion.js";
 import { installBrainFixture } from "../test/helpers/brain-fixture.js";
 import {
   articlesBuiltMixedFiles, articlesBundleFiles, articlesReaderFiles, articlesStatementReaderFiles, bindArticles,
-  longReaderFiles,
+  longReaderFiles, matrixReaderFiles,
 } from "../test/helpers/articles.js";
 import { FORMULA_SLUG, SEED_ANNOTATIONS, WP_FIXTURE, WP_FORMULA_FIXTURE, REVID, setup } from "../test/helpers/fixture.js";
 
@@ -29,13 +29,51 @@ const SOURCE_ASSETS = new Map<string, { path: string; contentType: string }>([
   ["/assets/editor.js", { path: resolve(ROOT, "assets/editor.js"), contentType: "text/javascript; charset=utf-8" }],
 ]);
 
+// A made-up declaration index in the shape build-public ships (scripts/build-decl-index.ts and
+// build-suffix-index.ts): whole names by prefix shard, and the same names by their last segment.
+// The "Add a Lean link" form suggests from it (e2e/articles.spec.ts). Every name is invented;
+// one is also on the Gadget's page under another library, one is in a module no library of the
+// fixture universe claims, and two carry the characters a page must escape (one of them a real
+// tag, in a valid Lean name's shape, which only markup written as text keeps inert).
+const DECL_FIXTURE: Array<[string, string]> = [
+  ["Gadget.connected", "TauCeti.Gadget.Basic"],
+  ["Gadget.connected_iff", "Mathlib.Combinatorics.Widget.Gadget"],
+  ["Sprocket.balanced_cog", "Mathlib.Mechanics.Sprocket"],
+  ["Sprocket.balanced_cog_finite", "Mathlib.Mechanics.Sprocket"],
+  ["Sprocket.cog_weight_eq", "Batteries.Mechanics.Sprocket"],
+  ["Sprocket.ghost_cog", "Aesop.Sprocket"],
+  ["Sprocket.«odd<&\"cog»", "Mathlib.Mechanics.Sprocket"],
+  ["Sprocket.<img/src/onerror=x>", "Mathlib.Mechanics.Sprocket"],
+  ["Sprocket.cog_ℵ₀", "Mathlib.Mechanics.Sprocket"],
+].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)) as Array<[string, string]>;
+const shardKeyOf = (s: string, len: number) =>
+  [...s.slice(0, len).padEnd(len, "_")].map((ch) => (/[a-z0-9]/.test(ch.toLowerCase()) ? ch.toLowerCase() : "_")).join("");
+const lastSegment = (name: string) => name.slice(name.lastIndexOf(".") + 1);
+const declShards = new Map<string, Array<[string, string]>>();
+const suffixShards = new Map<string, Record<string, Array<[string, string]>>>();
+for (const pair of DECL_FIXTURE) {
+  const key = shardKeyOf(pair[0], 2);
+  declShards.set(key, [...(declShards.get(key) ?? []), pair]);
+  const seg = lastSegment(pair[0]);
+  const bucket = [...seg].map((ch) => shardKeyOf(ch, 1)).join("");
+  const shard = suffixShards.get(shardKeyOf(seg, 2)) ?? {};
+  shard[bucket] = [...(shard[bucket] ?? []), pair];
+  suffixShards.set(shardKeyOf(seg, 2), shard);
+}
+const indexManifest = (shards: Map<string, unknown>) => JSON.stringify({
+  v: 1, scheme: { kind: "prefix", min_len: 2, max_len: 4, pad: "_" },
+  shards: Object.fromEntries([...shards.keys()].sort().map((key) => [key, 1])),
+});
+
 const GENERATED_ASSET_FIXTURES = new Map<string, { body: string; contentType: string }>([
   ["/favicon.ico", { body: "", contentType: "image/x-icon" }],
   ["/assets/mathlib-index.json", { body: "[]", contentType: "application/json" }],
-  [
-    "/assets/decl-index/manifest.json",
-    { body: JSON.stringify({ v: 1, scheme: { max_len: 2 }, shards: {} }), contentType: "application/json" },
-  ],
+  ["/assets/decl-index/manifest.json", { body: indexManifest(declShards), contentType: "application/json" }],
+  ...[...declShards].map(([key, pairs]) =>
+    [`/assets/decl-index/${key}.json`, { body: JSON.stringify(pairs), contentType: "application/json" }] as const),
+  ["/assets/suffix-index/manifest.json", { body: indexManifest(suffixShards), contentType: "application/json" }],
+  ...[...suffixShards].map(([key, shard]) =>
+    [`/assets/suffix-index/${key}.json`, { body: JSON.stringify(shard), contentType: "application/json" }] as const),
 ]);
 
 // Production serves /brain asset-first: the release-neutral page that
@@ -147,8 +185,18 @@ harness.env.ASSETS = {
 } as unknown as Env["ASSETS"];
 
 const runtimeFetch = globalThis.fetch;
-globalThis.fetch = (async (input: RequestInfo | URL) => {
-  throw new Error(`browser harness attempted an external fetch: ${String(input)}`);
+// Turnstile's siteverify, for the listeners given a secret (below), is answered here: a `tok-…`
+// token passes once and any token seen before fails, as Cloudflare's single-use tokens do.
+const TURNSTILE_SEEN = new Set<string>();
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const url = String(input instanceof Request ? input.url : input);
+  if (url === "https://challenges.cloudflare.com/turnstile/v0/siteverify") {
+    const token = new URLSearchParams(String(init?.body ?? "")).get("response") ?? "";
+    const ok = token.startsWith("tok-") && !TURNSTILE_SEEN.has(token);
+    TURNSTILE_SEEN.add(token);
+    return Response.json(ok ? { success: true } : { success: false, "error-codes": ["timeout-or-duplicate"] });
+  }
+  throw new Error(`browser harness attempted an external fetch: ${url}`);
 }) as typeof globalThis.fetch;
 
 // better-auth only answers in oauth mode, so sign-out (e2e/sign-out.spec.ts) gets
@@ -234,6 +282,8 @@ const READER_PORT = PORT + 2;
 const readerEnv: Env = { ...harness.env };
 const readerFiles = articlesReaderFiles();
 for (const [key, value] of longReaderFiles()) readerFiles.set(key, value);
+// And the Matrix gizmo (matrixReaderFiles): a formula taller than its line inside a highlight.
+for (const [key, value] of matrixReaderFiles()) readerFiles.set(key, value);
 bindArticles(readerEnv, readerFiles);
 const readerServer = serve({ fetch: (request) => fetch(request, readerEnv), hostname: HOST, port: READER_PORT }, (info) => {
   console.log(`WikiLean articles-reader browser harness listening on http://${HOST}:${info.port}`);
@@ -273,8 +323,41 @@ const builtServer = serve({ fetch: (request) => fetch(request, builtEnv), hostna
   console.log(`WikiLean built-store browser harness listening on http://${HOST}:${info.port}`);
 });
 
+// The CC0 agreement with its Turnstile widget (e2e/articles.spec.ts, "the agreement in the form"):
+// a seventh loopback listener over the statements store, with a site key and a secret, so the
+// reader renders the widget and the server checks its token against the siteverify stand-in
+// above. The spec answers the widget's script with a stub of its own; nothing leaves the machine.
+const TURNSTILE_PORT = PORT + 6;
+const turnstileEnv: Env = { ...harness.env, TURNSTILE_SITE_KEY: "1x00000000000000000000e2e", TURNSTILE_SECRET: "e2e-secret" };
+bindArticles(turnstileEnv, articlesStatementReaderFiles());
+const turnstileServer = serve({ fetch: (request) => fetch(request, turnstileEnv), hostname: HOST, port: TURNSTILE_PORT }, (info) => {
+  console.log(`WikiLean turnstile browser harness listening on http://${HOST}:${info.port}`);
+});
+
+// The same for the bundle form (the agreement inside its fieldset): an eighth loopback listener
+// over the bundle store, with the site key and the secret.
+const BUNDLE_TURNSTILE_PORT = PORT + 7;
+const bundleTurnstileEnv: Env = { ...turnstileEnv };
+bindArticles(bundleTurnstileEnv, articlesBundleFiles());
+const bundleTurnstileServer = serve({ fetch: (request) => fetch(request, bundleTurnstileEnv), hostname: HOST, port: BUNDLE_TURNSTILE_PORT }, (info) => {
+  console.log(`WikiLean bundle turnstile browser harness listening on http://${HOST}:${info.port}`);
+});
+
+// A site key with no secret (e2e/articles.spec.ts, "a site key with no secret"): a ninth loopback
+// listener over the statements store. The reader draws the widget and the server skips the check,
+// as a deployment the maintainer has not yet given a secret does.
+const NO_SECRET_PORT = PORT + 8;
+const noSecretEnv: Env = { ...harness.env, TURNSTILE_SITE_KEY: "1x00000000000000000000e2e" };
+bindArticles(noSecretEnv, articlesStatementReaderFiles());
+const noSecretServer = serve({ fetch: (request) => fetch(request, noSecretEnv), hostname: HOST, port: NO_SECRET_PORT }, (info) => {
+  console.log(`WikiLean no-secret turnstile browser harness listening on http://${HOST}:${info.port}`);
+});
+
 function shutdown(): void {
   oauthServer.close();
+  noSecretServer.close();
+  turnstileServer.close();
+  bundleTurnstileServer.close();
   readerServer.close();
   bundleServer.close();
   statementsServer.close();

@@ -161,7 +161,10 @@ describe("the Worker over the builder's own mixed store", () => {
     expect(html).not.toContain('class="articles-fb"');
     expect(html).not.toContain('class="articles-absence"');
     const signedIn = await (await get(h.env, BUILT_CUT_PATH, { user: "u-human" })).text();
-    expect(signedIn.match(/class="articles-tag-open"/g)).toHaveLength(4);
+    // With nothing to confirm, a statement's one control opens straight onto its form: four
+    // forms, shown inside their closed folds, and no second button to open them.
+    expect(signedIn.match(/<form class="articles-tag-form" id="tagform-[0-9a-f]+" aria-label="Add a Lean link" novalidate>/g)).toHaveLength(4);
+    expect(signedIn).not.toContain('class="articles-tag-open"');
     expect(signedIn).not.toContain('class="articles-fb-btn"');
   });
 

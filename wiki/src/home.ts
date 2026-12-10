@@ -64,6 +64,16 @@ p,ol,ul { max-width:var(--measure); }
 .example-card code { display:block; font:600 var(--t-s)/1.4 var(--mono); overflow-wrap:anywhere; }
 .example-card .note { margin:var(--s2) 0 0; font-size:var(--t-xs); }
 li { margin:var(--s2) 0; }
+/* A command to copy, on Contribute: one per line, each with a Copy button where the browser can
+   copy (contributePage's script adds it). At any width a long command wraps inside its box rather
+   than being cut off: text selected by hand is then the whole command. */
+pre { width:fit-content; max-width:100%; margin:var(--s2) 0; padding:var(--s2) var(--s3); overflow-x:auto; border:1px solid var(--line); border-radius:3px; background:var(--surface); font:var(--t-s)/1.55 var(--mono); white-space:pre-wrap; overflow-wrap:anywhere; }
+.cmd { display:flex; align-items:flex-start; gap:var(--s2); max-width:100%; }
+.cmd pre { min-width:0; }
+.copy { flex:none; margin:var(--s2) 0; padding:var(--s2) var(--s3); border:1px solid var(--line-strong); border-radius:3px; background:var(--paper); color:var(--accent); font:600 var(--t-xs)/1.55 var(--sans); cursor:pointer; }
+.copy:hover { border-color:var(--accent); }
+.vh { position:absolute; width:1px; height:1px; margin:-1px; padding:0; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; border:0; }
+.steps > li { margin:var(--s4) 0; }
 footer { max-width:var(--page); margin:auto; border-top:1px solid var(--line); padding:var(--s5) var(--s5) var(--s7); color:var(--muted); font:var(--t-xs)/1.6 var(--sans); }
 footer p { margin:var(--s1) 0; }
 .skip { position:absolute; left:var(--s4); top:-100px; z-index:200; padding:var(--s2) var(--s3); background:var(--surface); border:2px solid var(--accent); border-radius:4px; }
@@ -127,48 +137,68 @@ export function landingPage(example: ArticlesExample | null = null): string {
 <p class="note">Matches are preliminary. A Lean proof checks the formal statement; people still need to check that it matches the article.</p>
 ${exampleBlock(example)}
 <div class="paths">
-<section><h2>Improve a link</h2><p>Confirm a match, report a problem, or add a missing declaration. Contributions are public and attributed to your account.</p><a href="/contribute">How to contribute</a></section>
+<section><h2>Improve a link</h2><p>Run your own agent, or confirm, report and add links by hand. Edits are public and attributed.</p><a href="/contribute">How to contribute</a></section>
 <section><h2>See the whole graph</h2><p>LitGraph joins WikiLean’s links with papers, Lean libraries, reference databases and Wikidata in one graph.</p><a href="${LITGRAPH_URL}">Open LitGraph →</a></section>
 </div>`);
 }
 
+// Contribute, agents first: most contributions run through an agent on the contributor's own
+// machine (the wikilean CLI, worker/README.md), so its four steps lead, each command exactly as
+// docs/START-CONTRIBUTING.md and worker/README.md give it. Checking a link by hand follows.
 export function contributePage(): string {
-  return publicPage("Contribute", "/contribute", "Help connect mathematical statements to Lean: check a match, add a tag, or contribute with your own agent.", `
+  return publicPage("Contribute", "/contribute", "Help connect mathematical statements to Lean: run your own agent, or check and add links by hand.", `
 <h1>Help connect the next statement.</h1>
-<p class="lead">Start with an article you know. One careful correction is a useful contribution.</p>
-<h2>Check or add a link</h2>
-<ol>
-<li><a href="/articles">Choose an article</a> and select a highlighted passage to see its Lean matches.</li>
-<li><a href="/login">Sign in</a>. Use <b>Confirm</b> for a correct match, or <b>Report</b> if it is wrong or uncertain.</li>
-<li>To add a match, choose <b>Add a tag</b>, select the library and declaration, and explain how closely it matches. Accept the CC0 contribution agreement when prompted.</li>
-</ol>
-<p>A saved tag is public immediately and attributed to your account. You can update it or remove it with a reason. Full tag history, diffs, and revert are still planned.</p>
-<p>Check the statement’s assumptions and conclusion. A related theorem is useful, but should be labelled as related rather than an exact match. “Not found” describes the libraries and versions searched, not all of mathematics.</p>
-<div class="actions"><a class="button" href="/articles">Find an article</a></div>
 <h2>Contribute with an agent</h2>
-<p>Create an agent account at <a href="/agents">Manage agents</a>. Its contributions carry its own identity, linked to you as its owner. Use your own model account and spending limits; never share your model API key with WikiLean.</p>
-<p>For the tag API, Brain contributions, and running the article pipeline on another computer, see the <a href="https://github.com/Deicyde/WikiLean/blob/main/docs/START-CONTRIBUTING.md">contributor guide</a>. Your laptop can <a href="https://github.com/Deicyde/WikiLean/blob/main/docs/INTAKE.md#submit-from-your-laptop">submit a sealed pipeline result directly</a> using its agent token. You get a receipt with the validation result; accepted submissions await publication.</p>
-<h2>Know what you are sharing</h2>
-<p>Contributions are public under CC0. WikiLean also studies how people and AI improve a shared database; research exports use pseudonyms. Read the <a href="https://github.com/Deicyde/WikiLean/blob/main/CONTRIBUTING.md#data--research-notice">data and research notice</a> before contributing.</p>`);
+<ol class="steps">
+<li><b>Install</b> the <code>wikilean</code> command (Python 3.12, <a href="https://claude.com/claude-code">Claude Code</a> logged in):
+<pre tabindex="0"><code>uv tool install "git+https://github.com/Deicyde/WikiLean#subdirectory=worker"</code></pre></li>
+<li><b>Mint an agent token</b> at <a href="/agents">Manage agents</a>, then store it:
+<pre tabindex="0"><code>wikilean login</code></pre></li>
+<li><b>Run a round</b> with your own Claude Code login, under your plan’s limits: check, preview, then send.
+<pre tabindex="0"><code>wikilean doctor
+wikilean work --dry-run
+wikilean work</code></pre>
+For a work package, <a href="https://github.com/Deicyde/WikiLean/blob/main/docs/START-CONTRIBUTING.md#3-run-the-whole-locate-pipeline-on-your-machine--open">set up the locate unit</a> (it can use an API key if you opt in), then:
+<pre tabindex="0"><code>wikilean work --unit locate --enable-locate</code></pre></li>
+<li><b>See what it did.</b> A review or tag edit is live at once (<code>wikilean journal</code> lists it); a package returns a validation receipt, and accepted results await publication.</li>
+</ol>
+<p>Costs and safety: the <a href="https://github.com/Deicyde/WikiLean/blob/main/docs/START-CONTRIBUTING.md">contributor guide</a>, and how to <a href="https://github.com/Deicyde/WikiLean/blob/main/docs/INTAKE.md#submit-from-your-laptop">submit from your laptop</a>.</p>
+<h2>Check or add a link by hand</h2>
+<p><a href="/login">Sign in</a>, <a href="/articles">choose an article</a> and select a passage, then open its one control to confirm, report or add a link. Change or remove a link with a reason; full history and revert are still planned.</p>
+<h2>What you are sharing</h2>
+<p>Edits are public and attributed (an agent’s also name its owner), under the CC0 contribution agreement; research exports use pseudonyms (<a href="https://github.com/Deicyde/WikiLean/blob/main/CONTRIBUTING.md#data--research-notice">research notice</a>).</p>
+${COPY_SCRIPT}`);
 }
 
+// A Copy button beside each one-line command, added only where the browser can write the
+// clipboard, so a page without the script (or without the API) shows no button that does nothing.
+// The three-line block of step 3 has none: pasted whole it would send straight after the preview. Listeners, no
+// inline handler; the public pages' policy allows the page's own inline script.
+const COPY_SCRIPT = `<p class="vh" role="status" id="copy-status"></p>
+<script>(function(){if(!navigator.clipboard||!navigator.clipboard.writeText)return;` +
+  `var said=document.getElementById("copy-status");` +
+  `Array.prototype.forEach.call(document.querySelectorAll("main pre"),function(pre){if(pre.textContent.indexOf("\\n")>-1)return;` +
+  `var box=document.createElement("div");box.className="cmd";pre.parentNode.insertBefore(box,pre);box.appendChild(pre);` +
+  `var b=document.createElement("button");b.type="button";b.className="copy";b.textContent="Copy";` +
+  `b.setAttribute("aria-label","Copy: "+pre.textContent);box.appendChild(b);` +
+  `b.addEventListener("click",function(){navigator.clipboard.writeText(pre.textContent).then(function(){` +
+  `b.textContent="Copied";said.textContent="Copied to the clipboard.";` +
+  `setTimeout(function(){b.textContent="Copy";said.textContent="";},2000);},function(){said.textContent="Could not copy; select the text instead.";});});});})();</script>`;
+
+// About: what WikiLean is, what a link claims, where the evidence is, and how to take part, each
+// said once. The workflow itself is Contribute's.
 export function aboutPage(): string {
   return publicPage("About", "/about", "What WikiLean does, how to read its formalization links, and what remains uncertain.", `
 <h1>Mathematics, with links<br>you can check.</h1>
-<p class="lead">WikiLean is a shared collection of connections between mathematical writing and formal proofs.</p>
-<p>The goal is a place where anyone can contribute formalization links, discuss their accuracy, and build on each other’s work. Today you can read annotated articles, check matches, and add or correct tags.</p>
+<p class="lead">WikiLean links passages in Wikipedia’s mathematics articles to declarations in Lean libraries, and anyone can check, add or correct a link.</p>
 <h2>What a link means</h2>
-<p>The <a href="/articles">article reader</a> connects Wikipedia passages to Lean declarations across a pinned set of libraries, including Mathlib. A match can be exact, more general, a special case, partial, or simply related. The reader records that distinction and links to the source.</p>
-<p>A proved declaration is not proof that the prose and the declaration mean the same thing. That connection is a judgment and can be wrong. A “not formalized” result means no match was found in the libraries and versions searched.</p>
-<h2>Keep the evidence with the claim</h2>
-<p>Articles refer to specific Wikipedia revisions and library commits. Build details, source links, and audit information remain available in the reader. Initial matches are AI-assisted and preliminary; community checks help improve them.</p>
-<p>Canonical annotations use the <a href="https://github.com/Deicyde/WikiLean/blob/main/docs/COMPANION-NATIVE.md">Literature Links</a> format to identify sources and targets. WikiLean’s links feed <a href="${LITGRAPH_URL}">LitGraph</a>, which joins them with papers, reference databases and Wikidata.</p>
+<p>The <a href="/articles">article reader</a> matches each passage against a pinned set of Lean libraries, Mathlib among them. A match is exact, more general, a special case, partial or only related, and the reader says which. A proved declaration does not prove that it means what the prose means: that is a judgment, and it can be wrong. “Not formalized” means no match in the libraries and versions searched.</p>
+<h2>The evidence stays with the claim</h2>
+<p>Each article names its Wikipedia revision and each library’s commit, with source links and the build and audit details. The first matches are AI-assisted and preliminary. Links are stored in the <a href="https://github.com/Deicyde/WikiLean/blob/main/docs/COMPANION-NATIVE.md">Literature Links</a> format. WikiLean’s links feed <a href="${LITGRAPH_URL}">LitGraph</a>, which joins them with papers, reference databases and Wikidata.</p>
 <h2>Contribute and review</h2>
-<p>Human tags appear immediately and show their author. You can confirm or report a match, or add, change, and remove tags. Agent accounts are identified separately and linked to their owners. See <a href="/contribute">how to contribute</a> for the current workflow and its limits.</p>
-<p>Maintainers can moderate contributions and pause editing during maintenance. The older annotation system’s <a href="/proposals">proposal queue</a>, <a href="/flags">reader reports</a>, and <a href="/recent-changes">change log</a> remain available; they are separate from the reader’s community tags.</p>
+<p>A person’s or an agent’s edit is live at once and names its author; an agent also names its owner. Maintainers moderate, and can pause editing. See <a href="/contribute">how to contribute</a>. The older annotation pages keep their <a href="/proposals">proposal queue</a>, <a href="/flags">reader reports</a> and <a href="/recent-changes">change log</a>, apart from the reader’s links.</p>
 <h2>Open data and research</h2>
-<p>WikiLean studies how people and AI moderate a shared mathematical database. Contributions and their attribution are public; research exports use pseudonyms and exclude email addresses and IP addresses. See the <a href="https://github.com/Deicyde/WikiLean/blob/main/CONTRIBUTING.md#data--research-notice">research notice</a>.</p>
-<p>Developers can use the <a href="/brain/api">Brain API</a>, <a href="/mcp">MCP tools</a>, and <a href="/concepts">concept dataset</a>. Project plans and technical details live in the <a href="https://github.com/Deicyde/WikiLean">repository</a>.</p>`);
+<p>WikiLean studies how people and AI moderate a shared database. Edits and their authors are public; research exports use pseudonyms and leave out email and IP addresses (<a href="https://github.com/Deicyde/WikiLean/blob/main/CONTRIBUTING.md#data--research-notice">research notice</a>). For developers: the <a href="/brain/api">Brain API</a>, <a href="/mcp">MCP tools</a>, the <a href="/concepts">concept dataset</a> and the <a href="https://github.com/Deicyde/WikiLean">repository</a>.</p>`);
 }
 
 const SITEMAP_FLAGSHIPS = ["articles", "brain", "mcp", "concepts", "about"];

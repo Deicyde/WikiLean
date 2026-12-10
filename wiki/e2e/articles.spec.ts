@@ -1,4 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
+import { inflateSync } from "node:zlib";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { CSP_REPORT_ONLY, SECURITY_HEADERS, articlesCsp } from "../src/security.js";
 
@@ -26,6 +27,12 @@ async function openAbout(page: Page, name = "About this page"): Promise<void> {
   const fold = page.locator("#articles-about");
   await fold.getByText(name, { exact: true }).click();
   await expect(fold).toHaveAttribute("open", "");
+  // An article's fold says four things and keeps the rest one fold further in (2026-12-10).
+  const more = fold.locator("#articles-about-more");
+  if (await more.count()) {
+    await more.locator("> summary").click();
+    await expect(more).toHaveAttribute("open", "");
+  }
 }
 
 // A passage's one "Confirm or report…" control (2026-12-09), opened, and the row in it of the
@@ -54,6 +61,44 @@ async function attributes(locator: Locator, name: string): Promise<Array<string 
   const values: Array<string | null> = [];
   for (let i = 0; i < count; i++) values.push(await locator.nth(i).getAttribute(name));
   return values;
+}
+
+// A screenshot's pixels: an 8-bit, non-interlaced RGB or RGBA PNG, as Chromium writes them,
+// decoded with zlib so a test can read the paint itself (the math highlight, below).
+function decodePng(png: Buffer): { width: number; height: number; pixel(x: number, y: number): number[] } {
+  let at = 8;
+  const idat: Buffer[] = [];
+  let width = 0, height = 0, channels = 0;
+  while (at < png.length) {
+    const length = png.readUInt32BE(at);
+    const type = png.toString("latin1", at + 4, at + 8);
+    const data = png.subarray(at + 8, at + 8 + length);
+    if (type === "IHDR") {
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      if (data[8] !== 8 || data[12] !== 0 || (data[9] !== 2 && data[9] !== 6)) throw new Error("unsupported PNG");
+      channels = data[9] === 6 ? 4 : 3;
+    } else if (type === "IDAT") {
+      idat.push(data);
+    }
+    at += 12 + length;
+  }
+  const raw = inflateSync(Buffer.concat(idat));
+  const stride = width * channels;
+  const out = Buffer.alloc(stride * height);
+  for (let y = 0; y < height; y++) {
+    const filter = raw[y * (stride + 1)];
+    for (let x = 0; x < stride; x++) {
+      const v = raw[y * (stride + 1) + 1 + x];
+      const a = x >= channels ? out[y * stride + x - channels] : 0;
+      const b = y > 0 ? out[(y - 1) * stride + x] : 0;
+      const c = x >= channels && y > 0 ? out[(y - 1) * stride + x - channels] : 0;
+      const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
+      const predictor = [0, a, b, (a + b) >> 1, pa <= pb && pa <= pc ? a : pb <= pc ? b : c][filter];
+      out[y * stride + x] = (v + predictor) & 0xff;
+    }
+  }
+  return { width, height, pixel: (x, y) => Array.from(out.subarray(y * stride + x * channels, y * stride + x * channels + 3)) };
 }
 
 async function expectNoSeriousViolations(page: Page): Promise<void> {
@@ -1804,6 +1849,180 @@ test.describe("the article reader", () => {
     await expect(card.getByRole("status")).toHaveText("Thanks: you confirmed this link.");
     expect(errors).toEqual([]);
   });
+  // ---- a formula taller than its line, inside a highlight (the maintainer's report, 2026-12-10) ----
+  //
+  // The highlight used to be the mark's own inline box: a band one text line high, with its stroke
+  // under that line, so a matrix stood out above and below it and the stroke cut it in half. The
+  // Matrix gizmo (test/helpers/articles.ts matrixReaderFiles) holds both shapes Wikipedia writes:
+  // an inline displaystyle formula alone in a <dd>, and a display formula, a block. Each is cut out
+  // of a screenshot and read pixel by pixel: the rows at the formula's top are washed (none is the
+  // bare page), the rows at its foot carry the status's stroke, and no row through its middle does.
+  const MATRIX = "/articles/1009/Matrix_gizmo";
+  const STATUSES = ["formalized", "statement_only", "partial", "not_formalized", "unchecked"];
+  const cssColour = (value: string): [number, number, number] => {
+    const v = value.trim();
+    const hex = /^#([0-9a-f]{6})$/i.exec(v);
+    if (hex) return [0, 2, 4].map((i) => Number.parseInt(hex[1].slice(i, i + 2), 16)) as [number, number, number];
+    const rgb = /rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)/.exec(v);
+    if (!rgb) throw new Error(`not a colour: ${v}`);
+    return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
+  };
+  const near = (px: number[], c: [number, number, number], d: number) =>
+    Math.abs(px[0] - c[0]) + Math.abs(px[1] - c[1]) + Math.abs(px[2] - c[2]) <= d;
+
+  async function measureFormula(page: Page, hex: string, block: boolean) {
+    const marks = page.locator(`#atlr-article mark.atl[data-p="${hex}"]`);
+    const box = block ? marks.locator(".mwe-math-element-block") : marks.locator("math");
+    await box.scrollIntoViewIfNeeded();
+    const geo = await box.evaluate((node, isBlock) => {
+      const g = globalThis as unknown as { getComputedStyle(e: unknown): { getPropertyValue(p: string): string; backgroundColor: string } };
+      const n = node as unknown as { getBoundingClientRect(): { top: number; bottom: number; left: number; right: number }; closest(s: string): unknown };
+      const mark = n.closest("mark") as { getClientRects(): ArrayLike<{ top: number; bottom: number }> } & object;
+      const article = n.closest("#atlr-article");
+      const r = n.getBoundingClientRect();
+      const lines = Array.from(mark.getClientRects()).map((x) => [x.top, x.bottom]);
+      return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, lines, isBlock,
+        st: g.getComputedStyle(mark).getPropertyValue("--st"), ground: g.getComputedStyle(article).backgroundColor };
+    }, block);
+    // The clip runs to the pixel row the box's foot falls in: with fallback math fonts a formula's box
+    // can end part-way through a pixel, and its stroke is painted on that row.
+    const top = Math.ceil(geo.top), bottom = Math.ceil(geo.bottom), left = Math.ceil(geo.left) + 2, right = Math.floor(geo.right) - 2;
+    const png = await page.screenshot({ clip: { x: left, y: top, width: right - left, height: bottom - top } });
+    const img = decodePng(png);
+    const row = (y: number) => Array.from({ length: img.width }, (_, x) => img.pixel(x, y));
+    const share = (y: number, test: (px: number[]) => boolean) => row(y).filter(test).length / img.width;
+    const ground = cssColour(geo.ground), stroke = cssColour(geo.st);
+    return {
+      geo, img,
+      bareTop: Math.max(...[0, 1, 2].map((y) => share(y, (px) => near(px, ground, 6)))),
+      strokeFoot: Math.max(...[1, 2, 3, 4].map((d) => share(img.height - d, (px) => near(px, stroke, 90)))),
+      // The rows between the formula's top and its foot, past the text's own band, carry no stroke.
+      strokeMiddle: Math.max(...Array.from({ length: Math.max(0, img.height - 12) }, (_, i) => share(i + 6, (px) => near(px, stroke, 40)))),
+      // The mean colour of the rows between the top and the foot: the wash and the glyphs.
+      mean: (() => {
+        const sum = [0, 0, 0];
+        let n = 0;
+        for (let y = 6; y < img.height - 6; y++) for (const px of row(y)) { sum[0] += px[0]; sum[1] += px[1]; sum[2] += px[2]; n++; }
+        return sum.map((v) => v / Math.max(n, 1));
+      })(),
+    };
+  }
+
+  for (const [width, scheme] of [[1440, "light"], [1440, "dark"], [390, "light"]] as const) {
+    test(`a highlight covers a formula taller than its line, top to bottom, its stroke at the foot, at ${width}px in ${scheme} mode`, async ({ page }) => {
+      test.setTimeout(120_000);
+      await page.setViewportSize({ width, height: width > 600 ? 900 : 844 });
+      await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+      await page.goto(MATRIX);
+      // The prose either side of the formula keeps the article's line height.
+      const lineHeights = await page.locator("#atlr-article p").evaluateAll((ps) => ps.slice(0, 3).map((p) => {
+        const g = globalThis as unknown as { getComputedStyle(e: unknown): { lineHeight: string } };
+        return g.getComputedStyle(p).lineHeight;
+      }));
+      expect(new Set(lineHeights).size).toBe(1);
+      const prose = page.locator("#atlr-article p", { hasText: "The line after the formula" });
+      const proseHeight = (await prose.boundingBox())!.height;
+      for (const [hex, block] of [["9a01c0de", false], ["9a02c0de", true]] as const) {
+        for (const status of width === 1440 && scheme === "light" ? STATUSES : ["statement_only"]) {
+          let unselected: number[] = [];
+          for (const selected of [false, true]) {
+            await page.locator(`#atlr-article mark.atl[data-p="${hex}"]`).evaluateAll((marks, st) => {
+              for (const m of marks) (m as unknown as { setAttribute(a: string, v: string): void }).setAttribute("data-status", st);
+            }, status);
+            if (selected) await page.locator(`#atlr-article mark.atl[data-p="${hex}"]`).first().click({ position: { x: 4, y: 4 } });
+            else await page.mouse.move(1, 1);
+            if (selected && width < 600) await page.locator("#atlr-close").click();
+            const m = await measureFormula(page, hex, block);
+            const label = `${hex} ${status}${selected ? " selected" : ""}`;
+            if (!block) {
+              // The fixture is what the report showed: the formula stands above and below its text line.
+              const band = Math.max(...m.geo.lines.map(([t, b]) => b - t));
+              expect(m.geo.bottom - m.geo.top, label).toBeGreaterThan(band + 4);
+            }
+            expect(m.bareTop, label).toBeLessThan(0.02);
+            expect(m.strokeFoot, label).toBeGreaterThan(0.3);
+            expect(m.strokeMiddle, label).toBeLessThan(0.3);
+            // Selected, the formula's own wash deepens as the text's does: its box is not the
+            // unselected one's.
+            if (!selected) unselected = m.mean;
+            else expect(m.mean.reduce((d, v, i) => d + Math.abs(v - unselected[i]), 0), label).toBeGreaterThan(4);
+            if (selected && width > 600) {
+              // The margin bar runs from the formula's top to its foot.
+              const bar = (await page.locator("#atlr-mbar").boundingBox())!;
+              expect(bar.y, label).toBeLessThanOrEqual(m.geo.top + 1);
+              expect(bar.y + bar.height, label).toBeGreaterThanOrEqual(m.geo.bottom - 1);
+            }
+            await page.keyboard.press("Escape");
+          }
+        }
+      }
+      expect((await prose.boundingBox())!.height).toBe(proseHeight);
+    });
+  }
+
+  test("under forced colours a tall formula keeps its highlight and its stroke in the status's pattern, top to bottom", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(MATRIX);
+    // A display formula in the middle of its paragraph, and the article as a whole: their heights
+    // in normal colours, which forced colours must keep.
+    const para = page.locator("#atlr-article p", { hasText: "the sentence going on after the formula" });
+    await expect(para.locator(".mwe-math-element-block")).toHaveCount(1);
+    const heights = async () => [(await para.boundingBox())!.height, (await page.locator("#atlr-article").boundingBox())!.height];
+    const normal = await heights();
+    await page.emulateMedia({ forcedColors: "active" });
+    const lines: Record<string, string> = { formalized: "solid", statement_only: "dashed", partial: "dotted", not_formalized: "double", unchecked: "dashed" };
+    for (const status of STATUSES) {
+      const math = page.locator('#atlr-article mark.atl[data-p="9a01c0de"] math');
+      await page.locator('#atlr-article mark.atl[data-p="9a01c0de"]').evaluate((m, st) => {
+        (m as unknown as { setAttribute(a: string, v: string): void }).setAttribute("data-status", st);
+      }, status);
+      const style = await math.evaluate((node) => {
+        const s = (globalThis as unknown as { getComputedStyle(e: unknown): Record<string, string> }).getComputedStyle(node);
+        return { line: s.borderBottomStyle, width: Number.parseFloat(s.borderBottomWidth), margin: Number.parseFloat(s.marginBottom), adjust: s.forcedColorAdjust };
+      });
+      expect(style.line, status).toBe(lines[status]);
+      expect(style.width, status).toBeGreaterThan(0);
+      // The border's height is given back: no line moves.
+      expect(style.margin, status).toBeCloseTo(-style.width, 1);
+      expect(style.adjust, status).toBe("none");
+      // The display formula: its stroke in the same pattern, and its paragraph no taller.
+      await page.locator('#atlr-article mark.atl[data-p="9a02c0de"]').evaluateAll((marks, st) => {
+        for (const m of marks) (m as unknown as { setAttribute(a: string, v: string): void }).setAttribute("data-status", st);
+      }, status);
+      const block = await para.locator(".mwe-math-element-block").evaluate((node) => {
+        const s = (globalThis as unknown as { getComputedStyle(e: unknown): Record<string, string> }).getComputedStyle(node);
+        return { line: s.borderBottomStyle, width: Number.parseFloat(s.borderBottomWidth) };
+      });
+      expect(block.line, status).toBe(lines[status]);
+      expect(block.width, status).toBeGreaterThan(0);
+      expect(await heights(), status).toEqual(normal);
+    }
+  });
+
+  test("the About fold says four things, keeps the rest one fold further in, and loses no link", async ({ page }) => {
+    await page.goto(WIDGET);
+    const fold = page.locator("#articles-about");
+    await fold.locator("> summary").click();
+    const first = fold.locator(".articles-about-body > .articles-about-sec").first();
+    await expect(first.locator("li")).toHaveText([
+      /^Wikipedia revision 2002, pinned/,
+      /^Searched 5 Lean libraries, pinned 2026-10-17.* Linked here: Batteries df6f786, .*Mathlib bcb35bd, TauCeti 7a3642b\.$/,
+      "A language model found these links; the runs are named under More about this page.",
+      /^Data: view model \(JSON\) · Literature Links records \(JSONL\) · annotated article on WikiLean · Open in LitGraph\.$/,
+    ]);
+    const more = fold.locator("#articles-about-more");
+    await expect(more).not.toHaveAttribute("open", "");
+    await expect(more.locator("#articles-central")).toBeHidden();
+    await more.locator("> summary").click();
+    await expect(more.locator("h3")).toHaveText(["The article", "What the colours mean", "How these links were made", "How the text is shown"]);
+    await expect(more.locator("#articles-central")).toBeVisible();
+    // Every link the fold and the panel's data line had is still on the page.
+    for (const href of ["/api/articles/article/1001", "/api/articles/records/1001", "https://litgraph.jackmccarthy.org/#/n/page:enwiki:1001",
+      "/articles/universe/0e6efcaae05b9aee11c90b919b55052636ee2932901127ea571268dc3a8d6a25", "#p-3fa91c07", `${WIDGET}?view=cards`]) {
+      expect(await page.locator(`a[href="${href}"]`).count(), href).toBeGreaterThan(0);
+    }
+    await expectNoSeriousViolations(page);
+  });
 });
 
 // ---- the community coverage bundle (issue #173) ----------------------------------------------
@@ -1841,9 +2060,9 @@ test.describe("the coverage bundle form", () => {
     await rows.nth(1).locator('input[type="text"]').fill("its basepoint has finite degree");
     await form.getByLabel("How the parts together match the passage").selectOption("exactMatch");
 
-    // The first edit asks for the licence, as a first tag does.
-    await form.getByRole("button", { name: "Save", exact: true }).click();
-    const agreement = page.locator("#articles-cc0");
+    // The first edit's licence is in the form, above its Save, as a first tag's is: one tick,
+    // one Save.
+    const agreement = form.locator("#articles-cc0");
     await expect(agreement).toBeVisible();
     await agreement.locator("#articles-cc0-box").check();
     await form.getByRole("button", { name: "Save", exact: true }).click();
@@ -1869,10 +2088,58 @@ test.describe("the coverage bundle form", () => {
     await page.locator(`${PASSAGE} .articles-card-form`).getByRole("button", { name: "Withdraw this" }).click();
     await expect(page.locator(PASSAGE)).toHaveAttribute("data-status", "partial");
     await expect(page.locator(`${PASSAGE} .articles-bundle.is-removed`)).toContainText("they leave a clause out");
-    // The only failed request is the licence gate's own 403 on the first save,
-    // which is what brings the agreement up; nothing else went wrong.
-    expect(errors.filter((e) => !e.includes("403"))).toEqual([]);
-    expect(errors.filter((e) => e.startsWith("response 403: ") && e.endsWith("/api/articles/coverage"))).toHaveLength(1);
+    // No request failed: the licence went with the first save, so the gate never refused one.
+    expect(errors).toEqual([]);
+  });
+  // The Gadget's page links Gadget.connected in Mathlib; the made-up index puts a declaration of
+  // the same name in TauCeti. The form fills in neither: it says so and asks.
+  test("a name the page and the index place in two libraries asks which; Change uses the same segments", async ({ page }) => {
+    const errors = collectPageErrors(page);
+    const posts: Array<Record<string, unknown>> = [];
+    await page.route("**/api/articles/tag", async (route) => {
+      posts.push(JSON.parse(route.request().postData() ?? "{}") as Record<string, unknown>);
+      // The server's own refusal of a stale write: its word "stale" is for code, not the person.
+      await route.fulfill({ status: 409, json: { ok: false, error: "stale", version: 1 } });
+    });
+    await page.goto(`/login?returnTo=${encodeURIComponent(GADGET)}`);
+    const passage = page.locator(PASSAGE);
+    await passage.locator("details.articles-act > summary").click();
+    const open = passage.getByRole("button", { name: "Add a Lean link" });
+    await open.click();
+    const form = passage.locator(".articles-tag-form");
+    const field = form.getByRole("combobox", { name: "Declaration" });
+    await expect(field).toBeFocused();
+    await page.keyboard.type("Gadget.conn");
+    await expect(form.getByRole("option")).toHaveText(["Gadget.connectedMathlib", "Gadget.connectedTauCeti", "Gadget.connected_iffMathlib"]);
+    await page.keyboard.type("ected");
+    await expect(form.locator(".articles-tag-libline")).toHaveText("This name is in more than one library: choose which.");
+    await expect(form.getByLabel("Library", { exact: true })).toBeVisible();
+    await expect(form.getByLabel("Library", { exact: true })).toHaveValue("");
+    // Esc closes the list, then the form.
+    await page.keyboard.press("Escape");
+    await expect(form.getByRole("listbox")).toBeHidden();
+    await page.keyboard.press("Escape");
+    await expect(form).toBeHidden();
+    await expect(open).toBeFocused();
+    // Change: the add form's six segments, the link's own relation checked, its meaning beside it.
+    const row = await controlsRow(passage, "Gadget.connected");
+    await row.getByRole("button", { name: "Change" }).click();
+    const change = row.locator(".articles-card-form");
+    await expect(change.getByRole("group", { name: "How does this declaration match the passage?" }).getByRole("radio")).toHaveCount(6);
+    await expect(change.getByRole("radio", { name: "Part" })).toBeChecked();
+    await expect(change.getByRole("radio", { name: "Part" })).toBeFocused();
+    await expect(change.locator(".articles-kind-hint")).toHaveText("States one part of it.");
+    await page.keyboard.press("ArrowLeft");
+    await expect(change.getByRole("radio", { name: "Special case" })).toBeChecked();
+    await change.locator("label", { hasText: "More general" }).click();
+    await expect(change.locator(".articles-kind-hint")).toHaveText("States a more general result, which implies it.");
+    await change.getByRole("button", { name: "Save change" }).click();
+    await expect(row.locator(".articles-tag-actions .articles-tag-msg")).toHaveText("Somebody edited this first; reload the page to see their version.");
+    // The request the Change form always sent, for this choice.
+    expect(posts).toHaveLength(1);
+    expect(Object.keys(posts[0]).sort()).toEqual(["base_version", "campaign", "declaration", "library", "pageid", "passage_key", "relation"]);
+    expect(posts[0]).toMatchObject({ pageid: 1003, library: "mathlib", declaration: "Gadget.connected", relation: "broadMatch", base_version: 0 });
+    expect(errors.filter((e) => !e.includes("409"))).toEqual([]);
   });
 });
 
@@ -1952,17 +2219,20 @@ test.describe("a statement-only article", () => {
     const control = shown.locator("details.articles-act > summary");
     await expect(control).toHaveText("Add the first Lean declaration…");
     await control.click();
-    await expect(shown.getByRole("button", { name: "Tag this passage" })).toBeVisible();
+    // With nothing to confirm, the control opens straight onto the form, its field focused.
+    await expect(shown.getByRole("form", { name: "Add a Lean link" })).toBeVisible();
+    await expect(shown.locator(".articles-tag-open")).toHaveCount(0);
+    await expect(shown.getByRole("combobox", { name: "Declaration" })).toBeFocused();
     await expectNoSeriousViolations(page);
     expect(errors).toEqual([]);
   });
 
-  // Review fix pass 2, defect 7: a first edit from the reader's panel asks for the CC0 agreement,
-  // and the box it asks to be ticked is on screen beside the selected passage (it used to sit in
-  // the index, which the panel hides while a passage is selected). A person of their own, so the
-  // agreement is still owed whatever ran before; the second save is answered here, so nothing
-  // is written to the shared store.
-  test("a first editor tags from the reader's panel and ticks the agreement it shows", async ({ page }, info) => {
+  // Review fix pass 2, defect 7, and the first-save pass of 2026-12-10: a first edit from the
+  // reader's panel shows the CC0 agreement inside the form, just above Save, from the moment the
+  // form opens, so one tick and one Save make the first save. A person of their own, so the
+  // agreement is still owed whatever ran before; the save is answered here, so nothing is written
+  // to the shared store. Unticked, the server's refusal brings the same message to the same place.
+  test("a first editor tags from the reader's panel and ticks the agreement in the form", async ({ page }, info) => {
     const name = `First editor ${info.workerIndex} ${info.repeatEachIndex} ${info.retry}`;
     await page.goto(`/api/auth/dev-login?name=${encodeURIComponent(name)}&returnTo=${encodeURIComponent(SPROCKET)}`);
     await expect(page).toHaveURL(new RegExp(`${SPROCKET}$`));
@@ -1976,23 +2246,1039 @@ test.describe("a statement-only article", () => {
     const shown = panelPassage(page);
     await expect(shown).toHaveAttribute("id", "atlr-pp-a1b2c3d4");
     await shown.locator("details.articles-act > summary").click();
-    await shown.getByRole("button", { name: "Tag this passage" }).click();
     const form = shown.locator(".articles-tag-form");
-    await form.locator("input[name=declaration]").fill("Sprocket.made_up_decl");
-    await form.getByRole("button", { name: "Save tag" }).click();
-    // The server asks for the licence; the box is in the panel, outside the hidden index, and
-    // above the passage.
-    const agreement = page.locator("#articles-cc0");
+    // The agreement is in the form, the last thing before its buttons, and not in the index.
+    const agreement = form.locator("#articles-cc0");
     await expect(agreement).toBeVisible();
     await expect(page.locator("#atlr-index")).toBeHidden();
-    expect(await agreement.evaluate((box) => !(box as unknown as { closest: (s: string) => unknown }).closest("#atlr-index"))).toBe(true);
-    await expect(page.locator("#articles-cc0-msg")).toHaveText("Please agree to the licence above, then press Save again.");
-    await agreement.locator("#articles-cc0-box").check();
-    await form.getByRole("button", { name: "Save tag" }).click();
-    await expect(form.locator(".articles-tag-msg")).toHaveText("Answered by the test.");
+    expect(await agreement.evaluate((box) => {
+      const b = box as unknown as { nextElementSibling: { classList: { contains(c: string): boolean } } | null };
+      return b.nextElementSibling !== null && b.nextElementSibling.classList.contains("articles-tag-buttons");
+    })).toBe(true);
+    await expect(agreement).toHaveAccessibleName("Before your first edit");
+    await form.locator("input[name=declaration]").fill("Sprocket.made_up_decl");
+    // A name no index knows is still saved; the form asks which library it is in.
+    await expect(form.locator(".articles-tag-libline")).toHaveText("Not in WikiLean’s index (Mathlib, Lean core, Batteries). Choose its library.");
+    await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+    // Unticked: the server refuses, and the form says so beside the box and focuses it.
+    await form.getByRole("button", { name: "Save link" }).click();
+    await expect(form.locator("#articles-cc0-msg")).toHaveText("Please agree to the licence above, then press “Save link” again.");
+    await expect(form.locator("#articles-cc0-box")).toBeFocused();
+    await page.keyboard.press("Space");
+    await form.getByRole("button", { name: "Save link" }).click();
+    await expect(form.locator(".articles-tag-msg").last()).toHaveText("Answered by the test.");
     expect(posts).toHaveLength(2);
     expect(posts[0].cc0).toBeUndefined();
-    expect(posts[1]).toMatchObject({ cc0: true, declaration: "Sprocket.made_up_decl" });
+    expect(posts[1]).toMatchObject({ cc0: true, declaration: "Sprocket.made_up_decl", library: "tauceti" });
+  });
+
+  // ---- "Add a Lean link" (2026-12-10): declaration first, suggestions from the declaration index --
+  //
+  // The harness serves a made-up index (e2e/server.ts DECL_FIXTURE) in the shape build-public
+  // ships, so these run against the same static files the site serves, with no endpoint of their own.
+  const signInFresh = async (page: Page, label: string) => {
+    const name = `${label} ${Date.now()} ${Math.random().toString(36).slice(2, 8)}`;
+    await page.goto(`/api/auth/dev-login?name=${encodeURIComponent(name)}&returnTo=${encodeURIComponent(SPROCKET)}`);
+    await expect(page).toHaveURL(new RegExp(`${SPROCKET}$`));
+  };
+  const openForm = async (page: Page, hex: string) => {
+    await page.locator(`#atlr-article mark.atl[data-p="${hex}"]`).click();
+    const shown = panelPassage(page);
+    await expect(shown).toHaveAttribute("id", `atlr-pp-${hex}`);
+    await shown.locator("details.articles-act > summary").click();
+    const form = shown.locator(".articles-tag-form");
+    await expect(form.getByRole("combobox", { name: "Declaration" })).toBeFocused();
+    return form;
+  };
+
+  // The add form of a passage in whatever state the page is in: selected or not, its control open
+  // or not, the form behind an "Add a Lean link" button (a passage with links) or not.
+  const ensureForm = async (page: Page, hex: string) => {
+    if ((await page.locator(`section#atlr-pp-${hex}:not([hidden])`).count()) === 0) {
+      await page.locator(`#atlr-article mark.atl[data-p="${hex}"]`).first().click();
+      await expect(panelPassage(page)).toHaveAttribute("id", `atlr-pp-${hex}`);
+    }
+    const shown = panelPassage(page);
+    const fold = shown.locator("details.articles-act");
+    if ((await fold.getAttribute("open")) === null) await fold.locator("> summary").click();
+    const form = shown.locator(".articles-tag-form");
+    const open = shown.locator(".articles-tag-open");
+    if (!(await form.isVisible()) && (await open.count())) await open.click();
+    await expect(form.getByRole("combobox", { name: "Declaration" })).toBeFocused();
+    return form;
+  };
+
+  // Every listener of this store shares one database, and the tests after a save expect the
+  // statements unlinked: a test that leaves a link live takes it off again, as an editor would.
+  const removeLink = async (page: Page, hex: string, decl: string) => {
+    if ((await page.locator(`section#atlr-pp-${hex}:not([hidden])`).count()) === 0) {
+      await page.locator(`#atlr-article mark.atl[data-p="${hex}"]`).first().click();
+    }
+    const row = await controlsRow(panelPassage(page), decl);
+    await row.getByRole("button", { name: "This link is wrong" }).click();
+    await row.locator(".articles-card-form textarea").fill("Cleared by the test that added it.");
+    await row.locator(".articles-card-form").getByRole("button", { name: "Remove this link" }).click();
+    const exact = new RegExp(`^${decl.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
+    await expect(panelPassage(page).locator(".articles-removed .articles-decl", { hasText: exact })).toHaveCount(1);
+  };
+
+  test("the form opens on its field and suggests declarations with their libraries; a pick fills the library", async ({ page }) => {
+    test.setTimeout(120_000);
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: width > 600 ? 900 : 844 });
+      const errors = collectPageErrors(page);
+      await signInFresh(page, `Suggest ${width}`);
+      const form = await openForm(page, "b2c3d4e5");
+      const field = form.getByRole("combobox", { name: "Declaration" });
+      await expect(field).toBeFocused();
+      await expect(form.getByLabel("Library", { exact: true })).toBeHidden();
+      // By whole-name prefix: each suggestion names its library, read off its module's roots.
+      await page.keyboard.type("Sprocket.bal");
+      const list = form.getByRole("listbox", { name: "Suggested declarations" });
+      await expect(list.getByRole("option")).toHaveText(["Sprocket.balanced_cogMathlib", "Sprocket.balanced_cog_finiteMathlib"]);
+      await expect(field).toHaveAttribute("aria-expanded", "true");
+      // In view, even at the foot of a phone's bottom sheet.
+      await expect(list.getByRole("option").last()).toBeInViewport();
+      await page.keyboard.press("ArrowDown");
+      await expect(list.getByRole("option").first()).toHaveAttribute("aria-selected", "true");
+      await expect(field).toHaveAttribute("aria-activedescendant", "tagsugg-b2c3d4e5-0");
+      // Enter picks the highlighted suggestion; it does not save.
+      await page.keyboard.press("Enter");
+      await expect(field).toHaveValue("Sprocket.balanced_cog");
+      await expect(list).toBeHidden();
+      await expect(form.locator(".articles-tag-libline")).toHaveText("In Mathlib · Mathlib.Mechanics.Sprocket · Another library");
+      await expect(form.getByLabel("Library", { exact: true })).toBeHidden();
+      await expect(form.getByLabel("Library", { exact: true })).toHaveValue("mathlib");
+      // By the name's last segment, from the suffix index.
+      await field.fill("");
+      await page.keyboard.type("cog_we");
+      await expect(list.getByRole("option")).toHaveText(["Sprocket.cog_weight_eqBatteries"]);
+      await list.getByRole("option").first().click();
+      await expect(form.getByLabel("Library", { exact: true })).toHaveValue("batteries");
+      // A module no library of the universe claims: no guess, the picker asks.
+      await field.fill("");
+      await page.keyboard.type("Sprocket.gho");
+      await expect(list.getByRole("option")).toHaveText(["Sprocket.ghost_coglibrary unknown"]);
+      await expect(list.locator(".articles-tag-option-lib")).toHaveAttribute("title", "Aesop.Sprocket");
+      await page.keyboard.press("ArrowDown");
+      await page.keyboard.press("Enter");
+      await expect(form.locator(".articles-tag-libline")).toHaveText("Indexed in Aesop.Sprocket, which no library here claims: choose its library.");
+      await expect(form.getByLabel("Library", { exact: true })).toBeVisible();
+      await expect(form.getByLabel("Library", { exact: true })).toHaveValue("");
+      // Nested module roots: the longest root that holds a module names its library
+      // (worker/wikilean/store.py module_library). The fixture universe nests none, so one
+      // library here, listed after Mathlib, is given a root inside Mathlib's, as a universe may.
+      await form.locator('select[name="library"] option[value="tauceti"]').evaluate((option) => {
+        (option as unknown as { setAttribute(a: string, v: string): void }).setAttribute("data-roots", "TauCeti Mathlib.Mechanics");
+      });
+      await field.fill("");
+      await page.keyboard.type("Sprocket.balanced_cog_f");
+      await expect(list.getByRole("option")).toHaveText(["Sprocket.balanced_cog_finiteTauCeti"]);
+      await page.keyboard.press("ArrowDown");
+      await page.keyboard.press("Enter");
+      await expect(form.locator(".articles-tag-libline")).toHaveText("In TauCeti · Mathlib.Mechanics.Sprocket · Another library");
+      await form.locator('select[name="library"] option[value="tauceti"]').evaluate((option) => {
+        (option as unknown as { setAttribute(a: string, v: string): void }).setAttribute("data-roots", "TauCeti");
+      });
+      // A name with the characters a page must escape is text, never markup: a real tag in a
+      // valid Lean name's shape stays its characters, and no element is made of it.
+      await field.fill("");
+      await page.keyboard.type("Sprocket.<im");
+      await expect(list.locator("code")).toHaveText(["Sprocket.<img/src/onerror=x>"]);
+      await expect(list.locator("img")).toHaveCount(0);
+      await field.fill("");
+      await page.keyboard.type("Sprocket.«odd");
+      await expect(list.locator("code")).toHaveText(['Sprocket.«odd<&"cog»']);
+      await expect(list.locator("li *:not(code):not(span):not(b)")).toHaveCount(0);
+      // Esc closes the list first, then the form, and only the form: the passage stays selected
+      // (the reader's own Esc, back to the list, waits for the next press). The reader leaves a
+      // key typed in a field alone, so the form's own Esc is pressed from one of its buttons.
+      await page.keyboard.press("Escape");
+      await expect(list).toBeHidden();
+      await expect(form).toBeVisible();
+      await form.getByRole("button", { name: "Add a note" }).focus();
+      await page.keyboard.press("Escape");
+      await expect(panelPassage(page).locator("details.articles-act")).not.toHaveAttribute("open", "");
+      await expect(panelPassage(page).locator("details.articles-act > summary")).toBeFocused();
+      await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-b2c3d4e5");
+      await expect(page.locator("#atlr-index")).toBeHidden();
+      expect(errors).toEqual([]);
+    }
+  });
+
+  test("errors show beside their field, Enter saves, the new link shows at once, and Undo takes it off", async ({ page }) => {
+    test.setTimeout(120_000);
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: width > 600 ? 900 : 844 });
+      const errors = collectPageErrors(page);
+      await signInFresh(page, `Undo ${width}`);
+      const posts: Array<{ path: string; body: Record<string, unknown> }> = [];
+      page.on("request", (request) => {
+        if (request.method() === "POST" && new URL(request.url()).pathname.startsWith("/api/articles/tag")) {
+          posts.push({ path: new URL(request.url()).pathname, body: JSON.parse(request.postData() ?? "{}") as Record<string, unknown> });
+        }
+      });
+      const form = await openForm(page, "c3d4e5f6");
+      const field = form.getByRole("combobox", { name: "Declaration" });
+      // Enter with nothing typed: the error is beside the field, which says it is invalid.
+      await page.keyboard.press("Enter");
+      await expect(form.locator("#tagdecl-err-c3d4e5f6")).toHaveText("Name the Lean declaration first.");
+      await expect(field).toHaveAttribute("aria-invalid", "true");
+      await expect(field).toBeFocused();
+      await page.keyboard.type("Sprocket.made up");
+      await expect(field).not.toHaveAttribute("aria-invalid", "true");
+      await page.keyboard.press("Enter");
+      await expect(form.locator("#tagdecl-err-c3d4e5f6")).toHaveText("A Lean name has no spaces and no empty part between dots.");
+      // An invisible character (here a zero-width space) is the server's refusal too
+      // (articles-overlay.ts CONTROL_RE): said here, in words about it, and nothing is sent.
+      await field.fill("Sprocket.zero\u200bwidth");
+      await field.press("Enter");
+      await expect(form.locator("#tagdecl-err-c3d4e5f6")).toHaveText("This name has an invisible or control character in it; type it again.");
+      // And the ones only the server's \p{C} names, which an older C0/C1 test let through: a
+      // private-use character and a soft hyphen.
+      for (const odd of ["Sprocket.private\ue000use", "Sprocket.soft\u00adhyphen"]) {
+        await field.fill(odd);
+        await expect(form.locator("#tagdecl-err-c3d4e5f6")).toBeHidden();
+        await field.press("Enter");
+        await expect(form.locator("#tagdecl-err-c3d4e5f6"), JSON.stringify(odd)).toHaveText("This name has an invisible or control character in it; type it again.");
+        await expect(form.locator("#taglib-err-c3d4e5f6")).toBeHidden();
+      }
+      // A name no index knows is never refused; the library is asked for beside the picker.
+      const decl = `Sprocket.made_up_${Date.now()}_${width}`;
+      await field.fill(decl);
+      await expect(form.locator(".articles-tag-libline")).toHaveText("Not in WikiLean’s index (Mathlib, Lean core, Batteries). Choose its library.");
+      await field.press("Enter");
+      await expect(form.locator("#taglib-err-c3d4e5f6")).toHaveText("Choose the library this declaration is in.");
+      await expect(form.getByLabel("Library", { exact: true })).toBeFocused();
+      expect(posts).toEqual([]);
+      await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+      await expect(form.locator("#taglib-err-c3d4e5f6")).toBeHidden();
+      // How it matches: a segment, and its meaning in the one hint line.
+      const segments = form.getByRole("group", { name: "How it matches" }).getByRole("radio");
+      await expect(segments).toHaveCount(6);
+      await expect(form.getByRole("radio", { name: "Exact" })).toBeChecked();
+      await form.locator("label", { hasText: "Special case" }).click();
+      await expect(form.getByRole("radio", { name: "Special case" })).toBeChecked();
+      await expect(form.locator(".articles-kind-hint")).toHaveText("States a special case of it.");
+      // The note is behind "Add a note", with its licence line only when it is open.
+      await expect(form.getByText("No Lean source")).toBeHidden();
+      await form.getByRole("button", { name: "Add a note" }).click();
+      await expect(form.getByLabel("Note", { exact: true })).toBeFocused();
+      await expect(form.getByText("No Lean source")).toBeVisible();
+      await page.keyboard.type("Only for finite cogs.");
+      // A person of their own: the licence is in the form, above Save. One tick, then Enter saves.
+      await expect(form.locator("#articles-cc0")).toBeVisible();
+      await form.locator("#articles-cc0-box").check();
+      await field.press("Enter");
+      const shown = panelPassage(page);
+      const card = shown.locator(".articles-card.is-new");
+      await expect(card).toHaveCount(1);
+      await expect(card.locator(".articles-decl")).toHaveText(decl);
+      await expect(card.locator(".articles-rel-word")).toHaveText("special case");
+      await expect(card.getByRole("button", { name: "Undo" })).toBeFocused();
+      await expect(card.locator(".articles-tag-saved")).toContainText("Saved");
+      await expect(shown.locator(".articles-p-head + .articles-overlay-line")).toContainText("With community edits:");
+      await expect(page.locator("#articles-cc0")).toBeHidden();
+      // The control no longer asks for the first declaration: it says what the server says of a
+      // passage whose only links are the community's.
+      await expect(shown.locator("details.articles-act > summary")).toHaveText("Change or add a link…");
+      // The request is the one the form always sent, for these choices, and since the third review's
+      // B-1 it says it expects no row (base_version 0).
+      expect(posts.map((p) => p.path)).toEqual(["/api/articles/tag"]);
+      expect(posts[0].body).toEqual({
+        pageid: 1005, campaign: "run:cut-fixture-2026-11", passage_key: await form.locator("xpath=..").getAttribute("data-passage-key"),
+        library: "tauceti", declaration: decl, relation: "narrowMatch", note: "Only for finite cogs.", cc0: true, base_version: 0,
+      });
+      // Undo removes it, on the server too: a reload shows it among the removed links, not the live ones.
+      await card.getByRole("button", { name: "Undo" }).click();
+      await expect(card).toHaveCount(0);
+      await expect(shown).toHaveAttribute("data-status", "not_checked");
+      await expect(shown.locator(".articles-p-head + .articles-overlay-line")).toHaveCount(0);
+      await expect(shown.locator("details.articles-act > summary")).toHaveText("Add the first Lean declaration…");
+      await expect(shown.locator("details.articles-act > summary")).toBeFocused();
+      expect(posts).toHaveLength(2);
+      expect(posts[1].path).toMatch(/^\/api\/articles\/tag\/[0-9a-f]{64}\/state$/);
+      expect(posts[1].body).toEqual({
+        pageid: 1005, campaign: "run:cut-fixture-2026-11", state: "removed", reason: "Undone by its author right after saving.", base_version: 1,
+      });
+      // The address carries the passage (#p-…), so the reloaded reader opens on it.
+      await page.reload();
+      await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-c3d4e5f6");
+      await expect(panelPassage(page).locator(".articles-cards:not(.is-removed) .articles-decl", { hasText: decl })).toHaveCount(0);
+      await expect(panelPassage(page).locator(".articles-removed .articles-decl", { hasText: decl })).toHaveCount(1);
+      // No request failed: the licence went with the first save.
+      expect(errors).toEqual([]);
+    }
+  });
+
+  // ---- the fix pass of 2026-12-10, after the independent review ------------------------------
+
+  // The review's top suggestion: the CC0 agreement at the point of the first save. A new editor
+  // sees it in the form, beside Save, at 1440 and in the phone's bottom sheet at 390; one tick and
+  // one Save save the link; a second save carries no agreement; and every body is the one the form
+  // always sent for these choices (the base tree's flow sent the same keys, cc0 on the accepted save).
+  test("a first save shows the agreement in the form: one tick, one Save; a second save asks nothing", async ({ page }) => {
+    test.setTimeout(120_000);
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: width > 600 ? 900 : 844 });
+      const errors = collectPageErrors(page);
+      await signInFresh(page, `First save ${width}`);
+      const posts: Array<{ path: string; body: Record<string, unknown> }> = [];
+      const onRequest = (request: import("@playwright/test").Request) => {
+        if (request.method() === "POST" && new URL(request.url()).pathname === "/api/articles/tag") {
+          posts.push({ path: new URL(request.url()).pathname, body: JSON.parse(request.postData() ?? "{}") as Record<string, unknown> });
+        }
+      };
+      page.on("request", onRequest);
+      const form = await openForm(page, "a1b2c3d4");
+      const key = await form.locator("xpath=..").getAttribute("data-passage-key");
+      const agreement = form.locator("#articles-cc0");
+      const tick = agreement.getByRole("checkbox");
+      const save = form.getByRole("button", { name: "Save link" });
+      await expect(agreement).toBeVisible();
+      await expect(tick).not.toBeChecked();
+      // Beside Save: just above its row, so the tick and the press are one glance apart.
+      const a = (await agreement.boundingBox())!, b = (await save.boundingBox())!;
+      expect(b.y - (a.y + a.height)).toBeGreaterThanOrEqual(0);
+      expect(b.y - (a.y + a.height)).toBeLessThan(24);
+      const decl = `Sprocket.first_save_${Date.now()}_${width}`;
+      await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
+      await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+      // A note opened, typed and then hidden is not sent: here the browser's own form restore
+      // puts text in the hidden box, which nobody can see.
+      await form.locator('textarea[name="note"]').evaluate((n) => { (n as unknown as { value: string }).value = "a note nobody can see"; });
+      // In the bottom sheet too, the box and Save are in view together: no scroll between them.
+      await save.scrollIntoViewIfNeeded();
+      await expect(tick).toBeInViewport();
+      await expect(save).toBeInViewport();
+      await tick.check();
+      await save.click();
+      const shown = panelPassage(page);
+      const card = shown.locator(".articles-card.is-new");
+      await expect(card).toHaveCount(1);
+      await expect(card.locator(".articles-decl")).toHaveText(decl);
+      expect(posts).toEqual([{ path: "/api/articles/tag", body: {
+        pageid: 1005, campaign: "run:cut-fixture-2026-11", passage_key: key, library: "tauceti", declaration: decl,
+        relation: "exactMatch", cc0: true, base_version: 0,
+      } }]);
+      // The second save, on another passage of the same page: no agreement anywhere, none sent.
+      const second = await openForm(page, "b2c3d4e5");
+      await expect(page.locator("#articles-cc0")).toBeHidden();
+      const decl2 = `${decl}_again`;
+      await second.getByRole("combobox", { name: "Declaration" }).fill(decl2);
+      await second.getByLabel("Library", { exact: true }).selectOption("batteries");
+      await second.getByRole("button", { name: "Save link" }).click();
+      await expect(panelPassage(page).locator(".articles-card.is-new .articles-decl")).toHaveText(decl2);
+      expect(posts).toHaveLength(2);
+      expect(posts[1].body).toEqual({
+        pageid: 1005, campaign: "run:cut-fixture-2026-11", passage_key: await second.locator("xpath=..").getAttribute("data-passage-key"),
+        library: "batteries", declaration: decl2, relation: "exactMatch", base_version: 0,
+      });
+      // Both taken off again (Undo), which needs no agreement either.
+      await panelPassage(page).locator(".articles-card.is-new").getByRole("button", { name: "Undo" }).click();
+      await expect(panelPassage(page).locator(".articles-card.is-new")).toHaveCount(0);
+      await page.locator('#atlr-article mark.atl[data-p="a1b2c3d4"]').first().click();
+      await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-a1b2c3d4");
+      await panelPassage(page).locator(".articles-card.is-new").getByRole("button", { name: "Undo" }).click();
+      await expect(panelPassage(page).locator(".articles-card.is-new")).toHaveCount(0);
+      await expect(page.locator("#articles-cc0")).toBeHidden();
+      // After a reload the server knows: no agreement on the page at all.
+      await page.reload();
+      await expect(page.locator("#articles-cc0")).toHaveCount(0);
+      page.off("request", onRequest);
+      expect(errors).toEqual([]);
+    }
+  });
+
+  // Review S1: saving the same link twice in one visit is one card, not two. The third review's
+  // B-1: the second save is not sent at all, since the add form never changes a live link; the
+  // line points to its card. And a link saved, undone and saved again is one card whose Undo works
+  // (its own version), the second save expecting the row the Undo left.
+  test("the same name saved twice is one card; saved, undone and saved again, its Undo works", async ({ page }) => {
+    test.setTimeout(120_000);
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: width > 600 ? 900 : 844 });
+      const errors = collectPageErrors(page);
+      await signInFresh(page, `Twice ${width}`);
+      const states: Array<{ status: number; body: Record<string, unknown> }> = [];
+      page.on("response", async (response) => {
+        if (/\/api\/articles\/tag\/[0-9a-f]{64}\/state$/.test(new URL(response.url()).pathname)) {
+          states.push({ status: response.status(), body: JSON.parse(response.request().postData() ?? "{}") as Record<string, unknown> });
+        }
+      });
+      const marks = page.locator('#atlr-article mark.atl[data-p="c3d4e5f6"]');
+      const painted = await attributes(marks, "data-status");
+      const adds: Array<Record<string, unknown>> = [];
+      page.on("request", (request) => {
+        if (request.method() === "POST" && new URL(request.url()).pathname === "/api/articles/tag") adds.push(JSON.parse(request.postData() ?? "{}") as Record<string, unknown>);
+      });
+      let form = await openForm(page, "c3d4e5f6");
+      await form.locator("#articles-cc0-box").check();
+      const decl = `Sprocket.twice_${Date.now()}_${width}`;
+      await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
+      await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+      await form.locator("label", { hasText: "Related" }).click();
+      await form.getByRole("button", { name: "Save link" }).click();
+      const shown = panelPassage(page);
+      await expect(shown.locator(".articles-card.is-new")).toHaveCount(1);
+      expect(adds.at(-1)!.base_version).toBe(0);
+      // The article's own highlights keep the published status the server paints them with.
+      expect(await attributes(marks, "data-status")).toEqual(painted);
+      // Again, the same name: it is live here in TauCeti, saved a moment ago, so nothing is filled
+      // in, nothing is sent, and the line points to its card.
+      form = await ensureForm(page, "c3d4e5f6");
+      await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
+      const libline = form.locator(".articles-tag-libline");
+      await expect(libline).toHaveText("Already linked here in TauCeti; change it from its card. · Another library");
+      await expect(form.getByLabel("Library", { exact: true })).toHaveValue("");
+      await form.getByRole("button", { name: "Save link" }).click();
+      await expect(libline).toContainText("Already linked here in TauCeti");
+      expect(adds).toHaveLength(1);
+      await expect(shown.locator(".articles-card.is-new")).toHaveCount(1);
+      // "its card" goes to it: here the card saved in place, its Undo focused.
+      await libline.getByRole("button", { name: "its card" }).click();
+      await expect(shown.locator(".articles-card.is-new").getByRole("button", { name: "Undo" })).toBeFocused();
+      await page.reload();
+      await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-c3d4e5f6");
+      const live = panelPassage(page).locator(".articles-cards:not(.is-removed) .articles-decl", { hasText: decl });
+      await expect(live).toHaveCount(1);
+      // A related link is in the fold the server keeps for them, and the control says what the
+      // server says of a passage whose only links are the community's.
+      await expect(panelPassage(page).locator(".atlr-related .articles-decl", { hasText: decl })).toHaveCount(1);
+      await expect(panelPassage(page).locator("details.articles-act > summary")).toHaveText("Change or add a link…");
+      expect(await attributes(marks, "data-status")).toEqual(painted);
+      // Saved, undone, saved again: one card each time, and the second Undo is not stale.
+      const again = `${decl}_b`;
+      for (const round of [1, 2]) {
+        form = await ensureForm(page, "c3d4e5f6");
+        await form.getByRole("combobox", { name: "Declaration" }).fill(again);
+        await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+        await form.locator("label", { hasText: "Related" }).click();
+        await form.getByRole("button", { name: "Save link" }).click();
+        const card = panelPassage(page).locator(".articles-card.is-new");
+        await expect(card).toHaveCount(1);
+        // In place, a related link goes in the related fold too, with its count.
+        await expect(panelPassage(page).locator(".atlr-related .articles-card.is-new")).toHaveCount(1);
+        await expect(panelPassage(page).locator(".atlr-related > summary")).toHaveText("Related, but states something else (2)");
+        await expect(panelPassage(page).locator(".articles-cards:not(.is-removed) .articles-decl", { hasText: again })).toHaveCount(1);
+        await card.getByRole("button", { name: "Undo" }).click();
+        await expect(card).toHaveCount(0);
+        await expect(panelPassage(page).locator(".atlr-related > summary")).toHaveText("Related, but states something else (1)");
+        expect(states.at(-1)!.status, `round ${round}`).toBe(200);
+        expect(states.at(-1)!.body.base_version, `round ${round}`).toBe(round === 1 ? 1 : 3);
+        // The save expected no row, then the one the first Undo left.
+        expect(adds.at(-1)!.base_version, `round ${round}`).toBe(round === 1 ? 0 : 2);
+      }
+      await removeLink(page, "c3d4e5f6", decl);
+      expect(errors).toEqual([]);
+    }
+  });
+
+  // Review B1: a link removed as wrong never fills in its library, and one Enter cannot put it
+  // back. The form says the link was removed, and why, and leaves the library to the person.
+  test("a link an editor removed never fills in its library: the form says why and asks", async ({ page }) => {
+    test.setTimeout(120_000);
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: width > 600 ? 900 : 844 });
+      const errors = collectPageErrors(page);
+      await signInFresh(page, `Removed ${width}`);
+      const posts: string[] = [];
+      page.on("request", (request) => { if (request.method() === "POST") posts.push(new URL(request.url()).pathname); });
+      const decl = `Sprocket.wrong_lib_${Date.now()}_${width}`;
+      let form = await openForm(page, "b2c3d4e5");
+      await form.locator("#articles-cc0-box").check();
+      await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
+      await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+      await form.getByRole("button", { name: "Save link" }).click();
+      await expect(panelPassage(page).locator(".articles-card.is-new")).toHaveCount(1);
+      // Another editor says it is wrong.
+      await page.reload();
+      await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-b2c3d4e5");
+      const row = await controlsRow(panelPassage(page), decl);
+      await row.getByRole("button", { name: "This link is wrong" }).click();
+      await row.locator(".articles-card-form textarea").fill("Wrong library: this is not TauCeti's.");
+      await row.locator(".articles-card-form").getByRole("button", { name: "Remove this link" }).click();
+      await expect(panelPassage(page).locator(".articles-removed .articles-decl", { hasText: decl })).toHaveCount(1);
+      // Typing its name: the picker, empty, and the reason; no "In TauCeti".
+      form = await ensureForm(page, "b2c3d4e5");
+      const field = form.getByRole("combobox", { name: "Declaration" });
+      await field.fill(decl);
+      await expect(form.locator(".articles-tag-libline")).toHaveText("The TauCeti link was removed: Wrong library: this is not TauCeti's.");
+      await expect(form.getByLabel("Library", { exact: true })).toBeVisible();
+      await expect(form.getByLabel("Library", { exact: true })).toHaveValue("");
+      // No suggestion offers its library either.
+      await expect(form.getByRole("option", { name: new RegExp(`${decl.replace(/\./g, "\\.")}TauCeti`) })).toHaveCount(0);
+      // Enter does not put it back: the library is asked for, and nothing is sent.
+      const before = posts.length;
+      await field.press("Enter");
+      await expect(form.locator(".articles-tag-err").last()).toHaveText("Choose the library this declaration is in.");
+      expect(posts.length).toBe(before);
+      // Chosen on purpose, it goes back: a link the passage shows (as removed) is changed, not
+      // added, so the page reloads and shows it once, live.
+      await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+      const putBack = page.waitForRequest((r) => r.method() === "POST" && new URL(r.url()).pathname === "/api/articles/tag");
+      await form.getByRole("button", { name: "Save link" }).click();
+      // It expects the removed row, at the version the removal left.
+      expect(JSON.parse((await putBack).postData() ?? "{}")).toMatchObject({ library: "tauceti", base_version: 2 });
+      await expect(panelPassage(page).locator(".articles-removed .articles-decl", { hasText: decl })).toHaveCount(0);
+      await expect(panelPassage(page).locator(".articles-cards:not(.is-removed) .articles-decl", { hasText: decl })).toHaveCount(1);
+      await expect(panelPassage(page).locator(".articles-card.is-new")).toHaveCount(0);
+      await removeLink(page, "b2c3d4e5", decl);
+      expect(errors).toEqual([]);
+    }
+  });
+
+  // Review N-2: a link its author took back off with Undo, typed again after a reload, is not
+  // "removed" in the words for a link somebody judged wrong. The third review's S-2: in words true
+  // for whoever reads them, since the page cannot tell who pressed Undo.
+  test("a link taken back off with Undo, typed again after a reload, says so in words true for anyone", async ({ page }) => {
+    test.setTimeout(60_000);
+    await signInFresh(page, "Undone");
+    const decl = `Sprocket.undone_${Date.now()}`;
+    let form = await openForm(page, "a1b2c3d4");
+    await form.locator("#articles-cc0-box").check();
+    await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
+    await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+    await form.getByRole("button", { name: "Save link" }).click();
+    const card = panelPassage(page).locator(".articles-card.is-new");
+    await card.getByRole("button", { name: "Undo" }).click();
+    await expect(card).toHaveCount(0);
+    await page.reload();
+    form = await ensureForm(page, "a1b2c3d4");
+    await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
+    await expect(form.locator(".articles-tag-libline")).toHaveText("Its author took this link back off right after saving; choose its library to add it again.");
+    await expect(form.getByLabel("Library", { exact: true })).toBeVisible();
+    await expect(form.getByLabel("Library", { exact: true })).toHaveValue("");
+  });
+
+  // The second review's surviving mutant c2-b1-removed-feeds: a link removed on one passage never
+  // fills in its library when the name is typed on another, where no "removed" line applies.
+  test("a link removed on one passage never fills in its library on another", async ({ page }) => {
+    test.setTimeout(60_000);
+    await signInFresh(page, "Removed elsewhere");
+    const decl = `Sprocket.removed_elsewhere_${Date.now()}`;
+    let form = await openForm(page, "a1b2c3d4");
+    await form.locator("#articles-cc0-box").check();
+    await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
+    await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+    await form.getByRole("button", { name: "Save link" }).click();
+    await expect(panelPassage(page).locator(".articles-card.is-new")).toHaveCount(1);
+    await page.reload();
+    await removeLink(page, "a1b2c3d4", decl);
+    // On the next passage: nothing on the page vouches for its library, so the picker asks.
+    form = await ensureForm(page, "b2c3d4e5");
+    await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
+    await expect(form.locator(".articles-tag-libline")).toHaveText("Not in WikiLean’s index (Mathlib, Lean core, Batteries). Choose its library.");
+    await expect(form.getByLabel("Library", { exact: true })).toBeVisible();
+    await expect(form.getByLabel("Library", { exact: true })).toHaveValue("");
+  });
+
+  // Second review S-B: once the page or the index names one library, "Another library" opens the
+  // picker with that one chosen, and choosing another sends it, adding the second link.
+  test("a name linked in one library can be added in another: \"Another library\" opens the picker", async ({ page }) => {
+    test.setTimeout(120_000);
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: width > 600 ? 900 : 844 });
+      const errors = collectPageErrors(page);
+      await signInFresh(page, `Another ${width}`);
+      const posts: Array<Record<string, unknown>> = [];
+      page.on("request", (request) => {
+        if (request.method() === "POST" && new URL(request.url()).pathname === "/api/articles/tag") posts.push(JSON.parse(request.postData() ?? "{}") as Record<string, unknown>);
+      });
+      const decl = `Sprocket.twolib_${Date.now()}_${width}`;
+      let form = await openForm(page, "b2c3d4e5");
+      await form.locator("#articles-cc0-box").check();
+      await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
+      await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+      await form.getByRole("button", { name: "Save link" }).click();
+      await expect(panelPassage(page).locator(".articles-card.is-new")).toHaveCount(1);
+      await page.reload();
+      await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-b2c3d4e5");
+      // The name again: the page links it in TauCeti, here, so the form fills nothing in (the third
+      // review's B-1) and points to its card, picker hidden, "Another library" offered.
+      form = await ensureForm(page, "b2c3d4e5");
+      await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
+      const libline = form.locator(".articles-tag-libline");
+      await expect(libline).toHaveText("Already linked here in TauCeti; change it from its card. · Another library");
+      const picker = form.getByLabel("Library", { exact: true });
+      await expect(picker).toBeHidden();
+      await expect(picker).toHaveValue("");
+      // "Another library": the picker, nothing chosen, focused.
+      await libline.getByRole("button", { name: "Another library" }).click();
+      await expect(picker).toBeVisible();
+      await expect(picker).toHaveValue("");
+      await expect(picker).toBeFocused();
+      await expect(libline.getByRole("button", { name: "Another library" })).toBeHidden();
+      // The line keeps what it said, without the separator the button took with it.
+      await expect(libline).toHaveText("Already linked here in TauCeti; change it from its card.", { useInnerText: true });
+      await picker.selectOption("mathlib");
+      const before = posts.length;
+      await form.getByRole("button", { name: "Save link" }).click();
+      await expect.poll(() => posts.length).toBe(before + 1);
+      expect(posts.at(-1)).toMatchObject({ declaration: decl, library: "mathlib", relation: "exactMatch" });
+      // A second link, not TauCeti's changed: two live cards after a reload.
+      await expect(panelPassage(page).locator(".articles-card.is-new")).toHaveCount(1);
+      await page.reload();
+      await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-b2c3d4e5");
+      const live = panelPassage(page).locator(".articles-cards:not(.is-removed) .articles-card", { has: page.locator(".articles-decl", { hasText: decl }) });
+      await expect(live).toHaveCount(2);
+      expect((await live.locator(".articles-lib-name").allInnerTexts()).sort()).toEqual(["Mathlib", "TauCeti"]);
+      // Both taken off again, one at a time, TauCeti's first.
+      const takeOff = async (library: string, reason: string, count: number) => {
+        const row = (await controlsRow(panelPassage(page), decl)).filter({ has: page.locator(`.articles-tag-actions[data-library="${library}"]`) })
+          .filter({ has: page.getByRole("button", { name: "This link is wrong" }) });
+        await row.getByRole("button", { name: "This link is wrong" }).click();
+        await row.locator(".articles-card-form textarea").fill(reason);
+        await row.locator(".articles-card-form").getByRole("button", { name: "Remove this link" }).click();
+        await expect(panelPassage(page).locator(".articles-removed .articles-decl", { hasText: decl })).toHaveCount(count);
+      };
+      await takeOff("tauceti", "Wrong library: TauCeti has no such name.", 1);
+      // Review N-1: a removed link is matched on its name and its library. The live Mathlib link
+      // is the one the line speaks of, and nothing says "This link was removed"; it is live, so
+      // nothing is filled in and Enter sends nothing (the third review's B-1, live plus removed).
+      form = await ensureForm(page, "b2c3d4e5");
+      await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
+      await expect(libline).toHaveText("Already linked here in Mathlib; change it from its card. · Another library");
+      await expect(form.getByLabel("Library", { exact: true })).toHaveValue("");
+      const sent = posts.length;
+      await form.getByRole("combobox", { name: "Declaration" }).press("Enter");
+      await expect(libline).toContainText("Already linked here in Mathlib");
+      expect(posts.length).toBe(sent);
+      await form.getByRole("button", { name: "Cancel" }).click();
+      await takeOff("mathlib", "Cleared by the test that added it.", 2);
+      // Both removed: the line names the library of the one it speaks of, and asks.
+      form = await ensureForm(page, "b2c3d4e5");
+      await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
+      await expect(libline).toHaveText(/^The (TauCeti|Mathlib) link was removed: /);
+      await expect(form.getByLabel("Library", { exact: true })).toHaveValue("");
+      await form.getByRole("button", { name: "Cancel" }).click();
+      expect(errors).toEqual([]);
+    }
+  });
+
+  // ---- the third review's B-1: the add form never overwrites somebody's live link -------------
+  //
+  // A link is seeded here as its editor's own browser would save it: the tag route, signed in, from
+  // the page's origin.
+  const seedTag = async (page: Page, hex: string, decl: string, library: string, extra: Record<string, unknown> = {}) => {
+    const passageKey = await page.locator(`#atlr-pp-${hex} .articles-tag`).first().getAttribute("data-passage-key");
+    const res = await page.request.post("/api/articles/tag", {
+      headers: { Origin: new URL(page.url()).origin },
+      data: { pageid: 1005, campaign: "run:cut-fixture-2026-11", passage_key: passageKey, library, declaration: decl, relation: "exactMatch", base_version: 0, cc0: true, ...extra },
+    });
+    expect(res.status()).toBe(200);
+    return (await res.json()) as { pair_key: string; version: number };
+  };
+  const seedRemoval = async (page: Page, key: string, version: number, reason: string) => {
+    const res = await page.request.post(`/api/articles/tag/${key}/state`, {
+      headers: { Origin: new URL(page.url()).origin },
+      data: { pageid: 1005, campaign: "run:cut-fixture-2026-11", state: "removed", reason, base_version: version, cc0: true },
+    });
+    expect(res.status()).toBe(200);
+  };
+  const watchAdds = (page: Page) => {
+    const posts: Array<Record<string, unknown>> = [];
+    page.on("request", (request) => {
+      if (request.method() === "POST" && new URL(request.url()).pathname.startsWith("/api/articles/tag")) {
+        posts.push(JSON.parse(request.postData() ?? "{}") as Record<string, unknown>);
+      }
+    });
+    return posts;
+  };
+  // A Save refused for a link saved here meanwhile: the library line says it as the message does,
+  // the picker is hidden with nothing chosen, and the message wears the error style of the form's
+  // field errors.
+  const expectRefusedLook = async (form: Locator, words: string) => {
+    await expect(form.locator(".articles-tag-libline")).toHaveText(words);
+    const picker = form.getByLabel("Library", { exact: true });
+    await expect(picker).toBeHidden();
+    await expect(picker).toHaveValue("");
+    const message = form.locator(":scope > .articles-tag-msg");
+    await expect(message).toHaveClass(/\bis-error\b/);
+    const look = (e: unknown) => {
+      const style = (Reflect.get(globalThis, "getComputedStyle") as (element: unknown) => { color: string; fontWeight: string })(e);
+      return [style.color, style.fontWeight];
+    };
+    const errorLook = await form.locator(".articles-tag-err").first().evaluate(look);
+    expect(await message.evaluate(look)).toEqual(errorLook);
+  };
+  const cardOf = (page: Page, decl: string, library: string) =>
+    panelPassage(page).locator(`.articles-cards:not(.is-removed) .articles-card[data-library="${library}"]`, { has: page.locator(".articles-decl", { hasText: decl }) });
+  const signInAs = async (page: Page, name: string) => {
+    await page.goto(`/api/auth/dev-login?name=${encodeURIComponent(name)}&returnTo=${encodeURIComponent(SPROCKET)}`);
+    await expect(page).toHaveURL(new RegExp(`${SPROCKET}$`));
+  };
+  // What the page shows at an element's centre, its top edge and its bottom edge: the element
+  // itself ("self"), or what covers it there. (No DOM lib here, so the document is typed.)
+  const uncovered = (target: Locator) => target.evaluate((b) => {
+    const doc = Reflect.get(globalThis, "document") as { elementFromPoint(x: number, y: number): { className?: unknown; tagName: string } | null };
+    const r = b.getBoundingClientRect();
+    const at = (y: number) => {
+      const hit = doc.elementFromPoint(r.left + r.width / 2, y);
+      return hit && (hit === b || b.contains(hit as never)) ? "self" : hit ? String(hit.className || hit.tagName) : "nothing";
+    };
+    return [at(r.top + r.height / 2), at(r.top + 2), at(r.bottom - 2)];
+  });
+
+  // Bob links a name as Close, with a note. Dana types the same name on the same passage and presses
+  // Enter at once, before the lookup has said anything: nothing is sent, the line points to Bob's
+  // card, and the card is Bob's still after a reload, its relation, its note and its attribution.
+  test("a name somebody linked here is never saved over by the add form, even with Enter pressed at once", async ({ page, browser }) => {
+    test.setTimeout(150_000);
+    for (const width of [1440, 390]) {
+      const viewport = { width, height: width > 600 ? 900 : 844 };
+      await page.setViewportSize(viewport);
+      const bob = `Bob ${width} ${Date.now()} ${Math.random().toString(36).slice(2, 8)}`;
+      await signInAs(page, bob);
+      const decl = `Sprocket.ow_live_${Date.now()}_${width}`;
+      let form = await ensureForm(page, "b2c3d4e5");
+      await form.locator("#articles-cc0-box").check();
+      await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
+      await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+      await form.locator("label", { hasText: "Close" }).click();
+      await form.getByRole("button", { name: "Add a note" }).click();
+      await form.getByLabel("Note", { exact: true }).fill("Up to the sign convention of Jones.");
+      await form.getByRole("button", { name: "Save link" }).click();
+      await expect(panelPassage(page).locator(".articles-card.is-new")).toHaveCount(1);
+      // Dana, in another browser.
+      const other = await browser.newContext({ viewport, baseURL: new URL(page.url()).origin });
+      const dana = await other.newPage();
+      const errors = collectPageErrors(dana);
+      await signInFresh(dana, `Dana ${width}`);
+      const posts = watchAdds(dana);
+      form = await ensureForm(dana, "b2c3d4e5");
+      const field = form.getByRole("combobox", { name: "Declaration" });
+      await field.fill(decl);
+      await field.press("Enter");
+      const libline = form.locator(".articles-tag-libline");
+      await expect(libline).toHaveText("Already linked here in TauCeti; change it from its card. · Another library");
+      await expect(form.getByLabel("Library", { exact: true })).toHaveValue("");
+      await dana.screenshot({ path: `${process.env.FIX3_SHOTS ?? "test-results"}/fix3-already-linked-${width}.png` }).catch(() => undefined);
+      // Enter again, after the line: still nothing.
+      await field.press("Enter");
+      expect(posts).toEqual([]);
+      // "its card": the card's Change, in view and focused.
+      await libline.getByRole("button", { name: "its card" }).click();
+      const change = panelPassage(dana).locator(".articles-act-row", { hasText: decl }).getByRole("button", { name: "Change" });
+      await expect(change).toBeFocused();
+      await expect(change).toBeInViewport();
+      // In view means seen: nothing (the phone sheet's sticky header) lies over the button, or over
+      // the name above it that says which link this is.
+      await expect.poll(() => uncovered(change)).toEqual(["self", "self", "self"]);
+      await expect.poll(() => uncovered(panelPassage(dana).locator(".articles-act-row", { hasText: decl }).locator(".articles-decl"))).toEqual(["self", "self", "self"]);
+      // Bob's link, after a reload: Close, the note, and Bob's name.
+      await dana.reload();
+      await expect(panelPassage(dana)).toHaveAttribute("id", "atlr-pp-b2c3d4e5");
+      const card = cardOf(dana, decl, "tauceti");
+      await expect(card).toHaveCount(1);
+      await expect(card).toHaveAttribute("data-relation", "closeMatch");
+      await expect(card).toContainText("Up to the sign convention of Jones.");
+      await expect(card).toContainText(`Added by ${bob}`);
+      expect(posts).toEqual([]);
+      expect(errors).toEqual([]);
+      await other.close();
+      await page.reload();
+      await removeLink(page, "b2c3d4e5", decl);
+    }
+  });
+
+  // CHECK3's live-plus-removed case: live in Mathlib, removed as the wrong library in TauCeti, on one
+  // passage. The line speaks of the live one, and Enter at once sends nothing.
+  test("a name live in one library and removed in another is never saved over either", async ({ page, browser }) => {
+    test.setTimeout(90_000);
+    const bob = `Bob both ${Date.now()} ${Math.random().toString(36).slice(2, 8)}`;
+    await signInAs(page, bob);
+    const decl = `Sprocket.ow_both_${Date.now()}`;
+    const math = await seedTag(page, "b2c3d4e5", decl, "mathlib", { relation: "closeMatch", note: "Up to the sign convention of Jones." });
+    const tau = await seedTag(page, "b2c3d4e5", decl, "tauceti");
+    await seedRemoval(page, tau.pair_key, tau.version, "Wrong library: this is not TauCeti's.");
+    const other = await browser.newContext({ baseURL: new URL(page.url()).origin });
+    const dana = await other.newPage();
+    await signInFresh(dana, "Dana both");
+    const posts = watchAdds(dana);
+    const form = await ensureForm(dana, "b2c3d4e5");
+    const field = form.getByRole("combobox", { name: "Declaration" });
+    await field.fill(decl);
+    await field.press("Enter");
+    await expect(form.locator(".articles-tag-libline")).toHaveText("Already linked here in Mathlib; change it from its card. · Another library");
+    expect(posts).toEqual([]);
+    await dana.reload();
+    const card = cardOf(dana, decl, "mathlib");
+    await expect(card).toHaveAttribute("data-relation", "closeMatch");
+    await expect(card).toContainText("Up to the sign convention of Jones.");
+    await expect(card).toContainText(`Added by ${bob}`);
+    await expect(panelPassage(dana).locator(".articles-removed .articles-decl", { hasText: decl })).toHaveCount(1);
+    await other.close();
+    await seedRemoval(page, math.pair_key, math.version, "Cleared by the test that added it.");
+  });
+
+  // The fourth review's S-1, for related links: three of them, and "its card" for the first focuses
+  // its Change where it is seen, under no sticky header, on a phone too.
+  test("\"its card\" for a link in the related fold focuses a Change nothing covers, at 1440 and 390", async ({ page, browser }) => {
+    test.setTimeout(150_000);
+    for (const width of [1440, 390]) {
+      const viewport = { width, height: width > 600 ? 900 : 844 };
+      await page.setViewportSize(viewport);
+      await signInAs(page, `Bob related ${width} ${Date.now()} ${Math.random().toString(36).slice(2, 8)}`);
+      const stamp = Date.now();
+      const decls = [0, 1, 2].map((i) => `Sprocket.ow_related_${stamp}_${width}_${i}`);
+      const seeded = [];
+      for (const decl of decls) seeded.push(await seedTag(page, "b2c3d4e5", decl, "tauceti", { relation: "relatedMatch" }));
+      const other = await browser.newContext({ viewport, baseURL: new URL(page.url()).origin });
+      const dana = await other.newPage();
+      const errors = collectPageErrors(dana);
+      await signInFresh(dana, `Dana related ${width}`);
+      const posts = watchAdds(dana);
+      const form = await ensureForm(dana, "b2c3d4e5");
+      await form.getByRole("combobox", { name: "Declaration" }).fill(decls[0]);
+      const libline = form.locator(".articles-tag-libline");
+      await expect(libline).toHaveText("Already linked here in TauCeti; change it from its card. · Another library");
+      await libline.getByRole("button", { name: "its card" }).click();
+      const row = panelPassage(dana).locator(".articles-act-row", { hasText: decls[0] });
+      const change = row.getByRole("button", { name: "Change" });
+      await expect(change).toBeFocused();
+      await expect.poll(() => uncovered(change)).toEqual(["self", "self", "self"]);
+      await expect.poll(() => uncovered(row.locator(".articles-decl"))).toEqual(["self", "self", "self"]);
+      expect(posts).toEqual([]);
+      expect(errors).toEqual([]);
+      await other.close();
+      for (const s of seeded) await seedRemoval(page, s.pair_key, s.version, "Cleared by the test that added it.");
+    }
+  });
+
+  // The race: Dana's form has looked the name up (nobody has linked it) and Dana has chosen its
+  // library; Bob saves the same link from another browser; then Dana presses Save. The save expected
+  // no row (base_version 0), so the server refuses it (409), the form says so in words, and Bob's
+  // link stands.
+  test("a link somebody saves while the form is open is not overwritten: the 409 is said in words", async ({ page, browser }) => {
+    test.setTimeout(90_000);
+    await signInFresh(page, "Dana race");
+    const errors = collectPageErrors(page);
+    const posts = watchAdds(page);
+    const decl = `Sprocket.ow_race_${Date.now()}`;
+    const form = await ensureForm(page, "b2c3d4e5");
+    await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
+    await expect(form.locator(".articles-tag-libline")).toHaveText("Not in WikiLean’s index (Mathlib, Lean core, Batteries). Choose its library.");
+    await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+    await form.locator("#articles-cc0-box").check();
+    // Bob, meanwhile.
+    const other = await browser.newContext({ baseURL: new URL(page.url()).origin });
+    const bobPage = await other.newPage();
+    const bob = `Bob race ${Date.now()} ${Math.random().toString(36).slice(2, 8)}`;
+    await signInAs(bobPage, bob);
+    const bobs = await seedTag(bobPage, "b2c3d4e5", decl, "tauceti", { relation: "closeMatch", note: "Up to the sign convention of Jones." });
+    await other.close();
+    const refused = page.waitForResponse((r) => r.request().method() === "POST" && new URL(r.url()).pathname === "/api/articles/tag");
+    await form.getByRole("button", { name: "Save link" }).click();
+    expect((await refused).status()).toBe(409);
+    await expect(form.locator(":scope > .articles-tag-msg")).toHaveText("This link was saved here in TauCeti while the form was open; reload the page to see it.");
+    // The fourth review's N-a: the line above says the same, no library stays chosen, and the
+    // message is in the form's error style, not the muted one of the notes beside it.
+    await expectRefusedLook(form, "This link was saved here in TauCeti while the form was open; reload the page to see it.");
+    await page.screenshot({ path: `${process.env.FIX3_SHOTS ?? "test-results"}/fix3-race-409.png` }).catch(() => undefined);
+    expect(posts).toHaveLength(1);
+    expect(posts[0]).toMatchObject({ declaration: decl, library: "tauceti", relation: "exactMatch", base_version: 0, cc0: true });
+    await expect(panelPassage(page).locator(".articles-card.is-new")).toHaveCount(0);
+    await page.reload();
+    const card = cardOf(page, decl, "tauceti");
+    await expect(card).toHaveAttribute("data-relation", "closeMatch");
+    await expect(card).toContainText("Up to the sign convention of Jones.");
+    await expect(card).toContainText(`Added by ${bob}`);
+    expect(errors.filter((e) => !/status of 409|response 409: .*\/api\/articles\/tag$/.test(e))).toEqual([]);
+    await seedRemoval(page, bobs.pair_key, bobs.version, "Cleared by the test that added it.");
+  });
+
+  // CHECK2's "lost answer": the first Save reaches the server and saves, but its answer never comes
+  // back; the person presses Save again. That Save expected no row and finds the person's own, so
+  // it is refused (409) and the row is left as the first Save wrote it; the message is true for a
+  // save of the person's own as much as for somebody else's.
+  test("a Save whose answer was lost, pressed again, leaves the link as saved and says so", async ({ page }) => {
+    test.setTimeout(60_000);
+    await signInFresh(page, "Lost answer");
+    const errors = collectPageErrors(page);
+    const decl = `Sprocket.lost_answer_${Date.now()}`;
+    let first = true;
+    await page.route("**/api/articles/tag", async (route) => {
+      if (!first) return route.continue();
+      first = false;
+      await route.fetch();
+      await route.abort("connectionreset");
+    });
+    const form = await ensureForm(page, "b2c3d4e5");
+    await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
+    await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+    await form.locator("#articles-cc0-box").check();
+    await form.getByRole("button", { name: "Save link" }).click();
+    await expect(form.locator(":scope > .articles-tag-msg")).toHaveText("Could not reach WikiLean; try again.");
+    const again = page.waitForResponse((r) => r.request().method() === "POST" && new URL(r.url()).pathname === "/api/articles/tag");
+    await form.getByRole("button", { name: "Save link" }).click();
+    expect((await again).status()).toBe(409);
+    await expect(form.locator(":scope > .articles-tag-msg")).toHaveText("This link was saved here in TauCeti while the form was open; reload the page to see it.");
+    await expectRefusedLook(form, "This link was saved here in TauCeti while the form was open; reload the page to see it.");
+    await page.unroute("**/api/articles/tag");
+    await page.reload();
+    const row = panelPassage(page).locator(".articles-act-row", { hasText: decl });
+    await expect(row.locator(".articles-tag-actions")).toHaveAttribute("data-version", "1");
+    await expect(cardOf(page, decl, "tauceti")).toHaveCount(1);
+    expect(errors.filter((e) => !/status of 409|response 409: .*\/api\/articles\/tag$|ERR_CONNECTION_RESET/.test(e))).toEqual([]);
+    await removeLink(page, "b2c3d4e5", decl);
+  });
+
+  // CHECK3's surviving mutant c3-n1-submit-unfiltered: Save's own lookup leaves out a library whose
+  // link was removed here, not only the line. The name is live in TauCeti on another passage (so the
+  // page vouches for TauCeti) and removed in TauCeti on this one; Enter pressed at once, before the
+  // line, sends nothing and asks for the library.
+  test("Enter pressed at once never puts back a link removed here, even one live on another passage", async ({ page }) => {
+    test.setTimeout(60_000);
+    await signInFresh(page, "Removed at once");
+    const decl = `Sprocket.removed_at_once_${Date.now()}`;
+    await seedTag(page, "a1b2c3d4", decl, "tauceti");
+    const here = await seedTag(page, "b2c3d4e5", decl, "tauceti");
+    await seedRemoval(page, here.pair_key, here.version, "Wrong library: this is not TauCeti's.");
+    await page.reload();
+    const posts = watchAdds(page);
+    const form = await ensureForm(page, "b2c3d4e5");
+    const field = form.getByRole("combobox", { name: "Declaration" });
+    await field.fill(decl);
+    await field.press("Enter");
+    await expect(form.locator("#taglib-err-b2c3d4e5")).toHaveText("Choose the library this declaration is in.");
+    await expect(form.locator(".articles-tag-libline")).toHaveText("The TauCeti link was removed: Wrong library: this is not TauCeti's.");
+    expect(posts).toEqual([]);
+    await form.getByRole("button", { name: "Cancel" }).click();
+    await removeLink(page, "a1b2c3d4", decl);
+  });
+
+  // Review S2: a match kind's meaning is in its radio's accessible name, in the add form and in
+  // Change; the hint line describes the group and follows the chosen segment.
+  test("each match kind's radio names its meaning, and the hint that describes the group follows it", async ({ page }) => {
+    await signInFresh(page, "Kinds");
+    const form = await openForm(page, "a1b2c3d4");
+    const group = form.getByRole("group", { name: "How it matches" });
+    await expect(group.getByRole("radio", { name: /^Close: states it up to a convention/ })).toHaveCount(1);
+    for (const [word, meaning] of [["Exact", "states the passage exactly"], ["More general", "states a more general result, which implies it"],
+      ["Special case", "states a special case of it"], ["Part", "states one part of it"], ["Related", "states something related but different; never counted"]]) {
+      await expect(group.getByRole("radio", { name: `${word}: ${meaning}`, exact: true })).toHaveCount(1);
+    }
+    // The segment still shows its word alone.
+    await expect(form.locator('label[for$="-closeMatch"]')).toHaveText("Close");
+    await expect(group).toHaveAccessibleDescription("States the passage exactly.");
+    await form.locator("label", { hasText: "Part" }).click();
+    await expect(group).toHaveAccessibleDescription("States one part of it.");
+    // Change builds the same names from these: save a link, reload, and open its Change.
+    await form.locator("#articles-cc0-box").check();
+    const decl = `Sprocket.kinds_${Date.now()}`;
+    await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
+    await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+    await form.getByRole("button", { name: "Save link" }).click();
+    await expect(panelPassage(page).locator(".articles-card.is-new")).toHaveCount(1);
+    await page.reload();
+    const row = await controlsRow(panelPassage(page), decl);
+    await row.getByRole("button", { name: "Change" }).click();
+    const change = row.locator(".articles-card-form").getByRole("group", { name: "How does this declaration match the passage?" });
+    await expect(change.getByRole("radio", { name: /^Close: states it up to a convention/ })).toHaveCount(1);
+    await expect(change.getByRole("radio", { name: "Part: states one part of it", exact: true })).toBeChecked();
+    await expect(change).toHaveAccessibleDescription("States one part of it.");
+    await page.keyboard.press("ArrowLeft");
+    await expect(change).toHaveAccessibleDescription("States a special case of it.");
+    await page.keyboard.press("Escape");
+    await removeLink(page, "a1b2c3d4", decl);
+  });
+
+  // The self-review that followed: Undo of one of two links saved in place keeps the other's
+  // status and the control's words, and the agreement goes on to a form still open when the form
+  // holding it is cancelled, instead of hiding with it.
+  test("Undo of one of two saves keeps the other's status; the agreement follows the form still open", async ({ page }) => {
+    test.setTimeout(90_000);
+    await signInFresh(page, "Two saves");
+    let form = await openForm(page, "a1b2c3d4");
+    await form.locator("#articles-cc0-box").check();
+    const first = `Sprocket.two_a_${Date.now()}`, second = `Sprocket.two_b_${Date.now()}`;
+    for (const decl of [first, second]) {
+      if (decl === second) form = await ensureForm(page, "a1b2c3d4");
+      await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
+      await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+      await form.getByRole("button", { name: "Save link" }).click();
+      await expect(panelPassage(page).locator(".articles-card.is-new .articles-decl", { hasText: decl })).toHaveCount(1);
+    }
+    const summary = panelPassage(page).locator("details.articles-act > summary");
+    await panelPassage(page).locator(".articles-card.is-new", { hasText: first }).getByRole("button", { name: "Undo" }).click();
+    await expect(panelPassage(page).locator(".articles-card.is-new")).toHaveCount(1);
+    await expect(panelPassage(page)).not.toHaveAttribute("data-status", "not_checked");
+    await expect(summary).toHaveText("Change or add a link…");
+    await panelPassage(page).locator(".articles-card.is-new").getByRole("button", { name: "Undo" }).click();
+    await expect(panelPassage(page).locator(".articles-card.is-new")).toHaveCount(0);
+    await expect(panelPassage(page)).toHaveAttribute("data-status", "not_checked");
+    await expect(summary).toHaveText("Add the first Lean declaration…");
+
+    // A link of somebody else's, live; a new editor opens its Change, then the add form, then
+    // cancels the add form: the agreement is back in the Change form, beside its Save.
+    form = await ensureForm(page, "a1b2c3d4");
+    const theirs = `Sprocket.theirs_${Date.now()}`;
+    await form.getByRole("combobox", { name: "Declaration" }).fill(theirs);
+    await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+    await form.getByRole("button", { name: "Save link" }).click();
+    await expect(panelPassage(page).locator(".articles-card.is-new")).toHaveCount(1);
+    await signInFresh(page, "Follower");
+    await page.locator('#atlr-article mark.atl[data-p="a1b2c3d4"]').first().click();
+    const row = await controlsRow(panelPassage(page), theirs);
+    await row.getByRole("button", { name: "Change" }).click();
+    const change = row.locator(".articles-card-form");
+    await expect(change.locator("#articles-cc0")).toBeVisible();
+    await panelPassage(page).getByRole("button", { name: "Add a Lean link" }).click();
+    const add = panelPassage(page).locator(".articles-tag-form");
+    await expect(add.locator("#articles-cc0")).toBeVisible();
+    await add.getByRole("button", { name: "Cancel" }).click();
+    await expect(change.locator("#articles-cc0")).toBeVisible();
+    // Saved unticked: the card's own message, beside its buttons above the form, points down to
+    // the agreement, which is below it; the agreement names the button to press again.
+    await change.getByRole("button", { name: "Save change" }).click();
+    const waiting = row.locator(".articles-tag-actions .articles-tag-msg");
+    await expect(waiting).toHaveText("Waiting for the agreement below.");
+    await expect(change.locator("#articles-cc0-msg")).toHaveText("Please agree to the licence above, then press “Save change” again.");
+    expect(await waiting.evaluate((m) => (m as unknown as { getBoundingClientRect(): { bottom: number } }).getBoundingClientRect().bottom))
+      .toBeLessThanOrEqual(await change.locator("#articles-cc0").evaluate((b) => (b as unknown as { getBoundingClientRect(): { top: number } }).getBoundingClientRect().top));
+    // Esc closes the Change form and hands focus back to its button.
+    await change.locator("#articles-cc0-box").focus();
+    await page.keyboard.press("Escape");
+    await expect(row.locator(".articles-card-form")).toHaveCount(0);
+    await expect(row.getByRole("button", { name: "Change" })).toBeFocused();
+    await expect(page.locator("#articles-cc0")).toBeHidden();
+    // Taken off again, by this editor, who agrees in the removal form (asked first by its name).
+    await row.getByRole("button", { name: "This link is wrong" }).click();
+    await row.locator(".articles-card-form textarea").fill("Cleared by the test that added it.");
+    await row.locator(".articles-card-form").getByRole("button", { name: "Remove this link" }).click();
+    await expect(row.locator(".articles-card-form #articles-cc0-msg")).toHaveText("Please agree to the licence above, then press “Remove this link” again.");
+    await row.locator(".articles-card-form #articles-cc0-box").check();
+    await row.locator(".articles-card-form").getByRole("button", { name: "Remove this link" }).click();
+    await expect(panelPassage(page).locator(".articles-removed .articles-decl", { hasText: theirs })).toHaveCount(1);
+  });
+
+  // On the card list a related link saved in place goes under the list's own "Related, but states
+  // something else" heading, and the heading goes when its last card is undone.
+  test("on the card list, related links saved in place sit under their heading, which goes with the last", async ({ page }) => {
+    await signInFresh(page, "Card list");
+    await page.goto(`${SPROCKET}?view=cards`);
+    const passage = page.locator("#p-b2c3d4e5");
+    await passage.locator("details.articles-act > summary").click();
+    let form = passage.locator(".articles-tag-form");
+    await form.locator("#articles-cc0-box").check();
+    const names = [`Sprocket.list_a_${Date.now()}`, `Sprocket.list_b_${Date.now()}`];
+    for (const decl of names) {
+      if (!(await form.isVisible())) {
+        await passage.locator("details.articles-act > summary").click();
+        form = passage.locator(".articles-tag-form");
+      }
+      await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
+      await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+      await form.locator("label", { hasText: "Related" }).click();
+      await form.getByRole("button", { name: "Save link" }).click();
+      await expect(passage.locator(".articles-cards.is-related .articles-decl", { hasText: decl })).toHaveCount(1);
+    }
+    await expect(passage.locator("h4.articles-related-h")).toHaveCount(1);
+    for (const decl of names) await passage.locator(".articles-card.is-new", { hasText: decl }).getByRole("button", { name: "Undo" }).click();
+    await expect(passage.locator(".articles-card.is-new")).toHaveCount(0);
+    await expect(passage.locator("h4.articles-related-h")).toHaveCount(0);
+    await expect(passage.locator(".articles-cards.is-related")).toHaveCount(0);
   });
 
   test("the keyboard selects a statement, steps and goes back", async ({ page }) => {
@@ -2028,6 +3314,351 @@ test.describe("a statement-only article", () => {
     await expect(row.locator(".articles-bar.is-empty")).toHaveAttribute("aria-label", "3 statements: none checked yet");
     await expect(row.locator("td.num").first()).toHaveText("0 of 3 checked");
     await expect(page.locator("#articles-list")).not.toContainText("not formalized");
+  });
+});
+
+// ---- the agreement in the form, with its Turnstile widget (the fix pass of 2026-12-10) -----------
+//
+// The seventh harness listener (e2e/server.ts) is the statements store with a Turnstile site key
+// and a secret: the reader renders the widget's container and its script tag, and the server
+// checks each token against the harness's siteverify stand-in, which passes a `tok-…` token once.
+// Cloudflare's script is answered here by a stand-in that follows the documented explicit API: it
+// draws nothing by itself, calls the script URL's onload callback, and render returns a widget id
+// that reset and remove must be given (anything else throws). Its widget is 300 px wide whatever
+// size it is asked for, the worst case for a narrow form. It counts its calls, so the moves can
+// be watched. Nothing leaves the machine.
+const TURNSTILE_STUB = (failFirst: boolean, silent = false) => `(function () {
+  var pg = Math.random().toString(36).slice(2, 8), n = 0, ids = 0, widgets = {};
+  var ts = window.__ts = { renders: 0, removes: [], resets: [], keys: [], sizes: [], tokens: [] };
+  var issue = function (el) {
+    n++;
+    var tok = (${failFirst} && n === 1 ? "bad-" : "tok-") + pg + "-" + n;
+    ts.tokens.push(tok);
+    var field = el.querySelector('[name="cf-turnstile-response"]');
+    if (!field) { field = document.createElement("input"); field.type = "hidden"; field.name = "cf-turnstile-response"; el.appendChild(field); }
+    field.value = tok;
+  };
+  var widget = function (id) { if (typeof id !== "string" || !widgets[id]) throw new Error("not a widget id: " + id); return widgets[id]; };
+  window.turnstile = {
+    render: function (el, opts) {
+      ts.targets = (ts.targets || []).concat([typeof el === "string" ? el : "element"]);
+      if (typeof el === "string") el = document.querySelector(el);
+      var id = "w" + (++ids);
+      widgets[id] = el;
+      ts.renders++; ts.keys.push(opts && opts.sitekey); ts.sizes.push(opts && opts.size);
+      el.textContent = "";
+      var box = document.createElement("div");
+      box.className = "ts-stub";
+      box.style.cssText = "width:300px;height:65px;box-sizing:border-box;border:1px solid #888";
+      box.textContent = "check " + ids;
+      el.appendChild(box);
+      // Silent: a widget that never issues a token (a hostname its key does not list, say).
+      if (!${silent}) issue(el);
+      return id;
+    },
+    // A reset starts a new check; the fresh token comes once the person passes it (solve). The old
+    // one is left in its field, the worst case: emptying it is the page's own job.
+    reset: function (id) { ts.resets.push(id); widget(id); ts.pending = id; },
+    remove: function (id) { ts.removes.push(id); var el = widget(id); delete widgets[id]; el.textContent = ""; }
+  };
+  ts.solve = function () { if (ts.pending) { issue(widgets[ts.pending]); ts.pending = null; } };
+  var cb = new URL(document.currentScript.src).searchParams.get("onload");
+  if (cb && typeof window[cb] === "function") window[cb]();
+})();`;
+type TurnstileCounts = { renders: number; removes: string[]; resets: string[]; keys: string[]; sizes: string[]; tokens: string[] };
+const turnstileCounts = (page: Page) => page.evaluate(() => {
+  const ts = (globalThis as unknown as { __ts: TurnstileCounts }).__ts;
+  return { renders: ts.renders, removes: ts.removes, resets: ts.resets, keys: ts.keys, sizes: ts.sizes, tokens: ts.tokens };
+});
+const routeTurnstile = async (page: Page, failFirst = false, silent = false) => {
+  const scripts: string[] = [];
+  await page.route("https://challenges.cloudflare.com/**", (route) => {
+    scripts.push(route.request().url());
+    return route.fulfill({ status: 200, contentType: "text/javascript; charset=utf-8", body: TURNSTILE_STUB(failFirst, silent) });
+  });
+  return scripts;
+};
+const E2E_PORT = Number.parseInt(process.env.WIKILEAN_E2E_PORT ?? "4173", 10);
+
+test.describe("the agreement in the form, with its Turnstile widget", () => {
+  const TURNSTILE = `http://127.0.0.1:${E2E_PORT + 6}`;
+  test.use({ baseURL: TURNSTILE });
+  const SPROCKET = "/articles/1005/Sprocket_theorem";
+  const KEY = "1x00000000000000000000e2e";
+  const signIn = async (page: Page, label: string) => {
+    const name = `${label} ${Date.now()} ${Math.random().toString(36).slice(2, 8)}`;
+    await page.goto(`/api/auth/dev-login?name=${encodeURIComponent(name)}&returnTo=${encodeURIComponent(SPROCKET)}`);
+    await expect(page).toHaveURL(new RegExp(`${SPROCKET}$`));
+  };
+  const watchPosts = (page: Page) => {
+    const posts: Array<Record<string, unknown>> = [];
+    page.on("request", (request) => {
+      if (request.method() === "POST" && new URL(request.url()).pathname === "/api/articles/tag") {
+        posts.push(JSON.parse(request.postData() ?? "{}") as Record<string, unknown>);
+      }
+    });
+    return posts;
+  };
+  const shownOf = (page: Page) => page.locator("section.atlr-pp:not([hidden])");
+  const openOn = async (page: Page, hex: string) => {
+    const shown = shownOf(page);
+    await page.locator(`#atlr-article mark.atl[data-p="${hex}"]`).click();
+    await expect(shown).toHaveAttribute("id", `atlr-pp-${hex}`);
+    await shown.locator("details.articles-act > summary").click();
+    return shown.locator(".articles-tag-form");
+  };
+
+  test("the widget moves with the agreement into the form being saved, rendered afresh, and its token goes with the save", async ({ page }) => {
+    test.setTimeout(60_000);
+    const scripts = await routeTurnstile(page);
+    const errors = collectPageErrors(page);
+    await signIn(page, "Turnstile");
+    const posts = watchPosts(page);
+    // Explicit rendering: the loader is asked not to draw by itself, and the container carries
+    // no cf-turnstile class for it to find. Nothing is drawn while the agreement is parked.
+    await expect.poll(() => scripts.length).toBe(1);
+    expect(scripts[0]).toBe("https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=wikileanTurnstileLoad");
+    await expect(page.locator(".cf-turnstile")).toHaveCount(0);
+    await expect(page.locator("#articles-cc0")).toBeHidden();
+    expect((await turnstileCounts(page)).renders).toBe(0);
+    // Into the first form opened: drawn there. The reader's panel leaves the widget less than the
+    // 300 px a normal one takes, so it is asked for the compact one.
+    let form = await openOn(page, "a1b2c3d4");
+    await expect(form.locator("#articles-cc0 .articles-turnstile")).toBeVisible();
+    expect(await form.locator("#articles-cc0 .articles-turnstile").evaluate((w) => (w as unknown as { clientWidth: number }).clientWidth)).toBeLessThan(300);
+    expect(await turnstileCounts(page)).toMatchObject({ renders: 1, removes: [], keys: [KEY], sizes: ["compact"] });
+    // Rendered by selector, as Cloudflare's guide does it.
+    expect(await page.evaluate(() => (globalThis as unknown as { __ts: { targets: string[] } }).__ts.targets)).toEqual(["#articles-turnstile"]);
+    // And on into the next one: removed by its id, drawn afresh; one widget on the page, always.
+    form = await openOn(page, "b2c3d4e5");
+    await expect(form.locator("#articles-cc0 .articles-turnstile")).toBeVisible();
+    const counts = await turnstileCounts(page);
+    expect(counts).toMatchObject({ renders: 2, removes: ["w1"], keys: [KEY, KEY] });
+    await expect(page.locator(".articles-turnstile")).toHaveCount(1);
+    await expect(page.locator('[name="cf-turnstile-response"]')).toHaveCount(1);
+    const decl = `Sprocket.turnstile_${Date.now()}`;
+    await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
+    await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+    await form.locator("#articles-cc0-box").check();
+    await form.getByRole("button", { name: "Save link" }).click();
+    await expect(shownOf(page).locator(".articles-card.is-new .articles-decl")).toHaveText(decl);
+    // One save, with the licence and the token the widget in the form gave.
+    expect(posts).toHaveLength(1);
+    expect(posts[0]).toMatchObject({ declaration: decl, library: "tauceti", relation: "exactMatch", cc0: true, turnstile_token: counts.tokens[1] });
+    // This listener shares the statements store's database: the link is taken off again.
+    await shownOf(page).locator(".articles-card.is-new").getByRole("button", { name: "Undo" }).click();
+    await expect(shownOf(page).locator(".articles-card.is-new")).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+
+  // Review N-3: in a phone's bottom sheet the agreement with its widget is tall; a tick brings
+  // the Save beside it into view.
+  test("on a phone, ticking the agreement brings Save into view", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await routeTurnstile(page);
+    await signIn(page, "Tick 390");
+    const form = await openOn(page, "a1b2c3d4");
+    await expect(form.locator("#articles-cc0 .articles-turnstile .ts-stub")).toBeVisible();
+    await form.locator("#articles-cc0-box").scrollIntoViewIfNeeded();
+    await form.locator("#articles-cc0-box").check();
+    await expect(form.locator("#articles-cc0-box")).toBeInViewport();
+    // Whole, give or take the sub-pixel rounding of the sheet's position (one run in eight left
+    // 99.4% of it showing).
+    await expect(form.getByRole("button", { name: "Save link" })).toBeInViewport({ ratio: 0.95 });
+  });
+
+  // CHECK3's N-c: in the desktop panel the agreement's message line can push Save below a 900 px
+  // fold; when the agreement is asked for in a form, the form's buttons come into view after it.
+  test("asked for the licence in the desktop panel, Save stays in view below the message", async ({ page }) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await routeTurnstile(page);
+    await signIn(page, "Fold 1440");
+    const form = await openOn(page, "a1b2c3d4");
+    await expect(form.locator("#articles-cc0 .articles-turnstile .ts-stub")).toBeVisible();
+    await form.getByRole("combobox", { name: "Declaration" }).fill(`Sprocket.fold_${Date.now()}`);
+    await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+    // Save at the very foot of the window, as a long form leaves it: the message line then pushes it.
+    const save = form.getByRole("button", { name: "Save link" });
+    await save.evaluate((button) => (button as unknown as { scrollIntoView(o: object): void }).scrollIntoView({ block: "end" }));
+    await save.click();
+    await expect(form.locator("#articles-cc0-msg")).toHaveText("Please agree to the licence above, then press “Save link” again.");
+    await expect(form.locator("#articles-cc0-box")).toBeFocused();
+    await expect(form.locator("#articles-cc0-box")).toBeInViewport();
+    // Whole, give or take the panel's sub-pixel rounding (98% of it in one run; none without the scroll).
+    await expect(save).toBeInViewport({ ratio: 0.95 });
+  });
+
+  test("a refused token is never sent again: the widget is reset by its id, and the save goes through with a fresh token", async ({ page }) => {
+    test.setTimeout(60_000);
+    await routeTurnstile(page, true);
+    const errors = collectPageErrors(page);
+    await signIn(page, "Refused");
+    const posts = watchPosts(page);
+    const statuses: number[] = [];
+    page.on("response", (response) => {
+      if (response.request().method() === "POST" && new URL(response.url()).pathname === "/api/articles/tag") statuses.push(response.status());
+    });
+    const form = await openOn(page, "a1b2c3d4");
+    const decl = `Sprocket.refused_${Date.now()}`;
+    await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
+    await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+    await form.locator("#articles-cc0-box").check();
+    const field = form.locator('#articles-cc0 [name="cf-turnstile-response"]');
+    const first = await field.inputValue();
+    expect(first).toMatch(/^bad-/);
+    // The server refuses the token: the widget is reset, by the id render gave, and the spent
+    // token's field is emptied at once.
+    await form.getByRole("button", { name: "Save link" }).click();
+    await expect(form.locator("#articles-cc0-msg")).toHaveText("Please complete the check above, then press “Save link” again.");
+    expect(statuses).toEqual([403]);
+    expect((await turnstileCounts(page)).resets).toEqual(["w1"]);
+    await expect(field).toHaveValue("");
+    // Save before the fresh token is in: the person is asked for the check, and nothing is sent.
+    await form.getByRole("button", { name: "Save link" }).click();
+    await expect(form.locator("#articles-cc0-msg")).toHaveText("Please complete the check above, then press “Save link” again.");
+    expect(posts).toHaveLength(1);
+    // CHECK3's c3-pending-licence: with the box unticked meanwhile, the licence is asked for first,
+    // as the server would, and its box focused. Still nothing is sent.
+    await form.locator("#articles-cc0-box").uncheck();
+    await form.getByRole("button", { name: "Save link" }).click();
+    await expect(form.locator("#articles-cc0-msg")).toHaveText("Please agree to the licence above, then press “Save link” again.");
+    await expect(form.locator("#articles-cc0-box")).toBeFocused();
+    expect(posts).toHaveLength(1);
+    await form.locator("#articles-cc0-box").check();
+    // The check passes: the next Save carries the new token, and saves.
+    await page.evaluate(() => (globalThis as unknown as { __ts: { solve(): void } }).__ts.solve());
+    const fresh = await field.inputValue();
+    expect(fresh).toMatch(/^tok-/);
+    await form.getByRole("button", { name: "Save link" }).click();
+    await expect(shownOf(page).locator(".articles-card.is-new .articles-decl")).toHaveText(decl);
+    expect(statuses).toEqual([403, 200]);
+    expect(posts).toHaveLength(2);
+    expect(posts[0]).toMatchObject({ declaration: decl, cc0: true, turnstile_token: first });
+    expect(posts[1]).toMatchObject({ declaration: decl, cc0: true, turnstile_token: fresh });
+    expect(fresh).not.toBe(first);
+    expect((await turnstileCounts(page)).resets).toEqual(["w1"]);
+    await shownOf(page).locator(".articles-card.is-new").getByRole("button", { name: "Undo" }).click();
+    await expect(shownOf(page).locator(".articles-card.is-new")).toHaveCount(0);
+    // The one refusal is the only error the page saw.
+    expect(errors.filter((e) => !/status of 403|response 403: .*\/api\/articles\/tag$/.test(e))).toEqual([]);
+  });
+
+  // CHECK3's c3-onload-gone: a loader that arrives after the form opened draws the widget there,
+  // through the onload callback the script URL names. The stand-in's script is held back until the
+  // form is open (the page is not waited on to load, which an unanswered async script delays).
+  test("a loader that arrives after the form opened draws the widget in it, through its onload", async ({ page }) => {
+    test.setTimeout(60_000);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    await page.route("https://challenges.cloudflare.com/**", async (route) => {
+      await held;
+      await route.fulfill({ status: 200, contentType: "text/javascript; charset=utf-8", body: TURNSTILE_STUB(false) });
+    });
+    const name = `Late loader ${Date.now()} ${Math.random().toString(36).slice(2, 8)}`;
+    await page.goto(`/api/auth/dev-login?name=${encodeURIComponent(name)}&returnTo=${encodeURIComponent(SPROCKET)}`, { waitUntil: "domcontentloaded" });
+    await expect(page).toHaveURL(new RegExp(`${SPROCKET}$`));
+    const form = await openOn(page, "a1b2c3d4");
+    await expect(form.locator("#articles-cc0")).toBeVisible();
+    expect(await page.evaluate(() => typeof (globalThis as unknown as { turnstile?: unknown }).turnstile)).toBe("undefined");
+    release();
+    await expect.poll(() => page.evaluate(() => (globalThis as unknown as { __ts?: { renders: number } }).__ts?.renders ?? -1)).toBe(1);
+    await expect(form.locator("#articles-cc0 .articles-turnstile .ts-stub")).toBeVisible();
+    await expect(form.locator('#articles-cc0 [name="cf-turnstile-response"]')).toHaveValue(/^tok-/);
+  });
+});
+
+// CHECK3's S-1: a deployment with the site key and no secret (`wrangler dev`, a preview host the
+// key does not list) draws the widget, which may never issue a token. The server skips the check
+// there (docs/ARTICLES.md), so a first Save must reach it: only a widget reset after a refusal holds
+// a Save back. The ninth harness listener is the statements store with a site key and no secret.
+test.describe("a site key with no secret", () => {
+  test.use({ baseURL: `http://127.0.0.1:${E2E_PORT + 8}` });
+  const SPROCKET = "/articles/1005/Sprocket_theorem";
+
+  test("a first Save whose widget never issued a token is sent, and saves", async ({ page }) => {
+    test.setTimeout(60_000);
+    await routeTurnstile(page, false, true);
+    const errors = collectPageErrors(page);
+    const name = `No secret ${Date.now()} ${Math.random().toString(36).slice(2, 8)}`;
+    await page.goto(`/api/auth/dev-login?name=${encodeURIComponent(name)}&returnTo=${encodeURIComponent(SPROCKET)}`);
+    await expect(page).toHaveURL(new RegExp(`${SPROCKET}$`));
+    const posts: Array<Record<string, unknown>> = [];
+    const statuses: number[] = [];
+    page.on("request", (request) => {
+      if (request.method() === "POST" && new URL(request.url()).pathname === "/api/articles/tag") posts.push(JSON.parse(request.postData() ?? "{}") as Record<string, unknown>);
+    });
+    page.on("response", (response) => {
+      if (response.request().method() === "POST" && new URL(response.url()).pathname === "/api/articles/tag") statuses.push(response.status());
+    });
+    const shown = page.locator("section.atlr-pp:not([hidden])");
+    await page.locator('#atlr-article mark.atl[data-p="a1b2c3d4"]').click();
+    await expect(shown).toHaveAttribute("id", "atlr-pp-a1b2c3d4");
+    const fold = shown.locator("details.articles-act");
+    if ((await fold.getAttribute("open")) === null) await fold.locator("> summary").click();
+    const form = shown.locator(".articles-tag-form");
+    if (!(await form.isVisible())) await shown.locator(".articles-tag-open").click();
+    // Drawn, and silent: no token.
+    await expect(form.locator("#articles-cc0 .articles-turnstile .ts-stub")).toBeVisible();
+    expect((await turnstileCounts(page)).renders).toBe(1);
+    expect(await form.locator('#articles-cc0 [name="cf-turnstile-response"]').count()).toBe(0);
+    const decl = `Sprocket.no_secret_${Date.now()}`;
+    await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
+    await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+    await form.locator("#articles-cc0-box").check();
+    await form.getByRole("button", { name: "Save link" }).click();
+    await expect(shown.locator(".articles-card.is-new .articles-decl")).toHaveText(decl);
+    expect(statuses).toEqual([200]);
+    expect(posts).toHaveLength(1);
+    expect(posts[0]).toMatchObject({ declaration: decl, library: "tauceti", cc0: true, base_version: 0 });
+    expect(posts[0].turnstile_token).toBeUndefined();
+    await page.screenshot({ path: `${process.env.FIX3_SHOTS ?? "test-results"}/fix3-no-secret-first-save.png` }).catch(() => undefined);
+    await shown.locator(".articles-card.is-new").getByRole("button", { name: "Undo" }).click();
+    await expect(shown.locator(".articles-card.is-new")).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+});
+
+// The second review's S-D: inside the bundle form's fieldset, the agreement and a 300 px widget
+// never widen the form past its card. The eighth harness listener is the bundle store with the
+// Turnstile keys; the stand-in's widget is 300 px whatever size it is asked for.
+test.describe("the agreement in the bundle form, on a phone", () => {
+  test.use({ baseURL: `http://127.0.0.1:${E2E_PORT + 7}` });
+  const GADGET = "/articles/1003/Gadget_(mathematics)";
+
+  test("a 300 px widget leaves the bundle form inside its card, with no sideways scroll, at 390, 360 and 320", async ({ page }) => {
+    test.setTimeout(90_000);
+    await routeTurnstile(page);
+    for (const width of [390, 360, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      const errors = collectPageErrors(page);
+      const name = `Bundle widget ${width} ${Date.now()} ${Math.random().toString(36).slice(2, 8)}`;
+      await page.goto(`/api/auth/dev-login?name=${encodeURIComponent(name)}&returnTo=${encodeURIComponent(GADGET)}`);
+      const passage = page.locator("#p-a41f6c2e");
+      const fold = passage.locator("details.articles-act");
+      if ((await fold.getAttribute("open")) === null) await fold.locator("> summary").click();
+      await passage.getByRole("button", { name: "These together state the passage" }).click();
+      const form = passage.locator(".articles-bundle-form");
+      await expect(form.locator("#articles-cc0 .articles-turnstile .ts-stub")).toBeVisible();
+      const box = await form.evaluate((f) => {
+        const el = f as unknown as { querySelector(s: string): { getBoundingClientRect(): { right: number }; clientWidth: number } | null; getBoundingClientRect(): { right: number } };
+        const doc = (globalThis as unknown as { document: { documentElement: { scrollWidth: number; clientWidth: number } } }).document.documentElement;
+        return {
+          form: el.getBoundingClientRect().right,
+          fieldset: el.querySelector("fieldset")!.getBoundingClientRect().right,
+          agreement: el.querySelector("#articles-cc0")!.getBoundingClientRect().right,
+          widget: el.querySelector("#articles-cc0 .articles-turnstile")!.clientWidth,
+          sideways: doc.scrollWidth - doc.clientWidth,
+        };
+      });
+      expect(box.sideways, `${width}`).toBe(0);
+      expect(box.fieldset, `${width}`).toBeLessThanOrEqual(box.form);
+      expect(box.agreement, `${width}`).toBeLessThanOrEqual(box.fieldset);
+      // Asked for the compact widget wherever a normal one would not fit.
+      const sizes = (await turnstileCounts(page)).sizes;
+      expect(sizes.at(-1), `${width}`).toBe(box.widget < 300 ? "compact" : "normal");
+      expect(errors).toEqual([]);
+    }
   });
 });
 

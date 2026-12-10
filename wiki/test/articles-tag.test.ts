@@ -299,6 +299,95 @@ describe("POST /api/articles/tag refusals", () => {
   });
 });
 
+// ---- the add form's save, which expects no live row (the third review's B-1) --
+//
+// The reader's add form sends base_version: 0, "no row expected", or the removed
+// row's version when it puts a removed link back. The route needed no change: a
+// person's base_version was already optional and compared when sent.
+describe("POST /api/articles/tag from the add form, which expects no row", () => {
+  const key = () => pairKey(P0.passage_key, MATHLIB_REPO, "Widget.spanning_gadget_unique");
+  const bobSaves = async (h: Harness) => {
+    agreed(h);
+    agreed(h, "u-patroller");
+    const res = await post(h.env, TAG, tagBody({ relation: "closeMatch", note: "Up to a sign.", base_version: 0 }), { user: "u-human" });
+    expect(res.status).toBe(200);
+  };
+
+  it("finding somebody's live row → 409 with that row, which is untouched", async () => {
+    const h = bound();
+    await bobSaves(h);
+    const res = await post(h.env, TAG, tagBody({ base_version: 0 }), { user: "u-patroller" });
+    expect(res.status).toBe(409);
+    const body = await jsonOf(res);
+    expect(body.error).toBe("stale");
+    expect(body.tag.state).toBe("live");
+    const row = tagRow(h, await key())!;
+    expect([row.relation, row.note, row.added_by, row.version]).toEqual(["closeMatch", "Up to a sign.", "u-human", 1]);
+  });
+
+  // The fourth review's S-2: the row appears after the route has read none, so only the upsert's
+  // compare-and-set (`WHERE article_tags.version = ?`) stands between Bob's row and the save.
+  it("a row created between the route's read and its write → 409 with that row, which is untouched", async () => {
+    const h = bound();
+    agreed(h);
+    agreed(h, "u-patroller");
+    const db = h.env.DB as unknown as { batch: (statements: unknown[]) => Promise<unknown> };
+    const batch = db.batch.bind(db);
+    let raced = false;
+    db.batch = async (statements: unknown[]) => {
+      if (!raced) {
+        raced = true;
+        // Bob's save lands first: a whole row, Close with a note.
+        const bob = await post(h.env, TAG, tagBody({ relation: "closeMatch", note: "Up to a sign.", base_version: 0 }), { user: "u-human" });
+        expect(bob.status).toBe(200);
+      }
+      return batch(statements);
+    };
+    const res = await post(h.env, TAG, tagBody({ base_version: 0 }), { user: "u-patroller" });
+    expect(raced).toBe(true);
+    expect(res.status).toBe(409);
+    const body = await jsonOf(res);
+    expect(body.error).toBe("stale");
+    expect(body.tag.state).toBe("live");
+    const row = tagRow(h, await key())!;
+    expect([row.relation, row.note, row.added_by, row.version]).toEqual(["closeMatch", "Up to a sign.", "u-human", 1]);
+  });
+
+  it("a removed row is put back with its own version, and refused with 0", async () => {
+    const h = bound();
+    await bobSaves(h);
+    const k = await key();
+    const removed = await post(h.env, `${TAG}/${k}/state`,
+      { pageid: WIDGET_PAGEID, campaign: FIXTURE_CAMPAIGN, state: "removed", reason: "Wrong.", base_version: 1 }, { user: "u-human" });
+    expect(removed.status).toBe(200);
+    expect((await post(h.env, TAG, tagBody({ base_version: 0 }), { user: "u-patroller" })).status).toBe(409);
+    expect(tagRow(h, k)!.state).toBe("removed");
+    const back = await post(h.env, TAG, tagBody({ base_version: 2 }), { user: "u-patroller" });
+    expect(back.status).toBe(200);
+    expect(tagRow(h, k)).toMatchObject({ state: "live", added_by: "u-patroller", version: 3 });
+  });
+
+  it("a person's client that sends no base_version saves as before", async () => {
+    const h = bound();
+    await bobSaves(h);
+    const res = await post(h.env, TAG, tagBody(), { user: "u-patroller" });
+    expect(res.status).toBe(200);
+    expect(tagRow(h, await key())).toMatchObject({ relation: "exactMatch", added_by: "u-patroller", version: 2 });
+  });
+
+  it("an agent that omits it is refused as before, and one that sends 0 for a new pair saves", async () => {
+    const h = bound();
+    mintAgent(h);
+    agreed(h);
+    const omitted = await post(h.env, TAG, tagBody(), AGENT);
+    expect(omitted.status).toBe(400);
+    expect((await jsonOf(omitted)).error).toBe("base_version required");
+    expect(tagRows(h)).toHaveLength(0);
+    expect((await post(h.env, TAG, tagBody({ base_version: 0 }), AGENT)).status).toBe(200);
+    expect(tagRow(h, await key())!.actor_type).toBe("agent");
+  });
+});
+
 // ---- removing and restoring ---------------------------------------------------
 
 describe("POST /api/articles/tag/:pair_key/state", () => {
@@ -862,10 +951,54 @@ describe("the reader shows the merge", () => {
     const h = bound();
     agreed(h);
     const html = await (await get(h.env, WIDGET_PATH, { user: "u-human" })).text();
-    expect(html).toContain("Tag this passage");
-    expect(html).toContain('<option value="mathlib">Mathlib</option>');
-    expect(html).toContain('<option value="tauceti">TauCeti</option>');
-    expect(html).toContain('name="relation"');
+    expect(html).toContain('<button type="button" class="articles-tag-open" aria-expanded="false" aria-controls="tagform-3fa91c07">Add a Lean link</button>');
+    // Each library carries its module roots, which the suggestions read a module's library off.
+    expect(html).toContain('<option value="mathlib" data-roots="Mathlib">Mathlib</option>');
+    expect(html).toContain('<option value="tauceti" data-roots="TauCeti">TauCeti</option>');
+    expect(html).toContain('<option value="lean-core" data-roots="Init Std Lean">Lean 4 core (Init, Std, Lean)</option>');
+    expect(html).not.toContain("Tag this passage");
+  });
+
+  // The form, declaration first (2026-12-10): the field is a combobox over a listbox of
+  // suggestions; the Library picker is hidden behind a placeholder until a name needs it; how it
+  // matches is a row of six radio segments with Exact checked, each meaning in its title and
+  // the one hint line; the note is behind "Add a note"; one muted line beside Save.
+  it("the form leads with the declaration, then six match segments, the note folded away", async () => {
+    const h = bound();
+    agreed(h);
+    const html = await (await get(h.env, WIDGET_PATH, { user: "u-human" })).text();
+    const form = html.slice(html.indexOf('<form class="articles-tag-form" id="tagform-3fa91c07"'), html.indexOf("</form>", html.indexOf('id="tagform-3fa91c07"')));
+    expect(form).toContain(" hidden>");
+    const order = ["Name the Lean declaration that states this passage.", 'name="declaration"', 'name="library"', "How it matches", "Add a note", "Save link"]
+      .map((needle) => form.indexOf(needle));
+    expect(order.every((at) => at > 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(form).toContain('<input id="tagdecl-3fa91c07" name="declaration" type="text" maxlength="240" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="e.g. Nat.Prime" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="tagsugg-3fa91c07" aria-describedby="tagdecl-err-3fa91c07 tagdecl-lib-3fa91c07">');
+    expect(form).toContain('<ul class="articles-tag-suggest" id="tagsugg-3fa91c07" role="listbox" aria-label="Suggested declarations" hidden></ul>');
+    expect(form).toContain('<div class="articles-tag-lib" hidden>');
+    expect(form).toContain('<option value="" selected>Choose a library</option>');
+    // Each segment shows its word; its meaning is in its title and in its radio's accessible name
+    // ("Close: states it up to…"), so a screen reader hears what the word means.
+    const segments = [...form.matchAll(/<input type="radio" name="relation" id="tagrel-3fa91c07-(\w+)" value="(\w+)"( checked)? aria-label="\w[\w ]*: ([^"]+)"><label for="[^"]+" title="([^"]+)" data-hint="([^"]+)">([^<]+)<\/label>/g)]
+      .map((m) => [m[2], m[7], m[5], m[3] === " checked", m[4]]);
+    expect(segments).toEqual([
+      ["exactMatch", "Exact", "States the passage exactly", true, "states the passage exactly"],
+      ["closeMatch", "Close", "States it up to a convention or a difference the note names", false, "states it up to a convention or a difference the note names"],
+      ["broadMatch", "More general", "States a more general result, which implies it", false, "states a more general result, which implies it"],
+      ["narrowMatch", "Special case", "States a special case of it", false, "states a special case of it"],
+      ["hasPart", "Part", "States one part of it", false, "states one part of it"],
+      ["relatedMatch", "Related", "States something related but different; never counted", false, "states something related but different; never counted"],
+    ]);
+    // The hint line describes the group, and follows the chosen segment (articles.js).
+    expect(form).toContain('<fieldset class="articles-kind" aria-describedby="tagrel-hint-3fa91c07"><legend>How it matches</legend>');
+    expect(form).toContain('<p class="articles-kind-hint" id="tagrel-hint-3fa91c07">States the passage exactly.</p>');
+    expect(form).toContain('<div class="articles-tag-note" id="tagnotebox-3fa91c07" hidden>');
+    expect(form).toContain("No Lean source: it keeps its library&#x27;s licence. At most 500 characters.");
+    expect(form).toContain('<p class="articles-muted articles-tag-live">Goes live at once, under your name; anyone can correct it.</p>');
+    // Its own class names: the status bar's .articles-seg is another thing (articles.css).
+    expect(form).not.toContain('class="articles-seg');
+    // Three short lines of prose, where there were three paragraphs.
+    expect(form).not.toMatch(/does not check that it exists|Please do not paste/);
   });
 
   it("the CC0 block and the Turnstile widget appear only for a first edit, with a site key", async () => {
@@ -877,7 +1010,14 @@ describe("the reader shows the merge", () => {
     const res = await get(withKey.env, WIDGET_PATH, { user: "u-human" });
     const html = await res.text();
     expect(html).toContain('data-sitekey="0xSITEKEY"');
-    expect(html).toContain("https://challenges.cloudflare.com/turnstile/v0/api.js");
+    // Rendered explicitly by articles.js, which keeps the widget id reset and remove take: the
+    // loader is told so, and the container has no cf-turnstile class for it to draw by itself.
+    expect(html).toContain('<script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&amp;onload=wikileanTurnstileLoad" async defer></script>');
+    // After articles.js, which defines the onload callback before the loader can run.
+    expect(html.indexOf('<script src="/assets/articles.js')).toBeGreaterThan(-1);
+    expect(html.indexOf('<script src="/assets/articles.js')).toBeLessThan(html.indexOf("turnstile/v0/api.js"));
+    expect(html).toContain('<div class="articles-turnstile" id="articles-turnstile" data-sitekey="0xSITEKEY"></div>');
+    expect(html).not.toContain("cf-turnstile");
     // The policy widens by exactly that origin, and only on this page state.
     const csp = res.headers.get("Content-Security-Policy") ?? "";
     expect(csp).toContain("frame-src https://challenges.cloudflare.com");
