@@ -2683,7 +2683,7 @@ test.describe("a statement-only article", () => {
       form = await ensureForm(page, "b2c3d4e5");
       const field = form.getByRole("combobox", { name: "Declaration" });
       await field.fill(decl);
-      await expect(form.locator(".articles-tag-libline")).toHaveText("This link was removed: Wrong library: this is not TauCeti's.");
+      await expect(form.locator(".articles-tag-libline")).toHaveText("The TauCeti link was removed: Wrong library: this is not TauCeti's.");
       await expect(form.getByLabel("Library", { exact: true })).toBeVisible();
       await expect(form.getByLabel("Library", { exact: true })).toHaveValue("");
       // No suggestion offers its library either.
@@ -2703,6 +2703,28 @@ test.describe("a statement-only article", () => {
       await removeLink(page, "b2c3d4e5", decl);
       expect(errors).toEqual([]);
     }
+  });
+
+  // Review N-2: a link its author took back off with Undo, typed again after a reload, is not
+  // "removed" in the words for a link somebody judged wrong.
+  test("a link taken back off with Undo, typed again after a reload, says so in the person's words", async ({ page }) => {
+    test.setTimeout(60_000);
+    await signInFresh(page, "Undone");
+    const decl = `Sprocket.undone_${Date.now()}`;
+    let form = await openForm(page, "a1b2c3d4");
+    await form.locator("#articles-cc0-box").check();
+    await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
+    await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+    await form.getByRole("button", { name: "Save link" }).click();
+    const card = panelPassage(page).locator(".articles-card.is-new");
+    await card.getByRole("button", { name: "Undo" }).click();
+    await expect(card).toHaveCount(0);
+    await page.reload();
+    form = await ensureForm(page, "a1b2c3d4");
+    await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
+    await expect(form.locator(".articles-tag-libline")).toHaveText("You took this link back off; choose its library to add it again.");
+    await expect(form.getByLabel("Library", { exact: true })).toBeVisible();
+    await expect(form.getByLabel("Library", { exact: true })).toHaveValue("");
   });
 
   // The second review's surviving mutant c2-b1-removed-feeds: a link removed on one passage never
@@ -2773,14 +2795,30 @@ test.describe("a statement-only article", () => {
       const live = panelPassage(page).locator(".articles-cards:not(.is-removed) .articles-card", { has: page.locator(".articles-decl", { hasText: decl }) });
       await expect(live).toHaveCount(2);
       expect((await live.locator(".articles-lib-name").allInnerTexts()).sort()).toEqual(["Mathlib", "TauCeti"]);
-      // Both taken off again, one at a time.
-      for (let i = 0; i < 2; i++) {
-        const row = (await controlsRow(panelPassage(page), decl)).filter({ has: page.getByRole("button", { name: "This link is wrong" }) }).first();
+      // Both taken off again, one at a time, TauCeti's first.
+      const takeOff = async (library: string, reason: string, count: number) => {
+        const row = (await controlsRow(panelPassage(page), decl)).filter({ has: page.locator(`.articles-tag-actions[data-library="${library}"]`) })
+          .filter({ has: page.getByRole("button", { name: "This link is wrong" }) });
         await row.getByRole("button", { name: "This link is wrong" }).click();
-        await row.locator(".articles-card-form textarea").fill("Cleared by the test that added it.");
+        await row.locator(".articles-card-form textarea").fill(reason);
         await row.locator(".articles-card-form").getByRole("button", { name: "Remove this link" }).click();
-        await expect(panelPassage(page).locator(".articles-removed .articles-decl", { hasText: decl })).toHaveCount(i + 1);
-      }
+        await expect(panelPassage(page).locator(".articles-removed .articles-decl", { hasText: decl })).toHaveCount(count);
+      };
+      await takeOff("tauceti", "Wrong library: TauCeti has no such name.", 1);
+      // Review N-1: a removed link is matched on its name and its library. The live Mathlib link
+      // still vouches for its library, and nothing says "This link was removed".
+      form = await ensureForm(page, "b2c3d4e5");
+      await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
+      await expect(libline).toHaveText("In Mathlib · Another library");
+      await expect(form.getByLabel("Library", { exact: true })).toHaveValue("mathlib");
+      await form.getByRole("button", { name: "Cancel" }).click();
+      await takeOff("mathlib", "Cleared by the test that added it.", 2);
+      // Both removed: the line names the library of the one it speaks of, and asks.
+      form = await ensureForm(page, "b2c3d4e5");
+      await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
+      await expect(libline).toHaveText(/^The (TauCeti|Mathlib) link was removed: /);
+      await expect(form.getByLabel("Library", { exact: true })).toHaveValue("");
+      await form.getByRole("button", { name: "Cancel" }).click();
       expect(errors).toEqual([]);
     }
   });
@@ -3081,6 +3119,20 @@ test.describe("the agreement in the form, with its Turnstile widget", () => {
     await shownOf(page).locator(".articles-card.is-new").getByRole("button", { name: "Undo" }).click();
     await expect(shownOf(page).locator(".articles-card.is-new")).toHaveCount(0);
     expect(errors).toEqual([]);
+  });
+
+  // Review N-3: in a phone's bottom sheet the agreement with its widget is tall; a tick brings
+  // the Save beside it into view.
+  test("on a phone, ticking the agreement brings Save into view", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await routeTurnstile(page);
+    await signIn(page, "Tick 390");
+    const form = await openOn(page, "a1b2c3d4");
+    await expect(form.locator("#articles-cc0 .articles-turnstile .ts-stub")).toBeVisible();
+    await form.locator("#articles-cc0-box").scrollIntoViewIfNeeded();
+    await form.locator("#articles-cc0-box").check();
+    await expect(form.locator("#articles-cc0-box")).toBeInViewport();
+    await expect(form.getByRole("button", { name: "Save link" })).toBeInViewport({ ratio: 1 });
   });
 
   test("a refused token is never sent again: the widget is reset by its id, and the save goes through with a fresh token", async ({ page }) => {

@@ -333,6 +333,15 @@
       cc0Box.hidden = true;
       if (cc0Home) moveAgreement(cc0Home, cc0HomeNext && cc0HomeNext.parentNode === cc0Home ? cc0HomeNext : null, false);
     };
+    // Ticked: the Save beside it comes into view (in a phone's bottom sheet, the block with its
+    // widget can push it below the fold).
+    var cc0Tick = cc0Box && cc0Box.querySelector("#articles-cc0-box");
+    if (cc0Tick) {
+      cc0Tick.addEventListener("change", function () {
+        var next = cc0Box.nextElementSibling;
+        if (cc0Tick.checked && next && next.scrollIntoView) next.scrollIntoView({ block: "nearest" });
+      });
+    }
     // `sentToken`: the refused request carried a Turnstile token, which is spent now.
     var askAgreement = function (data, msgEl, sentToken) {
       if (!cc0Box) {
@@ -724,32 +733,52 @@
           input.removeAttribute("aria-activedescendant");
         }
       };
-      // A link of this name an editor removed from this passage: its reason, or null. The form
-      // then says so and fills in no library, so one Enter cannot put a rejected link back.
+      // Links of this name an editor removed from this passage, each with its library and reason,
+      // leaving out a library a live link of the same name here still carries. The form names the
+      // removed one and fills in no library for it, so one Enter cannot put a rejected link back.
       var removedHere = function (name) {
-        if (!passage || !name) return null;
-        var boxes = passage.querySelectorAll(".articles-tag-actions[data-declaration]");
-        for (var i = 0; i < boxes.length; i++) {
-          if (boxes[i].getAttribute("data-declaration") === name && isRemoved(boxes[i])) return boxes[i].getAttribute("data-reason") || "";
-        }
-        return null;
+        var out = [];
+        if (!passage || !name) return out;
+        var boxes = Array.prototype.filter.call(passage.querySelectorAll(".articles-tag-actions[data-declaration]"), function (box) {
+          return box.getAttribute("data-declaration") === name;
+        });
+        var live = {};
+        boxes.forEach(function (box) { if (!isRemoved(box)) live[box.getAttribute("data-library")] = true; });
+        boxes.forEach(function (box) {
+          var lib = box.getAttribute("data-library") || "";
+          if (isRemoved(box) && !live[lib]) out.push({ lib: lib, reason: box.getAttribute("data-reason") || "" });
+        });
+        return out;
+      };
+      // The libraries known for a name, less the ones its removed links here were in.
+      var fillable = function (known, removed) {
+        return known.libs.filter(function (lib) { return !removed.some(function (r) { return r.lib === lib; }); });
+      };
+      // The reason Undo writes (showSaved): the person's own link, taken back off.
+      var UNDO_REASON = "Undone by its author right after saving.";
+      var removedLine = function (removed) {
+        if (removed.reason === UNDO_REASON) return "You took this link back off; choose its library to add it again.";
+        var which = removed.lib ? "The " + libraryLabel(select, removed.lib) + " link" : "This link";
+        return which + " was removed" + (removed.reason ? ": " + removed.reason : ".");
       };
       // The library line and the picker, from what is known of the exact name typed.
       var applyName = function (name, known) {
         if (!name) { libLine.textContent = ""; libBox.hidden = true; if (!picked) select.value = ""; return; }
         var removed = removedHere(name);
-        if (removed !== null) {
+        var libs = fillable(known, removed);
+        // Nothing else vouches for one library: say what was removed, and ask.
+        if (removed.length && libs.length !== 1) {
           if (!picked) select.value = "";
-          libLine.textContent = removed ? "This link was removed: " + removed : "This link was removed.";
+          libLine.textContent = removedLine(removed[0]);
           libBox.hidden = false;
           return;
         }
-        if (known.libs.length === 1) {
-          select.value = known.libs[0];
+        if (libs.length === 1) {
+          select.value = libs[0];
           picked = false;
           libBox.hidden = true;
           setError(select, libErr, "");
-          libLine.textContent = "In " + libraryLabel(select, known.libs[0]) + (known.module ? " · " + known.module : "");
+          libLine.textContent = "In " + libraryLabel(select, libs[0]) + (known.module ? " · " + known.module : "");
           // The page or the index names one library; the person may know of another (the same
           // name in an unindexed library, say). The picker opens with this one chosen.
           var other = el("button", "articles-tag-other", "Another library");
@@ -764,7 +793,7 @@
           return;
         }
         if (!picked) select.value = "";
-        if (known.libs.length > 1) {
+        if (libs.length > 1) {
           libLine.textContent = "This name is in more than one library: choose which.";
           libBox.hidden = false;
         } else if (known.module) {
@@ -991,7 +1020,7 @@
         undo.addEventListener("click", function () {
           postTag(stateUrl, {
             pageid: pageid, campaign: campaign, state: "removed",
-            reason: "Undone by its author right after saving.", base_version: data.version
+            reason: UNDO_REASON, base_version: data.version
           }, undoMsg, [undo], {
             onSaved: function (undone) {
               card.remove();
@@ -1039,7 +1068,8 @@
           ? Promise.resolve(select.value)
           : resolveName(select, decl).then(function (known) {
             applyName(decl, known);
-            return known.libs.length === 1 && removedHere(decl) === null ? known.libs[0] : "";
+            var libs = fillable(known, removedHere(decl));
+            return libs.length === 1 ? libs[0] : "";
           });
         library.then(function (lib) {
           if (!lib) {
