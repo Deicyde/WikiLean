@@ -14,6 +14,12 @@
 //   POST /api/packages                    publish an uploaded package (pipeline)
 //   POST /api/packages/<run>/state        open, done or retired; ends a live claim (pipeline)
 //   GET  /api/packages/<run>/claims       a package's claims and their receipts (pipeline)
+//   GET  /api/packages/<run>/package      a package's bytes, for the intake validator (pipeline)
+//
+// A package has a mode: "locate" (a planned locate run) or "extract" (a planned cut whose
+// result is a statement set, scripts/pipeline/contribute/extract.py). A claim may name the
+// mode it wants; one that names neither a run nor a mode takes a locate package, which is
+// what every client asked for before there was any other mode.
 //
 // A claim is a lease of CLAIM_LEASE_MS that the client renews as it works, for at most
 // CLAIM_MAX_LIFE_MS from the claim. One live claim per package (a partial unique index), and
@@ -63,7 +69,9 @@ const MODE = /^[a-z][a-z0-9_-]{0,31}$/;
 const BRAKE_OPEN = "COALESCE((SELECT value FROM site_settings WHERE key='site_write_mode'),'open')='open'";
 const ACCESS = "SELECT 1 FROM agent_tokens t JOIN users a ON a.id=t.agent_id JOIN users o ON o.id=t.owner_id " +
   "WHERE t.agent_id=contrib_claims.agent_id AND t.revoked_at IS NULL AND a.role='agent' AND o.role!='blocked'";
-const CLAIM_SHAPE = 'send {"request_key": <32 lowercase hex>, "run_id"?: <run id>}';
+const CLAIM_SHAPE = 'send {"request_key": <32 lowercase hex>, "run_id"?: <run id>, "mode"?: <package mode>}';
+// The mode a claim that names neither a run nor a mode takes (see the header).
+export const DEFAULT_CLAIM_MODE = "locate";
 const RELEASE_SHAPE = `send {"reason": ${RELEASE_REASONS.join("|")}, "note"?: <at most ${NOTE_MAX} characters>}`;
 const LINK_SHAPE = 'send {"submission_id": "sub-<64 hex>"}';
 const STATE_SHAPE = `send {"state": ${PACKAGE_STATES.join("|")}}`;
@@ -260,12 +268,16 @@ export function registerClaimRoutes(app: Hono<{ Bindings: Env }>): void {
     const read = await readJsonCapped(c, MAX_JSON_BODY_BYTES.claims, CLAIM_SHAPE);
     if (!read.ok) return read.response;
     const body = read.value;
-    if (!object(body) || !onlyKeys(body, ["request_key", "run_id"])) return refuse(c, "invalid", CLAIM_SHAPE, 422);
+    if (!object(body) || !onlyKeys(body, ["request_key", "run_id", "mode"])) return refuse(c, "invalid", CLAIM_SHAPE, 422);
     const key = body.request_key;
     const run = typeof body.run_id === "string" && RUN_ID.test(body.run_id) ? body.run_id : null;
-    if (typeof key !== "string" || !REQUEST_KEY.test(key) || (body.run_id ?? null) !== run) {
+    const named = typeof body.mode === "string" && MODE.test(body.mode) ? body.mode : null;
+    if (typeof key !== "string" || !REQUEST_KEY.test(key) || (body.run_id ?? null) !== run ||
+        (body.mode ?? null) !== named) {
       return refuse(c, "invalid", CLAIM_SHAPE, 422);
     }
+    // A named run is taken whatever its mode unless a mode is named too.
+    const mode = named ?? (run === null ? DEFAULT_CLAIM_MODE : null);
     const byKey = async () => withPackage(c,
       await first<ClaimRow>(c, "SELECT * FROM contrib_claims WHERE agent_id = ? AND request_key = ?", user.id, key));
     const now = Date.now();
@@ -287,6 +299,7 @@ export function registerClaimRoutes(app: Hono<{ Bindings: Env }>): void {
       c.env.DB.prepare(
         "INSERT INTO contrib_claims (id,run_id,agent_id,owner_id,request_key,state,claimed_at,renewed_at,lease_until) " +
         "SELECT ?,p.run_id,?,?,?,'live',?,?,? FROM contrib_packages p WHERE p.state='open' AND (? IS NULL OR p.run_id=?) " +
+        "AND (? IS NULL OR p.mode=?) " +
         "AND NOT EXISTS (SELECT 1 FROM contrib_claims k WHERE k.run_id=p.run_id AND k.state='live') " +
         "AND EXISTS (SELECT 1 FROM agent_tokens t JOIN users a ON a.id=t.agent_id JOIN users o ON o.id=t.owner_id " +
         "JOIN user_agreements g ON g.user_id=o.id WHERE t.agent_id=? AND t.owner_id=? AND t.revoked_at IS NULL " +
@@ -295,7 +308,7 @@ export function registerClaimRoutes(app: Hono<{ Bindings: Env }>): void {
         "AND (SELECT COUNT(*) FROM contrib_claims WHERE owner_id=? AND state='live') < ? " +
         "AND (SELECT COUNT(*) FROM contrib_claims WHERE owner_id=? AND claimed_at>=?) < ? " +
         "ORDER BY p.published_at, p.run_id LIMIT 1 ON CONFLICT DO NOTHING",
-      ).bind(id, user.id, user.ownerId, key, now, now, now + CLAIM_LEASE_MS, run, run,
+      ).bind(id, user.id, user.ownerId, key, now, now, now + CLAIM_LEASE_MS, run, run, mode, mode,
         user.id, user.ownerId, ...CC0_ACCEPTED_VERSIONS, CLAIMS_LEVER,
         user.ownerId, CLAIMS_LIVE_PER_OWNER, user.ownerId, day, CLAIMS_DAILY_PER_OWNER),
     ]);
@@ -316,7 +329,10 @@ export function registerClaimRoutes(app: Hono<{ Bindings: Env }>): void {
       return refuse(c, "access_changed", "contributor access changed during the request", 403);
     }
     if (run !== null) {
-      if ((await packageRow(c, run))?.state !== "open") return refuse(c, "not_found", "no open package has that run id", 404);
+      const named = await packageRow(c, run);
+      if (named?.state !== "open" || (mode !== null && named.mode !== mode)) {
+        return refuse(c, "not_found", `no open ${mode === null ? "" : mode + " "}package has that run id`, 404);
+      }
       if (await first(c, "SELECT 1 FROM contrib_claims WHERE run_id = ? AND state = 'live'", run)) {
         return refuse(c, "claimed", "another agent holds that package; claim another, or wait for its lease to end", 409);
       }
@@ -550,6 +566,35 @@ export function registerClaimRoutes(app: Hono<{ Bindings: Env }>): void {
     const row = (await packageRow(c, run))!;
     console.log(JSON.stringify({ event: "package-state", run_id: run, state: row.state, ended_claims: ended.meta.changes }));
     return c.json({ ok: true, package: describePackage(row), ended_claims: ended.meta.changes });
+  });
+
+  // The intake validator checks a statement set against the extraction package it names
+  // (scripts/articles/verify_statements.py), so the pipeline bearer reads a package's bytes
+  // as its claimant does: the envelope the bucket holds, under the sha publication recorded.
+  app.get("/api/packages/:run_id/package", async c => {
+    const user = await coordinator(c); if (user instanceof Response) return user;
+    const bucket = c.env.CONTRIB;
+    if (!bucket) return unconfigured(c);
+    const run = c.req.param("run_id");
+    const pkg = RUN_ID.test(run) ? await packageRow(c, run) : null;
+    if (!pkg) return refuse(c, "not_found", "no package has that run id", 404);
+    const sha = pkg.envelope_sha256;
+    const headers = new Headers({
+      "Content-Type": "application/json", "Content-Length": String(pkg.bytes),
+      "Content-Digest": `sha-256=:${contentDigest(sha)}:`, "ETag": `"${sha}"`, "Cache-Control": "private, no-store",
+    });
+    if (c.req.method === "HEAD") return new Response(null, { headers });
+    const stored = await bucket.get(`${PACKAGE_PREFIX}${sha}.json`);
+    if (!stored || !("body" in stored)) {
+      console.log(JSON.stringify({ event: "package-missing", run_id: pkg.run_id, envelope_sha256: sha }));
+      return refuse(c, "package_missing", "the bucket does not hold this package; a maintainer must re-upload it", 503);
+    }
+    if (stored.size !== pkg.bytes) {
+      await stored.body.cancel();
+      return refuse(c, "package_missing", `the bucket's copy of this package is ${stored.size} bytes, not the ` +
+        `${pkg.bytes} it was published at; a maintainer must re-upload it`, 503);
+    }
+    return new Response(stored.body, { headers });
   });
 
   app.get("/api/packages/:run_id/claims", async c => {

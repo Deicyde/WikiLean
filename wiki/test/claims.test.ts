@@ -248,6 +248,30 @@ describe("claiming", () => {
     }
   });
 
+  it("takes a locate package unless a run or a mode is named, and a named mode only", async () => {
+    const { h, bucket } = world();
+    // the extraction package is the older one, so only the mode filter keeps it from a
+    // client that names no mode, as every client did before there was another mode
+    expect((await publish(h, bucket, "ext-1", { mode: "extract", campaign: "run:ext-1", index_sha256: null })).status).toBe(201);
+    expect((await publish(h, bucket, "loc-1")).status).toBe(201);
+    const a = await agent(h), b = await agent(h, "u-admin"), p = await agent(h, "u-patroller");
+    expect((await claim(h, a.token)).body.claim?.run_id).toBe("loc-1");
+    const none = await claim(h, b.token);
+    expect(none.res.status).toBe(200);
+    expect(none.body.claim).toBeNull();
+    expect((await claim(h, b.token, { mode: "locate" })).body.claim).toBeNull();
+    const named = await claim(h, b.token, { mode: "extract" });
+    expect(named.res.status).toBe(201);
+    expect(named.body.claim).toMatchObject({ run_id: "ext-1", package: { mode: "extract", campaign: "run:ext-1" } });
+    // a run named with another mode is not found; a run named alone is taken whatever its mode
+    expect((await claim(h, p.token, { run_id: "loc-1", mode: "extract" })).res.status).toBe(404);
+    for (const body of [{ mode: "Extract" }, { mode: 7 }, { mode: "" }]) {
+      expect((await claim(h, p.token, body)).res.status, JSON.stringify(body)).toBe(422);
+    }
+    expect((await act(h, b.token, named.body.claim!.id, "release", { reason: "other" })).status).toBe(200);
+    expect((await claim(h, p.token, { run_id: "ext-1" })).body.claim?.run_id).toBe("ext-1");
+  });
+
   it("refuses anyone but an owned agent whose owner accepted CC0", async () => {
     const { h, bucket } = world();
     await publish(h, bucket, "loc-1");
@@ -496,6 +520,29 @@ describe("the coordinator", () => {
     expect((await claim(h, a.token)).body.claim).toBeNull();
     expect((await setState("gone")).status).toBe(422);
     expect((await post(h.env, "/api/packages/loc-9/state", { state: "open" }, { bearer: PIPELINE_TOKEN, origin: null })).status).toBe(404);
+  });
+
+  it("hands the intake validator a package's exact bytes, and nobody else", async () => {
+    const { h, bucket } = world();
+    await publish(h, bucket, "ext-1", { mode: "extract", campaign: "run:ext-1", index_sha256: null });
+    const a = await agent(h);
+    const bytes = envelope("ext-1");
+    const read = (bearer: string, run = "ext-1", method = "GET") =>
+      app.request(`/api/packages/${run}/package`, { method, headers: { Authorization: `Bearer ${bearer}` } }, h.env);
+    const res = await read(PIPELINE_TOKEN);
+    expect(res.status).toBe(200);
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(bytes);
+    expect(res.headers.get("ETag")).toBe(`"${sha256(bytes)}"`);
+    expect(res.headers.get("Cache-Control")).toBe("private, no-store");
+    expect((await read(a.token)).status).toBe(403);
+    expect(await code(await read(PIPELINE_TOKEN, "ext-9"))).toBe("not_found");
+    const reads = bucket.gets.length;
+    expect((await read(PIPELINE_TOKEN, "ext-1", "HEAD")).headers.get("Content-Length")).toBe(String(bytes.length));
+    expect(bucket.gets.length).toBe(reads);
+    bucket.objects.set(`packages/v1/${sha256(bytes)}.json`, bytes.slice(1));
+    expect(await code(await read(PIPELINE_TOKEN))).toBe("package_missing");
+    (h.env as unknown as { CONTRIB?: Bucket }).CONTRIB = undefined;
+    expect(await code(await read(PIPELINE_TOKEN))).toBe("not_configured");
   });
 
   it("revoking an agent at /agents ends its live claims", async () => {
