@@ -8,8 +8,8 @@
 // port, and seeds the same submissions twice, under two agents: an accepted one, two
 // rejected ones of different kinds, and one the checker itself fails on (an unusable
 // temporary directory, injected the same way on both sides). The container validates
-// the first copy; intake_worker.py at VALIDATOR_COMMIT, run outside it, validates the
-// second. Their verdicts must be byte-identical once the two fields that name the job
+// the first copy; intake_worker.py, run outside it from a full git archive of
+// VALIDATOR_COMMIT, validates the second. Their verdicts must be byte-identical once the two fields that name the job
 // (its agent and its arrival time) are set aside. Loopback only: the base URL is
 // required and production is refused (guard.ts).
 import { spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
@@ -172,18 +172,21 @@ function containerPass(image: string, broken: boolean): { status: number; output
   return { status: result.status ?? -1, output: result.stdout + result.stderr, seconds: (performance.now() - started) / 1000 };
 }
 
-function pinnedSources(): string {
+// VALIDATOR_COMMIT twice: the whole tree, which the outside validator runs from (as the
+// Actions workflow does, so a checker that reads a file the image lacks shows up as a
+// difference), and only the files the Dockerfile copies, which the image must hold exactly.
+function pinnedSources(): { full: string; subset: string } {
   if (run("git", ["-C", ROOT, "cat-file", "-e", `${PIN}^{commit}`]).status !== 0) {
     log(`fetching ${PIN} for the outside run`);
     check(run("git", ["-C", ROOT, "fetch", "-q", "--depth=1", "https://github.com/Deicyde/WikiLean.git", PIN]).status === 0,
       `cannot fetch VALIDATOR_COMMIT ${PIN}`);
   }
   const dir = mkdtempSync(join(tmpdir(), "intake-e2e-pin-"));
-  // The files the image copies (Dockerfile), from the same commit.
-  const extract = run("sh", ["-c", 'set -e; git -C "$1" archive --format=tar --output="$3/pin.tar" "$2" ":(glob)scripts/articles/*.py" ' +
-    '":(glob)site/*.py" wiki/src/vendor/literature-links; tar -x -f "$3/pin.tar" -C "$3"; rm "$3/pin.tar"', "sh", ROOT, PIN, dir]);
+  const extract = run("sh", ["-c", 'set -e; mkdir "$3/full" "$3/subset"; git -C "$1" archive --format=tar "$2" | tar -x -C "$3/full"; ' +
+    'git -C "$1" archive --format=tar "$2" ":(glob)scripts/articles/*.py" ":(glob)site/*.py" wiki/src/vendor/literature-links | tar -x -C "$3/subset"',
+    "sh", ROOT, PIN, dir]);
   check(extract.status === 0, `cannot extract VALIDATOR_COMMIT's sources: ${extract.stderr}`);
-  return dir;
+  return { full: join(dir, "full"), subset: join(dir, "subset") };
 }
 
 const INJECT = `import runpy, sys, tempfile
@@ -248,7 +251,7 @@ async function main() {
   try {
     const agreed = await api("/api/agents/agreement", { method: "POST", user: "u-human", body: JSON.stringify({ cc0: true }) });
     check(agreed.status === 200, `the CC0 agreement answered HTTP ${agreed.status}`);
-    const image_ = imageChecks(image, pinned);
+    const image_ = imageChecks(image, pinned.subset);
     const all = cases();
     const sides: Record<"container" | "outside", { agent: string; ids: string[]; logs: string }> = {
       container: { agent: await newAgent("Container e2e"), ids: [], logs: "" },
@@ -264,7 +267,7 @@ async function main() {
         check(pass.status === 0, `the container pass exited ${pass.status}:\n${pass.output}`);
         timings.pass_seconds = pass.seconds;
       } else {
-        s.logs += outsidePass(pinned, false);
+        s.logs += outsidePass(pinned.full, false);
       }
       for (const item of all.filter(c => c.broken)) s.ids.push(await submit(s.agent, item));
       if (side === "container") {
@@ -272,7 +275,7 @@ async function main() {
         s.logs += pass.output;
         check(pass.status === 0, `the broken container pass exited ${pass.status}:\n${pass.output}`);
       } else {
-        s.logs += outsidePass(pinned, true);
+        s.logs += outsidePass(pinned.full, true);
       }
     }
     // An idle pass: the cost of one cron tick when nothing is queued.
@@ -300,7 +303,7 @@ async function main() {
     log("ok: the container's verdicts are the outside validator's");
   } finally {
     await stop();
-    rmSync(pinned, { recursive: true, force: true });
+    rmSync(resolve(pinned.full, ".."), { recursive: true, force: true });
   }
 }
 

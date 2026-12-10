@@ -57,12 +57,12 @@ starts `wiki/e2e/server.ts` on the base URL's port, and seeds the same four subm
 for two agents: one accepted, two rejected for different reasons (`seal`,
 `record_set`), and one the checker fails on (`validator_error`: no usable temporary
 directory, a read-only container on one side and `tempfile.tempdir` pointing nowhere on
-the other). The container validates one copy and `intake_worker.py` at
-`VALIDATOR_COMMIT`, outside any container, the other; the verdicts must be
-byte-identical apart from the two fields naming the job (its agent and its arrival
-time). It also checks that the image's `/opt/validator` is exactly the pin's files (bar
-the `__pycache__/` bytecode the build compiles from them) and that the container runs
-as uid 10001. The base URL is required and must be
+the other). The container validates one copy and `intake_worker.py`, outside any
+container from a full `git archive` of `VALIDATOR_COMMIT`, the other; the verdicts must
+be byte-identical apart from the two fields naming the job (its agent and its arrival
+time). It also checks that the image's `/opt/validator` is exactly the pin's files the
+Dockerfile copies (bar the `__pycache__/` bytecode the build compiles from them) and
+that the container runs as uid 10001. The base URL is required and must be
 `http://127.0.0.1:<port>`; production is refused (`e2e/guard.ts`). CI runs all of it
 (`ci.yml`, job `intake-container`).
 
