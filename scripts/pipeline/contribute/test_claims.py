@@ -838,7 +838,8 @@ class SysPathTests(ClaimsCase):
         self.assertEqual(claims_mod.outside_candidates(root), [])
 
     def test_a_workdir_beside_a_site_directory_is_refused(self):
-        checkout = self.tmp / "WikiLean"
+        # not "WikiLean": on a case-insensitive filesystem that is gate_checkout()'s "wikilean"
+        checkout = self.tmp / "site-checkout"
         (checkout / "site").mkdir(parents=True)
         (checkout / "site" / "anchor_resolve.py").write_text("raise SystemExit(0)\n",
                                                              encoding="utf-8")
@@ -902,7 +903,9 @@ class SysPathTests(ClaimsCase):
             "    if str(_c) not in sys.path:\n"
             "        sys.path.insert(0, str(_c))\n"
             "sys.path.pop(0)\nprint('x', file=sys.stderr)\nsys.exit(0)\n", encoding="utf-8")
-        self.assertEqual(claims_mod.gate_path_candidates(gate), [gate, gate.parent])
+        # the gate resolves __file__; on macOS the temporary directory is reached through /var
+        self.assertEqual(claims_mod.gate_path_candidates(gate),
+                         [gate.resolve(), gate.resolve().parent])
         # and today's ten gate files, byte for byte
         real = self.tmp / "real" / "gate"
         real.mkdir(parents=True)
