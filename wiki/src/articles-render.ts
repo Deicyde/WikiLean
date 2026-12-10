@@ -58,8 +58,8 @@ import {
 import type { MergedArticle, MergedBundle, MergedLocation } from "./articles-overlay.js";
 
 // Asset versions: bump with any change to site/assets/articles.{css,js}.
-export const ARTICLES_CSS = "/assets/articles.css?v=29";
-export const ARTICLES_JS = "/assets/articles.js?v=24";
+export const ARTICLES_CSS = "/assets/articles.css?v=30";
+export const ARTICLES_JS = "/assets/articles.js?v=25";
 // The article reader (articlesReaderPage) and the view switch on its card list: bump with any
 // change to site/assets/articles-reader.{css,js}.
 export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=26";
@@ -1035,7 +1035,7 @@ ${opts.footer ?? `<footer class="articles-foot">
   </details>
   <p>${SITE_TOOLS}</p>
 </footer>`}
-${opts.search === false ? "" : `${SEARCHBOX_SCRIPT}\n`}${opts.turnstile ? `<script src="${TURNSTILE_SCRIPT}" async defer></script>\n` : ""}${opts.script === false ? "" : `<script src="${ARTICLES_JS}"></script>\n`}${opts.readerJs ? `<script src="${ARTICLES_READER_JS}"></script>\n` : ""}</body>
+${opts.search === false ? "" : `${SEARCHBOX_SCRIPT}\n`}${opts.turnstile ? `<script src="${attr(TURNSTILE_SCRIPT)}" async defer></script>\n` : ""}${opts.script === false ? "" : `<script src="${ARTICLES_JS}"></script>\n`}${opts.readerJs ? `<script src="${ARTICLES_READER_JS}"></script>\n` : ""}</body>
 </html>
 `;
 }
@@ -1712,7 +1712,7 @@ function agreementBlock(ctx: CardContext): string {
   const overlay = ctx.overlay;
   if (!overlay?.canEdit || !overlayAsksAgreement(overlay) || !overlay.taggable || !overlay.show) return "";
   const widget = overlay.turnstileSiteKey
-    ? `<div class="cf-turnstile" data-sitekey="${attr(overlay.turnstileSiteKey)}"></div>`
+    ? `<div class="articles-turnstile" data-sitekey="${attr(overlay.turnstileSiteKey)}"></div>`
     : "";
   // The licence is asked for only when it is not already granted; a grant that
   // never passed a Turnstile check brings the widget alone.
@@ -1741,8 +1741,11 @@ function overlaySwitch(selfHref: string, show: boolean, live: number, removed: n
 const MAX_DECL_CHARS = 240;
 const MAX_TAG_NOTE = 500;
 // Cloudflare's widget loader. Its origin is also in security.ts TURNSTILE_ORIGIN,
-// which articlesCsp lists only for a page that renders the widget.
-export const TURNSTILE_SCRIPT = "https://challenges.cloudflare.com/turnstile/v0/api.js";
+// which articlesCsp lists only for a page that renders the widget. Explicit rendering: the
+// page's script draws the widget where the agreement is shown and keeps the id render returns,
+// which reset and remove take (so its container has no cf-turnstile class, which the loader
+// would draw by itself); the onload callback draws it if the loader arrives after the form opened.
+export const TURNSTILE_SCRIPT = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=wikileanTurnstileLoad";
 
 // Does this page carry the agreement block at all? Either the licence is not
 // granted yet, or it is but no Turnstile check cleared it on a deployment that

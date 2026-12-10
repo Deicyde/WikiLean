@@ -260,13 +260,52 @@
     // removed first and rendered again in its new place.
     var cc0Home = cc0Box ? cc0Box.parentNode : null;
     var cc0HomeNext = cc0Box ? cc0Box.nextSibling : null;
+    // The widget, drawn explicitly (articles-render.ts TURNSTILE_SCRIPT): the id turnstile.render
+    // returned for the one drawn now, or null. reset and remove take that id, as Cloudflare's
+    // client-side rendering guide documents them, never the container.
+    var widgetId = null;
+    var dropWidget = function () {
+      var widget = cc0Box && cc0Box.querySelector(".articles-turnstile");
+      if (!widget) return;
+      if (widgetId !== null && window.turnstile) { try { window.turnstile.remove(widgetId); } catch (e) { /* not ours to fix */ } }
+      widgetId = null;
+      // Whatever the widget left behind, its token field included, goes with it.
+      widget.textContent = "";
+    };
+    // Drawn only where the agreement shows, at most once; compact where a normal one (300 px) would
+    // not fit its container.
+    var drawWidget = function () {
+      var widget = cc0Box && cc0Box.querySelector(".articles-turnstile");
+      var ts = window.turnstile;
+      if (!widget || !ts || widgetId !== null || cc0Box.hidden) return;
+      widget.textContent = "";
+      try {
+        var id = ts.render(widget, { sitekey: widget.getAttribute("data-sitekey"), size: widget.clientWidth < 300 ? "compact" : "normal" });
+        widgetId = id === undefined ? null : id;
+      } catch (e) { /* not ours to fix */ }
+    };
+    // The loader arrived after the agreement was shown.
+    window.wikileanTurnstileLoad = drawWidget;
+    // A refused token is spent: the widget is reset for a fresh one, and the old token's field is
+    // emptied, so a Save pressed before the new one arrives sends none and is asked for the check.
+    var resetWidget = function () {
+      var widget = cc0Box && cc0Box.querySelector(".articles-turnstile");
+      if (!widget) return;
+      var field = widget.querySelector('[name="cf-turnstile-response"]');
+      if (field) field.value = "";
+      if (widgetId !== null && window.turnstile) { try { window.turnstile.reset(widgetId); } catch (e) { /* not ours to fix */ } }
+      else drawWidget();
+    };
+    var checkPending = function () {
+      if (!cc0Box || agreed || cc0Box.hidden || widgetId === null) return false;
+      var field = cc0Box.querySelector('.articles-turnstile [name="cf-turnstile-response"]');
+      return !field || !field.value;
+    };
     // `show` false parks it: the widget is taken down and drawn again only where it is next shown.
     var moveAgreement = function (host, before, show) {
-      var widget = cc0Box.querySelector(".cf-turnstile");
-      var ts = window.turnstile;
-      if (widget && ts && widget.firstChild) { try { ts.remove(widget); } catch (e) { /* not ours to fix */ } }
+      dropWidget();
       host.insertBefore(cc0Box, before || null);
-      if (show && widget && ts && !widget.firstChild) { try { ts.render(widget, { sitekey: widget.getAttribute("data-sitekey") }); } catch (e) { /* not ours to fix */ } }
+      if (show) { cc0Box.hidden = false; drawWidget(); }
     };
     var placeAgreement = function (host, before) {
       if (!cc0Box || agreed || !host) return false;
@@ -275,6 +314,7 @@
         if (cc0Msg) cc0Msg.textContent = "";
       }
       cc0Box.hidden = false;
+      drawWidget();
       return true;
     };
     // Into a form, above its row of buttons.
@@ -293,7 +333,8 @@
       cc0Box.hidden = true;
       if (cc0Home) moveAgreement(cc0Home, cc0HomeNext && cc0HomeNext.parentNode === cc0Home ? cc0HomeNext : null, false);
     };
-    var askAgreement = function (data, msgEl) {
+    // `sentToken`: the refused request carried a Turnstile token, which is spent now.
+    var askAgreement = function (data, msgEl, sentToken) {
       if (!cc0Box) {
         if (msgEl) msgEl.textContent = (data && data.error) || "An agreement is required before your first edit.";
         return;
@@ -303,10 +344,16 @@
       var form = (msgEl && msgEl.closest("form")) || (actions && actions.parentNode.querySelector(":scope > .articles-card-form"));
       var placed = form ? agreementInForm(form) : actions ? placeAgreement(actions.parentNode, actions) : false;
       cc0Box.hidden = false;
+      drawWidget();
+      if (data && data.turnstile_required && sentToken) resetWidget();
       if (cc0Msg) {
+        // The button to press again, by its own words: "Save link", "Save change", "Restore this link"…
+        var button = form ? form.querySelector('button[type="submit"]')
+          : actions && actions.querySelector('[data-action="restore"], [data-action="bundle-restore"]');
+        var again = button && button.textContent ? "press \u201c" + button.textContent + "\u201d again." : "press it again.";
         cc0Msg.textContent = data && data.turnstile_required
-          ? "Please complete the check above, then press Save again."
-          : "Please agree to the licence above, then press Save again.";
+          ? "Please complete the check above, then " + again
+          : "Please agree to the licence above, then " + again;
       }
       cc0Box.scrollIntoView({ block: placed ? "nearest" : "center" });
       var tick = cc0Box.querySelector("#articles-cc0-box");
@@ -322,6 +369,15 @@
       if (msgEl) msgEl.textContent = "Saving…";
       var payload = {};
       for (var k in body) if (Object.prototype.hasOwnProperty.call(body, k)) payload[k] = body[k];
+      // The widget drawn and reset after a refusal, its fresh token not in yet: the check is not
+      // done, and the server would only refuse the save for it.
+      if (checkPending()) {
+        Array.prototype.forEach.call(buttons || [], function (b) { b.disabled = false; });
+        // The server asks for the licence first, so this does too.
+        var licence = cc0Box.querySelector("#articles-cc0-box");
+        askAgreement(licence && !licence.checked ? { cc0_required: true } : { turnstile_required: true }, msgEl, false);
+        return Promise.resolve();
+      }
       var extra = agreement();
       for (var j in extra) if (Object.prototype.hasOwnProperty.call(extra, j)) payload[j] = extra[j];
       return fetch(url, {
@@ -343,7 +399,7 @@
           return;
         }
         if (r.data && (r.data.cc0_required || r.data.turnstile_required)) {
-          askAgreement(r.data, msgEl);
+          askAgreement(r.data, msgEl, !!payload.turnstile_token);
           return;
         }
         if (hooks && hooks.onRefused && hooks.onRefused(r.res.status, r.data || {})) {

@@ -187,8 +187,18 @@ harness.env.ASSETS = {
 } as unknown as Env["ASSETS"];
 
 const runtimeFetch = globalThis.fetch;
-globalThis.fetch = (async (input: RequestInfo | URL) => {
-  throw new Error(`browser harness attempted an external fetch: ${String(input)}`);
+// Turnstile's siteverify, for the listeners given a secret (below), is answered here: a `tok-…`
+// token passes once and any token seen before fails, as Cloudflare's single-use tokens do.
+const TURNSTILE_SEEN = new Set<string>();
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const url = String(input instanceof Request ? input.url : input);
+  if (url === "https://challenges.cloudflare.com/turnstile/v0/siteverify") {
+    const token = new URLSearchParams(String(init?.body ?? "")).get("response") ?? "";
+    const ok = token.startsWith("tok-") && !TURNSTILE_SEEN.has(token);
+    TURNSTILE_SEEN.add(token);
+    return Response.json(ok ? { success: true } : { success: false, "error-codes": ["timeout-or-duplicate"] });
+  }
+  throw new Error(`browser harness attempted an external fetch: ${url}`);
 }) as typeof globalThis.fetch;
 
 // better-auth only answers in oauth mode, so sign-out (e2e/sign-out.spec.ts) gets
@@ -316,19 +326,29 @@ const builtServer = serve({ fetch: (request) => fetch(request, builtEnv), hostna
 });
 
 // The CC0 agreement with its Turnstile widget (e2e/articles.spec.ts, "the agreement in the form"):
-// a seventh loopback listener over the statements store, with a site key and no secret, so the
-// reader renders the widget and the server skips the check (articles-overlay.ts verifyTurnstile).
-// The spec answers the widget's script with a stub of its own; nothing leaves the machine.
+// a seventh loopback listener over the statements store, with a site key and a secret, so the
+// reader renders the widget and the server checks its token against the siteverify stand-in
+// above. The spec answers the widget's script with a stub of its own; nothing leaves the machine.
 const TURNSTILE_PORT = PORT + 6;
-const turnstileEnv: Env = { ...harness.env, TURNSTILE_SITE_KEY: "1x00000000000000000000e2e" };
+const turnstileEnv: Env = { ...harness.env, TURNSTILE_SITE_KEY: "1x00000000000000000000e2e", TURNSTILE_SECRET: "e2e-secret" };
 bindArticles(turnstileEnv, articlesStatementReaderFiles());
 const turnstileServer = serve({ fetch: (request) => fetch(request, turnstileEnv), hostname: HOST, port: TURNSTILE_PORT }, (info) => {
   console.log(`WikiLean turnstile browser harness listening on http://${HOST}:${info.port}`);
 });
 
+// The same for the bundle form (the agreement inside its fieldset): an eighth loopback listener
+// over the bundle store, with the site key and the secret.
+const BUNDLE_TURNSTILE_PORT = PORT + 7;
+const bundleTurnstileEnv: Env = { ...turnstileEnv };
+bindArticles(bundleTurnstileEnv, articlesBundleFiles());
+const bundleTurnstileServer = serve({ fetch: (request) => fetch(request, bundleTurnstileEnv), hostname: HOST, port: BUNDLE_TURNSTILE_PORT }, (info) => {
+  console.log(`WikiLean bundle turnstile browser harness listening on http://${HOST}:${info.port}`);
+});
+
 function shutdown(): void {
   oauthServer.close();
   turnstileServer.close();
+  bundleTurnstileServer.close();
   readerServer.close();
   bundleServer.close();
   statementsServer.close();

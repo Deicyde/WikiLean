@@ -921,7 +921,11 @@ describe("the reader shows the merge", () => {
     const res = await get(withKey.env, WIDGET_PATH, { user: "u-human" });
     const html = await res.text();
     expect(html).toContain('data-sitekey="0xSITEKEY"');
-    expect(html).toContain("https://challenges.cloudflare.com/turnstile/v0/api.js");
+    // Rendered explicitly by articles.js, which keeps the widget id reset and remove take: the
+    // loader is told so, and the container has no cf-turnstile class for it to draw by itself.
+    expect(html).toContain('<script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&amp;onload=wikileanTurnstileLoad" async defer></script>');
+    expect(html).toContain('<div class="articles-turnstile" data-sitekey="0xSITEKEY"></div>');
+    expect(html).not.toContain("cf-turnstile");
     // The policy widens by exactly that origin, and only on this page state.
     const csp = res.headers.get("Content-Security-Policy") ?? "";
     expect(csp).toContain("frame-src https://challenges.cloudflare.com");

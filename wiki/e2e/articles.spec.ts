@@ -2260,7 +2260,7 @@ test.describe("a statement-only article", () => {
     await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
     // Unticked: the server refuses, and the form says so beside the box and focuses it.
     await form.getByRole("button", { name: "Save link" }).click();
-    await expect(form.locator("#articles-cc0-msg")).toHaveText("Please agree to the licence above, then press Save again.");
+    await expect(form.locator("#articles-cc0-msg")).toHaveText("Please agree to the licence above, then press “Save link” again.");
     await expect(form.locator("#articles-cc0-box")).toBeFocused();
     await page.keyboard.press("Space");
     await form.getByRole("button", { name: "Save link" }).click();
@@ -2858,82 +2858,177 @@ test.describe("a statement-only article", () => {
 // ---- the agreement in the form, with its Turnstile widget (the fix pass of 2026-12-10) -----------
 //
 // The seventh harness listener (e2e/server.ts) is the statements store with a Turnstile site key
-// and no secret: the reader renders the widget and its script tag, and the server skips the check.
-// Cloudflare's script is answered here by a stand-in that renders the way the real one does — on
-// load, into each .cf-turnstile, a hidden cf-turnstile-response field — and counts its renders and
-// removals, so the move into the form can be watched. Nothing leaves the machine.
-test.describe("the agreement in the form, with its Turnstile widget", () => {
-  const TURNSTILE = `http://127.0.0.1:${Number.parseInt(process.env.WIKILEAN_E2E_PORT ?? "4173", 10) + 6}`;
-  test.use({ baseURL: TURNSTILE });
-  const SPROCKET = "/articles/1005/Sprocket_theorem";
-  const STUB = `(function () {
-  var n = 0;
-  window.__ts = { renders: 0, removes: 0, keys: [] };
+// and a secret: the reader renders the widget's container and its script tag, and the server
+// checks each token against the harness's siteverify stand-in, which passes a `tok-…` token once.
+// Cloudflare's script is answered here by a stand-in that follows the documented explicit API: it
+// draws nothing by itself, calls the script URL's onload callback, and render returns a widget id
+// that reset and remove must be given (anything else throws). Its widget is 300 px wide whatever
+// size it is asked for, the worst case for a narrow form. It counts its calls, so the moves can
+// be watched. Nothing leaves the machine.
+const TURNSTILE_STUB = (failFirst: boolean) => `(function () {
+  var pg = Math.random().toString(36).slice(2, 8), n = 0, ids = 0, widgets = {};
+  var ts = window.__ts = { renders: 0, removes: [], resets: [], keys: [], sizes: [], tokens: [] };
+  var issue = function (el) {
+    n++;
+    var tok = (${failFirst} && n === 1 ? "bad-" : "tok-") + pg + "-" + n;
+    ts.tokens.push(tok);
+    var field = el.querySelector('[name="cf-turnstile-response"]');
+    if (!field) { field = document.createElement("input"); field.type = "hidden"; field.name = "cf-turnstile-response"; el.appendChild(field); }
+    field.value = tok;
+  };
+  var widget = function (id) { if (typeof id !== "string" || !widgets[id]) throw new Error("not a widget id: " + id); return widgets[id]; };
   window.turnstile = {
     render: function (el, opts) {
-      n++; window.__ts.renders++;
-      window.__ts.keys.push((opts && opts.sitekey) || el.getAttribute("data-sitekey"));
+      if (typeof el === "string") el = document.querySelector(el);
+      var id = "w" + (++ids);
+      widgets[id] = el;
+      ts.renders++; ts.keys.push(opts && opts.sitekey); ts.sizes.push(opts && opts.size);
       el.textContent = "";
-      var field = document.createElement("input");
-      field.type = "hidden"; field.name = "cf-turnstile-response"; field.value = "stub-token-" + n;
-      el.appendChild(field);
-      el.appendChild(document.createTextNode("check " + n));
-      return "w" + n;
+      var box = document.createElement("div");
+      box.className = "ts-stub";
+      box.style.cssText = "width:300px;height:65px;box-sizing:border-box;border:1px solid #888";
+      box.textContent = "check " + ids;
+      el.appendChild(box);
+      issue(el);
+      return id;
     },
-    remove: function (el) { window.__ts.removes++; el.textContent = ""; }
+    // A reset clears the token; the fresh one comes once the person passes the check (solve).
+    reset: function (id) { ts.resets.push(id); var f = widget(id).querySelector('[name="cf-turnstile-response"]'); if (f) f.value = ""; ts.pending = id; },
+    remove: function (id) { ts.removes.push(id); var el = widget(id); delete widgets[id]; el.textContent = ""; }
   };
-  document.querySelectorAll(".cf-turnstile").forEach(function (el) { window.turnstile.render(el); });
+  ts.solve = function () { if (ts.pending) { issue(widgets[ts.pending]); ts.pending = null; } };
+  var cb = new URL(document.currentScript.src).searchParams.get("onload");
+  if (cb && typeof window[cb] === "function") window[cb]();
 })();`;
+type TurnstileCounts = { renders: number; removes: string[]; resets: string[]; keys: string[]; sizes: string[]; tokens: string[] };
+const turnstileCounts = (page: Page) => page.evaluate(() => {
+  const ts = (globalThis as unknown as { __ts: TurnstileCounts }).__ts;
+  return { renders: ts.renders, removes: ts.removes, resets: ts.resets, keys: ts.keys, sizes: ts.sizes, tokens: ts.tokens };
+});
+const routeTurnstile = async (page: Page, failFirst = false) => {
+  const scripts: string[] = [];
+  await page.route("https://challenges.cloudflare.com/**", (route) => {
+    scripts.push(route.request().url());
+    return route.fulfill({ status: 200, contentType: "text/javascript; charset=utf-8", body: TURNSTILE_STUB(failFirst) });
+  });
+  return scripts;
+};
+const E2E_PORT = Number.parseInt(process.env.WIKILEAN_E2E_PORT ?? "4173", 10);
 
-  test("the widget moves with the agreement into the form being saved, rendered afresh, and its token goes with the save", async ({ page }) => {
-    test.setTimeout(60_000);
-    await page.route("https://challenges.cloudflare.com/**", (route) =>
-      route.fulfill({ status: 200, contentType: "text/javascript; charset=utf-8", body: STUB }));
-    const errors = collectPageErrors(page);
-    const name = `Turnstile ${Date.now()} ${Math.random().toString(36).slice(2, 8)}`;
+test.describe("the agreement in the form, with its Turnstile widget", () => {
+  const TURNSTILE = `http://127.0.0.1:${E2E_PORT + 6}`;
+  test.use({ baseURL: TURNSTILE });
+  const SPROCKET = "/articles/1005/Sprocket_theorem";
+  const KEY = "1x00000000000000000000e2e";
+  const signIn = async (page: Page, label: string) => {
+    const name = `${label} ${Date.now()} ${Math.random().toString(36).slice(2, 8)}`;
     await page.goto(`/api/auth/dev-login?name=${encodeURIComponent(name)}&returnTo=${encodeURIComponent(SPROCKET)}`);
     await expect(page).toHaveURL(new RegExp(`${SPROCKET}$`));
+  };
+  const watchPosts = (page: Page) => {
     const posts: Array<Record<string, unknown>> = [];
     page.on("request", (request) => {
       if (request.method() === "POST" && new URL(request.url()).pathname === "/api/articles/tag") {
         posts.push(JSON.parse(request.postData() ?? "{}") as Record<string, unknown>);
       }
     });
-    const counts = () => page.evaluate(() => (globalThis as unknown as { __ts: { renders: number; removes: number; keys: string[] } }).__ts);
-    // Rendered once at load, where the server put it, hidden.
-    await expect.poll(async () => (await counts()).renders).toBe(1);
+    return posts;
+  };
+  const shownOf = (page: Page) => page.locator("section.atlr-pp:not([hidden])");
+  const openOn = async (page: Page, hex: string) => {
+    const shown = shownOf(page);
+    await page.locator(`#atlr-article mark.atl[data-p="${hex}"]`).click();
+    await expect(shown).toHaveAttribute("id", `atlr-pp-${hex}`);
+    await shown.locator("details.articles-act > summary").click();
+    return shown.locator(".articles-tag-form");
+  };
+
+  test("the widget moves with the agreement into the form being saved, rendered afresh, and its token goes with the save", async ({ page }) => {
+    test.setTimeout(60_000);
+    const scripts = await routeTurnstile(page);
+    const errors = collectPageErrors(page);
+    await signIn(page, "Turnstile");
+    const posts = watchPosts(page);
+    // Explicit rendering: the loader is asked not to draw by itself, and the container carries
+    // no cf-turnstile class for it to find. Nothing is drawn while the agreement is parked.
+    await expect.poll(() => scripts.length).toBe(1);
+    expect(scripts[0]).toBe("https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=wikileanTurnstileLoad");
+    await expect(page.locator(".cf-turnstile")).toHaveCount(0);
     await expect(page.locator("#articles-cc0")).toBeHidden();
-    const shown = page.locator("section.atlr-pp:not([hidden])");
-    const open = async (hex: string) => {
-      await page.locator(`#atlr-article mark.atl[data-p="${hex}"]`).click();
-      await expect(shown).toHaveAttribute("id", `atlr-pp-${hex}`);
-      await shown.locator("details.articles-act > summary").click();
-      return shown.locator(".articles-tag-form");
-    };
-    // Into the first form opened: removed where it was, rendered afresh in the form.
-    let form = await open("a1b2c3d4");
-    await expect(form.locator("#articles-cc0 .cf-turnstile")).toBeVisible();
-    expect(await counts()).toEqual({ renders: 2, removes: 1, keys: ["1x00000000000000000000e2e", "1x00000000000000000000e2e"] });
-    await expect(form.locator('[name="cf-turnstile-response"]')).toHaveValue("stub-token-2");
-    // And on into the next one: one widget on the page, always.
-    form = await open("b2c3d4e5");
-    await expect(form.locator("#articles-cc0 .cf-turnstile")).toBeVisible();
-    expect((await counts()).renders).toBe(3);
-    await expect(page.locator(".cf-turnstile")).toHaveCount(1);
+    expect((await turnstileCounts(page)).renders).toBe(0);
+    // Into the first form opened: drawn there. The reader's panel leaves the widget less than the
+    // 300 px a normal one takes, so it is asked for the compact one.
+    let form = await openOn(page, "a1b2c3d4");
+    await expect(form.locator("#articles-cc0 .articles-turnstile")).toBeVisible();
+    expect(await form.locator("#articles-cc0 .articles-turnstile").evaluate((w) => (w as unknown as { clientWidth: number }).clientWidth)).toBeLessThan(300);
+    expect(await turnstileCounts(page)).toMatchObject({ renders: 1, removes: [], keys: [KEY], sizes: ["compact"] });
+    // And on into the next one: removed by its id, drawn afresh; one widget on the page, always.
+    form = await openOn(page, "b2c3d4e5");
+    await expect(form.locator("#articles-cc0 .articles-turnstile")).toBeVisible();
+    const counts = await turnstileCounts(page);
+    expect(counts).toMatchObject({ renders: 2, removes: ["w1"], keys: [KEY, KEY] });
+    await expect(page.locator(".articles-turnstile")).toHaveCount(1);
     await expect(page.locator('[name="cf-turnstile-response"]')).toHaveCount(1);
     const decl = `Sprocket.turnstile_${Date.now()}`;
     await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
     await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
     await form.locator("#articles-cc0-box").check();
     await form.getByRole("button", { name: "Save link" }).click();
-    await expect(shown.locator(".articles-card.is-new .articles-decl")).toHaveText(decl);
+    await expect(shownOf(page).locator(".articles-card.is-new .articles-decl")).toHaveText(decl);
     // One save, with the licence and the token the widget in the form gave.
     expect(posts).toHaveLength(1);
-    expect(posts[0]).toMatchObject({ declaration: decl, library: "tauceti", relation: "exactMatch", cc0: true, turnstile_token: "stub-token-3" });
+    expect(posts[0]).toMatchObject({ declaration: decl, library: "tauceti", relation: "exactMatch", cc0: true, turnstile_token: counts.tokens[1] });
     // This listener shares the statements store's database: the link is taken off again.
-    await shown.locator(".articles-card.is-new").getByRole("button", { name: "Undo" }).click();
-    await expect(shown.locator(".articles-card.is-new")).toHaveCount(0);
+    await shownOf(page).locator(".articles-card.is-new").getByRole("button", { name: "Undo" }).click();
+    await expect(shownOf(page).locator(".articles-card.is-new")).toHaveCount(0);
     expect(errors).toEqual([]);
+  });
+
+  test("a refused token is never sent again: the widget is reset by its id, and the save goes through with a fresh token", async ({ page }) => {
+    test.setTimeout(60_000);
+    await routeTurnstile(page, true);
+    const errors = collectPageErrors(page);
+    await signIn(page, "Refused");
+    const posts = watchPosts(page);
+    const statuses: number[] = [];
+    page.on("response", (response) => {
+      if (response.request().method() === "POST" && new URL(response.url()).pathname === "/api/articles/tag") statuses.push(response.status());
+    });
+    const form = await openOn(page, "a1b2c3d4");
+    const decl = `Sprocket.refused_${Date.now()}`;
+    await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
+    await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+    await form.locator("#articles-cc0-box").check();
+    const field = form.locator('#articles-cc0 [name="cf-turnstile-response"]');
+    const first = await field.inputValue();
+    expect(first).toMatch(/^bad-/);
+    // The server refuses the token: the widget is reset, by the id render gave, and the spent
+    // token's field is emptied at once.
+    await form.getByRole("button", { name: "Save link" }).click();
+    await expect(form.locator("#articles-cc0-msg")).toHaveText("Please complete the check above, then press “Save link” again.");
+    expect(statuses).toEqual([403]);
+    expect((await turnstileCounts(page)).resets).toEqual(["w1"]);
+    await expect(field).toHaveValue("");
+    // Save before the fresh token is in: the person is asked for the check, and nothing is sent.
+    await form.getByRole("button", { name: "Save link" }).click();
+    await expect(form.locator("#articles-cc0-msg")).toHaveText("Please complete the check above, then press “Save link” again.");
+    expect(posts).toHaveLength(1);
+    // The check passes: the next Save carries the new token, and saves.
+    await page.evaluate(() => (globalThis as unknown as { __ts: { solve(): void } }).__ts.solve());
+    const fresh = await field.inputValue();
+    expect(fresh).toMatch(/^tok-/);
+    await form.getByRole("button", { name: "Save link" }).click();
+    await expect(shownOf(page).locator(".articles-card.is-new .articles-decl")).toHaveText(decl);
+    expect(statuses).toEqual([403, 200]);
+    expect(posts).toHaveLength(2);
+    expect(posts[0]).toMatchObject({ declaration: decl, cc0: true, turnstile_token: first });
+    expect(posts[1]).toMatchObject({ declaration: decl, cc0: true, turnstile_token: fresh });
+    expect(fresh).not.toBe(first);
+    expect((await turnstileCounts(page)).resets).toEqual(["w1"]);
+    await shownOf(page).locator(".articles-card.is-new").getByRole("button", { name: "Undo" }).click();
+    await expect(shownOf(page).locator(".articles-card.is-new")).toHaveCount(0);
+    // The one refusal is the only error the page saw.
+    expect(errors.filter((e) => !/status of 403|response 403: .*\/api\/articles\/tag$/.test(e))).toEqual([]);
   });
 });
 
