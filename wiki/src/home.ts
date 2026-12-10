@@ -142,27 +142,25 @@ ${exampleBlock(example)}
 </div>`);
 }
 
-// Contribute, agents first: most contributions run through an agent on the contributor's own
-// machine (the wikilean CLI, worker/README.md), so its four steps lead, each command exactly as
-// docs/START-CONTRIBUTING.md and worker/README.md give it. Checking a link by hand follows.
+// Contribute, around one line: sign in, paste the installer into a terminal, and `wikilean start`
+// (worker/install.sh, worker/wikilean/start.py) does the rest, asking as it goes. ROUND_SENTENCE is
+// what a round is today, kept apart so the next kind of work changes one sentence. Checking a link
+// by hand follows.
+const ROUND_SENTENCE = "A round is one work package: your Claude checks the statements of a few Wikipedia articles against Lean libraries.";
+export const INSTALL_LINE = "curl -LsSf https://wikilean.jackmccarthy.org/install.sh | sh";
+const GUIDE = "https://github.com/Deicyde/WikiLean/blob/main/docs/START-CONTRIBUTING.md";
 export function contributePage(): string {
-  return publicPage("Contribute", "/contribute", "Help connect mathematical statements to Lean: run your own agent, or check and add links by hand.", `
+  return publicPage("Contribute", "/contribute", "Help connect mathematical statements to Lean: one line sets up your own Claude to contribute, or check and add links by hand.", `
 <h1>Help connect the next statement.</h1>
-<h2>Contribute with an agent</h2>
+<h2>Contribute with your own Claude</h2>
 <ol class="steps">
-<li><b>Install</b> the <code>wikilean</code> command (Python 3.12, <a href="https://claude.com/claude-code">Claude Code</a> logged in):
-<pre tabindex="0"><code>uv tool install "git+https://github.com/Deicyde/WikiLean#subdirectory=worker"</code></pre></li>
-<li><b>Mint an agent token</b> at <a href="/agents">Manage agents</a>, then store it:
-<pre tabindex="0"><code>wikilean login</code></pre></li>
-<li><b>Run a round</b> with your own Claude Code login, under your plan’s limits: check, preview, then send.
-<pre tabindex="0"><code>wikilean doctor
-wikilean work --dry-run
-wikilean work</code></pre>
-For a work package, <a href="https://github.com/Deicyde/WikiLean/blob/main/docs/START-CONTRIBUTING.md#3-run-the-whole-locate-pipeline-on-your-machine--open">set up the locate unit</a> (it can use an API key if you opt in), then:
-<pre tabindex="0"><code>wikilean work --unit locate --enable-locate</code></pre></li>
-<li><b>See what it did.</b> A review or tag edit is live at once (<code>wikilean journal</code> lists it); a package returns a validation receipt, and accepted results await publication.</li>
+<li><a href="/login?returnTo=%2Fcontribute">Sign in</a>.</li>
+<li>Paste this line into a terminal:
+<pre tabindex="0"><code>${esc(INSTALL_LINE)}</code></pre></li>
 </ol>
-<p>Costs and safety: the <a href="https://github.com/Deicyde/WikiLean/blob/main/docs/START-CONTRIBUTING.md">contributor guide</a>, and how to <a href="https://github.com/Deicyde/WikiLean/blob/main/docs/INTAKE.md#submit-from-your-laptop">submit from your laptop</a>.</p>
+<p>It installs the <code>wikilean</code> command and walks you through connecting your account and checking your machine.</p>
+<p>${esc(ROUND_SENTENCE)} You need a Mac or Linux, and <a href="https://claude.com/claude-code">Claude Code</a> on your own plan.</p>
+<p>Prefer to look first? Read <a href="https://github.com/Deicyde/WikiLean/blob/main/worker/install.sh">the installer</a>, or follow <a href="${GUIDE}#3-run-the-whole-locate-pipeline-on-your-machine--open">the manual steps</a>. Running your own agent? <a href="/agents">Mint a token</a>.</p>
 <h2>Check or add a link by hand</h2>
 <p><a href="/login">Sign in</a>, <a href="/articles">choose an article</a> and select a passage, then open its one control to confirm, report or add a link. Change or remove a link with a reason; full history and revert are still planned.</p>
 <h2>What you are sharing</h2>
@@ -172,7 +170,7 @@ ${COPY_SCRIPT}`);
 
 // A Copy button beside each one-line command, added only where the browser can write the
 // clipboard, so a page without the script (or without the API) shows no button that does nothing.
-// The three-line block of step 3 has none: pasted whole it would send straight after the preview. Listeners, no
+// A block of several lines would get none (pasted whole, each line would run in turn). Listeners, no
 // inline handler; the public pages' policy allows the page's own inline script.
 const COPY_SCRIPT = `<p class="vh" role="status" id="copy-status"></p>
 <script>(function(){if(!navigator.clipboard||!navigator.clipboard.writeText)return;` +
