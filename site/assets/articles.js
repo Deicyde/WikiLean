@@ -816,7 +816,9 @@
           // Its controls: the row in the passage's control, or a card saved here in place.
           for (var up = box.parentNode; up && up !== passage; up = up.parentNode) if (up.tagName === "DETAILS") up.open = true;
           var row = box.closest(".articles-act-row") || box;
-          if (row.scrollIntoView) row.scrollIntoView({ block: "nearest" });
+          // The middle of the scroller, never its edge: at the top, the phone sheet's sticky header
+          // would cover the row.
+          if (row.scrollIntoView) row.scrollIntoView({ block: "center" });
           var change = box.querySelector('[data-action="change"]') || box.querySelector("button");
           if (change) change.focus();
         });

@@ -2889,6 +2889,16 @@ test.describe("a statement-only article", () => {
     await page.goto(`/api/auth/dev-login?name=${encodeURIComponent(name)}&returnTo=${encodeURIComponent(SPROCKET)}`);
     await expect(page).toHaveURL(new RegExp(`${SPROCKET}$`));
   };
+  // What the page shows at an element's centre, its top edge and its bottom edge: the element
+  // itself ("self"), or what covers it there.
+  const uncovered = (target: Locator) => target.evaluate((b) => {
+    const r = b.getBoundingClientRect();
+    const at = (y: number) => {
+      const hit = document.elementFromPoint(r.left + r.width / 2, y);
+      return hit && (hit === b || b.contains(hit)) ? "self" : hit ? String(hit.className || hit.tagName) : "nothing";
+    };
+    return [at(r.top + r.height / 2), at(r.top + 2), at(r.bottom - 2)];
+  });
 
   // Bob links a name as Close, with a note. Dana types the same name on the same passage and presses
   // Enter at once, before the lookup has said anything: nothing is sent, the line points to Bob's
@@ -2932,6 +2942,10 @@ test.describe("a statement-only article", () => {
       const change = panelPassage(dana).locator(".articles-act-row", { hasText: decl }).getByRole("button", { name: "Change" });
       await expect(change).toBeFocused();
       await expect(change).toBeInViewport();
+      // In view means seen: nothing (the phone sheet's sticky header) lies over the button, or over
+      // the name above it that says which link this is.
+      await expect.poll(() => uncovered(change)).toEqual(["self", "self", "self"]);
+      await expect.poll(() => uncovered(panelPassage(dana).locator(".articles-act-row", { hasText: decl }).locator(".articles-decl"))).toEqual(["self", "self", "self"]);
       // Bob's link, after a reload: Close, the note, and Bob's name.
       await dana.reload();
       await expect(panelPassage(dana)).toHaveAttribute("id", "atlr-pp-b2c3d4e5");
@@ -2976,6 +2990,40 @@ test.describe("a statement-only article", () => {
     await expect(panelPassage(dana).locator(".articles-removed .articles-decl", { hasText: decl })).toHaveCount(1);
     await other.close();
     await seedRemoval(page, math.pair_key, math.version, "Cleared by the test that added it.");
+  });
+
+  // The fourth review's S-1, for related links: three of them, and "its card" for the first focuses
+  // its Change where it is seen, under no sticky header, on a phone too.
+  test("\"its card\" for a link in the related fold focuses a Change nothing covers, at 1440 and 390", async ({ page, browser }) => {
+    test.setTimeout(150_000);
+    for (const width of [1440, 390]) {
+      const viewport = { width, height: width > 600 ? 900 : 844 };
+      await page.setViewportSize(viewport);
+      await signInAs(page, `Bob related ${width} ${Date.now()} ${Math.random().toString(36).slice(2, 8)}`);
+      const stamp = Date.now();
+      const decls = [0, 1, 2].map((i) => `Sprocket.ow_related_${stamp}_${width}_${i}`);
+      const seeded = [];
+      for (const decl of decls) seeded.push(await seedTag(page, "b2c3d4e5", decl, "tauceti", { relation: "relatedMatch" }));
+      const other = await browser.newContext({ viewport, baseURL: new URL(page.url()).origin });
+      const dana = await other.newPage();
+      const errors = collectPageErrors(dana);
+      await signInFresh(dana, `Dana related ${width}`);
+      const posts = watchAdds(dana);
+      const form = await ensureForm(dana, "b2c3d4e5");
+      await form.getByRole("combobox", { name: "Declaration" }).fill(decls[0]);
+      const libline = form.locator(".articles-tag-libline");
+      await expect(libline).toHaveText("Already linked here in TauCeti; change it from its card. · Another library");
+      await libline.getByRole("button", { name: "its card" }).click();
+      const row = panelPassage(dana).locator(".articles-act-row", { hasText: decls[0] });
+      const change = row.getByRole("button", { name: "Change" });
+      await expect(change).toBeFocused();
+      await expect.poll(() => uncovered(change)).toEqual(["self", "self", "self"]);
+      await expect.poll(() => uncovered(row.locator(".articles-decl"))).toEqual(["self", "self", "self"]);
+      expect(posts).toEqual([]);
+      expect(errors).toEqual([]);
+      await other.close();
+      for (const s of seeded) await seedRemoval(page, s.pair_key, s.version, "Cleared by the test that added it.");
+    }
   });
 
   // The race: Dana's form has looked the name up (nobody has linked it) and Dana has chosen its
