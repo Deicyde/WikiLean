@@ -58,7 +58,11 @@ describe("public entry pages", () => {
     for (const href of ["/login", "/agents", "/articles"]) expect(html).toContain(`href="${href}"`);
     expect(html).toContain("CC0 contribution agreement");
     expect(html).toContain('<a href="https://github.com/Deicyde/WikiLean/blob/main/docs/INTAKE.md#submit-from-your-laptop">submit from your laptop</a>');
-    expect(html).toContain("a package’s result comes back with a validation receipt, and accepted results await publication.");
+    // A review or tag round gets no receipt; only a work package's intake does (worker/README.md
+    // "What a round does", docs/START-CONTRIBUTING.md section 3).
+    expect(html).toContain("<b>See what it did.</b> A review or tag edit is live at once (<code>wikilean journal</code> lists it); " +
+      "a package returns a validation receipt, and accepted results await publication.");
+    expect(html).not.toContain("Get a receipt");
     expect(html).toContain("full history and revert are still planned");
     expect(html).toContain("CONTRIBUTING.md#data--research-notice");
   });
@@ -85,8 +89,16 @@ describe("public entry pages", () => {
     for (const href of ["/agents", "https://github.com/Deicyde/WikiLean/blob/main/docs/START-CONTRIBUTING.md"]) {
       expect(steps + main, href).toContain(`href="${href}"`);
     }
-    // About 150 visible words, commands and headings aside.
-    const words = main.replace(/<pre[^>]*>[\s\S]*?<\/pre>|<h[12]>[^<]*<\/h[12]>/g, " ").replace(/<[^>]+>/g, " ").split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w));
+    // A round's model call runs on the contributor's Claude Code login: the child gets no API key
+    // (worker/wikilean/model.py CLAUDE_ENV_KEYS); only the locate unit may keep one.
+    expect(steps).toContain("<b>Run a round</b> with your own Claude Code login, under your plan’s limits: check, preview, then send.");
+    expect(steps).toContain("For a work package (an API key works here too), set up the locate unit, then:");
+    expect(steps).not.toMatch(/plan or API key/);
+    // By hand: a passage's one control, whatever it is called on that passage (Add the first…,
+    // Confirm or report…), not a button only some passages have.
+    expect(main).toContain("select a passage, then open its one control to confirm, report or add a link.");
+    // About 150 visible words, commands, headings and the copy script aside.
+    const words = main.replace(/<pre[^>]*>[\s\S]*?<\/pre>|<h[12]>[^<]*<\/h[12]>|<script>[\s\S]*?<\/script>/g, " ").replace(/<[^>]+>/g, " ").split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w));
     expect(words.length).toBeLessThan(160);
   });
 });

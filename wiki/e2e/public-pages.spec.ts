@@ -98,3 +98,33 @@ test("Contribute leads with the agent path, keeps every link it had, and fits a 
     expect(await page.locator(`main a[href="${href}"]`).count(), href).toBeGreaterThan(0);
   }
 });
+
+// Review N11 (2026-12-10): on a phone a long command wraps inside its box, so none is cut off at
+// the edge with no sign that it scrolls, and each command has a Copy button that copies it whole.
+test("Contribute's commands wrap on a phone and each copies whole with its Copy button", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/contribute");
+  const blocks = page.locator("main pre");
+  await expect(blocks).toHaveCount(4);
+  for (let i = 0; i < 4; i++) {
+    const block = blocks.nth(i);
+    expect(await block.evaluate((el) => el.scrollWidth - el.clientWidth), `pre ${i}`).toBe(0);
+    const right = await block.evaluate((el) => (el as unknown as { getBoundingClientRect(): { right: number } }).getBoundingClientRect().right);
+    expect(right, `pre ${i}`).toBeLessThanOrEqual(390);
+  }
+  const copies = page.getByRole("button", { name: /^Copy: / });
+  await expect(copies).toHaveCount(4);
+  await expect(copies.first()).toHaveAccessibleName('Copy: uv tool install "git+https://github.com/Deicyde/WikiLean#subdirectory=worker"');
+  await expect(copies.nth(2)).toHaveAccessibleName("Copy: wikilean doctor …");
+  await copies.first().click();
+  await expect(copies.first()).toHaveText("Copied");
+  await expect(page.getByRole("status")).toHaveText("Copied to the clipboard.");
+  expect(await page.evaluate(() => (globalThis as unknown as { navigator: { clipboard: { readText(): Promise<string> } } }).navigator.clipboard.readText()))
+    .toBe('uv tool install "git+https://github.com/Deicyde/WikiLean#subdirectory=worker"');
+  await copies.nth(2).click();
+  expect(await page.evaluate(() => (globalThis as unknown as { navigator: { clipboard: { readText(): Promise<string> } } }).navigator.clipboard.readText()))
+    .toBe("wikilean doctor\nwikilean work --dry-run\nwikilean work");
+  // Nothing scrolls sideways, buttons and all.
+  expect(await page.locator("html").evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+});

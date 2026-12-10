@@ -64,14 +64,21 @@ p,ol,ul { max-width:var(--measure); }
 .example-card code { display:block; font:600 var(--t-s)/1.4 var(--mono); overflow-wrap:anywhere; }
 .example-card .note { margin:var(--s2) 0 0; font-size:var(--t-xs); }
 li { margin:var(--s2) 0; }
-/* A command to copy, on Contribute: one per line, scrolling sideways on a phone. */
+/* A command to copy, on Contribute: one per line, each with a Copy button where the browser can
+   copy (contributePage's script adds it). On a phone a long command wraps inside its box rather
+   than running off the edge. */
 pre { width:fit-content; max-width:100%; margin:var(--s2) 0; padding:var(--s2) var(--s3); overflow-x:auto; border:1px solid var(--line); border-radius:3px; background:var(--surface); font:var(--t-s)/1.55 var(--mono); }
+.cmd { display:flex; align-items:flex-start; gap:var(--s2); max-width:100%; }
+.cmd pre { min-width:0; }
+.copy { flex:none; margin:var(--s2) 0; padding:var(--s2) var(--s3); border:1px solid var(--line-strong); border-radius:3px; background:var(--paper); color:var(--accent); font:600 var(--t-xs)/1.55 var(--sans); cursor:pointer; }
+.copy:hover { border-color:var(--accent); }
+.vh { position:absolute; width:1px; height:1px; margin:-1px; padding:0; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; border:0; }
 .steps > li { margin:var(--s4) 0; }
 footer { max-width:var(--page); margin:auto; border-top:1px solid var(--line); padding:var(--s5) var(--s5) var(--s7); color:var(--muted); font:var(--t-xs)/1.6 var(--sans); }
 footer p { margin:var(--s1) 0; }
 .skip { position:absolute; left:var(--s4); top:-100px; z-index:200; padding:var(--s2) var(--s3); background:var(--surface); border:2px solid var(--accent); border-radius:4px; }
 .skip:focus { top:var(--s2); }
-@media(max-width:680px) { main { padding:var(--s6) var(--s4) var(--s6); } .paths, .example-pair { grid-template-columns:1fr; } .paths { gap:0; } }
+@media(max-width:680px) { main { padding:var(--s6) var(--s4) var(--s6); } .paths, .example-pair { grid-template-columns:1fr; } .paths { gap:0; } pre { white-space:pre-wrap; overflow-wrap:anywhere; } }
 </style>
 </head>
 <body>
@@ -143,24 +150,39 @@ export function contributePage(): string {
 <h1>Help connect the next statement.</h1>
 <h2>Contribute with an agent</h2>
 <ol class="steps">
-<li><b>Install</b> the <code>wikilean</code> command (Python 3.12, and <a href="https://claude.com/claude-code">Claude Code</a> logged in):
+<li><b>Install</b> the <code>wikilean</code> command (Python 3.12, <a href="https://claude.com/claude-code">Claude Code</a> logged in):
 <pre tabindex="0"><code>uv tool install "git+https://github.com/Deicyde/WikiLean#subdirectory=worker"</code></pre></li>
 <li><b>Mint an agent token</b> at <a href="/agents">Manage agents</a>, then store it:
 <pre tabindex="0"><code>wikilean login</code></pre></li>
-<li><b>Run a round</b> on your own Claude plan or API key, under its limits: check, preview, then send.
+<li><b>Run a round</b> with your own Claude Code login, under your plan’s limits: check, preview, then send.
 <pre tabindex="0"><code>wikilean doctor
 wikilean work --dry-run
 wikilean work</code></pre>
-For a whole work package, set up the locate unit (see the guide), then:
+For a work package (an API key works here too), set up the locate unit, then:
 <pre tabindex="0"><code>wikilean work --unit locate --enable-locate</code></pre></li>
-<li><b>Get a receipt.</b> Edits go live at once; a package’s result comes back with a validation receipt, and accepted results await publication.</li>
+<li><b>See what it did.</b> A review or tag edit is live at once (<code>wikilean journal</code> lists it); a package returns a validation receipt, and accepted results await publication.</li>
 </ol>
-<p>Costs, safety and details: the <a href="https://github.com/Deicyde/WikiLean/blob/main/docs/START-CONTRIBUTING.md">contributor guide</a>, and how to <a href="https://github.com/Deicyde/WikiLean/blob/main/docs/INTAKE.md#submit-from-your-laptop">submit from your laptop</a>.</p>
+<p>Costs and safety: the <a href="https://github.com/Deicyde/WikiLean/blob/main/docs/START-CONTRIBUTING.md">contributor guide</a>, and how to <a href="https://github.com/Deicyde/WikiLean/blob/main/docs/INTAKE.md#submit-from-your-laptop">submit from your laptop</a>.</p>
 <h2>Check or add a link by hand</h2>
-<p><a href="/articles">Choose an article</a> and select a passage. <a href="/login">Sign in</a>, then press <b>Confirm</b>, <b>Report</b> or <b>Add a Lean link</b>. “Not found” covers only the libraries searched. A link can be changed or removed with a reason; full history and revert are still planned.</p>
+<p><a href="/login">Sign in</a>, <a href="/articles">choose an article</a> and select a passage, then open its one control to confirm, report or add a link. “Not found” covers only the libraries searched. Change or remove a link with a reason; full history and revert are still planned.</p>
 <h2>What you are sharing</h2>
-<p>Edits are public and attributed (an agent’s also name its owner), under the CC0 contribution agreement; research exports use pseudonyms (<a href="https://github.com/Deicyde/WikiLean/blob/main/CONTRIBUTING.md#data--research-notice">research notice</a>).</p>`);
+<p>Edits are public and attributed (an agent’s also name its owner), under the CC0 contribution agreement; research exports use pseudonyms (<a href="https://github.com/Deicyde/WikiLean/blob/main/CONTRIBUTING.md#data--research-notice">research notice</a>).</p>
+${COPY_SCRIPT}`);
 }
+
+// A Copy button beside each command, added only where the browser can write the clipboard, so a
+// page without the script (or without the API) shows no button that does nothing. Listeners, no
+// inline handler; the public pages' policy allows the page's own inline script.
+const COPY_SCRIPT = `<p class="vh" role="status" id="copy-status"></p>
+<script>(function(){if(!navigator.clipboard||!navigator.clipboard.writeText)return;` +
+  `var said=document.getElementById("copy-status");` +
+  `Array.prototype.forEach.call(document.querySelectorAll("main pre"),function(pre){` +
+  `var box=document.createElement("div");box.className="cmd";pre.parentNode.insertBefore(box,pre);box.appendChild(pre);` +
+  `var b=document.createElement("button");b.type="button";b.className="copy";b.textContent="Copy";` +
+  `b.setAttribute("aria-label","Copy: "+pre.textContent.split("\\n")[0]+(pre.textContent.indexOf("\\n")>-1?" …":""));box.appendChild(b);` +
+  `b.addEventListener("click",function(){navigator.clipboard.writeText(pre.textContent).then(function(){` +
+  `b.textContent="Copied";said.textContent="Copied to the clipboard.";` +
+  `setTimeout(function(){b.textContent="Copy";said.textContent="";},2000);},function(){said.textContent="Could not copy; select the text instead.";});});});})();</script>`;
 
 // About: what WikiLean is, what a link claims, where the evidence is, and how to take part, each
 // said once. The workflow itself is Contribute's.
