@@ -67,9 +67,11 @@ time; a pass past 150 s is killed) and the last outcome, which
 Workers Builds as `wikilean-intake`: root directory `/site/ops/intake-container/`, build
 command `npm ci`, deploy command `npx wrangler deploy`, build watch paths: include
 `site/ops/intake-container/*`, exclude empty (the syntax Cloudflare documents; the
-README quotes it), non-production branch builds off. Put the secret `PIPELINE_TOKEN` (Worker → Settings →
-Variables and Secrets, or `npx wrangler secret put PIPELINE_TOKEN --name
-wikilean-intake` at the prompt). Check `/health` shows `"last_outcome": "ok"`.
+README quotes it), and under Branch control clear **Enable Preview Builds** (Cloudflare:
+"When enabled, every push to a branch that is not your production branch triggers a
+preview build"). Put the secret `PIPELINE_TOKEN` (Worker → Settings → Variables and
+Secrets, or `npx wrangler secret put PIPELINE_TOKEN --name wikilean-intake` at the
+prompt). Check `/health` shows `"last_outcome": "ok"`.
 
 **Cutover.** Keep the ffmain cron and `intake-validator.yml` until the Cloudflare
 validator has validated a real submission (a non-idle `"state"` line in its logs and

@@ -93,7 +93,9 @@ the Durable Object's back, until the object goes idle.
    - deploy command `npx wrangler deploy`;
    - Settings → Build → Build watch paths: include paths `site/ops/intake-container/*`,
      exclude paths empty;
-   - Settings → Build → Branch control: builds for non-production branches **off**.
+   - Settings → Build → Branch control: clear **Enable Preview Builds** (Cloudflare:
+     "When enabled, every push to a branch that is not your production branch triggers a
+     preview build").
 
    The syntax is Cloudflare's own (read 2026-12-10). The root directory follows
    [Advanced setups](https://developers.cloudflare.com/workers/ci-cd/builds/advanced-setups/#monorepos):
