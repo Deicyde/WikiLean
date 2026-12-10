@@ -2783,6 +2783,8 @@ test.describe("a statement-only article", () => {
       await expect(picker).toHaveValue("tauceti");
       await expect(picker).toBeFocused();
       await expect(libline.getByRole("button", { name: "Another library" })).toBeHidden();
+      // The line keeps what it said, without the separator the button took with it.
+      await expect(libline).toHaveText("In TauCeti", { useInnerText: true });
       await picker.selectOption("mathlib");
       const before = posts.length;
       await form.getByRole("button", { name: "Save link" }).click();
