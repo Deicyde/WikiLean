@@ -1896,6 +1896,13 @@ test.describe("the article reader", () => {
       strokeFoot: Math.max(...[1, 2, 3, 4].map((d) => share(img.height - d, (px) => near(px, stroke, 90)))),
       // The rows between the formula's top and its foot, past the text's own band, carry no stroke.
       strokeMiddle: Math.max(...Array.from({ length: Math.max(0, img.height - 12) }, (_, i) => share(i + 6, (px) => near(px, stroke, 40)))),
+      // The mean colour of the rows between the top and the foot: the wash and the glyphs.
+      mean: (() => {
+        const sum = [0, 0, 0];
+        let n = 0;
+        for (let y = 6; y < img.height - 6; y++) for (const px of row(y)) { sum[0] += px[0]; sum[1] += px[1]; sum[2] += px[2]; n++; }
+        return sum.map((v) => v / Math.max(n, 1));
+      })(),
     };
   }
 
@@ -1915,6 +1922,7 @@ test.describe("the article reader", () => {
       const proseHeight = (await prose.boundingBox())!.height;
       for (const [hex, block] of [["9a01c0de", false], ["9a02c0de", true]] as const) {
         for (const status of width === 1440 && scheme === "light" ? STATUSES : ["statement_only"]) {
+          let unselected: number[] = [];
           for (const selected of [false, true]) {
             await page.locator(`#atlr-article mark.atl[data-p="${hex}"]`).evaluateAll((marks, st) => {
               for (const m of marks) (m as unknown as { setAttribute(a: string, v: string): void }).setAttribute("data-status", st);
@@ -1932,6 +1940,10 @@ test.describe("the article reader", () => {
             expect(m.bareTop, label).toBeLessThan(0.02);
             expect(m.strokeFoot, label).toBeGreaterThan(0.3);
             expect(m.strokeMiddle, label).toBeLessThan(0.3);
+            // Selected, the formula's own wash deepens as the text's does: its box is not the
+            // unselected one's.
+            if (!selected) unselected = m.mean;
+            else expect(m.mean.reduce((d, v, i) => d + Math.abs(v - unselected[i]), 0), label).toBeGreaterThan(4);
             if (selected && width > 600) {
               // The margin bar runs from the formula's top to its foot.
               const bar = (await page.locator("#atlr-mbar").boundingBox())!;
@@ -2351,18 +2363,41 @@ test.describe("a statement-only article", () => {
       await expect(form.locator(".articles-tag-libline")).toHaveText("Indexed in Aesop.Sprocket, which no library here claims: choose its library.");
       await expect(form.getByLabel("Library", { exact: true })).toBeVisible();
       await expect(form.getByLabel("Library", { exact: true })).toHaveValue("");
-      // A name with the characters a page must escape is text, never markup.
+      // Nested module roots: the longest root that holds a module names its library
+      // (worker/wikilean/store.py module_library). The fixture universe nests none, so one
+      // library here, listed after Mathlib, is given a root inside Mathlib's, as a universe may.
+      await form.locator('select[name="library"] option[value="tauceti"]').evaluate((option) => {
+        (option as unknown as { setAttribute(a: string, v: string): void }).setAttribute("data-roots", "TauCeti Mathlib.Mechanics");
+      });
+      await field.fill("");
+      await page.keyboard.type("Sprocket.balanced_cog_f");
+      await expect(list.getByRole("option")).toHaveText(["Sprocket.balanced_cog_finiteTauCeti"]);
+      await page.keyboard.press("ArrowDown");
+      await page.keyboard.press("Enter");
+      await expect(form.locator(".articles-tag-libline")).toHaveText("In TauCeti · Mathlib.Mechanics.Sprocket");
+      await form.locator('select[name="library"] option[value="tauceti"]').evaluate((option) => {
+        (option as unknown as { setAttribute(a: string, v: string): void }).setAttribute("data-roots", "TauCeti");
+      });
+      // A name with the characters a page must escape is text, never markup: a real tag in a
+      // valid Lean name's shape stays its characters, and no element is made of it.
+      await field.fill("");
+      await page.keyboard.type("Sprocket.<im");
+      await expect(list.locator("code")).toHaveText(["Sprocket.<img/src/onerror=x>"]);
+      await expect(list.locator("img")).toHaveCount(0);
       await field.fill("");
       await page.keyboard.type("Sprocket.«odd");
       await expect(list.locator("code")).toHaveText(['Sprocket.«odd<&"cog»']);
       await expect(list.locator("li *:not(code):not(span):not(b)")).toHaveCount(0);
-      // Esc closes the list first, then the form.
+      // Esc closes the list first, then the form, and only the form: the passage stays selected
+      // (the reader's own Esc, back to the list, waits for the next press).
       await page.keyboard.press("Escape");
       await expect(list).toBeHidden();
       await expect(form).toBeVisible();
       await page.keyboard.press("Escape");
       await expect(panelPassage(page).locator("details.articles-act")).not.toHaveAttribute("open", "");
       await expect(panelPassage(page).locator("details.articles-act > summary")).toBeFocused();
+      await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-b2c3d4e5");
+      await expect(page.locator("#atlr-index")).toBeHidden();
       expect(errors).toEqual([]);
     }
   });

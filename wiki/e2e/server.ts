@@ -33,7 +33,8 @@ const SOURCE_ASSETS = new Map<string, { path: string; contentType: string }>([
 // build-suffix-index.ts): whole names by prefix shard, and the same names by their last segment.
 // The "Add a Lean link" form suggests from it (e2e/articles.spec.ts). Every name is invented;
 // one is also on the Gadget's page under another library, one is in a module no library of the
-// fixture universe claims, and one carries the characters a page must escape.
+// fixture universe claims, and two carry the characters a page must escape (one of them a real
+// tag, in a valid Lean name's shape, which only markup written as text keeps inert).
 const DECL_FIXTURE: Array<[string, string]> = [
   ["Gadget.connected", "TauCeti.Gadget.Basic"],
   ["Gadget.connected_iff", "Mathlib.Combinatorics.Widget.Gadget"],
@@ -42,6 +43,7 @@ const DECL_FIXTURE: Array<[string, string]> = [
   ["Sprocket.cog_weight_eq", "Batteries.Mechanics.Sprocket"],
   ["Sprocket.ghost_cog", "Aesop.Sprocket"],
   ["Sprocket.«odd<&\"cog»", "Mathlib.Mechanics.Sprocket"],
+  ["Sprocket.<img/src/onerror=x>", "Mathlib.Mechanics.Sprocket"],
   ["Sprocket.cog_ℵ₀", "Mathlib.Mechanics.Sprocket"],
 ].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)) as Array<[string, string]>;
 const shardKeyOf = (s: string, len: number) =>
