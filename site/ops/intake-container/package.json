@@ -1,0 +1,21 @@
+{
+  "name": "wikilean-intake",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "test:ci": "npm run typecheck && npm test",
+    "test:e2e": "node --experimental-strip-types e2e/run.ts"
+  },
+  "dependencies": {
+    "@cloudflare/containers": "0.3.7"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261201.1",
+    "@types/node": "22.20.7",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2",
+    "wrangler": "4.172.1"
+  }
+}

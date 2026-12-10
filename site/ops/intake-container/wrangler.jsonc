@@ -1,0 +1,29 @@
+// wikilean-intake: the intake validator as a Cloudflare Container (README.md).
+// Built and deployed by Workers Builds from this directory (root directory
+// site/ops/intake-container, deploy command `npx wrangler deploy`). Not the site's
+// Worker: wiki/wrangler.jsonc and its promoter are untouched by this one.
+//
+// Secret, set once and never written here (docs/SECRETS.md):
+//   PIPELINE_TOKEN   npx wrangler secret put PIPELINE_TOKEN --name wikilean-intake
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "wikilean-intake",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-07",
+  "workers_dev": true,
+  "triggers": { "crons": ["* * * * *"] },
+  "containers": [
+    {
+      "class_name": "IntakeValidator",
+      "image": "./Dockerfile",
+      "instance_type": "basic",
+      "max_instances": 1
+    }
+  ],
+  "durable_objects": {
+    "bindings": [{ "name": "VALIDATOR", "class_name": "IntakeValidator" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["IntakeValidator"] }],
+  "observability": { "enabled": true },
+  "vars": { "WIKILEAN_BASE_URL": "https://wikilean.jackmccarthy.org" }
+}

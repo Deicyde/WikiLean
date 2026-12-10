@@ -116,6 +116,123 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # The intake validator's Cloudflare Container (site/ops/intake-container/README.md):
+  # its Worker's unit tests and the pin test, hermetic, on every run.
+  intake-container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: site/ops/intake-container
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: site/ops/intake-container/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck and test the Worker
+        run: npm run test:ci
+
+  # Whether this run touches what the intake image is built from, or what its e2e runs
+  # against. The image build pulls base images and fetches VALIDATOR_COMMIT from GitHub,
+  # so it runs only then.
+  intake-image-changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+
+      - name: Diff against the base
+        id: diff
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          case "$EVENT_NAME" in
+            pull_request) base=$PR_BASE_SHA ;;
+            push) base=$PUSH_BEFORE_SHA ;;
+            *) base= ;;
+          esac
+          # No usable base (a manual run, a new branch, a rewritten history): build.
+          if [[ ! "$base" =~ ^[0-9a-f]{40}$ || "$base" =~ ^0+$ ]] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            echo "No usable base (${base:-none}); building the image."
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # The image's inputs, then the e2e's: the harness, the API it serves, its
+          # fixture and its locked dependencies.
+          changed=$(git diff --name-only "$base" HEAD -- \
+            site/ops/intake-container .github/intake-validator \
+            .github/workflows/intake-validator.yml .github/workflows/ci.yml \
+            wiki/e2e wiki/src/submissions.ts wiki/src/agents.ts wiki/test/helpers \
+            wiki/migrations wiki/package.json wiki/package-lock.json \
+            scripts/pipeline/fixtures/recordset)
+          if [[ -n "$changed" ]]; then
+            printf 'Changed since %s:\n%s\n' "$base" "$changed"
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Nothing the intake image or its e2e uses changed since $base."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # The image, and the image against wiki/'s loopback harness. Required whenever it runs.
+  intake-image:
+    needs: intake-image-changes
+    if: needs.intake-image-changes.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+    defaults:
+      run:
+        working-directory: site/ops/intake-container
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: wiki/package-lock.json
+
+      - name: Install dependencies
+        run: |
+          npm ci --prefix ../../../wiki
+          python -m pip install --no-deps --require-hashes --requirement requirements.txt
+
+      - name: Build the image
+        run: docker build -t wikilean-intake:ci .
+
+      - name: Run the image against the loopback harness
+        run: npm run test:e2e -- --base-url http://127.0.0.1:4273 --image wikilean-intake:ci --engine docker --python python
+
   attribution:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -139,7 +256,7 @@ jobs:
 
   required:
     if: always()
-    needs: [worker, python, browser, attribution]
+    needs: [worker, python, browser, intake-container, intake-image-changes, intake-image, attribution]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -148,10 +265,20 @@ jobs:
           WORKER_RESULT: ${{ needs.worker.result }}
           PYTHON_RESULT: ${{ needs.python.result }}
           BROWSER_RESULT: ${{ needs.browser.result }}
+          INTAKE_CONTAINER_RESULT: ${{ needs.intake-container.result }}
+          INTAKE_CHANGES_RESULT: ${{ needs.intake-image-changes.result }}
+          INTAKE_IMAGE_CHANGED: ${{ needs.intake-image-changes.outputs.changed }}
+          INTAKE_IMAGE_RESULT: ${{ needs.intake-image.result }}
           ATTRIBUTION_RESULT: ${{ needs.attribution.result }}
         run: |
-          if [[ "$WORKER_RESULT" != "success" || "$PYTHON_RESULT" != "success" || "$BROWSER_RESULT" != "success" || "$ATTRIBUTION_RESULT" != "success" ]]; then
-            echo "Required CI failed: worker=$WORKER_RESULT python=$PYTHON_RESULT browser=$BROWSER_RESULT attribution=$ATTRIBUTION_RESULT"
+          # intake-image may be skipped only when the diff step ran and found nothing to build.
+          intake_image=$INTAKE_IMAGE_RESULT
+          if [[ "$INTAKE_CHANGES_RESULT" == "success" && "$INTAKE_IMAGE_CHANGED" == "false" && "$INTAKE_IMAGE_RESULT" == "skipped" ]]; then
+            intake_image=success
+          fi
+          summary="worker=$WORKER_RESULT python=$PYTHON_RESULT browser=$BROWSER_RESULT intake-container=$INTAKE_CONTAINER_RESULT intake-image-changes=$INTAKE_CHANGES_RESULT intake-image=$INTAKE_IMAGE_RESULT attribution=$ATTRIBUTION_RESULT"
+          if [[ "$WORKER_RESULT" != "success" || "$PYTHON_RESULT" != "success" || "$BROWSER_RESULT" != "success" || "$INTAKE_CONTAINER_RESULT" != "success" || "$INTAKE_CHANGES_RESULT" != "success" || "$intake_image" != "success" || "$ATTRIBUTION_RESULT" != "success" ]]; then
+            echo "Required CI failed: $summary"
             exit 1
           fi
-          echo "Required CI passed: worker=$WORKER_RESULT python=$PYTHON_RESULT browser=$BROWSER_RESULT attribution=$ATTRIBUTION_RESULT"
+          echo "Required CI passed: $summary"

@@ -138,7 +138,9 @@ it), it runs `--once` in a loop for about four minutes, on a clean checkout of t
 workflow's pinned `VALIDATOR_COMMIT`, under CPython 3.12 with the hash-pinned
 dependencies in `.github/intake-validator/requirements.txt`. A merge to `main`
 does not change what intake accepts; moving the pin is a reviewed change to the
-workflow. It is not a contributor agent and must never run through an LLM or an
+workflow and to `site/ops/intake-container/VALIDATOR_COMMIT`, the copy the Cloudflare
+Container validator builds from (`docs/OPERATIONS.md`, "The intake validator on
+Cloudflare"), which is to replace the workflow and the ffmain cron after its cutover. It is not a contributor agent and must never run through an LLM or an
 agent tool shell. It reads `PIPELINE_TOKEN` from the repository's Actions secret,
 in the validation step only; that token is never issued to contributor laptops.
 Overlapping or cancelled runs are safe: a job is leased, and a lease that is not

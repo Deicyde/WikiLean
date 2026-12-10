@@ -45,7 +45,7 @@ secrets — a Turnstile **site** key is public by design (it is in the page's HT
 
 | Name | Holder | Scope / power | Consumers | Rotation | Expiry |
 |---|---|---|---|---|---|
-| `PIPELINE_TOKEN` | Jack (Cloudflare account); copies below | Full `bot` role: PUT/POST articles, decide proposals, `/api/work`, `/api/runs`, `/api/admin/revert-run`, `/api/research/export.jsonl`, `/api/articles/feedback/export`, `/api/queue`, the private submission validator claim/download/verdict routes | supervised intake validator on ffmain (private environment), nightly host (`wiki/.dev.vars`), Actions secret `PIPELINE_TOKEN` (backup job, poller as `WIKILEAN_API_TOKEN`) | [Rotation](#rotating-a-worker-secret-without-bypassing-the-promoter), then update every copy (step 5 there). Emergency: the kill switch below | none (static); last set 2026-06-10/11 (ROADMAP) |
+| `PIPELINE_TOKEN` | Jack (Cloudflare account); copies below | Full `bot` role: PUT/POST articles, decide proposals, `/api/work`, `/api/runs`, `/api/admin/revert-run`, `/api/research/export.jsonl`, `/api/articles/feedback/export`, `/api/queue`, the private submission validator claim/download/verdict routes | supervised intake validator on ffmain (private environment), nightly host (`wiki/.dev.vars`), Actions secret `PIPELINE_TOKEN` (backup job, poller as `WIKILEAN_API_TOKEN`), the intake validator's Worker `wikilean-intake` ([below](#the-intake-validators-worker-wikilean-intake)) | [Rotation](#rotating-a-worker-secret-without-bypassing-the-promoter), then update every copy (step 5 there). Emergency: the kill switch below | none (static); last set 2026-06-10/11 (ROADMAP) |
 | `RESEARCH_EXPORT_SALT` | Jack | Salt for the pseudonyms of the research export and the formalization feedback export (`security.ts researchExportSalt`; the feedback ones are domain-separated) | Worker only | Setting or changing it re-keys every pseudonym once. Unset, the salt falls back to `PIPELINE_TOKEN` | not set yet |
 | `BETTER_AUTH_SECRET` | Jack | Signs every better-auth session cookie | Worker only | Rotation signs everyone out | unknown; rotation pending (P0 3) |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | GitHub OAuth app owner (wiki login) | Identity only (`read:user`, `user:email`, `auth.ts`) | Worker login | Generate a new client secret in the OAuth app, put it, then delete the old one in GitHub | GitHub OAuth client secrets do not expire |
@@ -67,6 +67,16 @@ cd wiki && npx wrangler d1 execute wikilean --remote \
   --command "UPDATE users SET role = 'blocked' WHERE id = 'pipeline'"
 # undo: ... SET role = 'bot' WHERE id = 'pipeline'
 ```
+
+### The intake validator's Worker (`wikilean-intake`)
+
+A separate Worker (`site/ops/intake-container/`), not the site's: it deploys through
+Workers Builds, outside the release promoter, so `wrangler secret put` is the normal way
+to set its secret there and deploys only that Worker.
+
+| Name | Holder | Scope / power | Consumers | Rotation | Expiry |
+|---|---|---|---|---|---|
+| `PIPELINE_TOKEN` | Jack (Cloudflare account) | The site Worker's bearer (above), full `bot` role; this Worker uses only the private submission validator claim/download/verdict routes | `wikilean-intake`'s Durable Object, which passes it to the validation container as an environment variable at start; never in `wrangler.jsonc`, the image, `/health` or a log | With the site Worker's secret (step 5 below): Worker → Settings → Variables and Secrets, or `npx wrangler secret put PIPELINE_TOKEN --name wikilean-intake < ~/.wikilean-rotate.tmp` | as the site Worker's |
 
 ## Credentials the Worker stores
 
@@ -144,8 +154,10 @@ version-only path instead; it rides the next reviewed promotion:
 5. For `PIPELINE_TOKEN`, switch the consumers right after the promotion, between
    nightly runs (the nightly starts 03:20 host time; the poller runs every few
    hours): `gh secret set PIPELINE_TOKEN --repo Deicyde/WikiLean < ~/.wikilean-rotate.tmp`,
-   then replace the `PIPELINE_TOKEN=` line in `wiki/.dev.vars` on the nightly host
-   with an editor, then `rm ~/.wikilean-rotate.tmp`. Set `RESEARCH_EXPORT_SALT`
+   then `npx wrangler secret put PIPELINE_TOKEN --name wikilean-intake < ~/.wikilean-rotate.tmp`
+   (the intake validator's own Worker; this deploys only it), then replace the
+   `PIPELINE_TOKEN=` line in `wiki/.dev.vars` on the nightly host with an editor, then
+   `rm ~/.wikilean-rotate.tmp`. Set `RESEARCH_EXPORT_SALT`
    first (once, same procedure) so research and formalization-feedback pseudonyms do not change
    with the bearer.
 6. Record the date in the [expiry register](#expiry-register).
