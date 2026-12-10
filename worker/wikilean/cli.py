@@ -192,7 +192,10 @@ def _work(args, config: Config) -> int:
     site = Site(config.base_url, stored.token if stored else None)
     if args.loop:
         return run_loop(site, config, options, rounds=args.rounds)
-    return run_round(site, config, options).code
+    outcome = run_round(site, config, options)
+    if outcome.summary:
+        print(f"[{outcome.unit or 'round'}] {outcome.summary}")
+    return outcome.code
 
 
 def _dashboard(config: Config) -> int:
