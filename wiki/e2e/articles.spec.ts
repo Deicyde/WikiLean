@@ -1884,7 +1884,9 @@ test.describe("the article reader", () => {
       return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, lines, isBlock,
         st: g.getComputedStyle(mark).getPropertyValue("--st"), ground: g.getComputedStyle(article).backgroundColor };
     }, block);
-    const top = Math.ceil(geo.top), bottom = Math.floor(geo.bottom), left = Math.ceil(geo.left) + 2, right = Math.floor(geo.right) - 2;
+    // The clip runs to the pixel row the box's foot falls in: with fallback math fonts a formula's box
+    // can end part-way through a pixel, and its stroke is painted on that row.
+    const top = Math.ceil(geo.top), bottom = Math.ceil(geo.bottom), left = Math.ceil(geo.left) + 2, right = Math.floor(geo.right) - 2;
     const png = await page.screenshot({ clip: { x: left, y: top, width: right - left, height: bottom - top } });
     const img = decodePng(png);
     const row = (y: number) => Array.from({ length: img.width }, (_, x) => img.pixel(x, y));
