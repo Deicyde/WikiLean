@@ -548,9 +548,15 @@
 .articles-bundle-parts label[for^="bundlepart-"] { display: flex; gap: 8px; align-items: baseline; font-weight: 600; }
 .articles-bundle-parts input[type="checkbox"] { margin: 0; }
 
-.articles-cc0 { margin: 14px 0 18px; padding: 12px 16px; border: 1px solid var(--accent); border-radius: 8px; background: var(--surface); }
-.articles-cc0 label { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; line-height: 1.5; }
-.articles-cc0 .cf-turnstile { margin: 10px 0 0; }
+/* The CC0 agreement, shown inside the form being saved, just above its Save (articles.js
+   placeAgreement): one bordered group, the checkbox beside its text. */
+.articles-cc0 { margin: 10px 0 0; padding: 8px 10px; border: 1px solid var(--accent); border-radius: 6px; background: var(--paper); }
+.articles-cc0-h { margin: 0 0 4px; font-size: 12px; font-weight: 700; }
+.articles-cc0 p { margin: 0; }
+.articles-cc0 label { display: flex; gap: 8px; align-items: flex-start; margin: 0; font-size: 12.5px; font-weight: 400; line-height: 1.5; }
+.articles-cc0 input[type="checkbox"] { flex: none; margin: 3px 0 0; width: 16px; height: 16px; }
+.articles-cc0 .cf-turnstile { margin: 8px 0 0; }
+.articles-cc0 .articles-tag-msg:not(:empty) { margin-top: 4px; font-weight: 600; color: var(--ink); }
 
 @media (max-width: 720px) {
   .articles-tag-form input[type="text"], .articles-tag-form select, .articles-tag-form textarea,

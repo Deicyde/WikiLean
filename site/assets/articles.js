@@ -245,25 +245,67 @@
     var agreed = false;
     var agreement = function () {
       if (!cc0Box || agreed) return {};
-      var box = document.getElementById("articles-cc0-box");
+      var box = cc0Box.querySelector("#articles-cc0-box");
       var out = {};
       if (box && box.checked) out.cc0 = true;
       var token = cc0Box.querySelector('[name="cf-turnstile-response"]');
       if (token && token.value) out.turnstile_token = token.value;
       return out;
     };
+    // The agreement goes where the person is about to save: into the form, just above its
+    // buttons (or, for a one-button action like "Restore this link", just above that action),
+    // so the first Save, with the box ticked, is the save. The server renders the block once,
+    // hidden; this moves that one block, so its checkbox and its widget stay single. Turnstile's
+    // widget is an iframe, which a move would reload under the widget's feet: a rendered one is
+    // removed first and rendered again in its new place.
+    var cc0Home = cc0Box ? cc0Box.parentNode : null;
+    var cc0HomeNext = cc0Box ? cc0Box.nextSibling : null;
+    var moveAgreement = function (host, before) {
+      var widget = cc0Box.querySelector(".cf-turnstile");
+      var ts = window.turnstile;
+      var rendered = !!(widget && ts && widget.firstChild);
+      if (rendered) { try { ts.remove(widget); } catch (e) { /* not ours to fix */ } }
+      host.insertBefore(cc0Box, before || null);
+      if (rendered) { try { ts.render(widget, { sitekey: widget.getAttribute("data-sitekey") }); } catch (e) { /* not ours to fix */ } }
+    };
+    var placeAgreement = function (host, before) {
+      if (!cc0Box || agreed || !host) return false;
+      if (cc0Box.parentNode !== host || cc0Box.nextSibling !== before) {
+        moveAgreement(host, before);
+        if (cc0Msg) cc0Msg.textContent = "";
+      }
+      cc0Box.hidden = false;
+      return true;
+    };
+    // Back where the server put it, hidden, before a form that holds it is taken off the page.
+    var parkAgreement = function (form) {
+      if (!cc0Box || !cc0Home || !form || !form.contains(cc0Box)) return;
+      cc0Box.hidden = true;
+      moveAgreement(cc0Home, cc0HomeNext && cc0HomeNext.parentNode === cc0Home ? cc0HomeNext : null);
+    };
+    // Into a form, above its row of buttons.
+    var agreementInForm = function (form) {
+      var row = form && form.querySelector(".articles-tag-buttons");
+      return row ? placeAgreement(row.parentNode, row) : false;
+    };
     var askAgreement = function (data, msgEl) {
       if (!cc0Box) {
         if (msgEl) msgEl.textContent = (data && data.error) || "An agreement is required before your first edit.";
         return;
       }
+      var actions = msgEl && msgEl.closest(".articles-tag-actions");
+      // A card's Change or removal form sits beside its actions, which hold its message.
+      var form = (msgEl && msgEl.closest("form")) || (actions && actions.parentNode.querySelector(":scope > .articles-card-form"));
+      var placed = form ? agreementInForm(form) : actions ? placeAgreement(actions.parentNode, actions) : false;
       cc0Box.hidden = false;
       if (cc0Msg) {
         cc0Msg.textContent = data && data.turnstile_required
           ? "Please complete the check above, then press Save again."
           : "Please agree to the licence above, then press Save again.";
       }
-      cc0Box.scrollIntoView({ block: "center" });
+      cc0Box.scrollIntoView({ block: placed ? "nearest" : "center" });
+      var tick = cc0Box.querySelector("#articles-cc0-box");
+      if (placed && tick && !tick.checked && !(data && data.turnstile_required)) tick.focus();
       if (msgEl) msgEl.textContent = "Waiting for the agreement above.";
     };
 
@@ -741,10 +783,12 @@
         }
         form.hidden = !on;
         if (open) open.setAttribute("aria-expanded", on ? "true" : "false");
+        if (on) agreementInForm(form);
         if (on) input.focus();
         else if (open) open.focus();
       };
       if (open) open.addEventListener("click", function () { show(form.hidden); });
+      if (fold) fold.addEventListener("toggle", function () { if (fold.open) agreementInForm(form); });
       if (fold) fold.addEventListener("toggle", function () { if (fold.open) input.focus(); });
       if (cancel) cancel.addEventListener("click", function () { show(false); });
       // Esc closes the form and nothing more: the reader's own Esc (back to the list) waits.
@@ -909,7 +953,7 @@
       var stateUrl = "/api/articles/tag/" + encodeURIComponent(key) + "/state";
       var closeForm = function () {
         var open = box.parentNode.querySelector(".articles-card-form");
-        if (open) open.remove();
+        if (open) { parkAgreement(open); open.remove(); }
         Array.prototype.forEach.call(buttons, function (b) { b.setAttribute("aria-expanded", "false"); });
       };
       var openForm = function (action, button) {
@@ -995,6 +1039,7 @@
           }
         });
         box.parentNode.appendChild(form);
+        agreementInForm(form);
         button.setAttribute("aria-expanded", "true");
         (field.tagName === "FIELDSET" ? field.querySelector("input:checked") || field.querySelector("input") : field).focus();
       };
@@ -1025,6 +1070,7 @@
         form.hidden = !on;
         open.setAttribute("aria-expanded", on ? "true" : "false");
         if (on) {
+          agreementInForm(form);
           var first = form.querySelector("input, select");
           if (first) first.focus();
         } else {
@@ -1082,7 +1128,7 @@
       var url = "/api/articles/coverage/" + encodeURIComponent(key) + "/state";
       var closeForm = function () {
         var open = box.parentNode.querySelector(".articles-card-form");
-        if (open) open.remove();
+        if (open) { parkAgreement(open); open.remove(); }
         Array.prototype.forEach.call(buttons, function (b) { b.setAttribute("aria-expanded", "false"); });
       };
       var openForm = function (button) {
@@ -1115,6 +1161,7 @@
           }, msg, form.querySelectorAll("button"));
         });
         box.parentNode.appendChild(form);
+        agreementInForm(form);
         button.setAttribute("aria-expanded", "true");
         field.focus();
       };

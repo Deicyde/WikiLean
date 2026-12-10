@@ -58,8 +58,8 @@ import {
 import type { MergedArticle, MergedBundle, MergedLocation } from "./articles-overlay.js";
 
 // Asset versions: bump with any change to site/assets/articles.{css,js}.
-export const ARTICLES_CSS = "/assets/articles.css?v=28";
-export const ARTICLES_JS = "/assets/articles.js?v=19";
+export const ARTICLES_CSS = "/assets/articles.css?v=29";
+export const ARTICLES_JS = "/assets/articles.js?v=20";
 // The article reader (articlesReaderPage) and the view switch on its card list: bump with any
 // change to site/assets/articles-reader.{css,js}.
 export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=23";
@@ -1696,9 +1696,13 @@ ${opener}<form class="articles-tag-form" id="tagform-${attr(hex)}" aria-label="A
 
 // The CC0 agreement at the point of a person's first edit (decision 11), with
 // the Turnstile widget beside it when a site key is configured. Rendered once
-// per page, hidden until the script needs it. **The wording is for Jack to
-// review**; the version string is recorded with the timestamp, so changing the
-// wording in a way that needs re-acceptance is a version bump.
+// per page, hidden, and never shown where it is rendered: the page's script
+// moves it into the form the person is using, just above its Save (articles.js
+// placeAgreement), so ticking it and pressing Save once is the first save. A
+// group, not a section with a heading, because it is shown inside a form. **The
+// wording is for Jack to review**; the version string is recorded with the
+// timestamp, so changing the wording in a way that needs re-acceptance is a
+// version bump.
 function agreementBlock(ctx: CardContext): string {
   const overlay = ctx.overlay;
   if (!overlay?.canEdit || !overlayAsksAgreement(overlay) || !overlay.taggable || !overlay.show) return "";
@@ -1711,10 +1715,10 @@ function agreementBlock(ctx: CardContext): string {
   const licence = overlay.needsAgreement
     ? `<p><label><input type="checkbox" id="articles-cc0-box"> ${text(overlay.cc0Text)}</label></p>\n`
     : "";
-  return `<section class="articles-cc0" id="articles-cc0" data-version="${attr(overlay.cc0Version)}" hidden aria-labelledby="articles-cc0-h">
-<h2 class="articles-h2" id="articles-cc0-h">${text(heading)}</h2>
+  return `<div class="articles-cc0" id="articles-cc0" role="group" data-version="${attr(overlay.cc0Version)}" hidden aria-labelledby="articles-cc0-h">
+<p class="articles-cc0-h" id="articles-cc0-h">${text(heading)}</p>
 ${licence}${widget}<p class="articles-tag-msg" role="status" id="articles-cc0-msg"></p>
-</section>`;
+</div>`;
 }
 
 // The two views of an article's locations, as a segmented control: the sealed

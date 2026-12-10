@@ -313,8 +313,20 @@ const builtServer = serve({ fetch: (request) => fetch(request, builtEnv), hostna
   console.log(`WikiLean built-store browser harness listening on http://${HOST}:${info.port}`);
 });
 
+// The CC0 agreement with its Turnstile widget (e2e/articles.spec.ts, "the agreement in the form"):
+// a seventh loopback listener over the statements store, with a site key and no secret, so the
+// reader renders the widget and the server skips the check (articles-overlay.ts verifyTurnstile).
+// The spec answers the widget's script with a stub of its own; nothing leaves the machine.
+const TURNSTILE_PORT = PORT + 6;
+const turnstileEnv: Env = { ...harness.env, TURNSTILE_SITE_KEY: "1x00000000000000000000e2e" };
+bindArticles(turnstileEnv, articlesStatementReaderFiles());
+const turnstileServer = serve({ fetch: (request) => fetch(request, turnstileEnv), hostname: HOST, port: TURNSTILE_PORT }, (info) => {
+  console.log(`WikiLean turnstile browser harness listening on http://${HOST}:${info.port}`);
+});
+
 function shutdown(): void {
   oauthServer.close();
+  turnstileServer.close();
   readerServer.close();
   bundleServer.close();
   statementsServer.close();

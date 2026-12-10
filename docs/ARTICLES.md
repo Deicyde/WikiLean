@@ -2063,8 +2063,9 @@ list, which `?view=cards` always gives.
   block (see "Passage block", "Location card" and "The passage's foot" above), named by its
   title and its line (`aria-labelledby`). Beside the article the panel leaves out the passage's
   quote, which is highlighted there, unless its every highlight is one the page hides (inside a
-  navigation box). A first edit's CC0 agreement sits between the index and the passages, not
-  in the index, which is hidden while a passage is selected. `articles.js` binds Confirm and Report there as on the
+  navigation box). A first edit's CC0 agreement is rendered once, hidden, between the index and
+  the passages, and is shown only inside the form being saved ("The CC0 agreement at a first
+  edit", below). `articles.js` binds Confirm and Report there as on the
   card list. Esc closes the peek, then leaves the passage (focus returns to its highlight). A filter
   is kept per article for the tab's session (`atlr-filter:<pageid>`), so another article opens
   unfiltered. A smooth jump to a passage is placed again where it ends when the page moved under
@@ -2371,6 +2372,9 @@ for the same choices, the same agreement and Turnstile flow.
   the row stays as a gravestone under "Removed by an editor". A save that changed a link the
   passage already shows (the pipeline's, or a removed one) reloads, as before, so the merge is
   the server's.
+- **The CC0 agreement in the form.** A first editor sees the agreement (below) inside the form,
+  just above Save, from the moment the form opens: ticking it and pressing Save once is the first
+  save. Request, wording, version and record are unchanged.
 
 ### How the reader shows it (§2.8, decision 4)
 
@@ -2524,7 +2528,17 @@ row back.
 The mapping is CC0 and a waiver needs consent, so the first time a person writes to the
 overlay they are shown a checkbox and the write is refused (403 `{cc0_required: true,
 cc0_version, cc0_text}`) until they tick it. The acceptance is one row in `user_agreements`
-with its **timestamp** and the wording's version id, and it is never asked for again. The
+with its **timestamp** and the wording's version id, and it is never asked for again.
+**Where it is shown** (2026-12-10): the reader renders the block once per page, hidden, with
+its checkbox and, when a site key is configured, the Turnstile widget; `articles.js`
+(`placeAgreement`) moves that one block into the form the person opens — the add form, a
+card's Change or removal form, the bundle form — just above its Save, or above a one-button
+action such as "Restore this link" when the server asks for it there. So a new editor ticks it
+and presses Save once, with no box elsewhere on the page to scroll to and back from. A rendered
+Turnstile widget is removed before a move and rendered again after it (an iframe moved in the
+page reloads under the widget). It is never shown where it is rendered. The
+request is the one it always was: `cc0: true` (and `turnstile_token`) on the save that carries
+the tick, and neither once a save has gone through. The
 wording is in `wiki/src/articles-overlay.ts` (`CC0_AGREEMENT_TEXT`); changing it in a way
 that needs re-acceptance is a version bump. **Which versions a gate takes is per surface**:
 `agreementStands` reads `CC0_ACCEPTED_VERSIONS` for these tag routes and for

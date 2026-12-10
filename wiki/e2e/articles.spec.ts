@@ -2029,9 +2029,9 @@ test.describe("the coverage bundle form", () => {
     await rows.nth(1).locator('input[type="text"]').fill("its basepoint has finite degree");
     await form.getByLabel("How the parts together match the passage").selectOption("exactMatch");
 
-    // The first edit asks for the licence, as a first tag does.
-    await form.getByRole("button", { name: "Save", exact: true }).click();
-    const agreement = page.locator("#articles-cc0");
+    // The first edit's licence is in the form, above its Save, as a first tag's is: one tick,
+    // one Save.
+    const agreement = form.locator("#articles-cc0");
     await expect(agreement).toBeVisible();
     await agreement.locator("#articles-cc0-box").check();
     await form.getByRole("button", { name: "Save", exact: true }).click();
@@ -2057,10 +2057,8 @@ test.describe("the coverage bundle form", () => {
     await page.locator(`${PASSAGE} .articles-card-form`).getByRole("button", { name: "Withdraw this" }).click();
     await expect(page.locator(PASSAGE)).toHaveAttribute("data-status", "partial");
     await expect(page.locator(`${PASSAGE} .articles-bundle.is-removed`)).toContainText("they leave a clause out");
-    // The only failed request is the licence gate's own 403 on the first save,
-    // which is what brings the agreement up; nothing else went wrong.
-    expect(errors.filter((e) => !e.includes("403"))).toEqual([]);
-    expect(errors.filter((e) => e.startsWith("response 403: ") && e.endsWith("/api/articles/coverage"))).toHaveLength(1);
+    // No request failed: the licence went with the first save, so the gate never refused one.
+    expect(errors).toEqual([]);
   });
   // The Gadget's page links Gadget.connected in Mathlib; the made-up index puts a declaration of
   // the same name in TauCeti. The form fills in neither: it says so and asks.
@@ -2083,8 +2081,8 @@ test.describe("the coverage bundle form", () => {
     await expect(form.getByRole("option")).toHaveText(["Gadget.connectedMathlib", "Gadget.connectedTauCeti", "Gadget.connected_iffMathlib"]);
     await page.keyboard.type("ected");
     await expect(form.locator(".articles-tag-libline")).toHaveText("This name is in more than one library: choose which.");
-    await expect(form.getByLabel("Library")).toBeVisible();
-    await expect(form.getByLabel("Library")).toHaveValue("");
+    await expect(form.getByLabel("Library", { exact: true })).toBeVisible();
+    await expect(form.getByLabel("Library", { exact: true })).toHaveValue("");
     // Esc closes the list, then the form.
     await page.keyboard.press("Escape");
     await expect(form.getByRole("listbox")).toBeHidden();
@@ -2197,12 +2195,12 @@ test.describe("a statement-only article", () => {
     expect(errors).toEqual([]);
   });
 
-  // Review fix pass 2, defect 7: a first edit from the reader's panel asks for the CC0 agreement,
-  // and the box it asks to be ticked is on screen beside the selected passage (it used to sit in
-  // the index, which the panel hides while a passage is selected). A person of their own, so the
-  // agreement is still owed whatever ran before; the second save is answered here, so nothing
-  // is written to the shared store.
-  test("a first editor tags from the reader's panel and ticks the agreement it shows", async ({ page }, info) => {
+  // Review fix pass 2, defect 7, and the first-save pass of 2026-12-10: a first edit from the
+  // reader's panel shows the CC0 agreement inside the form, just above Save, from the moment the
+  // form opens, so one tick and one Save make the first save. A person of their own, so the
+  // agreement is still owed whatever ran before; the save is answered here, so nothing is written
+  // to the shared store. Unticked, the server's refusal brings the same message to the same place.
+  test("a first editor tags from the reader's panel and ticks the agreement in the form", async ({ page }, info) => {
     const name = `First editor ${info.workerIndex} ${info.repeatEachIndex} ${info.retry}`;
     await page.goto(`/api/auth/dev-login?name=${encodeURIComponent(name)}&returnTo=${encodeURIComponent(SPROCKET)}`);
     await expect(page).toHaveURL(new RegExp(`${SPROCKET}$`));
@@ -2217,21 +2215,26 @@ test.describe("a statement-only article", () => {
     await expect(shown).toHaveAttribute("id", "atlr-pp-a1b2c3d4");
     await shown.locator("details.articles-act > summary").click();
     const form = shown.locator(".articles-tag-form");
+    // The agreement is in the form, the last thing before its buttons, and not in the index.
+    const agreement = form.locator("#articles-cc0");
+    await expect(agreement).toBeVisible();
+    await expect(page.locator("#atlr-index")).toBeHidden();
+    expect(await agreement.evaluate((box) => {
+      const b = box as unknown as { nextElementSibling: { classList: { contains(c: string): boolean } } | null };
+      return b.nextElementSibling !== null && b.nextElementSibling.classList.contains("articles-tag-buttons");
+    })).toBe(true);
+    await expect(agreement).toHaveAccessibleName("Before your first edit");
     await form.locator("input[name=declaration]").fill("Sprocket.made_up_decl");
     // A name no index knows is still saved; the form asks which library it is in.
     await expect(form.locator(".articles-tag-libline")).toHaveText("Not in WikiLean’s index (Mathlib, Lean core, Batteries). Choose its library.");
-    await form.getByLabel("Library").selectOption("tauceti");
+    await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+    // Unticked: the server refuses, and the form says so beside the box and focuses it.
     await form.getByRole("button", { name: "Save link" }).click();
-    // The server asks for the licence; the box is in the panel, outside the hidden index, and
-    // above the passage.
-    const agreement = page.locator("#articles-cc0");
-    await expect(agreement).toBeVisible();
-    await expect(page.locator("#atlr-index")).toBeHidden();
-    expect(await agreement.evaluate((box) => !(box as unknown as { closest: (s: string) => unknown }).closest("#atlr-index"))).toBe(true);
-    await expect(page.locator("#articles-cc0-msg")).toHaveText("Please agree to the licence above, then press Save again.");
-    await agreement.locator("#articles-cc0-box").check();
+    await expect(form.locator("#articles-cc0-msg")).toHaveText("Please agree to the licence above, then press Save again.");
+    await expect(form.locator("#articles-cc0-box")).toBeFocused();
+    await page.keyboard.press("Space");
     await form.getByRole("button", { name: "Save link" }).click();
-    await expect(form.locator(".articles-tag-msg")).toHaveText("Answered by the test.");
+    await expect(form.locator(".articles-tag-msg").last()).toHaveText("Answered by the test.");
     expect(posts).toHaveLength(2);
     expect(posts[0].cc0).toBeUndefined();
     expect(posts[1]).toMatchObject({ cc0: true, declaration: "Sprocket.made_up_decl", library: "tauceti" });
@@ -2265,7 +2268,7 @@ test.describe("a statement-only article", () => {
       const form = await openForm(page, "b2c3d4e5");
       const field = form.getByRole("combobox", { name: "Declaration" });
       await expect(field).toBeFocused();
-      await expect(form.getByLabel("Library")).toBeHidden();
+      await expect(form.getByLabel("Library", { exact: true })).toBeHidden();
       // By whole-name prefix: each suggestion names its library, read off its module's roots.
       await page.keyboard.type("Sprocket.bal");
       const list = form.getByRole("listbox", { name: "Suggested declarations" });
@@ -2281,14 +2284,14 @@ test.describe("a statement-only article", () => {
       await expect(field).toHaveValue("Sprocket.balanced_cog");
       await expect(list).toBeHidden();
       await expect(form.locator(".articles-tag-libline")).toHaveText("In Mathlib · Mathlib.Mechanics.Sprocket");
-      await expect(form.getByLabel("Library")).toBeHidden();
-      await expect(form.getByLabel("Library")).toHaveValue("mathlib");
+      await expect(form.getByLabel("Library", { exact: true })).toBeHidden();
+      await expect(form.getByLabel("Library", { exact: true })).toHaveValue("mathlib");
       // By the name's last segment, from the suffix index.
       await field.fill("");
       await page.keyboard.type("cog_we");
       await expect(list.getByRole("option")).toHaveText(["Sprocket.cog_weight_eqBatteries"]);
       await list.getByRole("option").first().click();
-      await expect(form.getByLabel("Library")).toHaveValue("batteries");
+      await expect(form.getByLabel("Library", { exact: true })).toHaveValue("batteries");
       // A module no library of the universe claims: no guess, the picker asks.
       await field.fill("");
       await page.keyboard.type("Sprocket.gho");
@@ -2297,8 +2300,8 @@ test.describe("a statement-only article", () => {
       await page.keyboard.press("ArrowDown");
       await page.keyboard.press("Enter");
       await expect(form.locator(".articles-tag-libline")).toHaveText("Indexed in Aesop.Sprocket, which no library here claims: choose its library.");
-      await expect(form.getByLabel("Library")).toBeVisible();
-      await expect(form.getByLabel("Library")).toHaveValue("");
+      await expect(form.getByLabel("Library", { exact: true })).toBeVisible();
+      await expect(form.getByLabel("Library", { exact: true })).toHaveValue("");
       // A name with the characters a page must escape is text, never markup.
       await field.fill("");
       await page.keyboard.type("Sprocket.«odd");
@@ -2344,9 +2347,9 @@ test.describe("a statement-only article", () => {
       await expect(form.locator(".articles-tag-libline")).toHaveText("Not in WikiLean’s index (Mathlib, Lean core, Batteries). Choose its library.");
       await field.press("Enter");
       await expect(form.locator("#taglib-err-c3d4e5f6")).toHaveText("Choose the library this declaration is in.");
-      await expect(form.getByLabel("Library")).toBeFocused();
+      await expect(form.getByLabel("Library", { exact: true })).toBeFocused();
       expect(posts).toEqual([]);
-      await form.getByLabel("Library").selectOption("tauceti");
+      await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
       await expect(form.locator("#taglib-err-c3d4e5f6")).toBeHidden();
       // How it matches: a segment, and its meaning in the one hint line.
       const segments = form.getByRole("group", { name: "How it matches" }).getByRole("radio");
@@ -2358,14 +2361,13 @@ test.describe("a statement-only article", () => {
       // The note is behind "Add a note", with its licence line only when it is open.
       await expect(form.getByText("No Lean source")).toBeHidden();
       await form.getByRole("button", { name: "Add a note" }).click();
-      await expect(form.getByLabel("Note")).toBeFocused();
+      await expect(form.getByLabel("Note", { exact: true })).toBeFocused();
       await expect(form.getByText("No Lean source")).toBeVisible();
       await page.keyboard.type("Only for finite cogs.");
-      // Saving: the licence first (a person of their own), then the link.
+      // A person of their own: the licence is in the form, above Save. One tick, then Enter saves.
+      await expect(form.locator("#articles-cc0")).toBeVisible();
+      await form.locator("#articles-cc0-box").check();
       await field.press("Enter");
-      await expect(page.locator("#articles-cc0")).toBeVisible();
-      await page.locator("#articles-cc0-box").check();
-      await form.getByRole("button", { name: "Save link" }).click();
       const shown = panelPassage(page);
       const card = shown.locator(".articles-card.is-new");
       await expect(card).toHaveCount(1);
@@ -2378,9 +2380,9 @@ test.describe("a statement-only article", () => {
       // The control no longer asks for the first declaration.
       await expect(shown.locator("details.articles-act > summary")).toHaveText("Add a Lean link…");
       // The request is the one the form always sent, for these choices.
-      expect(posts.map((p) => p.path)).toEqual(["/api/articles/tag", "/api/articles/tag"]);
-      expect(posts[1].body).toEqual({
-        pageid: 1005, campaign: "run:cut-fixture-2026-11", passage_key: posts[0].body.passage_key,
+      expect(posts.map((p) => p.path)).toEqual(["/api/articles/tag"]);
+      expect(posts[0].body).toEqual({
+        pageid: 1005, campaign: "run:cut-fixture-2026-11", passage_key: await form.locator("xpath=..").getAttribute("data-passage-key"),
         library: "tauceti", declaration: decl, relation: "narrowMatch", note: "Only for finite cogs.", cc0: true,
       });
       // Undo removes it, on the server too: a reload shows it among the removed links, not the live ones.
@@ -2390,9 +2392,9 @@ test.describe("a statement-only article", () => {
       await expect(shown.locator(".articles-p-head + .articles-overlay-line")).toHaveCount(0);
       await expect(shown.locator("details.articles-act > summary")).toHaveText("Add the first Lean declaration…");
       await expect(shown.locator("details.articles-act > summary")).toBeFocused();
-      expect(posts).toHaveLength(3);
-      expect(posts[2].path).toMatch(/^\/api\/articles\/tag\/[0-9a-f]{64}\/state$/);
-      expect(posts[2].body).toEqual({
+      expect(posts).toHaveLength(2);
+      expect(posts[1].path).toMatch(/^\/api\/articles\/tag\/[0-9a-f]{64}\/state$/);
+      expect(posts[1].body).toEqual({
         pageid: 1005, campaign: "run:cut-fixture-2026-11", state: "removed", reason: "Undone by its author right after saving.", base_version: 1,
       });
       // The address carries the passage (#p-…), so the reloaded reader opens on it.
@@ -2400,8 +2402,87 @@ test.describe("a statement-only article", () => {
       await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-c3d4e5f6");
       await expect(panelPassage(page).locator(".articles-cards:not(.is-removed) .articles-decl", { hasText: decl })).toHaveCount(0);
       await expect(panelPassage(page).locator(".articles-removed .articles-decl", { hasText: decl })).toHaveCount(1);
-      // The one refusal is the licence the first save asks for.
-      expect(errors.filter((e) => !/403/.test(e))).toEqual([]);
+      // No request failed: the licence went with the first save.
+      expect(errors).toEqual([]);
+    }
+  });
+
+  // ---- the fix pass of 2026-12-10, after the independent review ------------------------------
+
+  // The review's top suggestion: the CC0 agreement at the point of the first save. A new editor
+  // sees it in the form, beside Save, at 1440 and in the phone's bottom sheet at 390; one tick and
+  // one Save save the link; a second save carries no agreement; and every body is the one the form
+  // always sent for these choices (the base tree's flow sent the same keys, cc0 on the accepted save).
+  test("a first save shows the agreement in the form: one tick, one Save; a second save asks nothing", async ({ page }) => {
+    test.setTimeout(120_000);
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: width > 600 ? 900 : 844 });
+      const errors = collectPageErrors(page);
+      await signInFresh(page, `First save ${width}`);
+      const posts: Array<{ path: string; body: Record<string, unknown> }> = [];
+      const onRequest = (request: import("@playwright/test").Request) => {
+        if (request.method() === "POST" && new URL(request.url()).pathname === "/api/articles/tag") {
+          posts.push({ path: new URL(request.url()).pathname, body: JSON.parse(request.postData() ?? "{}") as Record<string, unknown> });
+        }
+      };
+      page.on("request", onRequest);
+      const form = await openForm(page, "a1b2c3d4");
+      const key = await form.locator("xpath=..").getAttribute("data-passage-key");
+      const agreement = form.locator("#articles-cc0");
+      const tick = agreement.getByRole("checkbox");
+      const save = form.getByRole("button", { name: "Save link" });
+      await expect(agreement).toBeVisible();
+      await expect(tick).not.toBeChecked();
+      // Beside Save: just above its row, so the tick and the press are one glance apart.
+      const a = (await agreement.boundingBox())!, b = (await save.boundingBox())!;
+      expect(b.y - (a.y + a.height)).toBeGreaterThanOrEqual(0);
+      expect(b.y - (a.y + a.height)).toBeLessThan(24);
+      const decl = `Sprocket.first_save_${Date.now()}_${width}`;
+      await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
+      await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+      // A note opened, typed and then hidden is not sent: here the browser's own form restore
+      // puts text in the hidden box, which nobody can see.
+      await form.locator('textarea[name="note"]').evaluate((n) => { (n as unknown as { value: string }).value = "a note nobody can see"; });
+      // In the bottom sheet too, the box and Save are in view together: no scroll between them.
+      await tick.scrollIntoViewIfNeeded();
+      await expect(tick).toBeInViewport();
+      await expect(save).toBeInViewport();
+      await tick.check();
+      await save.click();
+      const shown = panelPassage(page);
+      const card = shown.locator(".articles-card.is-new");
+      await expect(card).toHaveCount(1);
+      await expect(card.locator(".articles-decl")).toHaveText(decl);
+      expect(posts).toEqual([{ path: "/api/articles/tag", body: {
+        pageid: 1005, campaign: "run:cut-fixture-2026-11", passage_key: key, library: "tauceti", declaration: decl,
+        relation: "exactMatch", cc0: true,
+      } }]);
+      // The second save, on another passage of the same page: no agreement anywhere, none sent.
+      const second = await openForm(page, "b2c3d4e5");
+      await expect(page.locator("#articles-cc0")).toBeHidden();
+      const decl2 = `${decl}_again`;
+      await second.getByRole("combobox", { name: "Declaration" }).fill(decl2);
+      await second.getByLabel("Library", { exact: true }).selectOption("batteries");
+      await second.getByRole("button", { name: "Save link" }).click();
+      await expect(panelPassage(page).locator(".articles-card.is-new .articles-decl")).toHaveText(decl2);
+      expect(posts).toHaveLength(2);
+      expect(posts[1].body).toEqual({
+        pageid: 1005, campaign: "run:cut-fixture-2026-11", passage_key: await second.locator("xpath=..").getAttribute("data-passage-key"),
+        library: "batteries", declaration: decl2, relation: "exactMatch",
+      });
+      // Both taken off again (Undo), which needs no agreement either.
+      await panelPassage(page).locator(".articles-card.is-new").getByRole("button", { name: "Undo" }).click();
+      await expect(panelPassage(page).locator(".articles-card.is-new")).toHaveCount(0);
+      await page.locator('#atlr-article mark.atl[data-p="a1b2c3d4"]').first().click();
+      await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-a1b2c3d4");
+      await panelPassage(page).locator(".articles-card.is-new").getByRole("button", { name: "Undo" }).click();
+      await expect(panelPassage(page).locator(".articles-card.is-new")).toHaveCount(0);
+      await expect(page.locator("#articles-cc0")).toBeHidden();
+      // After a reload the server knows: no agreement on the page at all.
+      await page.reload();
+      await expect(page.locator("#articles-cc0")).toHaveCount(0);
+      page.off("request", onRequest);
+      expect(errors).toEqual([]);
     }
   });
 
@@ -2438,6 +2519,88 @@ test.describe("a statement-only article", () => {
     await expect(row.locator(".articles-bar.is-empty")).toHaveAttribute("aria-label", "3 statements: none checked yet");
     await expect(row.locator("td.num").first()).toHaveText("0 of 3 checked");
     await expect(page.locator("#articles-list")).not.toContainText("not formalized");
+  });
+});
+
+// ---- the agreement in the form, with its Turnstile widget (the fix pass of 2026-12-10) -----------
+//
+// The seventh harness listener (e2e/server.ts) is the statements store with a Turnstile site key
+// and no secret: the reader renders the widget and its script tag, and the server skips the check.
+// Cloudflare's script is answered here by a stand-in that renders the way the real one does — on
+// load, into each .cf-turnstile, a hidden cf-turnstile-response field — and counts its renders and
+// removals, so the move into the form can be watched. Nothing leaves the machine.
+test.describe("the agreement in the form, with its Turnstile widget", () => {
+  const TURNSTILE = `http://127.0.0.1:${Number.parseInt(process.env.WIKILEAN_E2E_PORT ?? "4173", 10) + 6}`;
+  test.use({ baseURL: TURNSTILE });
+  const SPROCKET = "/articles/1005/Sprocket_theorem";
+  const STUB = `(function () {
+  var n = 0;
+  window.__ts = { renders: 0, removes: 0, keys: [] };
+  window.turnstile = {
+    render: function (el, opts) {
+      n++; window.__ts.renders++;
+      window.__ts.keys.push((opts && opts.sitekey) || el.getAttribute("data-sitekey"));
+      el.textContent = "";
+      var field = document.createElement("input");
+      field.type = "hidden"; field.name = "cf-turnstile-response"; field.value = "stub-token-" + n;
+      el.appendChild(field);
+      el.appendChild(document.createTextNode("check " + n));
+      return "w" + n;
+    },
+    remove: function (el) { window.__ts.removes++; el.textContent = ""; }
+  };
+  document.querySelectorAll(".cf-turnstile").forEach(function (el) { window.turnstile.render(el); });
+})();`;
+
+  test("the widget moves with the agreement into the form being saved, rendered afresh, and its token goes with the save", async ({ page }) => {
+    test.setTimeout(60_000);
+    await page.route("https://challenges.cloudflare.com/**", (route) =>
+      route.fulfill({ status: 200, contentType: "text/javascript; charset=utf-8", body: STUB }));
+    const errors = collectPageErrors(page);
+    const name = `Turnstile ${Date.now()} ${Math.random().toString(36).slice(2, 8)}`;
+    await page.goto(`/api/auth/dev-login?name=${encodeURIComponent(name)}&returnTo=${encodeURIComponent(SPROCKET)}`);
+    await expect(page).toHaveURL(new RegExp(`${SPROCKET}$`));
+    const posts: Array<Record<string, unknown>> = [];
+    page.on("request", (request) => {
+      if (request.method() === "POST" && new URL(request.url()).pathname === "/api/articles/tag") {
+        posts.push(JSON.parse(request.postData() ?? "{}") as Record<string, unknown>);
+      }
+    });
+    const counts = () => page.evaluate(() => (globalThis as unknown as { __ts: { renders: number; removes: number; keys: string[] } }).__ts);
+    // Rendered once at load, where the server put it, hidden.
+    await expect.poll(async () => (await counts()).renders).toBe(1);
+    await expect(page.locator("#articles-cc0")).toBeHidden();
+    const shown = page.locator("section.atlr-pp:not([hidden])");
+    const open = async (hex: string) => {
+      await page.locator(`#atlr-article mark.atl[data-p="${hex}"]`).click();
+      await expect(shown).toHaveAttribute("id", `atlr-pp-${hex}`);
+      await shown.locator("details.articles-act > summary").click();
+      return shown.locator(".articles-tag-form");
+    };
+    // Into the first form opened: removed where it was, rendered afresh in the form.
+    let form = await open("a1b2c3d4");
+    await expect(form.locator("#articles-cc0 .cf-turnstile")).toBeVisible();
+    expect(await counts()).toEqual({ renders: 2, removes: 1, keys: ["1x00000000000000000000e2e", "1x00000000000000000000e2e"] });
+    await expect(form.locator('[name="cf-turnstile-response"]')).toHaveValue("stub-token-2");
+    // And on into the next one: one widget on the page, always.
+    form = await open("b2c3d4e5");
+    await expect(form.locator("#articles-cc0 .cf-turnstile")).toBeVisible();
+    expect((await counts()).renders).toBe(3);
+    await expect(page.locator(".cf-turnstile")).toHaveCount(1);
+    await expect(page.locator('[name="cf-turnstile-response"]')).toHaveCount(1);
+    const decl = `Sprocket.turnstile_${Date.now()}`;
+    await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
+    await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+    await form.locator("#articles-cc0-box").check();
+    await form.getByRole("button", { name: "Save link" }).click();
+    await expect(shown.locator(".articles-card.is-new .articles-decl")).toHaveText(decl);
+    // One save, with the licence and the token the widget in the form gave.
+    expect(posts).toHaveLength(1);
+    expect(posts[0]).toMatchObject({ declaration: decl, library: "tauceti", relation: "exactMatch", cc0: true, turnstile_token: "stub-token-3" });
+    // This listener shares the statements store's database: the link is taken off again.
+    await shown.locator(".articles-card.is-new").getByRole("button", { name: "Undo" }).click();
+    await expect(shown.locator(".articles-card.is-new")).toHaveCount(0);
+    expect(errors).toEqual([]);
   });
 });
 

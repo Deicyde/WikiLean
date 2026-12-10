@@ -338,8 +338,8 @@ describe("articles pages with the fixture store", () => {
       expect(html).toContain(`<div class="articles-table-wrap" role="region" tabindex="0" aria-label="Table: ${name}">`);
     }
     expect(html).toContain('<a class="wl-navlink" href="/articles" aria-current="page">Articles</a>');
-    expect(html).toContain('<script src="/assets/articles.js?v=19"></script>');
-    expect(html).toContain('<link rel="stylesheet" href="/assets/articles.css?v=28">');
+    expect(html).toContain('<script src="/assets/articles.js?v=20"></script>');
+    expect(html).toContain('<link rel="stylesheet" href="/assets/articles.css?v=29">');
     expect(html).not.toMatch(/\son[a-z]+=/i); // no inline event handlers
     expect(html).not.toMatch(/\bAI\b|pipeline/); // no generic label anywhere a reader sees
   });
@@ -2601,7 +2601,7 @@ describe("articles security headers and CSP", () => {
       expect(urls.filter((url) => !sameOrigin(url)), path).toEqual([]);
       expect(embeds, path).toEqual([]);
       expect(handlers, path).toEqual([]);
-      expect(html, path).toContain('<script src="/assets/articles.js?v=19"></script>');
+      expect(html, path).toContain('<script src="/assets/articles.js?v=20"></script>');
     }
     const article = await (await get(h.env, `/${SLUG}`)).text();
     const start = article.indexOf('<link rel="stylesheet" href="/assets/articles.css');
@@ -2609,7 +2609,7 @@ describe("articles security headers and CSP", () => {
     expect(start).toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(start);
     const box = loads(article.slice(start, end));
-    expect(box.urls).toEqual(["/assets/articles.css?v=28"]);
+    expect(box.urls).toEqual(["/assets/articles.css?v=29"]);
     expect(box.embeds).toEqual([]);
     expect(box.handlers).toEqual([]);
   });
@@ -3695,21 +3695,25 @@ describe("the article reader", () => {
       '<kbd>Esc</kbd> back to this list</p>');
   });
 
-  // Review fix pass 2, defect 7: the CC0 agreement a first edit asks for sits beside the index,
-  // not inside it, because the script hides the index while a passage is selected, and the box
-  // has to be ticked from the selected passage's Tag form.
-  it("puts a first editor's agreement outside the index the script hides, just before the passages", async () => {
+  // Review fix pass 2, defect 7, and the first-save pass of 2026-12-10: the CC0 agreement a
+  // first edit asks for is rendered once, hidden, outside the index the script hides while a
+  // passage is selected; the script moves it into the form being saved (articles.js
+  // placeAgreement), so it is a group with a plain heading line, not a section with an h2.
+  it("renders a first editor's agreement once, hidden, outside the index, as a group a form can hold", async () => {
     const h = setup();
     bindArticles(h.env, articlesPairedFiles(articlesReaderFiles()));
     const html = await (await get(h.env, WIDGET_PATH, { user: "u-human" })).text();
-    expect(html).toContain('id="articles-cc0-box"');
+    expect(html.match(/id="articles-cc0-box"/g)).toHaveLength(1);
     const index = html.indexOf('<div class="atlr-index" id="atlr-index">');
-    const cc0 = html.indexOf('<section class="articles-cc0" id="articles-cc0"');
+    const cc0 = html.indexOf('<div class="articles-cc0" id="articles-cc0" role="group" data-version="cc0-1.1/2026-11" hidden aria-labelledby="articles-cc0-h">\n' +
+      '<p class="articles-cc0-h" id="articles-cc0-h">Before your first edit</p>');
     const slot = html.indexOf('<div class="atlr-slot" id="articles-article"');
     expect(index).toBeGreaterThan(0);
-    expect(html.indexOf("</section>\n<div class=\"atlr-slot\"", cc0)).toBe(slot - "</section>\n".length);
+    expect(cc0).toBeGreaterThan(index);
+    expect(html.indexOf("</div>\n<div class=\"atlr-slot\"", cc0)).toBe(slot - "</div>\n".length);
     // The index's own div closes before it: its last child is the data line or the help.
     expect(html.slice(index, cc0)).toMatch(/<\/p>\n<\/div>\n$/);
+    expect(html).not.toContain('<section class="articles-cc0"');
   });
 
   // The declutter pass of 2026-12-09: a row's visible text is a one-line excerpt, so its
@@ -3852,7 +3856,7 @@ describe("the article reader", () => {
     const scripts = [...html.matchAll(/<script\b[^>]*\ssrc="([^"]*)"/g)].map((m) => m[1]);
     expect(scripts).toEqual([ARTICLES_JS, ARTICLES_READER_JS]);
     const sheets = [...html.matchAll(/<link\b[^>]*\srel="stylesheet"[^>]*\shref="([^"]*)"/g)].map((m) => m[1]);
-    expect(sheets).toEqual(["/assets/style.css?v=13", "/assets/articles.css?v=28", ARTICLES_READER_CSS]);
+    expect(sheets).toEqual(["/assets/style.css?v=13", "/assets/articles.css?v=29", ARTICLES_READER_CSS]);
     expect([...html.matchAll(/<[a-z][^>]*\s(on[a-z]+)\s*=/gi)]).toEqual([]);
     const js = readFileSync(new URL("../../site/assets/articles-reader.js", import.meta.url), "utf8");
     const css = readFileSync(new URL("../../site/assets/articles-reader.css", import.meta.url), "utf8");
