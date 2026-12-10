@@ -1038,6 +1038,29 @@ test.describe("the article reader", () => {
     await expect(back).toHaveText("← All passages");
   });
 
+  // Fix pass 4 (a gap CHECK3's mutation run found): selecting a passage makes its section the
+  // section in view at once, so the back link and the count name it from the first frame. The
+  // layout pass (debounced, 100 ms) would correct it later for a passage on screen, so the strip
+  // is read in the same task as the click; a passage the glide has not reached yet has no later
+  // correction until it arrives.
+  test("a passage selected below the reading line is in its own section at once", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(GIZMO);
+    await page.evaluate(`(() => { const h = document.getElementById("Definitions"); window.scrollTo(0, h.getBoundingClientRect().top + window.scrollY - 650); })()`);
+    await page.evaluate("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))");
+    await expect(page.locator("#atlr-h-index")).toHaveText("Lead");
+    await expect(page.locator('#atlr-article mark.atl[data-p="7a03c0de"]')).toBeInViewport();
+    const strip = await page.evaluate(`(() => {
+      document.querySelector('#atlr-article mark.atl[data-p="7a03c0de"]').click();
+      const pos = document.getElementById("atlr-pos");
+      return { back: document.getElementById("atlr-back").textContent, count: pos.querySelector(".atlr-pos-n").textContent,
+        named: pos.querySelectorAll(".atlr-pos-sec").length, heard: pos.textContent };
+    })()`);
+    expect(strip).toEqual({ back: "← Definitions", count: "1 of 2", named: 0, heard: "1 of 2 in Definitions" });
+    await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-7a03c0de");
+    await expectStepper(page, "1 of 2", "1 of 2 in Definitions");
+  });
+
   // Fix pass 3: with only the count in the stepper, a long section name in the back link gives
   // way, never the count; with the full list on, the stepper's own name is cut, never the count.
   test("a long section name is cut in the strip, never the count, at 390 px", async ({ page }) => {
@@ -1750,6 +1773,25 @@ test.describe("the article reader", () => {
       await expect(row.getByRole("button", { name: "Confirm" })).toHaveAttribute("aria-pressed", "false");
     }
     for (const card of await signedIn.locator(".articles-card").all()) await expect(card.getByRole("button")).toHaveCount(0);
+  });
+
+  // Fix pass 4 (a gap CHECK3's mutation run found): the server writes each passage's sign-in link
+  // with its own #p-… already, so the card list, which the reader's script never rewrites, and
+  // a reader with no script come back to the passage too: to the reader's page, which opens on
+  // it. Signed out, in the card list.
+  test("the card list's sign-in link comes back to its own passage", async ({ page }) => {
+    await page.goto(`${WIDGET}?view=cards`);
+    const passages = page.locator("#articles-article li.articles-passage, ol.articles-passages > li.articles-passage");
+    const count = await passages.count();
+    expect(count).toBeGreaterThan(1);
+    for (let i = 0; i < count; i++) {
+      const item = passages.nth(i);
+      const id = (await item.getAttribute("id"))!;
+      expect(id).toMatch(/^p-[0-9a-f]{8}$/);
+      const ask = item.locator("a.articles-fb-signin");
+      await expect(ask).toHaveCount(1);
+      await expect(ask).toHaveAttribute("href", `/login?returnTo=${encodeURIComponent(`${WIDGET}#${id}`)}`);
+    }
   });
 
   test("a signed-in reader confirms a location from the panel", async ({ page }) => {
