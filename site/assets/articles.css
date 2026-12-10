@@ -503,16 +503,16 @@
 .articles-tag-option[aria-selected="true"], .articles-tag-option:hover { background: var(--line); }
 .articles-tag-option[aria-selected="true"] { outline: 2px solid var(--accent); outline-offset: -2px; }
 /* How it matches: one row of segments (radio buttons), each meaning in its title and the hint. */
-.articles-seg { margin: 10px 0 0; padding: 0; border: 0; min-width: 0; }
-.articles-seg legend { padding: 0; margin: 0 0 3px; font-size: 12px; font-weight: 600; }
-.articles-seg-row { display: flex; flex-wrap: wrap; gap: 4px; }
-.articles-seg-row input[type="radio"] { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; pointer-events: none; }
+.articles-kind { margin: 10px 0 0; padding: 0; border: 0; min-width: 0; }
+.articles-kind legend { padding: 0; margin: 0 0 3px; font-size: 12px; font-weight: 600; }
+.articles-kind-row { display: flex; flex-wrap: wrap; gap: 4px; }
+.articles-kind-row input[type="radio"] { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; pointer-events: none; }
 /* Each segment is its own rounded button with a small gap, so a row that wraps (a narrow panel,
    a phone) still reads as one control rather than a broken bar. */
-.articles-seg-row label { margin: 0; padding: 3px 8px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--paper); font-size: 12px; font-weight: 500; color: var(--ink); cursor: pointer; }
-.articles-seg-row input:checked + label { position: relative; z-index: 1; background: var(--accent); border-color: var(--accent); color: var(--paper); font-weight: 700; }
-.articles-seg-row input:focus-visible + label { position: relative; z-index: 2; outline: 2px solid var(--accent); outline-offset: 2px; }
-.articles-seg-hint { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
+.articles-kind-row label { margin: 0; padding: 3px 8px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--paper); font-size: 12px; font-weight: 500; color: var(--ink); cursor: pointer; }
+.articles-kind-row input:checked + label { position: relative; z-index: 1; background: var(--accent); border-color: var(--accent); color: var(--paper); font-weight: 700; }
+.articles-kind-row input:focus-visible + label { position: relative; z-index: 2; outline: 2px solid var(--accent); outline-offset: 2px; }
+.articles-kind-hint { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
 .articles-tag-addnote { margin: 8px 0 0; padding: 0; border: 0; background: none; font: inherit; font-size: 12.5px; color: var(--accent); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
 .articles-tag-note .articles-muted { margin: 3px 0 0; font-size: 11.5px; }
 .articles-tag-live { margin: 6px 0 0; font-size: 11.5px; }
@@ -567,7 +567,7 @@
 /* Forced colours paint every bar segment Canvas, so the bar says nothing: the row's counts
    are shown as text under it, in the flow, instead of on hover or focus. */
 @media (forced-colors: active) {
-  .articles-seg-row input:checked + label { forced-color-adjust: none; background: Highlight; border-color: Highlight; color: HighlightText; }
+  .articles-kind-row input:checked + label { forced-color-adjust: none; background: Highlight; border-color: Highlight; color: HighlightText; }
   .articles-tag-option[aria-selected="true"] { outline-color: Highlight; }
   .articles-list .articles-cov-line { flex-wrap: wrap; }
   .articles-list .articles-cov-tip { display: block; position: static; flex-basis: 100%; margin: 0; padding: 0; border: 0; box-shadow: none; }

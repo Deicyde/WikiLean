@@ -58,8 +58,8 @@ import {
 import type { MergedArticle, MergedBundle, MergedLocation } from "./articles-overlay.js";
 
 // Asset versions: bump with any change to site/assets/articles.{css,js}.
-export const ARTICLES_CSS = "/assets/articles.css?v=27";
-export const ARTICLES_JS = "/assets/articles.js?v=18";
+export const ARTICLES_CSS = "/assets/articles.css?v=28";
+export const ARTICLES_JS = "/assets/articles.js?v=19";
 // The article reader (articlesReaderPage) and the view switch on its card list: bump with any
 // change to site/assets/articles-reader.{css,js}.
 export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=23";
@@ -1677,9 +1677,9 @@ ${opener}<form class="articles-tag-form" id="tagform-${attr(hex)}" aria-label="A
 <select id="taglib-${attr(hex)}" name="library" aria-describedby="taglib-err-${attr(hex)}"><option value="" selected>Choose a library</option>${libs}</select>
 <p class="articles-tag-err" id="taglib-err-${attr(hex)}" hidden></p>
 </div>
-<fieldset class="articles-seg"><legend>How it matches</legend>
-<div class="articles-seg-row">${kinds}</div>
-<p class="articles-seg-hint" id="tagrel-hint-${attr(hex)}">${text(capital(RELATION_LEGEND.exactMatch))}.</p>
+<fieldset class="articles-kind"><legend>How it matches</legend>
+<div class="articles-kind-row">${kinds}</div>
+<p class="articles-kind-hint" id="tagrel-hint-${attr(hex)}">${text(capital(RELATION_LEGEND.exactMatch))}.</p>
 </fieldset>
 <button type="button" class="articles-tag-addnote" aria-expanded="false" aria-controls="tagnotebox-${attr(hex)}">Add a note</button>
 <div class="articles-tag-note" id="tagnotebox-${attr(hex)}" hidden>

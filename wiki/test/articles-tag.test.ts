@@ -898,10 +898,12 @@ describe("the reader shows the merge", () => {
       ["hasPart", "Part", "States one part of it", false],
       ["relatedMatch", "Related", "States something related but different; never counted", false],
     ]);
-    expect(form).toContain('<p class="articles-seg-hint" id="tagrel-hint-3fa91c07">States the passage exactly.</p>');
+    expect(form).toContain('<p class="articles-kind-hint" id="tagrel-hint-3fa91c07">States the passage exactly.</p>');
     expect(form).toContain('<div class="articles-tag-note" id="tagnotebox-3fa91c07" hidden>');
     expect(form).toContain("No Lean source: it keeps its library&#x27;s licence. At most 500 characters.");
     expect(form).toContain('<p class="articles-muted articles-tag-live">Goes live at once, under your name; anyone can correct it.</p>');
+    // Its own class names: the status bar's .articles-seg is another thing (articles.css).
+    expect(form).not.toContain('class="articles-seg');
     // Three short lines of prose, where there were three paragraphs.
     expect(form).not.toMatch(/does not check that it exists|Please do not paste/);
   });

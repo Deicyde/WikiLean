@@ -2098,11 +2098,11 @@ test.describe("the coverage bundle form", () => {
     await expect(change.getByRole("group", { name: "How does this declaration match the passage?" }).getByRole("radio")).toHaveCount(6);
     await expect(change.getByRole("radio", { name: "Part" })).toBeChecked();
     await expect(change.getByRole("radio", { name: "Part" })).toBeFocused();
-    await expect(change.locator(".articles-seg-hint")).toHaveText("States one part of it.");
+    await expect(change.locator(".articles-kind-hint")).toHaveText("States one part of it.");
     await page.keyboard.press("ArrowLeft");
     await expect(change.getByRole("radio", { name: "Special case" })).toBeChecked();
     await change.locator("label", { hasText: "More general" }).click();
-    await expect(change.locator(".articles-seg-hint")).toHaveText("States a more general result, which implies it.");
+    await expect(change.locator(".articles-kind-hint")).toHaveText("States a more general result, which implies it.");
     await change.getByRole("button", { name: "Save change" }).click();
     await expect(row.locator(".articles-tag-msg")).toHaveText("Answered by the test.");
     // The request the Change form always sent, for this choice.
@@ -2354,7 +2354,7 @@ test.describe("a statement-only article", () => {
       await expect(form.getByRole("radio", { name: "Exact" })).toBeChecked();
       await form.locator("label", { hasText: "Special case" }).click();
       await expect(form.getByRole("radio", { name: "Special case" })).toBeChecked();
-      await expect(form.locator(".articles-seg-hint")).toHaveText("States a special case of it.");
+      await expect(form.locator(".articles-kind-hint")).toHaveText("States a special case of it.");
       // The note is behind "Add a note", with its licence line only when it is open.
       await expect(form.getByText("No Lean source")).toBeHidden();
       await form.getByRole("button", { name: "Add a note" }).click();

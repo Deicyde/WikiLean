@@ -574,7 +574,7 @@
       var libLine = form.querySelector(".articles-tag-libline");
       var declErr = input ? document.getElementById(input.id.replace("tagdecl-", "tagdecl-err-")) : null;
       var libErr = select ? document.getElementById(select.id.replace("taglib-", "taglib-err-")) : null;
-      var hint = form.querySelector(".articles-seg-hint");
+      var hint = form.querySelector(".articles-kind-hint");
       var addNote = form.querySelector(".articles-tag-addnote");
       var noteBox = form.querySelector(".articles-tag-note");
       var note = form.querySelector('[name="note"]');
@@ -710,7 +710,7 @@
       });
       input.addEventListener("blur", function () { setTimeout(function () { if (document.activeElement !== input) closeList(); }, 150); });
       select.addEventListener("change", function () { picked = select.value !== ""; setError(select, libErr, ""); });
-      Array.prototype.forEach.call(form.querySelectorAll('.articles-seg-row input[type="radio"]'), function (radio) {
+      Array.prototype.forEach.call(form.querySelectorAll('.articles-kind-row input[type="radio"]'), function (radio) {
         radio.addEventListener("change", function () {
           var label = form.querySelector('label[for="' + radio.id + '"]');
           if (hint && label) hint.textContent = label.getAttribute("data-hint") || "";
@@ -731,7 +731,7 @@
         clearErrors();
         applyName("", null);
         if (noteBox && addNote) { noteBox.hidden = true; addNote.hidden = false; addNote.setAttribute("aria-expanded", "false"); }
-        var exact = form.querySelector('.articles-seg-row input[value="exactMatch"]');
+        var exact = form.querySelector('.articles-kind-row input[value="exactMatch"]');
         if (exact) exact.dispatchEvent(new Event("change"));
       };
       var show = function (on) {
@@ -889,7 +889,7 @@
     // The match kinds of the page's own add form: value, word and hint.
     var matchKinds = function () {
       var out = [];
-      var row = article.querySelector(".articles-tag-form .articles-seg-row");
+      var row = article.querySelector(".articles-tag-form .articles-kind-row");
       if (!row) return out;
       Array.prototype.forEach.call(row.querySelectorAll('input[type="radio"]'), function (radio) {
         var label = row.querySelector('label[for="' + radio.id + '"]');
@@ -923,11 +923,11 @@
         if (action === "change" && kinds.length) {
           // The add form's segmented control, its words and hints read off that form, so the
           // two never name a match kind differently.
-          field = el("fieldset", "articles-seg");
+          field = el("fieldset", "articles-kind");
           label = el("legend", null, "How does this declaration match the passage?");
           field.appendChild(label);
-          var segRow = el("div", "articles-seg-row");
-          var segHint = el("p", "articles-seg-hint");
+          var segRow = el("div", "articles-kind-row");
+          var segHint = el("p", "articles-kind-hint");
           kinds.forEach(function (kind) {
             var radio = el("input");
             radio.type = "radio";
