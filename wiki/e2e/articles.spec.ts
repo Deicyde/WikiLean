@@ -2893,11 +2893,12 @@ test.describe("a statement-only article", () => {
     await expect(picker).toHaveValue("");
     const message = form.locator(":scope > .articles-tag-msg");
     await expect(message).toHaveClass(/\bis-error\b/);
-    const errorLook = await form.locator(".articles-tag-err").first().evaluate((e) => {
-      const style = getComputedStyle(e);
+    const look = (e: unknown) => {
+      const style = (Reflect.get(globalThis, "getComputedStyle") as (element: unknown) => { color: string; fontWeight: string })(e);
       return [style.color, style.fontWeight];
-    });
-    expect(await message.evaluate((e) => { const style = getComputedStyle(e); return [style.color, style.fontWeight]; })).toEqual(errorLook);
+    };
+    const errorLook = await form.locator(".articles-tag-err").first().evaluate(look);
+    expect(await message.evaluate(look)).toEqual(errorLook);
   };
   const cardOf = (page: Page, decl: string, library: string) =>
     panelPassage(page).locator(`.articles-cards:not(.is-removed) .articles-card[data-library="${library}"]`, { has: page.locator(".articles-decl", { hasText: decl }) });
@@ -2906,12 +2907,13 @@ test.describe("a statement-only article", () => {
     await expect(page).toHaveURL(new RegExp(`${SPROCKET}$`));
   };
   // What the page shows at an element's centre, its top edge and its bottom edge: the element
-  // itself ("self"), or what covers it there.
+  // itself ("self"), or what covers it there. (No DOM lib here, so the document is typed.)
   const uncovered = (target: Locator) => target.evaluate((b) => {
+    const doc = Reflect.get(globalThis, "document") as { elementFromPoint(x: number, y: number): { className?: unknown; tagName: string } | null };
     const r = b.getBoundingClientRect();
     const at = (y: number) => {
-      const hit = document.elementFromPoint(r.left + r.width / 2, y);
-      return hit && (hit === b || b.contains(hit)) ? "self" : hit ? String(hit.className || hit.tagName) : "nothing";
+      const hit = doc.elementFromPoint(r.left + r.width / 2, y);
+      return hit && (hit === b || b.contains(hit as never)) ? "self" : hit ? String(hit.className || hit.tagName) : "nothing";
     };
     return [at(r.top + r.height / 2), at(r.top + 2), at(r.bottom - 2)];
   });
