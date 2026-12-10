@@ -225,7 +225,9 @@ mark.atl[data-status="unresolved"] math, mark.atl[data-status="unresolved"] .mwe
     forced-color-adjust: none; background: Mark; color: MarkText; border-bottom: 1px var(--st-line) MarkText; margin-bottom: -1px; }
   mark.atl[data-status="partial"] math:not([display="block"]), mark.atl[data-status="partial"] img.mwe-math-fallback-image-inline { border-bottom-width: 2px; margin-bottom: -2px; }
   mark.atl[data-status="not_formalized"] math:not([display="block"]), mark.atl[data-status="not_formalized"] img.mwe-math-fallback-image-inline { border-bottom-width: 3px; margin-bottom: -3px; }
-  mark.atl .mwe-math-element-block { border-bottom: 1.5px var(--st-line) CanvasText; }
+  /* A display formula's stroke takes the place of its 2px foot padding, so its paragraph keeps its
+     height (a border added under the padding once grew every paragraph holding one). */
+  mark.atl .mwe-math-element-block { border-bottom: 2px var(--st-line) CanvasText; padding-bottom: 0; }
   mark.atl.is-off math, mark.atl.is-off img.mwe-math-fallback-image-inline, mark.atl.is-off .mwe-math-element-block,
   mark.atl[data-status="unresolved"] math, mark.atl[data-status="unresolved"] .mwe-math-element-block { background: none; color: inherit; border-bottom-color: transparent; }
 }

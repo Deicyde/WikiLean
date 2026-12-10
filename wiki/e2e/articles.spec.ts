@@ -1947,9 +1947,15 @@ test.describe("the article reader", () => {
   }
 
   test("under forced colours a tall formula keeps its highlight and its stroke in the status's pattern, top to bottom", async ({ page }) => {
-    await page.emulateMedia({ forcedColors: "active" });
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(MATRIX);
+    // A display formula in the middle of its paragraph, and the article as a whole: their heights
+    // in normal colours, which forced colours must keep.
+    const para = page.locator("#atlr-article p", { hasText: "the sentence going on after the formula" });
+    await expect(para.locator(".mwe-math-element-block")).toHaveCount(1);
+    const heights = async () => [(await para.boundingBox())!.height, (await page.locator("#atlr-article").boundingBox())!.height];
+    const normal = await heights();
+    await page.emulateMedia({ forcedColors: "active" });
     const lines: Record<string, string> = { formalized: "solid", statement_only: "dashed", partial: "dotted", not_formalized: "double", unchecked: "dashed" };
     for (const status of STATUSES) {
       const math = page.locator('#atlr-article mark.atl[data-p="9a01c0de"] math');
@@ -1965,6 +1971,17 @@ test.describe("the article reader", () => {
       // The border's height is given back: no line moves.
       expect(style.margin, status).toBeCloseTo(-style.width, 1);
       expect(style.adjust, status).toBe("none");
+      // The display formula: its stroke in the same pattern, and its paragraph no taller.
+      await page.locator('#atlr-article mark.atl[data-p="9a02c0de"]').evaluateAll((marks, st) => {
+        for (const m of marks) (m as unknown as { setAttribute(a: string, v: string): void }).setAttribute("data-status", st);
+      }, status);
+      const block = await para.locator(".mwe-math-element-block").evaluate((node) => {
+        const s = (globalThis as unknown as { getComputedStyle(e: unknown): Record<string, string> }).getComputedStyle(node);
+        return { line: s.borderBottomStyle, width: Number.parseFloat(s.borderBottomWidth) };
+      });
+      expect(block.line, status).toBe(lines[status]);
+      expect(block.width, status).toBeGreaterThan(0);
+      expect(await heights(), status).toEqual(normal);
     }
   });
 
@@ -1983,7 +2000,7 @@ test.describe("the article reader", () => {
     await expect(more).not.toHaveAttribute("open", "");
     await expect(more.locator("#articles-central")).toBeHidden();
     await more.locator("> summary").click();
-    await expect(more.locator("h3")).toHaveText(["This page", "What the colours mean", "How these links were made", "How the text is shown"]);
+    await expect(more.locator("h3")).toHaveText(["The article", "What the colours mean", "How these links were made", "How the text is shown"]);
     await expect(more.locator("#articles-central")).toBeVisible();
     // Every link the fold and the panel's data line had is still on the page.
     for (const href of ["/api/articles/article/1001", "/api/articles/records/1001", "https://litgraph.jackmccarthy.org/#/n/page:enwiki:1001",

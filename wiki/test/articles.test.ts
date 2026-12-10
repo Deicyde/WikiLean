@@ -391,9 +391,11 @@ describe("articles pages with the fixture store", () => {
     expect(short).toContain('<li>Data: <a href="/api/articles/article/1001">view model (JSON)</a> · <a href="/api/articles/records/1001">Literature Links records (JSONL)</a>');
     expect(short).not.toContain("WikiProject");
     expect(html).toContain('<details class="articles-about-more" id="articles-about-more"><summary>More about this page</summary>');
-    for (const heading of ["This page", "What the colours mean", "How these links were made", "How the text is shown"]) {
+    for (const heading of ["The article", "What the colours mean", "How these links were made", "How the text is shown"]) {
       expect(about.slice(more - start), heading).toContain(`<h3 class="articles-about-h">${heading}</h3>`);
     }
+    // The inner fold does not open on the outer fold's own heading: two headings, two names.
+    expect(about).not.toContain('<h3 class="articles-about-h">This page</h3>');
     expect(about.slice(more - start)).toContain("WikiProject Mathematics: B-class, High importance");
     // And not above it: the page's own head carries the title, the counts and the legend only.
     const head = html.slice(html.indexOf('<h1 class="articles-h1">'), html.indexOf('id="articles-about"'));

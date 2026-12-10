@@ -620,7 +620,9 @@ export function longReaderFiles(): Map<string, string> {
 // The maintainer's report of 2026-12-10: a statement-only highlight on a displayed formula, a
 // character applied to a 2×2 matrix, painted a band one text line high through the middle of the
 // formula, its stroke cutting the matrix in half. Wikipedia writes such a formula inline, with
-// displaystyle, in an indented <dd>; a display formula proper is a block. Both are here, in a
+// displaystyle, in an indented <dd>; a display formula proper is a block, here in the middle of
+// its paragraph, the sentence going on after it (forced colours once grew such a paragraph by the
+// block's stroke). Both are here, in a
 // made-up article with made-up mathematics, served by the reader listener (e2e/server.ts) and
 // measured by e2e/articles.spec.ts. Every word and symbol is invented.
 export const MATRIX_PAGEID = 1009;
@@ -651,8 +653,8 @@ export function matrixReaderHtml(): string {
 <dl><dd>${mark(MATRIX_INLINE_HEX, "statement_only", MATRIX_INLINE_MATH)}</dd></dl>
 <p>The line after the formula is ordinary prose, and keeps the height of every other line of the article.</p>
 <h2 id="Definition">Definition</h2>
-<p>${mark(MATRIX_BLOCK_HEX, "formalized", "The frame group of a gizmo is the group of matrices")}${mark(MATRIX_BLOCK_HEX, "formalized", MATRIX_BLOCK_MATH, false)}</p>
-<p>with entries in the gizmo's ring of weights.</p>
+<p>${mark(MATRIX_BLOCK_HEX, "formalized", "The frame group of a gizmo is the group of matrices")}${mark(MATRIX_BLOCK_HEX, "formalized", MATRIX_BLOCK_MATH, false)} with entries in the gizmo's ring of weights, the sentence going on after the formula in the same paragraph.</p>
+<p>The paragraph after it is ordinary prose again.</p>
 </div>`;
 }
 
