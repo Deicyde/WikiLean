@@ -1601,7 +1601,8 @@ each segment's title is its count ("1 formalized"). The same counts, only those 
 are a tip under the bar ("1 formalized · 1 statement only · 1 not formalized"), shown while the
 row's link has keyboard focus, while the bar's cell is tapped (it takes focus with
 `tabindex="-1"`, never a Tab stop) or under a pointer; it is `aria-hidden`, since the bar's
-name says it. At 600px and narrower the Passages and Libraries columns are hidden and their
+name says it. Under forced colours (Windows High Contrast), which paint every segment Canvas,
+the tip is shown in the flow under every bar instead (fix pass 4). At 600px and narrower the Passages and Libraries columns are hidden and their
 figures are one muted line under the article's name ("3 passages · 3 libraries"), so a row
 fits a phone with no sideways scroll; sorting by those two columns is then a wide screen's,
 and only one of the two forms is ever displayed, so a screen reader reads the figures once.
@@ -1668,11 +1669,14 @@ the head and the About fold above.
   challenge run C, outside any campaign").
 - **Passage block.** Since 2026-12-09 a passage is laid out as the Formal Companions viewer lays
   out a selected item, in the card list and in the reader's panel alike, so that nothing on it
-  is said twice. Under a "Passages" heading, one `<h3>` per passage: its kind ("Theorem"), with
+  is said twice. Under a "Passages" heading, one `<h3>` per passage: its kind ("Theorem", or
+  "Passage" for an empty kind, which the builder refuses anyway, so a heading is never empty), with
   a bar beside it in the status's colour and stroke (solid, dashed, dotted, double), and one
   muted line under it (`articles-p-meta`): the status in words with its glyph, "§ section" and
   "subject of the article" for a subject passage (or "main statement" for a central one), with
-  real " · " between them. No pill. A statement no library has been searched for leaves the
+  real " · " between them. In the card list the heading is named by its kind and this line
+  together (`aria-labelledby="p-h-<hex> p-m-<hex>"`), as the panel's section is, so a screen
+  reader's list of headings tells the passages apart (fix pass 4). No pill. A statement no library has been searched for leaves the
   status out of the line, because the "Not checked yet" box under it says so (section 9a); a
   community tag that gives it a status puts that status back in the line. A subject passage also has the class `is-subject` (an
   accent frame in the card list) and `data-prominence="subject"`; a supporting passage says so
@@ -1742,7 +1746,9 @@ the head and the About fold above.
   agent"). Its facts are its detail, shown by its passage's More detail: the library by name
   (its repository as the title), the module and lines ("lines 612–640", or "line 88" when the
   record has no `end_line`), "commit <sha7>", the proof status, the record's note, the
-  community byline and the provenance. No library chip, commit hash or relation badge is in
+  community byline and the provenance. A proof status that is a warning (statement only,
+  wanted, axiom-dependent, or one the renderer does not know) is not a detail: it stays in the
+  card's head, in its amber dashed badge, and the facts line leaves it out (fix pass 4). No library chip, commit hash or relation badge is in
   view. The relation badges (stroke solid for exact and close, dashed for more general,
   special case and part, dotted for related) remain in the relation legend. Under the declaration, when the
   store has its signature (`--signatures`), the Lean header is a monospace code block that
@@ -2011,7 +2017,10 @@ list, which `?view=cards` always gives.
   address follows too: `#<heading id>`, none in the lead, written with `replaceState` while
   nothing is selected and only once the reader moves (a wheel, a touch, a key or a pointer).
   It is written whenever it differs from the section in view, so it catches up on the next
-  scroll when a layout pass saw the change first. The page's own jump to the anchor it was
+  scroll when a layout pass saw the change first. The two are compared decoded: `location.hash`
+  is percent-encoded and a heading's id is not (`#M%C3%B6bius_…` against `Möbius_…`), and
+  compared as written they never matched, so the address was rewritten on every frame in such a
+  section (fix pass 4). The page's own jump to the anchor it was
   opened at, and a jump that follows a footnote or other in-page link from the text, keep that
   anchor until the reader moves again. A focused row whose section scrolls away hands focus to
   the heading. A section with no passage (or none the
@@ -2029,8 +2038,10 @@ list, which `?view=cards` always gives.
   … ‹ 1 of 2 ›"), the back link names the place and the stepper only counts: "← Properties …
   ‹ 2 of 3 ›", the count's screen-reader text naming the section ("2 of 3 in Properties").
   Where the back link names no section, with the full list on or for a passage unmarked in
-  the text (counted under "Not marked in the text"), the count carries the name: "‹
-  Definitions · 2 of 2 ›". Its buttons and ← → still walk the whole reading order, so past a
+  the text (counted under "Not marked in the text"), or names another, once the reader has
+  scrolled away from the selected passage into another section, the count carries the name: "‹
+  Definitions · 2 of 2 ›", "← Properties … ‹ Lead · 1 of 2 ›" (fix pass 4). Selecting a
+  passage makes its section the one in view at once. Its buttons and ← → still walk the whole reading order, so past a
   section's last passage "›" goes on to the next section that has one and the strip names
   that section. A long section name is cut with an ellipsis (its whole name is the title),
   never the count. At the article's first or
