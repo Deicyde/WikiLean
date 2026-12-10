@@ -143,8 +143,9 @@ jobs:
       - name: Typecheck and test the Worker
         run: npm run test:ci
 
-  # Whether this run touches what the intake image is built from. The image build pulls
-  # base images and fetches VALIDATOR_COMMIT from GitHub, so it runs only then.
+  # Whether this run touches what the intake image is built from, or what its e2e runs
+  # against. The image build pulls base images and fetches VALIDATOR_COMMIT from GitHub,
+  # so it runs only then.
   intake-image-changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -176,14 +177,19 @@ jobs:
             echo "changed=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          # The image's inputs, then the e2e's: the harness, the API it serves, its
+          # fixture and its locked dependencies.
           changed=$(git diff --name-only "$base" HEAD -- \
             site/ops/intake-container .github/intake-validator \
-            .github/workflows/intake-validator.yml .github/workflows/ci.yml)
+            .github/workflows/intake-validator.yml .github/workflows/ci.yml \
+            wiki/e2e wiki/src/submissions.ts wiki/src/agents.ts wiki/test/helpers \
+            wiki/migrations wiki/package.json wiki/package-lock.json \
+            scripts/pipeline/fixtures/recordset)
           if [[ -n "$changed" ]]; then
             printf 'Changed since %s:\n%s\n' "$base" "$changed"
             echo "changed=true" >> "$GITHUB_OUTPUT"
           else
-            echo "Nothing the intake image is built from changed since $base."
+            echo "Nothing the intake image or its e2e uses changed since $base."
             echo "changed=false" >> "$GITHUB_OUTPUT"
           fi
 

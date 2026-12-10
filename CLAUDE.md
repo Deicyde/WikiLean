@@ -175,7 +175,10 @@ brain/acquire-wikidata-entities.sh /absolute/private/request-plan.json \
   `VALIDATOR_COMMIT` from GitHub; its test stays on loopback) and runs only when
   `intake-image-changes`, a plain `git diff` against the PR base or the pushed-over commit,
   finds a change under `site/ops/intake-container/`, `.github/intake-validator/`,
-  `.github/workflows/intake-validator.yml` or `ci.yml`, or has no usable base; `required`
+  `.github/workflows/intake-validator.yml` or `ci.yml`, or in one of its e2e's inputs
+  (`wiki/e2e/`, `wiki/src/submissions.ts`, `wiki/src/agents.ts`, `wiki/test/helpers/`,
+  `wiki/migrations/`, `wiki/package.json`, `wiki/package-lock.json`,
+  `scripts/pipeline/fixtures/recordset/`), or has no usable base; `required`
   passes it skipped only when that diff ran and found nothing, and fails it otherwise.
 - The Playwright `browser` job runs on every CI trigger and has been required since PR #72.
   Failures upload `wiki/playwright-report/` and `wiki/test-results/` as `browser-failure-artifacts`

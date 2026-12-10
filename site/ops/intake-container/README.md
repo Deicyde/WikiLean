@@ -66,8 +66,10 @@ that the container runs as uid 10001. The base URL is required and must be
 `http://127.0.0.1:<port>`; production is refused (`e2e/guard.ts`). CI (`ci.yml`) runs
 the unit tests on every run (job `intake-container`) and the image build and this test
 (job `intake-image`) whenever this directory, `.github/intake-validator/`,
-`.github/workflows/intake-validator.yml` or `ci.yml` changes; both are required when
-they run.
+`.github/workflows/intake-validator.yml` or `ci.yml` changes, or one of this test's
+inputs: `wiki/e2e/`, `wiki/src/submissions.ts`, `wiki/src/agents.ts`,
+`wiki/test/helpers/`, `wiki/migrations/`, `wiki/package.json`, `wiki/package-lock.json`
+or `scripts/pipeline/fixtures/recordset/`. Both are required when they run.
 
 `wrangler dev` with the container runs under rootless podman only with a shim (podman
 lacks `--provenance` and cannot read a Dockerfile from a socket on stdin) and the `runc`
