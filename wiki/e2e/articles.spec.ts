@@ -2432,6 +2432,15 @@ test.describe("a statement-only article", () => {
       await field.fill("Sprocket.zero\u200bwidth");
       await field.press("Enter");
       await expect(form.locator("#tagdecl-err-c3d4e5f6")).toHaveText("This name has an invisible or control character in it; type it again.");
+      // And the ones only the server's \p{C} names, which an older C0/C1 test let through: a
+      // private-use character and a soft hyphen.
+      for (const odd of ["Sprocket.private\ue000use", "Sprocket.soft\u00adhyphen"]) {
+        await field.fill(odd);
+        await expect(form.locator("#tagdecl-err-c3d4e5f6")).toBeHidden();
+        await field.press("Enter");
+        await expect(form.locator("#tagdecl-err-c3d4e5f6"), JSON.stringify(odd)).toHaveText("This name has an invisible or control character in it; type it again.");
+        await expect(form.locator("#taglib-err-c3d4e5f6")).toBeHidden();
+      }
       // A name no index knows is never refused; the library is asked for beside the picker.
       const decl = `Sprocket.made_up_${Date.now()}_${width}`;
       await field.fill(decl);
@@ -2696,6 +2705,28 @@ test.describe("a statement-only article", () => {
     }
   });
 
+  // The second review's surviving mutant c2-b1-removed-feeds: a link removed on one passage never
+  // fills in its library when the name is typed on another, where no "removed" line applies.
+  test("a link removed on one passage never fills in its library on another", async ({ page }) => {
+    test.setTimeout(60_000);
+    await signInFresh(page, "Removed elsewhere");
+    const decl = `Sprocket.removed_elsewhere_${Date.now()}`;
+    let form = await openForm(page, "a1b2c3d4");
+    await form.locator("#articles-cc0-box").check();
+    await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
+    await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+    await form.getByRole("button", { name: "Save link" }).click();
+    await expect(panelPassage(page).locator(".articles-card.is-new")).toHaveCount(1);
+    await page.reload();
+    await removeLink(page, "a1b2c3d4", decl);
+    // On the next passage: nothing on the page vouches for its library, so the picker asks.
+    form = await ensureForm(page, "b2c3d4e5");
+    await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
+    await expect(form.locator(".articles-tag-libline")).toHaveText("Not in WikiLean’s index (Mathlib, Lean core, Batteries). Choose its library.");
+    await expect(form.getByLabel("Library", { exact: true })).toBeVisible();
+    await expect(form.getByLabel("Library", { exact: true })).toHaveValue("");
+  });
+
   // Second review S-B: once the page or the index names one library, "Another library" opens the
   // picker with that one chosen, and choosing another sends it, adding the second link.
   test("a name linked in one library can be added in another: \"Another library\" opens the picker", async ({ page }) => {
@@ -2835,16 +2866,26 @@ test.describe("a statement-only article", () => {
     await expect(add.locator("#articles-cc0")).toBeVisible();
     await add.getByRole("button", { name: "Cancel" }).click();
     await expect(change.locator("#articles-cc0")).toBeVisible();
+    // Saved unticked: the card's own message, beside its buttons above the form, points down to
+    // the agreement, which is below it; the agreement names the button to press again.
+    await change.getByRole("button", { name: "Save change" }).click();
+    const waiting = row.locator(".articles-tag-actions .articles-tag-msg");
+    await expect(waiting).toHaveText("Waiting for the agreement below.");
+    await expect(change.locator("#articles-cc0-msg")).toHaveText("Please agree to the licence above, then press “Save change” again.");
+    expect(await waiting.evaluate((m) => (m as unknown as { getBoundingClientRect(): { bottom: number } }).getBoundingClientRect().bottom))
+      .toBeLessThanOrEqual(await change.locator("#articles-cc0").evaluate((b) => (b as unknown as { getBoundingClientRect(): { top: number } }).getBoundingClientRect().top));
     // Esc closes the Change form and hands focus back to its button.
     await change.locator("#articles-cc0-box").focus();
     await page.keyboard.press("Escape");
     await expect(row.locator(".articles-card-form")).toHaveCount(0);
     await expect(row.getByRole("button", { name: "Change" })).toBeFocused();
     await expect(page.locator("#articles-cc0")).toBeHidden();
-    // Taken off again, by this editor, who agrees in the removal form.
+    // Taken off again, by this editor, who agrees in the removal form (asked first by its name).
     await row.getByRole("button", { name: "This link is wrong" }).click();
-    await row.locator(".articles-card-form #articles-cc0-box").check();
     await row.locator(".articles-card-form textarea").fill("Cleared by the test that added it.");
+    await row.locator(".articles-card-form").getByRole("button", { name: "Remove this link" }).click();
+    await expect(row.locator(".articles-card-form #articles-cc0-msg")).toHaveText("Please agree to the licence above, then press “Remove this link” again.");
+    await row.locator(".articles-card-form #articles-cc0-box").check();
     await row.locator(".articles-card-form").getByRole("button", { name: "Remove this link" }).click();
     await expect(panelPassage(page).locator(".articles-removed .articles-decl", { hasText: theirs })).toHaveCount(1);
   });
