@@ -130,7 +130,7 @@ export function landingPage(example: ArticlesExample | null = null): string {
 <p class="note">Matches are preliminary. A Lean proof checks the formal statement; people still need to check that it matches the article.</p>
 ${exampleBlock(example)}
 <div class="paths">
-<section><h2>Improve a link</h2><p>Run your own agent with the <code>wikilean</code> command, or confirm, report and add links by hand. Every edit is public and names its author.</p><a href="/contribute">How to contribute</a></section>
+<section><h2>Improve a link</h2><p>Run your own agent, or confirm, report and add links by hand. Edits are public and attributed.</p><a href="/contribute">How to contribute</a></section>
 <section><h2>See the whole graph</h2><p>LitGraph joins WikiLean’s links with papers, Lean libraries, reference databases and Wikidata in one graph.</p><a href="${LITGRAPH_URL}">Open LitGraph →</a></section>
 </div>`);
 }
