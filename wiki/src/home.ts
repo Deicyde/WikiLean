@@ -65,7 +65,7 @@ p,ol,ul { max-width:var(--measure); }
 .example-card .note { margin:var(--s2) 0 0; font-size:var(--t-xs); }
 li { margin:var(--s2) 0; }
 /* A command to copy, on Contribute: one per line, scrolling sideways on a phone. */
-pre { max-width:var(--measure); margin:var(--s2) 0; padding:var(--s2) var(--s3); overflow-x:auto; border:1px solid var(--line); border-radius:3px; background:var(--surface); font:var(--t-s)/1.55 var(--mono); }
+pre { width:fit-content; max-width:100%; margin:var(--s2) 0; padding:var(--s2) var(--s3); overflow-x:auto; border:1px solid var(--line); border-radius:3px; background:var(--surface); font:var(--t-s)/1.55 var(--mono); }
 .steps > li { margin:var(--s4) 0; }
 footer { max-width:var(--page); margin:auto; border-top:1px solid var(--line); padding:var(--s5) var(--s5) var(--s7); color:var(--muted); font:var(--t-xs)/1.6 var(--sans); }
 footer p { margin:var(--s1) 0; }
