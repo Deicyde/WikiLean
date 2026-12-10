@@ -325,6 +325,34 @@ describe("POST /api/articles/tag from the add form, which expects no row", () =>
     expect([row.relation, row.note, row.added_by, row.version]).toEqual(["closeMatch", "Up to a sign.", "u-human", 1]);
   });
 
+  // The fourth review's S-2: the row appears after the route has read none, so only the upsert's
+  // compare-and-set (`WHERE article_tags.version = ?`) stands between Bob's row and the save.
+  it("a row created between the route's read and its write → 409 with that row, which is untouched", async () => {
+    const h = bound();
+    agreed(h);
+    agreed(h, "u-patroller");
+    const db = h.env.DB as unknown as { batch: (statements: unknown[]) => Promise<unknown> };
+    const batch = db.batch.bind(db);
+    let raced = false;
+    db.batch = async (statements: unknown[]) => {
+      if (!raced) {
+        raced = true;
+        // Bob's save lands first: a whole row, Close with a note.
+        const bob = await post(h.env, TAG, tagBody({ relation: "closeMatch", note: "Up to a sign.", base_version: 0 }), { user: "u-human" });
+        expect(bob.status).toBe(200);
+      }
+      return batch(statements);
+    };
+    const res = await post(h.env, TAG, tagBody({ base_version: 0 }), { user: "u-patroller" });
+    expect(raced).toBe(true);
+    expect(res.status).toBe(409);
+    const body = await jsonOf(res);
+    expect(body.error).toBe("stale");
+    expect(body.tag.state).toBe("live");
+    const row = tagRow(h, await key())!;
+    expect([row.relation, row.note, row.added_by, row.version]).toEqual(["closeMatch", "Up to a sign.", "u-human", 1]);
+  });
+
   it("a removed row is put back with its own version, and refused with 0", async () => {
     const h = bound();
     await bobSaves(h);
