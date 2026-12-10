@@ -750,6 +750,17 @@
           libBox.hidden = true;
           setError(select, libErr, "");
           libLine.textContent = "In " + libraryLabel(select, known.libs[0]) + (known.module ? " · " + known.module : "");
+          // The page or the index names one library; the person may know of another (the same
+          // name in an unindexed library, say). The picker opens with this one chosen.
+          var other = el("button", "articles-tag-other", "Another library");
+          other.type = "button";
+          other.addEventListener("click", function () {
+            libBox.hidden = false;
+            other.hidden = true;
+            select.focus();
+          });
+          libLine.appendChild(document.createTextNode(" · "));
+          libLine.appendChild(other);
           return;
         }
         if (!picked) select.value = "";

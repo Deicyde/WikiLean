@@ -493,6 +493,7 @@
 .articles-tag-err { margin: 3px 0 0; font-size: 12px; font-weight: 600; color: var(--c-not_formalized-ink, #a8604f); }
 .articles-tag-libline { margin: 3px 0 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .articles-tag-libline:empty { display: none; }
+.articles-tag-other { padding: 0; border: 0; background: none; font: inherit; color: var(--accent); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
 /* The suggestions: a list under the field, each a name and its library. */
 .articles-tag-combo { position: relative; width: min(100%, 460px); }
 .articles-tag-combo input[type="text"] { width: 100%; }

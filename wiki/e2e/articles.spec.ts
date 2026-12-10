@@ -2344,7 +2344,7 @@ test.describe("a statement-only article", () => {
       await page.keyboard.press("Enter");
       await expect(field).toHaveValue("Sprocket.balanced_cog");
       await expect(list).toBeHidden();
-      await expect(form.locator(".articles-tag-libline")).toHaveText("In Mathlib · Mathlib.Mechanics.Sprocket");
+      await expect(form.locator(".articles-tag-libline")).toHaveText("In Mathlib · Mathlib.Mechanics.Sprocket · Another library");
       await expect(form.getByLabel("Library", { exact: true })).toBeHidden();
       await expect(form.getByLabel("Library", { exact: true })).toHaveValue("mathlib");
       // By the name's last segment, from the suffix index.
@@ -2374,7 +2374,7 @@ test.describe("a statement-only article", () => {
       await expect(list.getByRole("option")).toHaveText(["Sprocket.balanced_cog_finiteTauCeti"]);
       await page.keyboard.press("ArrowDown");
       await page.keyboard.press("Enter");
-      await expect(form.locator(".articles-tag-libline")).toHaveText("In TauCeti · Mathlib.Mechanics.Sprocket");
+      await expect(form.locator(".articles-tag-libline")).toHaveText("In TauCeti · Mathlib.Mechanics.Sprocket · Another library");
       await form.locator('select[name="library"] option[value="tauceti"]').evaluate((option) => {
         (option as unknown as { setAttribute(a: string, v: string): void }).setAttribute("data-roots", "TauCeti");
       });
@@ -2692,6 +2692,64 @@ test.describe("a statement-only article", () => {
       await expect(panelPassage(page).locator(".articles-cards:not(.is-removed) .articles-decl", { hasText: decl })).toHaveCount(1);
       await expect(panelPassage(page).locator(".articles-card.is-new")).toHaveCount(0);
       await removeLink(page, "b2c3d4e5", decl);
+      expect(errors).toEqual([]);
+    }
+  });
+
+  // Second review S-B: once the page or the index names one library, "Another library" opens the
+  // picker with that one chosen, and choosing another sends it, adding the second link.
+  test("a name linked in one library can be added in another: \"Another library\" opens the picker", async ({ page }) => {
+    test.setTimeout(120_000);
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: width > 600 ? 900 : 844 });
+      const errors = collectPageErrors(page);
+      await signInFresh(page, `Another ${width}`);
+      const posts: Array<Record<string, unknown>> = [];
+      page.on("request", (request) => {
+        if (request.method() === "POST" && new URL(request.url()).pathname === "/api/articles/tag") posts.push(JSON.parse(request.postData() ?? "{}") as Record<string, unknown>);
+      });
+      const decl = `Sprocket.twolib_${Date.now()}_${width}`;
+      let form = await openForm(page, "b2c3d4e5");
+      await form.locator("#articles-cc0-box").check();
+      await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
+      await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+      await form.getByRole("button", { name: "Save link" }).click();
+      await expect(panelPassage(page).locator(".articles-card.is-new")).toHaveCount(1);
+      await page.reload();
+      await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-b2c3d4e5");
+      // The name again: the page links it in TauCeti, so the form fills that in, picker hidden.
+      form = await ensureForm(page, "b2c3d4e5");
+      await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
+      const libline = form.locator(".articles-tag-libline");
+      await expect(libline).toHaveText("In TauCeti · Another library");
+      const picker = form.getByLabel("Library", { exact: true });
+      await expect(picker).toBeHidden();
+      // "Another library": the picker, with TauCeti chosen, focused.
+      await libline.getByRole("button", { name: "Another library" }).click();
+      await expect(picker).toBeVisible();
+      await expect(picker).toHaveValue("tauceti");
+      await expect(picker).toBeFocused();
+      await expect(libline.getByRole("button", { name: "Another library" })).toBeHidden();
+      await picker.selectOption("mathlib");
+      const before = posts.length;
+      await form.getByRole("button", { name: "Save link" }).click();
+      await expect.poll(() => posts.length).toBe(before + 1);
+      expect(posts.at(-1)).toMatchObject({ declaration: decl, library: "mathlib", relation: "exactMatch" });
+      // A second link, not TauCeti's changed: two live cards after a reload.
+      await expect(panelPassage(page).locator(".articles-card.is-new")).toHaveCount(1);
+      await page.reload();
+      await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-b2c3d4e5");
+      const live = panelPassage(page).locator(".articles-cards:not(.is-removed) .articles-card", { has: page.locator(".articles-decl", { hasText: decl }) });
+      await expect(live).toHaveCount(2);
+      expect((await live.locator(".articles-lib-name").allInnerTexts()).sort()).toEqual(["Mathlib", "TauCeti"]);
+      // Both taken off again, one at a time.
+      for (let i = 0; i < 2; i++) {
+        const row = (await controlsRow(panelPassage(page), decl)).filter({ has: page.getByRole("button", { name: "This link is wrong" }) }).first();
+        await row.getByRole("button", { name: "This link is wrong" }).click();
+        await row.locator(".articles-card-form textarea").fill("Cleared by the test that added it.");
+        await row.locator(".articles-card-form").getByRole("button", { name: "Remove this link" }).click();
+        await expect(panelPassage(page).locator(".articles-removed .articles-decl", { hasText: decl })).toHaveCount(i + 1);
+      }
       expect(errors).toEqual([]);
     }
   });
