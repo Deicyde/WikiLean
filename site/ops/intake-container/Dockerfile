@@ -43,7 +43,10 @@ WORKDIR /opt/validator
 # standard library (the base image ships none), so a pass does not recompile argparse,
 # urllib, build_store.py and the rest every minute (-B only stops writing .pyc files; it
 # still reads them). Measured at 1/4 vCPU, it cuts an idle pass from 0.74 to 0.19 CPU-s.
-RUN python -m compileall -q -j 0 "$(python -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')" \
+# checked-hash, so a rewritten file time cannot silently disable them; a source that
+# differs from its .pyc still runs as the source.
+RUN python -m compileall -q -j 0 --invalidation-mode checked-hash \
+      "$(python -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')" \
       /opt/validator/scripts/articles /opt/validator/site
 # The checker refuses any other interpreter (build_store.interpreter_problem); so does
 # this build. Then the pinned checker must accept the repository's own sealed fixture.
