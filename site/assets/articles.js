@@ -664,6 +664,8 @@
         list.hidden = items.length === 0;
         input.setAttribute("aria-expanded", items.length ? "true" : "false");
         input.removeAttribute("aria-activedescendant");
+        // In a phone's bottom sheet the field sits near the foot: bring the list into view.
+        if (items.length && list.scrollIntoView) list.scrollIntoView({ block: "nearest" });
       };
       var lookup = function () {
         var typed = input.value.trim();
@@ -804,6 +806,10 @@
         }
         (cards || wrap).appendChild(card);
         if (passage && typeof data.status === "string") showStatus(passage, data.status, null);
+        // The control no longer asks for the first declaration: there is one now.
+        var ask = fold && fold.querySelector("summary");
+        var asked = ask ? ask.textContent : "";
+        if (ask) ask.textContent = "Add a Lean link…";
         reset();
         show(false);
         done.textContent = "Saved " + body.declaration + ", in " + libraryLabel(select, body.library) + ".";
@@ -818,6 +824,7 @@
               card.remove();
               if (cards && !cards.children.length) cards.remove();
               if (passage && before) showStatus(passage, before, marks);
+              if (ask) ask.textContent = asked;
               done.textContent = "Removed " + body.declaration + ".";
               if (fold) { var summary = fold.querySelector("summary"); if (summary) summary.focus(); }
               else if (open) open.focus();

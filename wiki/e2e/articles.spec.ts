@@ -2271,6 +2271,8 @@ test.describe("a statement-only article", () => {
       const list = form.getByRole("listbox", { name: "Suggested declarations" });
       await expect(list.getByRole("option")).toHaveText(["Sprocket.balanced_cogMathlib", "Sprocket.balanced_cog_finiteMathlib"]);
       await expect(field).toHaveAttribute("aria-expanded", "true");
+      // In view, even at the foot of a phone's bottom sheet.
+      await expect(list.getByRole("option").last()).toBeInViewport();
       await page.keyboard.press("ArrowDown");
       await expect(list.getByRole("option").first()).toHaveAttribute("aria-selected", "true");
       await expect(field).toHaveAttribute("aria-activedescendant", "tagsugg-b2c3d4e5-0");
@@ -2373,6 +2375,8 @@ test.describe("a statement-only article", () => {
       await expect(card.locator(".articles-tag-saved")).toContainText("Saved");
       await expect(shown.locator(".articles-p-head + .articles-overlay-line")).toContainText("With community edits:");
       await expect(page.locator("#articles-cc0")).toBeHidden();
+      // The control no longer asks for the first declaration.
+      await expect(shown.locator("details.articles-act > summary")).toHaveText("Add a Lean link…");
       // The request is the one the form always sent, for these choices.
       expect(posts.map((p) => p.path)).toEqual(["/api/articles/tag", "/api/articles/tag"]);
       expect(posts[1].body).toEqual({
@@ -2384,6 +2388,8 @@ test.describe("a statement-only article", () => {
       await expect(card).toHaveCount(0);
       await expect(shown).toHaveAttribute("data-status", "not_checked");
       await expect(shown.locator(".articles-p-head + .articles-overlay-line")).toHaveCount(0);
+      await expect(shown.locator("details.articles-act > summary")).toHaveText("Add the first Lean declaration…");
+      await expect(shown.locator("details.articles-act > summary")).toBeFocused();
       expect(posts).toHaveLength(3);
       expect(posts[2].path).toMatch(/^\/api\/articles\/tag\/[0-9a-f]{64}\/state$/);
       expect(posts[2].body).toEqual({
