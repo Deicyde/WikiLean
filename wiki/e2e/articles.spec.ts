@@ -2389,10 +2389,12 @@ test.describe("a statement-only article", () => {
       await expect(list.locator("code")).toHaveText(['Sprocket.«odd<&"cog»']);
       await expect(list.locator("li *:not(code):not(span):not(b)")).toHaveCount(0);
       // Esc closes the list first, then the form, and only the form: the passage stays selected
-      // (the reader's own Esc, back to the list, waits for the next press).
+      // (the reader's own Esc, back to the list, waits for the next press). The reader leaves a
+      // key typed in a field alone, so the form's own Esc is pressed from one of its buttons.
       await page.keyboard.press("Escape");
       await expect(list).toBeHidden();
       await expect(form).toBeVisible();
+      await form.getByRole("button", { name: "Add a note" }).focus();
       await page.keyboard.press("Escape");
       await expect(panelPassage(page).locator("details.articles-act")).not.toHaveAttribute("open", "");
       await expect(panelPassage(page).locator("details.articles-act > summary")).toBeFocused();
