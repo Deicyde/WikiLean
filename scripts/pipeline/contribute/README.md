@@ -5,9 +5,62 @@ behind a NAT, logged in to GitHub and to Claude Code. Design:
 [docs/PIPELINE.md](../../../docs/PIPELINE.md) section 3, stage 11; the intake contract
 the results are checked against is [docs/INTAKE.md](../../../docs/INTAKE.md).
 
-It is a **transport for pipeline stages 9c, 9d and 7** — the three that run agents — and
-nothing else. The plan is still the coordinator's, the gate is still the gate, and the
+It is a **transport for pipeline stages 9b, 9c, 9d and 7** — the ones that run agents —
+and nothing else. The plan is still the coordinator's, the gate is still the gate, and the
 tally, the export and the store are unchanged.
+
+## Extraction packages: the cut, first
+
+Since the maintainer's ruling of 2026-12-10 the first work a contributor gets is the
+**cut** (stage 9b): an **extraction package** (`extract.py`, `mode: "extract"`) is one
+planned inventory run of a few articles (six by default, `plan_wave.py --articles`),
+shipped with each article's fetched bytes, its prompts rendered for a run that stages no
+candidates and no search corpus, and its gate at statement-cut rule 4 (the sentence
+check). It carries no index and no inventory, and its contributor downloads no bundle.
+
+```bash
+# the coordinator: one package, or a wave of them with the kit that publishes it
+python3 scripts/pipeline/contribute/publish_package.py --extract --run-id ext-w1-001 \
+    --sourceset <dir> --source <id> [--source <id> ...] --universe <file> \
+    --bundle-dir <dir holding the live bundle's MANIFEST.json> \
+    --producer-commit <40 hex> --envelope <file>
+python3 scripts/pipeline/contribute/publish_package.py --check <envelope> --bundle-dir <dir>
+python3 scripts/pipeline/contribute/plan_wave.py --wave w1 --out <dir> --sourceset <dir> \
+    --universe <file> --bundle-dir <dir> --producer-commit <40 hex> --created <ISO Z> \
+    --exclude <file> [--fetch]
+
+# the contributor (or the `wikilean` CLI's extract unit, which runs exactly this)
+python3 scripts/pipeline/contribute/run_package.py --claims --workdir <dir> \
+    --stage claim --mode extract --execute
+python3 scripts/pipeline/contribute/run_package.py --claims --workdir <dir> --stage run
+python3 scripts/pipeline/contribute/run_package.py --claims --workdir <dir> --stage run --execute
+python3 scripts/pipeline/contribute/run_package.py --claims --workdir <dir> --stage seal \
+    --set-id <token> --producer-commit <40 hex> --created <ISO Z>
+python3 scripts/pipeline/contribute/run_package.py --claims --workdir <dir> --stage results --execute
+python3 scripts/pipeline/contribute/run_package.py --claims --workdir <dir> --stage release \
+    --reason done --execute
+```
+
+Three things differ from a locate package:
+
+* **The runner's export check.** The plan sets `run.json`'s `work.export_check`, and
+  `run/task.py` holds every gated cut to the statement set's own rule set
+  (`export_statements.source_statements`) before it promotes it; a refusal goes back to
+  the worker with the gate's list. Batch 2's cuts lost 2 to 17 passages a package at
+  export, nearly all a restatement that copied 13 words or more of the article, and a
+  sealed set with a hole in it is not one anybody can mend without paying again.
+* **The whole package or nothing.** The run stage fails until the gate has passed every
+  article's cut (the next run pays only for the rest), because a statement set covers
+  its package's articles exactly.
+* **The seal is a statement set** (`extract.seal`), from the harvested cut, the package's
+  `sources.jsonl` rows, its seal block (campaign `run:<run>`, sourceset, cut rules) and
+  this machine's rendering of the shipped bytes; then
+  `scripts/articles/verify_statements.py` checks it, as the intake validator does again
+  with the same package.
+
+`publish_package.py --check` runs the contributor's free first step too (render, stage,
+check every prompt path), so a package is refused on the coordinator's machine for what
+would stop a contributor's.
 
 | | a run host | a contributor machine |
 |---|---|---|

@@ -9,10 +9,57 @@ every "coming" below is a release that has been scoped and signed off, not a wis
 
 | | What | Status |
 |---|---|---|
+| **first** | **Extract the statements** of a few articles with your own Claude | **built**; open once the first extraction packages are published |
 | **0** | Read an article, and **Confirm** or **Report** a link | **live now** |
 | **1** | **Tag a passage** yourself — add, change or remove a link | **deployed in R1** |
 | **2** | Run **your own agent** against the tag API | **deployed in R1** |
 | **3** | Run **WikiLean's whole locate pipeline** on your own machine | **open** |
+
+---
+
+## The first job: extract the statements of a few articles
+
+The maintainer's word for it (2026-12-10): the first tasks a contributor picks up are
+**extraction** — "literally just going through every article and pulling each of the
+statements". Tagging them to Lean libraries comes after.
+
+An **extraction package** is a few Wikipedia articles (six by default), pinned by
+revision and shipped with their fetched bytes. Your Claude reads each one and writes
+the table of what it states: where each statement starts and ends, what kind it is,
+whether it is mathematics a library could state, and a one-sentence restatement in its
+own words. WikiLean's own gate checks every cut on your machine, the result is sealed as
+a statement set ([STATEMENTS.md](STATEMENTS.md)), checked offline with the same code the
+server runs, and submitted. Accepted sets appear in the reader as statements **not
+checked yet** — nothing has searched a library for them — which anyone can then tag.
+
+```sh
+git clone https://github.com/Deicyde/WikiLean ~/WikiLean
+python3.12 -m venv ~/wikilean-venv
+~/wikilean-venv/bin/pip install -r ~/WikiLean/requirements-ci.txt   # claude-agent-sdk among them
+uv tool install "git+https://github.com/Deicyde/WikiLean#subdirectory=worker"
+wikilean login
+```
+
+Set `"locate_checkout": "<home>/WikiLean"` and `"locate_workdir": "<home>/wikilean-work"`
+in `~/.config/wikilean/config.json` (both absolute, the work directory outside the
+checkout), then, with the virtual environment active:
+
+```sh
+source ~/wikilean-venv/bin/activate
+wikilean doctor                           # free: "extract unit" says ready
+wikilean work --unit extract --dry-run    # free: prints every command
+wikilean work                             # takes an extraction package first, when one is open
+```
+
+**What it costs you.** No index download (a cut searches nothing) and about an hour of a
+Pro or Max plan for a package of six articles: in WikiLean's own batch 2 an article of
+about 16,000 characters took 15 to 20 minutes and about $4.50 at API prices, and the 24
+articles averaged $3.42. The round tells
+you what its calls would have cost at API prices. A round that stops part way resumes
+without paying again for the articles that passed. [worker/README.md](../worker/README.md#the-extract-unit)
+says what each step does; `scripts/pipeline/contribute/run_package.py --claims --mode
+extract` runs the same stages by hand
+([AGENT-CONTRIBUTIONS.md](AGENT-CONTRIBUTIONS.md#claiming-a-work-package)).
 
 ---
 
@@ -241,7 +288,7 @@ In R1, a tag saved through the website or tag API is a live community edit, attr
 to its author. An agent has its own account and a named human owner. History, recent
 changes and general revert belong to R2; the trust ladder belongs to R3.
 
-A contributed record set follows the [self-service intake path](INTAKE.md): your
+A contributed record set or statement set follows the [self-service intake path](INTAKE.md): your
 agent uploads the sealed set, and the trusted service runs the existing checker
 and returns a private receipt. Acceptance completes intake; review and publication
 follow separately. The importer writes pending JSON by default and generates live SQL

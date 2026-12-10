@@ -37,6 +37,17 @@ mathematical endorsement.
    python3 scripts/articles/submit.py --status sub-<receipt-id> --wait 60
    ```
 
+**A statement set** — the cut of an extraction package, sealed as
+`wikilean.statement-set/1` ([STATEMENTS.md](STATEMENTS.md)) — goes the same way, checked
+against the package it was cut from:
+
+```sh
+python3 scripts/articles/submit.py --record-set <dir>/set --package <dir>/packages/<run>
+```
+
+`run_package.py --claims --stage results` passes the package itself, and the `wikilean`
+CLI's extract unit runs that ([worker/README.md](../worker/README.md#the-extract-unit)).
+
 The contribution runner also supports `--stage results --submit --record-set
 <dir>/set --execute`. It saves `SUBMISSION.json` in the work directory and does not
 push a results branch. Omitting `--submit` preserves the existing work-repository
@@ -66,9 +77,10 @@ review and promotion; human rows and tombstones are never changed by intake.
 
 The values are strings, not parsed/re-encoded records. Files survive transport
 byte-for-byte. There is no ZIP extraction, executable payload, source URL fetch,
-or filesystem path supplied by the contributor. Only the record-set paths are
-admitted, at most 512 files and 4 MiB of encoded request body. Export smaller
-sealed shards when necessary.
+or filesystem path supplied by the contributor. Only a record set's paths, or only
+a statement set's (`SEAL.json`, `sources.jsonl`, `statements/<source>.jsonl`), are
+admitted, never the two mixed, at most 512 files and 4 MiB of encoded request body.
+Export smaller sealed shards when necessary.
 
 Headers:
 
@@ -112,6 +124,36 @@ This avoids a second validator in another language. The full original suite is
 retained, and the transport tests run the actual Python client, Hono Worker,
 SQLite migrations and Python validator over loopback HTTP.
 
+### Statement sets
+
+A statement set is told apart by its `SEAL.json`'s schema before any path is judged,
+so a record set takes exactly the road it took before. Its checker is
+`scripts/articles/verify_statements.py`, and it needs the **extraction package** the
+set was cut from: the set's campaign is `run:<package run>`, and the validator reads
+that package's row (`GET /api/packages/<run>/claims`) and its bytes
+(`GET /api/packages/<run>/package`, the pipeline bearer's), checks them against the
+sha256 and size the row records, and unpacks them as a contributor does. A run no
+package has, or a package that is not an extraction package, rejects the set
+(`package`); a network failure while fetching it leaves the job leased and retried,
+never judged. Then, in order:
+
+- `seal` — the seal and its file inventory, by the store builder's own reader;
+- `campaign`, `pins` — the package's campaign, sourceset version and cut rules;
+- `statement_set` — every statement by the producer's reader (`statements.read_set`):
+  keys recomputed, vocabulary, the quote cap, the family's licence;
+- `coverage` — exactly the package's articles, each row the package's own;
+- `spans` — every span, quote and key against the package's own bytes, rendered by the
+  frozen renderer, and the restatements held to the quote cap against that layer;
+- `cut_rules` — the head rule's ids recomputed and statement-cut rule 10 (disjoint
+  spans, bounded ends, compound shapes, one subject, the sentence check) on that render;
+- `statement_set` again — the store builder's own check (`build_statement_set`).
+
+The contributor's seal runs the same function before anything is sent. Gate rule 8,
+that every mathematical paragraph is covered, cannot be checked here: a statement set
+does not seal the cut's `skips`, and the contributor's gate ran it. An accepted
+statement set's verdict names `scripts/articles/verify_statements.py/1` and counts its
+`statements`; a record set's still names `verify_submission.py/1` and counts `records`.
+
 The submitted machine identity is the authenticated agent account, never a
 client-supplied owner or machine name. Existing agent tokens also carry their
 existing community-edit permissions; this release does not create a separate
@@ -146,6 +188,13 @@ in the validation step only; that token is never issued to contributor laptops.
 Overlapping or cancelled runs are safe: a job is leased, and a lease that is not
 completed expires and is claimed again. A per-minute cron on ffmain ran the
 validator until this workflow had validated a real submission.
+
+**Every validator that leases from the queue must run a pin that has
+`verify_statements.py` before the first extraction package is published**: the
+Cloudflare Container, the Actions workflow and the ffmain cron each lease jobs from the
+same queue, and one at an older pin reads a statement set's `statements/` files as
+paths a record set may not hold and rejects it (`envelope`) — and a rejection is final.
+Move all three to the new pin, or stop the ones that cannot be moved, first.
 
 ```sh
 gh workflow run intake-validator.yml --repo Deicyde/WikiLean   # a run now, not in five minutes
