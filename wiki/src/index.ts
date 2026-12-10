@@ -604,7 +604,7 @@ app.get("/", async (c) => {
   // v18: the nav links LitGraph where it linked the Brain (the maintainer's decision of 2026-12-09),
   // and "See the whole graph" replaces "Explore the connections".
   // v19: the contribution box in two short sentences, agents first, and the shared page style's
-  // command blocks (wider to their command, wrapping on a phone, a Copy button's style) (2026-12-10).
+  // command blocks (wider to their command, wrapping at any width, a Copy button's style) (2026-12-10).
   const cacheKey = "page:home:v19";
   const cached = await c.env.RENDER_CACHE.get(cacheKey);
   if (cached) return c.html(cached);
@@ -655,7 +655,7 @@ app.get("/about", async (c) => {
   // v8: the nav links LitGraph where it linked the Brain (the maintainer's decision of 2026-12-09),
   // and the page says WikiLean's links feed LitGraph.
   // v9: short sections, each claim said once, and the shared page style's command blocks
-  // (wider to their command, wrapping on a phone, a Copy button's style) (2026-12-10).
+  // (wider to their command, wrapping at any width, a Copy button's style) (2026-12-10).
   const cacheKey = "page:about:v9";
   const cached = await c.env.RENDER_CACHE.get(cacheKey);
   if (cached) return c.html(cached);

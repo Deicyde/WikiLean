@@ -65,9 +65,9 @@ p,ol,ul { max-width:var(--measure); }
 .example-card .note { margin:var(--s2) 0 0; font-size:var(--t-xs); }
 li { margin:var(--s2) 0; }
 /* A command to copy, on Contribute: one per line, each with a Copy button where the browser can
-   copy (contributePage's script adds it). On a phone a long command wraps inside its box rather
-   than running off the edge. */
-pre { width:fit-content; max-width:100%; margin:var(--s2) 0; padding:var(--s2) var(--s3); overflow-x:auto; border:1px solid var(--line); border-radius:3px; background:var(--surface); font:var(--t-s)/1.55 var(--mono); }
+   copy (contributePage's script adds it). At any width a long command wraps inside its box rather
+   than being cut off: text selected by hand is then the whole command. */
+pre { width:fit-content; max-width:100%; margin:var(--s2) 0; padding:var(--s2) var(--s3); overflow-x:auto; border:1px solid var(--line); border-radius:3px; background:var(--surface); font:var(--t-s)/1.55 var(--mono); white-space:pre-wrap; overflow-wrap:anywhere; }
 .cmd { display:flex; align-items:flex-start; gap:var(--s2); max-width:100%; }
 .cmd pre { min-width:0; }
 .copy { flex:none; margin:var(--s2) 0; padding:var(--s2) var(--s3); border:1px solid var(--line-strong); border-radius:3px; background:var(--paper); color:var(--accent); font:600 var(--t-xs)/1.55 var(--sans); cursor:pointer; }
@@ -78,7 +78,7 @@ footer { max-width:var(--page); margin:auto; border-top:1px solid var(--line); p
 footer p { margin:var(--s1) 0; }
 .skip { position:absolute; left:var(--s4); top:-100px; z-index:200; padding:var(--s2) var(--s3); background:var(--surface); border:2px solid var(--accent); border-radius:4px; }
 .skip:focus { top:var(--s2); }
-@media(max-width:680px) { main { padding:var(--s6) var(--s4) var(--s6); } .paths, .example-pair { grid-template-columns:1fr; } .paths { gap:0; } pre { white-space:pre-wrap; overflow-wrap:anywhere; } }
+@media(max-width:680px) { main { padding:var(--s6) var(--s4) var(--s6); } .paths, .example-pair { grid-template-columns:1fr; } .paths { gap:0; } }
 </style>
 </head>
 <body>

@@ -99,19 +99,29 @@ test("Contribute leads with the agent path, keeps every link it had, and fits a 
   }
 });
 
-// Review N11 (2026-12-10): on a phone a long command wraps inside its box, so none is cut off at
-// the edge with no sign that it scrolls, and each command has a Copy button that copies it whole.
-test("Contribute's commands wrap on a phone and each copies whole with its Copy button", async ({ page, context }) => {
+// Review N11 and the second review's S-C (2026-12-10): at any width a long command wraps inside
+// its box, so none is cut off with no sign that it scrolls (at 1440 the Copy button beside it once
+// hid the install command's `worker"`), and each command has a Copy button that copies it whole.
+test("Contribute's commands wrap at every width and each copies whole with its Copy button", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/contribute");
   const blocks = page.locator("main pre");
-  await expect(blocks).toHaveCount(4);
-  for (let i = 0; i < 4; i++) {
-    const block = blocks.nth(i);
-    expect(await block.evaluate((el) => el.scrollWidth - el.clientWidth), `pre ${i}`).toBe(0);
-    const right = await block.evaluate((el) => (el as unknown as { getBoundingClientRect(): { right: number } }).getBoundingClientRect().right);
-    expect(right, `pre ${i}`).toBeLessThanOrEqual(390);
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: width > 600 ? 900 : 844 });
+    await page.goto("/contribute");
+    await expect(blocks).toHaveCount(4);
+    await expect(page.locator("main .cmd .copy")).toHaveCount(3);
+    for (let i = 0; i < 4; i++) {
+      const box = await blocks.nth(i).evaluate((el) => {
+        const pre = el as unknown as { scrollWidth: number; clientWidth: number; getBoundingClientRect(): { right: number }; nextElementSibling: { className: string; getBoundingClientRect(): { left: number } } | null };
+        const copy = pre.nextElementSibling && pre.nextElementSibling.className === "copy" ? pre.nextElementSibling : null;
+        return { scroll: pre.scrollWidth, client: pre.clientWidth, right: pre.getBoundingClientRect().right, button: copy ? copy.getBoundingClientRect().left : null };
+      });
+      expect(box.scroll, `${width} pre ${i}`).toBeLessThanOrEqual(box.client);
+      expect(box.right, `${width} pre ${i}`).toBeLessThanOrEqual(width);
+      // Its Copy button sits beside it, never over it.
+      if (box.button !== null) expect(box.right, `${width} pre ${i}`).toBeLessThanOrEqual(box.button);
+    }
+    expect(await page.locator("html").evaluate((el) => el.scrollWidth - el.clientWidth), `${width}`).toBe(0);
   }
   // One per one-line command: the three-line block of step 3 has none, since pasted whole it would
   // send straight after its preview.
