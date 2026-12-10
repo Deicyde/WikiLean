@@ -64,9 +64,10 @@ time; a pass past 150 s is killed) and the last outcome, which
 `wrangler.jsonc`, deploys through Workers Builds, and the release promoter never sees it.
 
 **One-time setup (the maintainer).** Workers Paid. Connect `Deicyde/WikiLean` in
-Workers Builds as `wikilean-intake`: root directory `site/ops/intake-container`, build
-command `npm ci`, deploy command `npx wrangler deploy`, build watch paths `site/ops/intake-container/*`,
-non-production branch builds off. Put the secret `PIPELINE_TOKEN` (Worker → Settings →
+Workers Builds as `wikilean-intake`: root directory `/site/ops/intake-container/`, build
+command `npm ci`, deploy command `npx wrangler deploy`, build watch paths: include
+`site/ops/intake-container/*`, exclude empty (the syntax Cloudflare documents; the
+README quotes it), non-production branch builds off. Put the secret `PIPELINE_TOKEN` (Worker → Settings →
 Variables and Secrets, or `npx wrangler secret put PIPELINE_TOKEN --name
 wikilean-intake` at the prompt). Check `/health` shows `"last_outcome": "ok"`.
 

@@ -86,11 +86,29 @@ the Durable Object's back, until the object goes idle.
    GitHub → `Deicyde/WikiLean`):
    - Project name `wikilean-intake` (it must match `name` in `wrangler.jsonc`);
    - production branch `main`;
-   - root directory `site/ops/intake-container`;
+   - root directory `/site/ops/intake-container/`;
    - build command `npm ci` (the locked dependencies, wrangler among them);
    - deploy command `npx wrangler deploy`;
-   - Settings → Build → Build watch paths: include `site/ops/intake-container/*` only;
+   - Settings → Build → Build watch paths: include paths `site/ops/intake-container/*`,
+     exclude paths empty;
    - Settings → Build → Branch control: builds for non-production branches **off**.
+
+   The syntax is Cloudflare's own (read 2026-12-10). The root directory follows
+   [Advanced setups](https://developers.cloudflare.com/workers/ci-cd/builds/advanced-setups/#monorepos):
+   "Set the root directory of each Worker to where its Wrangler configuration file is
+   located. For example, for `product-service`, the root directory should be
+   `/workers/product-service/`." The watch path follows
+   [Build watch paths](https://developers.cloudflare.com/workers/ci-cd/builds/build-watch-paths/),
+   Example 1, "If you want to trigger a build from all changes within a set of
+   directories, such as all changes in the folders `project-a/` and `packages/`", whose
+   answer is "Include paths: `project-a/*, packages/*`". That page also says "A wildcard will match
+   zero or more characters" and that a push with "3000+ file changes or 20+ commits"
+   builds regardless. Neither page says outright that paths are relative to the
+   repository rather than to the root directory; both examples are written from the
+   repository's top, and so are these. Workers Builds "will use the Wrangler version set
+   in your `package.json`"
+   ([Configuration](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/)),
+   so the pinned 4.172.1.
 
    The first build builds the image on Cloudflare and pushes it to the account's
    registry; the container can take a few minutes to become available after the first
