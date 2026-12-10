@@ -59,7 +59,7 @@ import type { MergedArticle, MergedBundle, MergedLocation } from "./articles-ove
 
 // Asset versions: bump with any change to site/assets/articles.{css,js}.
 export const ARTICLES_CSS = "/assets/articles.css?v=29";
-export const ARTICLES_JS = "/assets/articles.js?v=22";
+export const ARTICLES_JS = "/assets/articles.js?v=23";
 // The article reader (articlesReaderPage) and the view switch on its card list: bump with any
 // change to site/assets/articles-reader.{css,js}.
 export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=23";
@@ -1628,7 +1628,8 @@ function taggable(passage: ArticlesPassage, ctx: CardContext): boolean {
 }
 
 // The match kinds the form offers, as a segmented control: the short word on the segment, and
-// what it means in the segment's title and in the one hint line under the row. The values are
+// what it means in the segment's title, in its radio's accessible name and in the one hint line
+// under the row, which describes the group. The values are
 // the record's own relations, so the form sends what it always sent.
 export const TAG_KINDS: ReadonlyArray<{ value: string; word: string }> = [
   { value: "exactMatch", word: "Exact" },
@@ -1658,7 +1659,10 @@ function tagForm(passage: ArticlesPassage, ctx: CardContext, open = false): stri
     `<option value="${attr(lib.id)}" data-roots="${attr((lib.roots ?? []).join(" "))}">${text(lib.label)}</option>`).join("");
   const kinds = TAG_KINDS.map((k) => {
     const id = `tagrel-${attr(hex)}-${attr(k.value)}`;
-    return `<input type="radio" name="relation" id="${id}" value="${attr(k.value)}"${k.value === "exactMatch" ? " checked" : ""}>` +
+    // The meaning is in the radio's name too: a screen reader hears "Close: states it up to a
+    // convention…", where the segment shows "Close" (its visible word starts the name).
+    return `<input type="radio" name="relation" id="${id}" value="${attr(k.value)}"${k.value === "exactMatch" ? " checked" : ""} ` +
+      `aria-label="${attr(`${k.word}: ${RELATION_LEGEND[k.value]}`)}">` +
       `<label for="${id}" title="${attr(capital(RELATION_LEGEND[k.value]))}" data-hint="${attr(capital(RELATION_LEGEND[k.value]))}.">${text(k.word)}</label>`;
   }).join("");
   const opener = open ? "" :
@@ -1678,7 +1682,7 @@ ${opener}<form class="articles-tag-form" id="tagform-${attr(hex)}" aria-label="A
 <select id="taglib-${attr(hex)}" name="library" aria-describedby="taglib-err-${attr(hex)}"><option value="" selected>Choose a library</option>${libs}</select>
 <p class="articles-tag-err" id="taglib-err-${attr(hex)}" hidden></p>
 </div>
-<fieldset class="articles-kind"><legend>How it matches</legend>
+<fieldset class="articles-kind" aria-describedby="tagrel-hint-${attr(hex)}"><legend>How it matches</legend>
 <div class="articles-kind-row">${kinds}</div>
 <p class="articles-kind-hint" id="tagrel-hint-${attr(hex)}">${text(capital(RELATION_LEGEND.exactMatch))}.</p>
 </fieldset>

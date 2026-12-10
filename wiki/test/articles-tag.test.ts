@@ -888,16 +888,20 @@ describe("the reader shows the merge", () => {
     expect(form).toContain('<ul class="articles-tag-suggest" id="tagsugg-3fa91c07" role="listbox" aria-label="Suggested declarations" hidden></ul>');
     expect(form).toContain('<div class="articles-tag-lib" hidden>');
     expect(form).toContain('<option value="" selected>Choose a library</option>');
-    const segments = [...form.matchAll(/<input type="radio" name="relation" id="tagrel-3fa91c07-(\w+)" value="(\w+)"( checked)?><label for="[^"]+" title="([^"]+)" data-hint="([^"]+)">([^<]+)<\/label>/g)]
-      .map((m) => [m[2], m[6], m[4], m[3] === " checked"]);
+    // Each segment shows its word; its meaning is in its title and in its radio's accessible name
+    // ("Close: states it up to…"), so a screen reader hears what the word means.
+    const segments = [...form.matchAll(/<input type="radio" name="relation" id="tagrel-3fa91c07-(\w+)" value="(\w+)"( checked)? aria-label="\w[\w ]*: ([^"]+)"><label for="[^"]+" title="([^"]+)" data-hint="([^"]+)">([^<]+)<\/label>/g)]
+      .map((m) => [m[2], m[7], m[5], m[3] === " checked", m[4]]);
     expect(segments).toEqual([
-      ["exactMatch", "Exact", "States the passage exactly", true],
-      ["closeMatch", "Close", "States it up to a convention or a difference the note names", false],
-      ["broadMatch", "More general", "States a more general result, which implies it", false],
-      ["narrowMatch", "Special case", "States a special case of it", false],
-      ["hasPart", "Part", "States one part of it", false],
-      ["relatedMatch", "Related", "States something related but different; never counted", false],
+      ["exactMatch", "Exact", "States the passage exactly", true, "states the passage exactly"],
+      ["closeMatch", "Close", "States it up to a convention or a difference the note names", false, "states it up to a convention or a difference the note names"],
+      ["broadMatch", "More general", "States a more general result, which implies it", false, "states a more general result, which implies it"],
+      ["narrowMatch", "Special case", "States a special case of it", false, "states a special case of it"],
+      ["hasPart", "Part", "States one part of it", false, "states one part of it"],
+      ["relatedMatch", "Related", "States something related but different; never counted", false, "states something related but different; never counted"],
     ]);
+    // The hint line describes the group, and follows the chosen segment (articles.js).
+    expect(form).toContain('<fieldset class="articles-kind" aria-describedby="tagrel-hint-3fa91c07"><legend>How it matches</legend>');
     expect(form).toContain('<p class="articles-kind-hint" id="tagrel-hint-3fa91c07">States the passage exactly.</p>');
     expect(form).toContain('<div class="articles-tag-note" id="tagnotebox-3fa91c07" hidden>');
     expect(form).toContain("No Lean source: it keeps its library&#x27;s licence. At most 500 characters.");

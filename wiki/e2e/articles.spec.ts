@@ -2642,6 +2642,42 @@ test.describe("a statement-only article", () => {
     }
   });
 
+  // Review S2: a match kind's meaning is in its radio's accessible name, in the add form and in
+  // Change; the hint line describes the group and follows the chosen segment.
+  test("each match kind's radio names its meaning, and the hint that describes the group follows it", async ({ page }) => {
+    await signInFresh(page, "Kinds");
+    const form = await openForm(page, "a1b2c3d4");
+    const group = form.getByRole("group", { name: "How it matches" });
+    await expect(group.getByRole("radio", { name: /^Close: states it up to a convention/ })).toHaveCount(1);
+    for (const [word, meaning] of [["Exact", "states the passage exactly"], ["More general", "states a more general result, which implies it"],
+      ["Special case", "states a special case of it"], ["Part", "states one part of it"], ["Related", "states something related but different; never counted"]]) {
+      await expect(group.getByRole("radio", { name: `${word}: ${meaning}`, exact: true })).toHaveCount(1);
+    }
+    // The segment still shows its word alone.
+    await expect(form.locator('label[for$="-closeMatch"]')).toHaveText("Close");
+    await expect(group).toHaveAccessibleDescription("States the passage exactly.");
+    await form.locator("label", { hasText: "Part" }).click();
+    await expect(group).toHaveAccessibleDescription("States one part of it.");
+    // Change builds the same names from these: save a link, reload, and open its Change.
+    await form.locator("#articles-cc0-box").check();
+    const decl = `Sprocket.kinds_${Date.now()}`;
+    await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
+    await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+    await form.getByRole("button", { name: "Save link" }).click();
+    await expect(panelPassage(page).locator(".articles-card.is-new")).toHaveCount(1);
+    await page.reload();
+    const row = await controlsRow(panelPassage(page), decl);
+    await row.getByRole("button", { name: "Change" }).click();
+    const change = row.locator(".articles-card-form").getByRole("group", { name: "How does this declaration match the passage?" });
+    await expect(change.getByRole("radio", { name: /^Close: states it up to a convention/ })).toHaveCount(1);
+    await expect(change.getByRole("radio", { name: "Part: states one part of it", exact: true })).toBeChecked();
+    await expect(change).toHaveAccessibleDescription("States one part of it.");
+    await page.keyboard.press("ArrowLeft");
+    await expect(change).toHaveAccessibleDescription("States a special case of it.");
+    await page.keyboard.press("Escape");
+    await removeLink(page, "a1b2c3d4", decl);
+  });
+
   test("the keyboard selects a statement, steps and goes back", async ({ page }) => {
     await page.goto(SPROCKET);
     await expect(page.locator("#atlr-article mark.atl[role=button]")).toHaveCount(3);

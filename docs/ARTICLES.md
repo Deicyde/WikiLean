@@ -2360,9 +2360,12 @@ for the same choices, the same agreement and Turnstile flow.
   says so); other libraries are not in it. The KV blob of other libraries' declarations behind
   `GET /decl/<name>` is not asked: it answers one exact name, with a 404 for every miss.
 - **How it matches** is a row of six radio segments — Exact (checked), Close, More general,
-  Special case, Part, Related — each meaning in the segment's title and in one hint line under
-  the row. The per-card **Change** form builds the same segments from the add form's own, so the
-  two never name a kind differently.
+  Special case, Part, Related — each meaning in the segment's title, in its radio's accessible name
+  (`aria-label`, which starts with the visible word: a screen reader hears "Close: states it up
+  to a convention…"), and in one
+  hint line under the row, which follows the chosen segment and describes the group
+  (`aria-describedby`). The per-card **Change** form builds the same segments from the add
+  form's own, so the two never name a kind differently.
 - **The note** is behind "Add a note", with its one licence line shown only when it is open.
 - **Errors** show beside their field (`aria-invalid`, and the message in the field's
   `aria-describedby`): an empty name, a name that is not Lean's shape, a library not chosen, and

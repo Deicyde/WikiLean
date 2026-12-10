@@ -996,14 +996,15 @@
       });
     });
 
-    // The match kinds of the page's own add form: value, word and hint.
+    // The match kinds of the page's own add form: value, word, the radio's accessible name (the
+    // word and its meaning) and hint.
     var matchKinds = function () {
       var out = [];
       var row = article.querySelector(".articles-tag-form .articles-kind-row");
       if (!row) return out;
       Array.prototype.forEach.call(row.querySelectorAll('input[type="radio"]'), function (radio) {
         var label = row.querySelector('label[for="' + radio.id + '"]');
-        if (label) out.push({ value: radio.value, word: label.textContent, hint: label.getAttribute("data-hint") || "" });
+        if (label) out.push({ value: radio.value, word: label.textContent, name: radio.getAttribute("aria-label") || "", hint: label.getAttribute("data-hint") || "" });
       });
       return out;
     };
@@ -1038,12 +1039,15 @@
           field.appendChild(label);
           var segRow = el("div", "articles-kind-row");
           var segHint = el("p", "articles-kind-hint");
+          segHint.id = "cardrel-hint-" + key.slice(0, 12);
+          field.setAttribute("aria-describedby", segHint.id);
           kinds.forEach(function (kind) {
             var radio = el("input");
             radio.type = "radio";
             radio.name = "relation";
             radio.value = kind.value;
             radio.id = "cardrel-" + key.slice(0, 12) + "-" + kind.value;
+            if (kind.name) radio.setAttribute("aria-label", kind.name);
             var word = el("label", null, kind.word);
             word.setAttribute("for", radio.id);
             word.title = kind.hint;
