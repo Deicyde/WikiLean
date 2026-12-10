@@ -448,11 +448,15 @@
     }
     var box = art.getBoundingClientRect();
     var top = Infinity, bottom = -Infinity;
+    // A mark's own box is its text's line; a formula inside it may stand taller (a matrix, a
+    // fraction), and the bar runs from the top of the one to the foot of the other.
     current.marks.forEach(function (mark) {
-      var r = mark.getBoundingClientRect();
-      if (!r.width && !r.height) return;
-      top = Math.min(top, r.top);
-      bottom = Math.max(bottom, r.bottom);
+      [mark].concat(Array.prototype.slice.call(mark.querySelectorAll("math, img.mwe-math-fallback-image-inline"))).forEach(function (node) {
+        var r = node.getBoundingClientRect();
+        if (!r.width && !r.height) return;
+        top = Math.min(top, r.top);
+        bottom = Math.max(bottom, r.bottom);
+      });
     });
     if (top === Infinity) { mbar.hidden = true; return; }
     mbar.style.top = Math.round(top - box.top) + "px";

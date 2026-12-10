@@ -171,8 +171,25 @@ mark.atl[data-status="unchecked"], mark.atl[data-status="not_checked"] { border-
 /* A passage with no status gets no highlight until it is read: the builder refuses a mark on one,
    and a mark from an older store reads as the plain text around it. */
 mark.atl[data-status="unresolved"] { background: none; border-bottom: 0; text-decoration: none; color: inherit; cursor: inherit; }
-/* A display formula inside a passage takes the wash as a block. */
-mark.atl .mwe-math-element-block { background: var(--st-bg); border-radius: 3px; padding: 2px 6px; }
+/* A formula inside a passage carries the highlight on its own box, top to bottom. The mark is an
+   inline box, so its wash and its stroke cover the text's line and no more: a tall formula (a
+   matrix, a fraction, an aligned pair) stood out above and below the band, with the stroke
+   through its middle. Now the formula's own box takes the wash and, at its foot, the stroke in
+   the status's pattern (--atl-stroke, drawn as background layers, so no line's height changes).
+   An inline formula's wash lies on an opaque ground, the surface it sits on, which covers the
+   band and the stroke the mark paints behind it; the passage list's .m-env does the same
+   (articles.css). A display formula is a block of its own, with no band behind it. */
+.atlr-article { --atl-ground: var(--surface); }
+.atlr-article .infobox, .atlr-article .sidebar, .atlr-article figure, .atlr-article table.wikitable th { --atl-ground: var(--paper); }
+mark.atl { --atl-stroke: linear-gradient(var(--st), var(--st)) left bottom / 100% 1.5px no-repeat; }
+mark.atl[data-status="statement_only"], mark.atl[data-status="unchecked"], mark.atl[data-status="not_checked"] {
+  --atl-stroke: repeating-linear-gradient(90deg, var(--st) 0 4.5px, transparent 4.5px 7.5px) left bottom / 100% 1.5px no-repeat; }
+mark.atl[data-status="partial"] { --atl-stroke: repeating-linear-gradient(90deg, var(--st) 0 2px, transparent 2px 4px) left bottom / 100% 2px no-repeat; }
+mark.atl[data-status="not_formalized"] {
+  --atl-stroke: linear-gradient(var(--st), var(--st)) left bottom / 100% 1px no-repeat, linear-gradient(var(--st), var(--st)) left calc(100% - 2px) / 100% 1px no-repeat; }
+mark.atl math:not([display="block"]), mark.atl img.mwe-math-fallback-image-inline {
+  background: var(--atl-stroke), linear-gradient(var(--st-bg), var(--st-bg)), var(--atl-ground); border-radius: 1px; }
+mark.atl .mwe-math-element-block { background: var(--atl-stroke), linear-gradient(var(--st-bg), var(--st-bg)); border-radius: 3px; padding: 2px 6px; }
 mark.atl.atl-first { border-top-left-radius: 3px; border-bottom-left-radius: 3px; }
 mark.atl.atl-last { border-top-right-radius: 3px; border-bottom-right-radius: 3px; }
 /* In dark mode a link's blue on a wash falls under 4.5:1; inside a passage it is lighter. */
@@ -185,12 +202,38 @@ mark.atl.is-hover { filter: brightness(.93); }
 /* Selected: the wash at three times its strength (the margin bar marks its extent; an outline
    around every run would box each formula and link apart). */
 mark.atl.is-sel { background-image: linear-gradient(var(--st-bg), var(--st-bg)), linear-gradient(var(--st-bg), var(--st-bg)); }
-mark.atl.is-sel .mwe-math-element-block { background-image: linear-gradient(var(--st-bg), var(--st-bg)); }
+mark.atl.is-sel .mwe-math-element-block { background: var(--atl-stroke), linear-gradient(var(--st-bg), var(--st-bg)), linear-gradient(var(--st-bg), var(--st-bg)), linear-gradient(var(--st-bg), var(--st-bg)); }
+mark.atl.is-sel math:not([display="block"]), mark.atl.is-sel img.mwe-math-fallback-image-inline {
+  background: var(--atl-stroke), linear-gradient(var(--st-bg), var(--st-bg)), linear-gradient(var(--st-bg), var(--st-bg)), linear-gradient(var(--st-bg), var(--st-bg)), var(--atl-ground); }
 mark.atl:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* A focused passage that holds a formula is ringed piece by piece: its text by a shadow, which the
+   formula's opaque box covers where they overlap, and the formula by an outline of its own, so
+   no ring cuts across a tall formula. */
+mark.atl:focus-visible:has(math, img.mwe-math-fallback-image-inline) { outline: none; box-shadow: 0 0 0 2px var(--accent); }
+mark.atl:focus-visible math, mark.atl:focus-visible img.mwe-math-fallback-image-inline { outline: 2px solid var(--accent); outline-offset: 1px; }
 mark.atl[id] { scroll-margin-top: 16px; }
 html:not(.atlr-js) mark.atl:target { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* A passage a filter leaves out reads as plain text. */
 mark.atl.is-off, mark.atl.is-off .mwe-math-element-block { background: none; border-bottom-color: transparent; text-decoration: none; cursor: auto; outline: none; filter: none; }
+mark.atl.is-off math, mark.atl.is-off img.mwe-math-fallback-image-inline,
+mark.atl[data-status="unresolved"] math, mark.atl[data-status="unresolved"] .mwe-math-element-block { background: none; }
+/* Forced colours drop the gradients: the formula takes the system's highlight colours and a real
+   bottom border in the status's pattern, its height given back by a negative margin. */
+@media (forced-colors: active) {
+  mark.atl math:not([display="block"]), mark.atl img.mwe-math-fallback-image-inline,
+  mark.atl.is-sel math:not([display="block"]), mark.atl.is-sel img.mwe-math-fallback-image-inline {
+    forced-color-adjust: none; background: Mark; color: MarkText; border-bottom: 1px var(--st-line) MarkText; margin-bottom: -1px; }
+  mark.atl[data-status="partial"] math:not([display="block"]), mark.atl[data-status="partial"] img.mwe-math-fallback-image-inline { border-bottom-width: 2px; margin-bottom: -2px; }
+  mark.atl[data-status="not_formalized"] math:not([display="block"]), mark.atl[data-status="not_formalized"] img.mwe-math-fallback-image-inline { border-bottom-width: 3px; margin-bottom: -3px; }
+  /* A display formula's stroke takes the place of its 2px foot padding, so its paragraph keeps its
+     height (a border added under the padding once grew every paragraph holding one). */
+  mark.atl .mwe-math-element-block { border-bottom: 2px var(--st-line) CanvasText; padding-bottom: 0; }
+  /* A double rule needs 3px to show two lines; the extra pixel comes off the top padding (a margin
+     would collapse with the paragraph's and leave the paragraph a pixel taller). */
+  mark.atl[data-status="not_formalized"] .mwe-math-element-block { border-bottom-width: 3px; padding-top: 1px; }
+  mark.atl.is-off math, mark.atl.is-off img.mwe-math-fallback-image-inline, mark.atl.is-off .mwe-math-element-block,
+  mark.atl[data-status="unresolved"] math, mark.atl[data-status="unresolved"] .mwe-math-element-block { background: none; color: inherit; border-bottom-color: transparent; }
+}
 /* "Dim other text": the prose outside the passages turns quiet, the passages stay ink. */
 .atlr-dim .atlr-article .mw-parser-output { color: var(--muted); }
 .atlr-dim .atlr-article mark.atl:not(.is-off) { color: var(--ink); }

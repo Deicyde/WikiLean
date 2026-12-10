@@ -64,6 +64,10 @@
 .articles-about-body p { margin: 4px 0; }
 .articles-about-body .articles-strip-row { margin: 6px 0 0; }
 .articles-about-body .articles-prov-list { margin: 2px 0 0; }
+/* Everything else the fold used to say, one fold further in. */
+.articles-about-more { margin: 10px 0 0; padding-top: 8px; border-top: 1px solid var(--line); }
+.articles-about-more > summary { cursor: pointer; width: max-content; max-width: 100%; color: var(--accent); }
+.articles-about-more > .articles-about-sec { margin-top: 10px; }
 /* What the colours mean: the legend's long form, a sample beside each word. */
 .articles-meanings { list-style: none; margin: 2px 0 0; padding: 0; }
 .articles-meanings li { margin: 4px 0; }
@@ -479,18 +483,53 @@
 .articles-tag-open { font: inherit; font-size: 13px; padding: 3px 12px; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--surface); color: var(--accent); cursor: pointer; }
 .articles-tag-open:hover { border-color: var(--accent); }
 .articles-tag-form, .articles-card-form { margin: 10px 0 0; }
-.articles-tag-form fieldset { margin: 0; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); }
-.articles-tag-form legend { padding: 0 4px; font-weight: 700; font-size: 13px; }
+/* The add form: one box, the declaration first, then how it matches, then Save. */
+.articles-tag-form { padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); }
+.articles-tag-lead { margin: 0 0 4px; font-size: 13px; }
 .articles-tag-form label, .articles-card-form label { display: block; margin: 8px 0 2px; font-size: 12px; font-weight: 600; }
-.articles-tag-form input, .articles-tag-form select, .articles-tag-form textarea,
+.articles-tag-form input[type="text"], .articles-tag-form select, .articles-tag-form textarea,
 .articles-card-form select, .articles-card-form textarea { font: inherit; font-size: 13px; width: min(100%, 460px); box-sizing: border-box; padding: 5px 8px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--paper); color: var(--ink); }
-.articles-tag-decl-note { font-size: 11.5px; margin: 3px 0 0; }
+.articles-tag-form [aria-invalid="true"] { border-color: var(--c-not_formalized-ink, #a8604f); box-shadow: 0 0 0 1px var(--c-not_formalized-ink, #a8604f); }
+.articles-tag-err { margin: 3px 0 0; font-size: 12px; font-weight: 600; color: var(--c-not_formalized-ink, #a8604f); }
+.articles-tag-libline { margin: 3px 0 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.articles-tag-libline:empty { display: none; }
+.articles-tag-other { padding: 0; border: 0; background: none; font: inherit; color: var(--accent); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+/* The suggestions: a list under the field, each a name and its library. */
+.articles-tag-combo { position: relative; width: min(100%, 460px); }
+.articles-tag-combo input[type="text"] { width: 100%; }
+.articles-tag-suggest { position: absolute; z-index: 30; left: 0; right: 0; top: 100%; margin: 2px 0 0; padding: 3px 0; list-style: none; max-height: 15em; overflow-y: auto; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface); box-shadow: 0 4px 14px rgba(40, 30, 10, .16); }
+.articles-tag-option { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 10px; padding: 4px 9px; cursor: pointer; }
+.articles-tag-option .articles-decl { font-size: 12.5px; overflow-wrap: anywhere; min-width: 0; }
+.articles-tag-option-lib { font-size: 11.5px; color: var(--muted); }
+.articles-tag-option[aria-selected="true"], .articles-tag-option:hover { background: var(--line); }
+.articles-tag-option[aria-selected="true"] { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* How it matches: one row of segments (radio buttons), each meaning in its title and the hint. */
+.articles-kind { margin: 10px 0 0; padding: 0; border: 0; min-width: 0; }
+.articles-kind legend { padding: 0; margin: 0 0 3px; font-size: 12px; font-weight: 600; }
+.articles-kind-row { display: flex; flex-wrap: wrap; gap: 4px; }
+.articles-kind-row input[type="radio"] { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; pointer-events: none; }
+/* Each segment is its own rounded button with a small gap, so a row that wraps (a narrow panel,
+   a phone) still reads as one control rather than a broken bar. */
+.articles-kind-row label { margin: 0; padding: 3px 8px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--paper); font-size: 12px; font-weight: 500; color: var(--ink); cursor: pointer; }
+.articles-kind-row input:checked + label { position: relative; z-index: 1; background: var(--accent); border-color: var(--accent); color: var(--paper); font-weight: 700; }
+.articles-kind-row input:focus-visible + label { position: relative; z-index: 2; outline: 2px solid var(--accent); outline-offset: 2px; }
+.articles-kind-hint { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
+.articles-tag-addnote { margin: 8px 0 0; padding: 0; border: 0; background: none; font: inherit; font-size: 12.5px; color: var(--accent); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.articles-tag-note .articles-muted { margin: 3px 0 0; font-size: 11.5px; }
+.articles-tag-live { margin: 6px 0 0; font-size: 11.5px; }
+/* A link saved in place: its card, with Saved · Undo at its foot until the page reloads. */
+.articles-card.is-new { animation: articles-new 1.2s ease-out; }
+@keyframes articles-new { from { box-shadow: 0 0 0 3px var(--accent); } to { box-shadow: 0 0 0 0 transparent; } }
+.articles-card-foot.articles-tag-saved { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 4px; margin-top: 6px; font-size: 12px; color: var(--muted); }
+@media (prefers-reduced-motion: reduce) { .articles-card.is-new { animation: none; } }
 .articles-tag-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .articles-tag-btn { font: inherit; font-size: 12px; padding: 3px 12px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface); color: var(--accent); cursor: pointer; }
 .articles-tag-btn.is-primary { background: var(--accent); border-color: var(--accent); color: var(--paper); font-weight: 600; }
 .articles-tag-btn:disabled { opacity: .55; cursor: default; }
 .articles-tag-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .articles-tag-msg { font-size: 12px; color: var(--muted); margin: 0; }
+/* A save the server refused, said in the form's error style, apart from the muted notes. */
+.articles-tag-msg.is-error { font-weight: 600; color: var(--c-not_formalized-ink, #a8604f); }
 
 /* A community coverage bundle (issue #173): one group under the cards it is
    made of, not a card of its own — the parts are the cards above it. A
@@ -503,7 +542,9 @@
 .articles-bundle.is-removed .articles-coverage-parts { text-decoration: line-through; }
 .articles-bundle-new { margin: 10px 0 0; }
 .articles-bundle-form { margin: 10px 0 0; }
-.articles-bundle-form fieldset { margin: 0; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); }
+/* min-width 0: a fieldset's default minimum is its content's, and the agreement's widget would
+   then widen it past its card on a phone. */
+.articles-bundle-form fieldset { min-width: 0; margin: 0; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--surface); }
 .articles-bundle-form legend { padding: 0 4px; font-weight: 700; font-size: 13px; }
 .articles-bundle-form label { display: block; margin: 8px 0 2px; font-size: 12px; font-weight: 600; }
 .articles-bundle-form select, .articles-bundle-form input[type="text"] { font: inherit; font-size: 13px; width: min(100%, 460px); box-sizing: border-box; padding: 5px 8px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--paper); color: var(--ink); }
@@ -512,12 +553,20 @@
 .articles-bundle-parts label[for^="bundlepart-"] { display: flex; gap: 8px; align-items: baseline; font-weight: 600; }
 .articles-bundle-parts input[type="checkbox"] { margin: 0; }
 
-.articles-cc0 { margin: 14px 0 18px; padding: 12px 16px; border: 1px solid var(--accent); border-radius: 8px; background: var(--surface); }
-.articles-cc0 label { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; line-height: 1.5; }
-.articles-cc0 .cf-turnstile { margin: 10px 0 0; }
+/* The CC0 agreement, shown inside the form being saved, just above its Save (articles.js
+   placeAgreement): one bordered group, the checkbox beside its text. */
+.articles-cc0 { margin: 10px 0 0; padding: 8px 10px; border: 1px solid var(--accent); border-radius: 6px; background: var(--paper); }
+.articles-cc0-h { margin: 0 0 4px; font-size: 12px; font-weight: 700; }
+.articles-cc0 p { margin: 0; }
+.articles-cc0 label { display: flex; gap: 8px; align-items: flex-start; margin: 0; font-size: 12.5px; font-weight: 400; line-height: 1.5; }
+.articles-cc0 input[type="checkbox"] { flex: none; margin: 3px 0 0; width: 16px; height: 16px; }
+/* Never wider than its block: a narrow one gets the compact widget (articles.js drawWidget), and
+   anything wider still scrolls inside it. */
+.articles-cc0 .articles-turnstile { max-width: 100%; margin: 8px 0 0; overflow-x: auto; }
+.articles-cc0 .articles-tag-msg:not(:empty) { margin-top: 4px; font-weight: 600; color: var(--ink); }
 
 @media (max-width: 720px) {
-  .articles-tag-form input, .articles-tag-form select, .articles-tag-form textarea,
+  .articles-tag-form input[type="text"], .articles-tag-form select, .articles-tag-form textarea,
   .articles-bundle-form input[type="text"], .articles-bundle-form select,
   .articles-card-form select, .articles-card-form textarea { font-size: 16px; }
   .articles-overlay-count { margin-left: 0; flex-basis: 100%; }
@@ -531,6 +580,8 @@
 /* Forced colours paint every bar segment Canvas, so the bar says nothing: the row's counts
    are shown as text under it, in the flow, instead of on hover or focus. */
 @media (forced-colors: active) {
+  .articles-kind-row input:checked + label { forced-color-adjust: none; background: Highlight; border-color: Highlight; color: HighlightText; }
+  .articles-tag-option[aria-selected="true"] { outline-color: Highlight; }
   .articles-list .articles-cov-line { flex-wrap: wrap; }
   .articles-list .articles-cov-tip { display: block; position: static; flex-basis: 100%; margin: 0; padding: 0; border: 0; box-shadow: none; }
 }

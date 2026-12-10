@@ -1404,7 +1404,12 @@ export function registerArticlesRoutes(app: Hono<{ Bindings: Env }>): void {
       // library rather than breaking the page.
       libraries: arrayOf(universe?.libraries)
         .filter((lib) => lib !== null && typeof lib === "object" && typeof lib.id === "string")
-        .map((lib) => ({ id: lib.id, label: typeof lib.display_name === "string" && lib.display_name ? lib.display_name : lib.id })),
+        .map((lib) => ({
+          id: lib.id,
+          label: typeof lib.display_name === "string" && lib.display_name ? lib.display_name : lib.id,
+          // Its Lake module roots: the form's suggestions read a module's library off them.
+          roots: arrayOf(lib.roots).filter((root): root is string => typeof root === "string" && /^[^\s"<>]{1,200}$/.test(root)),
+        })),
     };
     // With the store's marked revision (--reader-html) the page is the article itself, its
     // passages highlighted, and ?view=cards the card list; without it, the card list alone. The

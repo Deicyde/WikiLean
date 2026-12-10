@@ -1580,10 +1580,16 @@ shows now, in this order:
 5. **"More ways to filter"**, a closed fold holding, in the reader, the status buttons, then the
    library chips and "The article's own statements" and "Dim the rest of the text" (the card
    list's holds the library chips);
-6. **"About this page"**, ONE closed fold (`aboutFold`) holding every other figure: the
-   pinned revision and the WikiProject assessment, the article's own statements and its
-   subject passages, what the colours mean, the libraries searched, what an audit measured
-   and which runs made the links, and how the text and the Lean code are shown;
+6. **"About this page"**, ONE closed fold (`aboutFold`) holding every other figure. Since
+   2026-12-10 it says four things in view: the pinned revision; the libraries searched, with
+   the commit of each library the page links, in one line; that a language model found the
+   links (the notice under the header already says they are preliminary, and the plane says
+   that once); and the data links (view model, records, the annotated article, LitGraph), which
+   used to be a line of their own under the passages. Everything else it held — the WikiProject
+   assessment, the counts, the article's own statements and its subject passages, what the
+   colours mean, what an audit measured and which runs made the links, and how the text and the
+   Lean code are shown — is one fold further in, **"More about this page"**
+   (`#articles-about-more`), so nothing it said is gone;
 7. then the article itself (the reader) or the passages (the card list).
 
 The words outside that fold are a reader's: "libraries searched", "pinned revision", "main
@@ -2006,6 +2012,13 @@ list, which `?view=cards` always gives.
   link text, a row of the index, the stepper, ← and →, a `#p-<hex>` link) strengthens its wash,
   draws the viewer's 4px bar in the margin from its first line to its last, writes `#p-<hex>`
   with `replaceState` and fills the panel. A filtered-out passage reads as plain text.
+  A formula inside a passage carries the highlight on its own box, top to bottom (the
+  maintainer's report of 2026-12-10: a matrix stood out of a one-line band, the stroke through
+  its middle): its wash over an opaque ground that covers the mark's band behind it, and the
+  stroke at its foot in the status's pattern, drawn as background layers so no line's height
+  changes; selected, the wash is three layers deep and the bar runs to the formula's foot;
+  focused, the formula has its own ring; under forced colours it takes `Mark`/`MarkText` and a
+  real bottom border whose height a negative margin gives back.
 - **Panel.** With nothing selected it follows the reader, as the Formal Companions viewer's
   summary of the page in view does (since 2026-12-09): its heading is the article section in
   view (the revision's own `h2` and `h3`, "Statement › Bounds" for a subsection, "Lead" before
@@ -2050,8 +2063,9 @@ list, which `?view=cards` always gives.
   block (see "Passage block", "Location card" and "The passage's foot" above), named by its
   title and its line (`aria-labelledby`). Beside the article the panel leaves out the passage's
   quote, which is highlighted there, unless its every highlight is one the page hides (inside a
-  navigation box). A first edit's CC0 agreement sits between the index and the passages, not
-  in the index, which is hidden while a passage is selected. `articles.js` binds Confirm and Report there as on the
+  navigation box). A first edit's CC0 agreement is rendered once, hidden, between the index and
+  the passages, and is shown only inside the form being saved ("The CC0 agreement at a first
+  edit", below). `articles.js` binds Confirm and Report there as on the
   card list. Esc closes the peek, then leaves the passage (focus returns to its highlight). A filter
   is kept per article for the tab's session (`atlr-filter:<pageid>`), so another article opens
   unfiltered. A smooth jump to a passage is placed again where it ends when the page moved under
@@ -2305,9 +2319,9 @@ GET  /api/articles/overlay/:pageid        the article's community rows          
 - `checkOrigin` on every write, and `added_by` comes from `getUser`, never from the body.
 - **Validation, all of it local:** `library` must be one of the article's own universe;
   `declaration` at most 240 characters against Lean's name grammar, with **no existence
-  check** — the site's autocomplete index is Mathlib-only and a contributor may be tagging
-  TauCeti or Lean core, so a declaration absent from it is marked "not found in the index",
-  never refused; `relation` is the locate vocabulary verbatim (`exactMatch`, `closeMatch`,
+  check** — the site's declaration index is Mathlib's (with Lean core and Batteries) and a
+  contributor may be tagging TauCeti or a FormalFrontier library, so the form says a name is
+  not in the index and asks for its library, and the route never refuses it; `relation` is the locate vocabulary verbatim (`exactMatch`, `closeMatch`,
   `broadMatch`, `narrowMatch`, `hasPart`, `relatedMatch`); `note` at most 500 characters;
   `campaign` must equal the store's, else **409 stale**; `passage_key` must be on the current
   store article, else 404. Body cap `MAX_JSON_BODY_BYTES.articlesTag`, 4 KiB, through
@@ -2316,6 +2330,80 @@ GET  /api/articles/overlay/:pageid        the article's community rows          
   location, never a pasted signature: the reader renders a signature only from the universe's
   own library data, under that library's licence. The note's 500-character cap and the form's
   own line say so.
+
+### The form: "Add a Lean link" (2026-12-10)
+
+The maintainer found the old form slow and wordy (a Library picker first, a free-text name
+with a paragraph saying it was not checked, a relation picker whose options carried their
+legends, a note with a paragraph on licences: four controls and three paragraphs before Save).
+It is now declaration first, and its request is unchanged: the same fields, the same values
+for the same choices, the same agreement and Turnstile flow.
+
+- **One press.** When a passage's control has nothing else in it (no card to confirm or
+  change, no bundle to make), opening it opens the form, its field focused; otherwise the
+  control holds an **Add a Lean link** button, which opens it. Esc closes it.
+- **Suggestions, with no endpoint of their own.** As the editor types, `articles.js` suggests
+  declarations from what the site already serves: the declarations the page links (each with
+  its library), and the static declaration index that build-public ships for `/decl` —
+  `/assets/decl-index/` by whole-name prefix and `/assets/suffix-index/` by the name's last
+  segment. That index is doc-gen4's Mathlib build, so it holds Lean core and Batteries too. An
+  entry names a module, and each library option carries its universe roots (`data-roots`): the
+  longest root that holds the module names the library, by `worker/wikilean/store.py`
+  `module_library`'s rule. A suggestion shows its library, and picking one fills it. **A link an
+  editor removed is no evidence**: the page's links are read from live cards only, never from a
+  gravestone under "Removed by an editor", and a name typed that matches a link removed from
+  this passage says "The <Library> link was removed: <reason>" and leaves that library unchosen,
+  so one Enter cannot put a rejected link back.
+- **Somebody's link is changed from its card, never by the add form** (2026-12-10, the third
+  review's B-1). A name live on this passage in the library the form would fill in fills
+  nothing: the line says "Already linked here in <Library>; change it from its card." ("its
+  card" brings that link's Change into view and focuses it), and "Another library" stays offered. Save
+  checks the same before it sends, so an Enter pressed before the line shows sends nothing. The
+  request carries `base_version`: the removed row's version when it puts a removed link back,
+  else 0, "no row expected". So a link somebody else saves on the passage between the page
+  load and the Save is not overwritten: the route's existing compare-and-set answers 409, and
+  the form says "This link was saved here in <Library> while the form was open; reload the page
+  to see it.", which is true too when the earlier save was the person's own whose answer was
+  lost. If the row the 409 carries is not live (taken off meanwhile, by an Undo in another tab
+  say), it says "This link was changed while the form was open; reload the page to see it."
+  Either way the library line says the same words, the picker is hidden with no library
+  chosen, and the message takes the form's error style. "its card" scrolls the link's row to
+  the middle of the panel, so the phone sheet's sticky header never covers it. The route is
+  unchanged: `base_version` stays optional for a person, and a client that omits it saves as
+  before.
+- **The Library picker only when it is needed:** a name in more than one library, a module no
+  library of the universe claims, or a name the index does not know. It starts on "Choose a
+  library", never on a guess. A name the index does not know is **never refused** (one line
+  says so); other libraries are not in it. The KV blob of other libraries' declarations behind
+  `GET /decl/<name>` is not asked: it answers one exact name, with a 404 for every miss.
+- **How it matches** is a row of six radio segments — Exact (checked), Close, More general,
+  Special case, Part, Related — each meaning in the segment's title, in its radio's accessible name
+  (`aria-label`, which starts with the visible word: a screen reader hears "Close: states it up
+  to a convention…"), and in one
+  hint line under the row, which follows the chosen segment and describes the group
+  (`aria-describedby`). The per-card **Change** form builds the same segments from the add
+  form's own, so the two never name a kind differently.
+- **The note** is behind "Add a note", with its one licence line shown only when it is open.
+- **Errors** show beside their field (`aria-invalid`, and the message in the field's
+  `aria-describedby`): an empty name, a name that is not Lean's shape, a library not chosen, and
+  the server's own refusals of a declaration or a library. Enter in the field picks the
+  highlighted suggestion, or saves.
+- **Saved in place, with Undo.** A new link is shown in the passage at once, as a community
+  card with **Saved · Undo** at its foot, where a reload puts it (a related link under "Related,
+  but states something else"), and the passage's status follows the server's answer ("With
+  community edits: … As published it is …" and the panel's row; the article's highlights keep
+  the published status, as the marked revision paints them after a reload); the page no longer
+  reloads. Undo is `POST …/tag/:pair_key/state` with `state: "removed"`, the reason "Undone by
+  its author right after saving." and the saved version: the API's soft delete, so the row
+  stays as a gravestone under "Removed by an editor"; saved again before a reload, the form
+  sends the version the Undo left. A save that put back a link the passage shows as removed
+  reloads, as before, so the merge is the server's and the passage never shows one link twice;
+  a link saved in place moments before is live, so the form points to its card instead. Any
+  other 409 says "Somebody edited this first; reload the page
+  to see their version.", never the server's word "stale".
+- **The CC0 agreement in the form.** A first editor sees the agreement (below) inside the form,
+  just above Save, from the moment the form opens: ticking it and pressing Save once is the first
+  save. Request, wording, version and record are unchanged.
 
 ### How the reader shows it (§2.8, decision 4)
 
@@ -2469,7 +2557,24 @@ row back.
 The mapping is CC0 and a waiver needs consent, so the first time a person writes to the
 overlay they are shown a checkbox and the write is refused (403 `{cc0_required: true,
 cc0_version, cc0_text}`) until they tick it. The acceptance is one row in `user_agreements`
-with its **timestamp** and the wording's version id, and it is never asked for again. The
+with its **timestamp** and the wording's version id, and it is never asked for again.
+**Where it is shown** (2026-12-10): the reader renders the block once per page, hidden, with
+its checkbox and, when a site key is configured, the Turnstile widget; `articles.js`
+(`placeAgreement`) moves that one block into the form the person opens — the add form, a
+card's Change or removal form, the bundle form — just above its Save, or above a one-button
+action such as "Restore this link" when the server asks for it there. When the form holding it closes,
+it goes on to another form still open on the page, or back, hidden, where it was rendered. So a new editor ticks it
+and presses Save once, with no box elsewhere on the page to scroll to and back from. A rendered
+Turnstile widget is removed before a move and rendered again after it (an iframe moved in the
+page reloads under the widget). It is never shown where it is rendered. The widget is rendered
+explicitly (`api.js?render=explicit&onload=…`, the loader after `articles.js`), so the page holds
+the id `turnstile.render` returns and gives that id to `reset` and `remove`. A token the server
+refuses is spent: the page empties its field and resets the widget, and until the fresh token
+arrives a Save sends nothing and asks for the check again. Only a reset widget holds a Save
+back; a first Save whose widget has issued no token is sent, so a deployment with no secret
+still takes it. The
+request is the one it always was: `cc0: true` (and `turnstile_token`) on the save that carries
+the tick, and neither once a save has gone through. The
 wording is in `wiki/src/articles-overlay.ts` (`CC0_AGREEMENT_TEXT`); changing it in a way
 that needs re-acceptance is a version bump. **Which versions a gate takes is per surface**:
 `agreementStands` reads `CC0_ACCEPTED_VERSIONS` for these tag routes and for
