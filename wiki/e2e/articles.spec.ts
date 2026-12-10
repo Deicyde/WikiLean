@@ -3031,8 +3031,9 @@ const TURNSTILE_STUB = (failFirst: boolean) => `(function () {
       issue(el);
       return id;
     },
-    // A reset clears the token; the fresh one comes once the person passes the check (solve).
-    reset: function (id) { ts.resets.push(id); var f = widget(id).querySelector('[name="cf-turnstile-response"]'); if (f) f.value = ""; ts.pending = id; },
+    // A reset starts a new check; the fresh token comes once the person passes it (solve). The old
+    // one is left in its field, the worst case: emptying it is the page's own job.
+    reset: function (id) { ts.resets.push(id); widget(id); ts.pending = id; },
     remove: function (id) { ts.removes.push(id); var el = widget(id); delete widgets[id]; el.textContent = ""; }
   };
   ts.solve = function () { if (ts.pending) { issue(widgets[ts.pending]); ts.pending = null; } };
@@ -3134,7 +3135,9 @@ test.describe("the agreement in the form, with its Turnstile widget", () => {
     await form.locator("#articles-cc0-box").scrollIntoViewIfNeeded();
     await form.locator("#articles-cc0-box").check();
     await expect(form.locator("#articles-cc0-box")).toBeInViewport();
-    await expect(form.getByRole("button", { name: "Save link" })).toBeInViewport({ ratio: 1 });
+    // Whole, give or take the sub-pixel rounding of the sheet's position (one run in eight left
+    // 99.4% of it showing).
+    await expect(form.getByRole("button", { name: "Save link" })).toBeInViewport({ ratio: 0.95 });
   });
 
   test("a refused token is never sent again: the widget is reset by its id, and the save goes through with a fresh token", async ({ page }) => {
