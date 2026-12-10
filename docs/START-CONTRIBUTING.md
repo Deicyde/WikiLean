@@ -59,7 +59,7 @@ To contribute:
 2. **Add a Lean link**: type the declaration name (it suggests names from the declaration
    index, and a suggestion fills in its library; for a name the index does not know, pick the
    library), pick how closely it matches, and save. It is live immediately — no queue, no
-   approval — and **Undo** beside it takes it back off.
+   approval — and, when it appears in place, **Undo** beside it takes it back off.
 3. **Or fix one**: if a link is wrong, change its relation or remove it with a reason.
 
 **How closely does it match?** The vocabulary is the pipeline's own, so your row and a

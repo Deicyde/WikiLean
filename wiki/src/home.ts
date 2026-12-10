@@ -158,7 +158,7 @@ export function contributePage(): string {
 <pre tabindex="0"><code>wikilean doctor
 wikilean work --dry-run
 wikilean work</code></pre>
-For a work package, set up the locate unit (it can use an API key if you opt in), then:
+For a work package, <a href="https://github.com/Deicyde/WikiLean/blob/main/docs/START-CONTRIBUTING.md#3-run-the-whole-locate-pipeline-on-your-machine--open">set up the locate unit</a> (it can use an API key if you opt in), then:
 <pre tabindex="0"><code>wikilean work --unit locate --enable-locate</code></pre></li>
 <li><b>See what it did.</b> A review or tag edit is live at once (<code>wikilean journal</code> lists it); a package returns a validation receipt, and accepted results await publication.</li>
 </ol>
