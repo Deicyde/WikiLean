@@ -3389,6 +3389,14 @@ test.describe("the agreement in the form, with its Turnstile widget", () => {
     await form.getByRole("button", { name: "Save link" }).click();
     await expect(form.locator("#articles-cc0-msg")).toHaveText("Please complete the check above, then press “Save link” again.");
     expect(posts).toHaveLength(1);
+    // CHECK3's c3-pending-licence: with the box unticked meanwhile, the licence is asked for first,
+    // as the server would, and its box focused. Still nothing is sent.
+    await form.locator("#articles-cc0-box").uncheck();
+    await form.getByRole("button", { name: "Save link" }).click();
+    await expect(form.locator("#articles-cc0-msg")).toHaveText("Please agree to the licence above, then press “Save link” again.");
+    await expect(form.locator("#articles-cc0-box")).toBeFocused();
+    expect(posts).toHaveLength(1);
+    await form.locator("#articles-cc0-box").check();
     // The check passes: the next Save carries the new token, and saves.
     await page.evaluate(() => (globalThis as unknown as { __ts: { solve(): void } }).__ts.solve());
     const fresh = await field.inputValue();
@@ -3407,6 +3415,28 @@ test.describe("the agreement in the form, with its Turnstile widget", () => {
     expect(errors.filter((e) => !/status of 403|response 403: .*\/api\/articles\/tag$/.test(e))).toEqual([]);
   });
 
+  // CHECK3's c3-onload-gone: a loader that arrives after the form opened draws the widget there,
+  // through the onload callback the script URL names. The stand-in's script is held back until the
+  // form is open (the page is not waited on to load, which an unanswered async script delays).
+  test("a loader that arrives after the form opened draws the widget in it, through its onload", async ({ page }) => {
+    test.setTimeout(60_000);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    await page.route("https://challenges.cloudflare.com/**", async (route) => {
+      await held;
+      await route.fulfill({ status: 200, contentType: "text/javascript; charset=utf-8", body: TURNSTILE_STUB(false) });
+    });
+    const name = `Late loader ${Date.now()} ${Math.random().toString(36).slice(2, 8)}`;
+    await page.goto(`/api/auth/dev-login?name=${encodeURIComponent(name)}&returnTo=${encodeURIComponent(SPROCKET)}`, { waitUntil: "domcontentloaded" });
+    await expect(page).toHaveURL(new RegExp(`${SPROCKET}$`));
+    const form = await openOn(page, "a1b2c3d4");
+    await expect(form.locator("#articles-cc0")).toBeVisible();
+    expect(await page.evaluate(() => typeof (globalThis as unknown as { turnstile?: unknown }).turnstile)).toBe("undefined");
+    release();
+    await expect.poll(() => page.evaluate(() => (globalThis as unknown as { __ts?: { renders: number } }).__ts?.renders ?? -1)).toBe(1);
+    await expect(form.locator("#articles-cc0 .articles-turnstile .ts-stub")).toBeVisible();
+    await expect(form.locator('#articles-cc0 [name="cf-turnstile-response"]')).toHaveValue(/^tok-/);
+  });
 });
 
 // CHECK3's S-1: a deployment with the site key and no secret (`wrangler dev`, a preview host the
