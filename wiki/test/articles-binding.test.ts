@@ -136,6 +136,7 @@ const SAMPLE_PATHS: Record<string, string> = {
   "/api/index/bundles/:sha{[0-9a-f]{64}}/files/:path{.+}": "/api/index/bundles/" + "a".repeat(64) + "/files/index/decl-index.jsonl",
   "/api/claims/:id/package": "/api/claims/clm-" + "a".repeat(32) + "/package",
   "/api/packages/:run_id/claims": "/api/packages/loc-1/claims",
+  "/api/packages/:run_id/package": "/api/packages/loc-1/package",
   "/:slug": `/${SLUG}`,
   "/:slug/history": `/${SLUG}/history`,
   "/:slug/diff/:fromId/:toId": `/${SLUG}/diff/1/1`,
