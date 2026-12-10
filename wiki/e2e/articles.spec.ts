@@ -3360,6 +3360,28 @@ test.describe("the agreement in the form, with its Turnstile widget", () => {
     await expect(form.getByRole("button", { name: "Save link" })).toBeInViewport({ ratio: 0.95 });
   });
 
+  // CHECK3's N-c: in the desktop panel the agreement's message line can push Save below a 900 px
+  // fold; when the agreement is asked for in a form, the form's buttons come into view after it.
+  test("asked for the licence in the desktop panel, Save stays in view below the message", async ({ page }) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await routeTurnstile(page);
+    await signIn(page, "Fold 1440");
+    const form = await openOn(page, "a1b2c3d4");
+    await expect(form.locator("#articles-cc0 .articles-turnstile .ts-stub")).toBeVisible();
+    await form.getByRole("combobox", { name: "Declaration" }).fill(`Sprocket.fold_${Date.now()}`);
+    await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+    // Save at the very foot of the window, as a long form leaves it: the message line then pushes it.
+    const save = form.getByRole("button", { name: "Save link" });
+    await save.evaluate((button) => (button as unknown as { scrollIntoView(o: object): void }).scrollIntoView({ block: "end" }));
+    await save.click();
+    await expect(form.locator("#articles-cc0-msg")).toHaveText("Please agree to the licence above, then press “Save link” again.");
+    await expect(form.locator("#articles-cc0-box")).toBeFocused();
+    await expect(form.locator("#articles-cc0-box")).toBeInViewport();
+    // Whole, give or take the panel's sub-pixel rounding (98% of it in one run; none without the scroll).
+    await expect(save).toBeInViewport({ ratio: 0.95 });
+  });
+
   test("a refused token is never sent again: the widget is reset by its id, and the save goes through with a fresh token", async ({ page }) => {
     test.setTimeout(60_000);
     await routeTurnstile(page, true);
