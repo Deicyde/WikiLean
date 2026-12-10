@@ -150,18 +150,35 @@ def text_bytes(sourceset_dir: Path, source_id: str) -> int | None:
     return path.stat().st_size if path.is_file() else None
 
 
-def fetch(sourceset_dir: Path, source_ids: list[str], *, log=print) -> None:
-    """Fetch and render ``source_ids`` through fetch_sources.py --execute, a batch a call."""
+def _fetch_call(sourceset_dir: Path, source_ids: list[str]) -> subprocess.CompletedProcess:
+    argv = [sys.executable, str(FETCH), "--dir", str(sourceset_dir), "--execute"]
+    for source in source_ids:
+        argv += ["--source", source]
+    return subprocess.run(argv, capture_output=True, text=True)
+
+
+def fetch(sourceset_dir: Path, source_ids: list[str], *, log=print) -> dict[str, str]:
+    """Fetch and render ``source_ids`` through fetch_sources.py --execute, a batch a call.
+
+    A batch that fails is fetched again one article at a time (what was fetched before
+    the failure is on disk and is not asked for again), so one revision Wikipedia will
+    not serve leaves only itself out. Returns ``{source id: why}`` of those.
+    """
+    failed: dict[str, str] = {}
     for at in range(0, len(source_ids), FETCH_BATCH):
         batch = source_ids[at:at + FETCH_BATCH]
-        argv = [sys.executable, str(FETCH), "--dir", str(sourceset_dir), "--execute"]
-        for source in batch:
-            argv += ["--source", source]
         log(f"  fetch    : {len(batch)} article(s) through fetch_sources.py --execute")
-        done = subprocess.run(argv, capture_output=True, text=True)
-        log("  " + (done.stdout.strip() or done.stderr.strip())[-300:])
-        if done.returncode != 0:
-            raise WaveProblem(f"fetch_sources.py exited {done.returncode}: {done.stderr[-400:]}")
+        done = _fetch_call(sourceset_dir, batch)
+        if done.returncode == 0:
+            log("  " + done.stdout.strip()[-300:])
+            continue
+        log(f"  fetch    : the batch stopped ({done.stderr.strip()[-200:]}); one at a time")
+        for source in batch:
+            one = _fetch_call(sourceset_dir, [source])
+            if one.returncode != 0:
+                failed[source] = (one.stderr.strip() or one.stdout.strip())[-300:]
+                log(f"  left out : {source}: {failed[source][:160]}")
+    return failed
 
 
 def pack(articles: list[dict], *, packages: int, per_package: int, max_package_text: int,
@@ -392,7 +409,9 @@ def build(*, wave: str, out: Path, sourceset_dir: Path, universe: Path, bundle_d
         f"(sourceset {pin['id']}, version {manifest.version})")
     chosen: list[list[dict]] = []
     deferred: list[dict] = []
+    unfetched: dict[str, str] = {}
     for _round in range(64):
+        ordered = [a for a in ordered if a["source_id"] not in unfetched]
         sized = []
         for article in ordered:
             size = text_bytes(sourceset_dir, article["source_id"])
@@ -408,7 +427,7 @@ def build(*, wave: str, out: Path, sourceset_dir: Path, universe: Path, bundle_d
         if not do_fetch:
             raise WaveProblem(f"{len(missing)}+ article(s) in priority order are not fetched yet "
                               f"(the first: {', '.join(missing[:3])}); run again with --fetch")
-        fetch(sourceset_dir, missing, log=log)
+        unfetched.update(fetch(sourceset_dir, missing, log=log))
         pin, manifest = extract_mod.sourceset_pin(sourceset_dir)
     if not chosen:
         raise WaveProblem("no article to pack")
@@ -451,6 +470,8 @@ def build(*, wave: str, out: Path, sourceset_dir: Path, universe: Path, bundle_d
                             "text_bytes": item["text_bytes"], "articles": item["articles"]}
                            for item in built],
               "deferred": deferred,
+              "unfetched": [{"source_id": source, "reason": why}
+                            for source, why in sorted(unfetched.items())],
               "left_out": [row for row in dropped if row["reason"] != "excluded"][:200]}
     (out / "wave.json").write_text(json.dumps(record, indent=1, sort_keys=True) + "\n",
                                    encoding="utf-8")

@@ -782,7 +782,7 @@ def claims_run(args, *, workdir: Path, base: str, token: str, package: str,
     unready = [task for task, got in (done.get("prompts") or {}).items()
                if not got.get("ok")]
     if manifest.get("mode") == extract_mod.MODE and done.get("harvested") \
-            and done.get("rejected"):
+            and done.get("rejected") and (args.execute or args.worker_command):
         # a statement set covers every article of its package, so a cut the gate refused
         # is the run not finished: the next run pays only for those, as a resumed run does
         raise RunProblem(f"the gate refused the cut of {len(done['rejected'])} article(s) "

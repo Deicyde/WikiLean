@@ -486,6 +486,15 @@ class SealTests(ClaimedCase):
         self.assertEqual(code, 0, err)
         self.assertIn('"dry_run": true', out)
 
+    def test_the_free_preview_of_the_run_succeeds_and_pays_for_nothing(self):
+        code, out, err = self.main("--stage", "claim", "--mode", "extract", "--execute")
+        self.assertEqual(code, 0, err)
+        code, out, err = self.main("--stage", "run")
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("every path the prompts name is staged", out)
+        self.assertIn("DRY RUN", out)
+        self.assertEqual(run_package.paid_attempts(self.workdir / "root"), [])
+
     def test_a_cut_the_gate_refused_is_the_run_not_finished(self):
         code, out, err = self.main("--stage", "claim", "--mode", "extract", "--execute")
         self.assertEqual(code, 0, err)
