@@ -260,33 +260,38 @@
     // removed first and rendered again in its new place.
     var cc0Home = cc0Box ? cc0Box.parentNode : null;
     var cc0HomeNext = cc0Box ? cc0Box.nextSibling : null;
-    var moveAgreement = function (host, before) {
+    // `show` false parks it: the widget is taken down and drawn again only where it is next shown.
+    var moveAgreement = function (host, before, show) {
       var widget = cc0Box.querySelector(".cf-turnstile");
       var ts = window.turnstile;
-      var rendered = !!(widget && ts && widget.firstChild);
-      if (rendered) { try { ts.remove(widget); } catch (e) { /* not ours to fix */ } }
+      if (widget && ts && widget.firstChild) { try { ts.remove(widget); } catch (e) { /* not ours to fix */ } }
       host.insertBefore(cc0Box, before || null);
-      if (rendered) { try { ts.render(widget, { sitekey: widget.getAttribute("data-sitekey") }); } catch (e) { /* not ours to fix */ } }
+      if (show && widget && ts && !widget.firstChild) { try { ts.render(widget, { sitekey: widget.getAttribute("data-sitekey") }); } catch (e) { /* not ours to fix */ } }
     };
     var placeAgreement = function (host, before) {
       if (!cc0Box || agreed || !host) return false;
       if (cc0Box.parentNode !== host || cc0Box.nextSibling !== before) {
-        moveAgreement(host, before);
+        moveAgreement(host, before, true);
         if (cc0Msg) cc0Msg.textContent = "";
       }
       cc0Box.hidden = false;
       return true;
     };
-    // Back where the server put it, hidden, before a form that holds it is taken off the page.
-    var parkAgreement = function (form) {
-      if (!cc0Box || !cc0Home || !form || !form.contains(cc0Box)) return;
-      cc0Box.hidden = true;
-      moveAgreement(cc0Home, cc0HomeNext && cc0HomeNext.parentNode === cc0Home ? cc0HomeNext : null);
-    };
     // Into a form, above its row of buttons.
     var agreementInForm = function (form) {
       var row = form && form.querySelector(".articles-tag-buttons");
       return row ? placeAgreement(row.parentNode, row) : false;
+    };
+    // A form that holds it is closing (hidden, or taken off the page): it goes on to another form
+    // still open on the page, or back where the server put it, hidden.
+    var releaseAgreement = function (form) {
+      if (!cc0Box || !form || !form.contains(cc0Box)) return;
+      var forms = document.querySelectorAll(".articles-card-form, .articles-tag-form, .articles-bundle-form");
+      for (var i = 0; i < forms.length; i++) {
+        if (forms[i] !== form && !form.contains(forms[i]) && forms[i].getClientRects().length && agreementInForm(forms[i])) return;
+      }
+      cc0Box.hidden = true;
+      if (cc0Home) moveAgreement(cc0Home, cc0HomeNext && cc0HomeNext.parentNode === cc0Home ? cc0HomeNext : null, false);
     };
     var askAgreement = function (data, msgEl) {
       if (!cc0Box) {
@@ -306,7 +311,7 @@
       cc0Box.scrollIntoView({ block: placed ? "nearest" : "center" });
       var tick = cc0Box.querySelector("#articles-cc0-box");
       if (placed && tick && !tick.checked && !(data && data.turnstile_required)) tick.focus();
-      if (msgEl) msgEl.textContent = "Waiting for the agreement above.";
+      if (msgEl) msgEl.textContent = placed && form && !form.contains(msgEl) ? "Waiting for the agreement below." : "Waiting for the agreement above.";
     };
 
     // `hooks` (optional): onSaved(data) replaces the reload, for a save the page can show in
@@ -806,12 +811,12 @@
         }
         form.hidden = !on;
         if (open) open.setAttribute("aria-expanded", on ? "true" : "false");
-        if (on) agreementInForm(form);
+        if (on) agreementInForm(form); else releaseAgreement(form);
         if (on) input.focus();
         else if (open) open.focus();
       };
       if (open) open.addEventListener("click", function () { show(form.hidden); });
-      if (fold) fold.addEventListener("toggle", function () { if (fold.open) agreementInForm(form); });
+      if (fold) fold.addEventListener("toggle", function () { if (fold.open) agreementInForm(form); else releaseAgreement(form); });
       if (fold) fold.addEventListener("toggle", function () { if (fold.open) input.focus(); });
       if (cancel) cancel.addEventListener("click", function () { show(false); });
       // Esc closes the form and nothing more: the reader's own Esc (back to the list) waits.
@@ -907,7 +912,9 @@
         // the server's for a passage whose only links are the community's (articles-render.ts
         // contributionAsk); one that offers Confirm keeps its own.
         var ask = fold && fold.querySelector("summary");
-        var asked = ask ? ask.textContent : "";
+        // The words the server gave it, kept from the first save shown here.
+        if (ask && !ask.hasAttribute("data-asked")) ask.setAttribute("data-asked", ask.textContent);
+        var asked = ask ? ask.getAttribute("data-asked") : "";
         if (ask && /^Add /.test(asked)) ask.textContent = "Change or add a link…";
         reset();
         show(false);
@@ -919,17 +926,24 @@
             pageid: pageid, campaign: campaign, state: "removed",
             reason: "Undone by its author right after saving.", base_version: data.version
           }, undoMsg, [undo], {
-            onSaved: function () {
+            onSaved: function (undone) {
               card.remove();
               if (cards && !cards.children.length) {
-                if (made.length) made.forEach(function (node) { node.remove(); });
-                else if (relatedFold) relatedFold.remove();
+                // The group goes with its last card: the panel's fold, or the card list's heading
+                // and its cards, whichever save made them.
+                var heading = cards.previousElementSibling;
+                if (relatedFold) relatedFold.remove();
                 else cards.remove();
+                if (!relatedFold && heading && heading.matches("h4.articles-related-h")) heading.remove();
               } else {
                 countRelated();
               }
-              if (passage && before) showStatus(passage, before);
-              if (ask) ask.textContent = asked;
+              // The server's status after the undo (another link saved here since may still stand),
+              // else the one this save found.
+              var now = undone && typeof undone.status === "string" ? undone.status : before;
+              if (passage && now) showStatus(passage, now);
+              // The control's first words come back only once no link saved here is left.
+              if (ask && !(passage && passage.querySelector(".articles-card.is-new"))) ask.textContent = asked;
               done.textContent = "Removed " + body.declaration + ".";
               if (fold) { var summary = fold.querySelector("summary"); if (summary) summary.focus(); }
               else if (open) open.focus();
@@ -1020,7 +1034,13 @@
       var stateUrl = "/api/articles/tag/" + encodeURIComponent(key) + "/state";
       var closeForm = function () {
         var open = box.parentNode.querySelector(".articles-card-form");
-        if (open) { parkAgreement(open); open.remove(); }
+        if (open) {
+          var opener = box.querySelector('[aria-expanded="true"]');
+          releaseAgreement(open);
+          open.remove();
+          // Focus goes back to the button that opened the form, not to the page.
+          if (opener && open.contains(document.activeElement) === false && document.activeElement === document.body) opener.focus();
+        }
         Array.prototype.forEach.call(buttons, function (b) { b.setAttribute("aria-expanded", "false"); });
       };
       var openForm = function (action, button) {
@@ -1144,6 +1164,7 @@
           var first = form.querySelector("input, select");
           if (first) first.focus();
         } else {
+          releaseAgreement(form);
           open.focus();
         }
       };
@@ -1198,7 +1219,13 @@
       var url = "/api/articles/coverage/" + encodeURIComponent(key) + "/state";
       var closeForm = function () {
         var open = box.parentNode.querySelector(".articles-card-form");
-        if (open) { parkAgreement(open); open.remove(); }
+        if (open) {
+          var opener = box.querySelector('[aria-expanded="true"]');
+          releaseAgreement(open);
+          open.remove();
+          // Focus goes back to the button that opened the form, not to the page.
+          if (opener && open.contains(document.activeElement) === false && document.activeElement === document.body) opener.focus();
+        }
         Array.prototype.forEach.call(buttons, function (b) { b.setAttribute("aria-expanded", "false"); });
       };
       var openForm = function (button) {

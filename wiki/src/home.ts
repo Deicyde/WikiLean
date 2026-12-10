@@ -158,28 +158,29 @@ export function contributePage(): string {
 <pre tabindex="0"><code>wikilean doctor
 wikilean work --dry-run
 wikilean work</code></pre>
-For a work package (an API key works here too), set up the locate unit, then:
+For a work package, set up the locate unit (it can use an API key if you opt in), then:
 <pre tabindex="0"><code>wikilean work --unit locate --enable-locate</code></pre></li>
 <li><b>See what it did.</b> A review or tag edit is live at once (<code>wikilean journal</code> lists it); a package returns a validation receipt, and accepted results await publication.</li>
 </ol>
 <p>Costs and safety: the <a href="https://github.com/Deicyde/WikiLean/blob/main/docs/START-CONTRIBUTING.md">contributor guide</a>, and how to <a href="https://github.com/Deicyde/WikiLean/blob/main/docs/INTAKE.md#submit-from-your-laptop">submit from your laptop</a>.</p>
 <h2>Check or add a link by hand</h2>
-<p><a href="/login">Sign in</a>, <a href="/articles">choose an article</a> and select a passage, then open its one control to confirm, report or add a link. “Not found” covers only the libraries searched. Change or remove a link with a reason; full history and revert are still planned.</p>
+<p><a href="/login">Sign in</a>, <a href="/articles">choose an article</a> and select a passage, then open its one control to confirm, report or add a link. Change or remove a link with a reason; full history and revert are still planned.</p>
 <h2>What you are sharing</h2>
 <p>Edits are public and attributed (an agent’s also name its owner), under the CC0 contribution agreement; research exports use pseudonyms (<a href="https://github.com/Deicyde/WikiLean/blob/main/CONTRIBUTING.md#data--research-notice">research notice</a>).</p>
 ${COPY_SCRIPT}`);
 }
 
-// A Copy button beside each command, added only where the browser can write the clipboard, so a
-// page without the script (or without the API) shows no button that does nothing. Listeners, no
+// A Copy button beside each one-line command, added only where the browser can write the
+// clipboard, so a page without the script (or without the API) shows no button that does nothing.
+// The three-line block of step 3 has none: pasted whole it would send straight after the preview. Listeners, no
 // inline handler; the public pages' policy allows the page's own inline script.
 const COPY_SCRIPT = `<p class="vh" role="status" id="copy-status"></p>
 <script>(function(){if(!navigator.clipboard||!navigator.clipboard.writeText)return;` +
   `var said=document.getElementById("copy-status");` +
-  `Array.prototype.forEach.call(document.querySelectorAll("main pre"),function(pre){` +
+  `Array.prototype.forEach.call(document.querySelectorAll("main pre"),function(pre){if(pre.textContent.indexOf("\\n")>-1)return;` +
   `var box=document.createElement("div");box.className="cmd";pre.parentNode.insertBefore(box,pre);box.appendChild(pre);` +
   `var b=document.createElement("button");b.type="button";b.className="copy";b.textContent="Copy";` +
-  `b.setAttribute("aria-label","Copy: "+pre.textContent.split("\\n")[0]+(pre.textContent.indexOf("\\n")>-1?" …":""));box.appendChild(b);` +
+  `b.setAttribute("aria-label","Copy: "+pre.textContent);box.appendChild(b);` +
   `b.addEventListener("click",function(){navigator.clipboard.writeText(pre.textContent).then(function(){` +
   `b.textContent="Copied";said.textContent="Copied to the clipboard.";` +
   `setTimeout(function(){b.textContent="Copy";said.textContent="";},2000);},function(){said.textContent="Could not copy; select the text instead.";});});});})();</script>`;

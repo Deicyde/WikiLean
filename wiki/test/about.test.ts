@@ -92,7 +92,7 @@ describe("public entry pages", () => {
     // A round's model call runs on the contributor's Claude Code login: the child gets no API key
     // (worker/wikilean/model.py CLAUDE_ENV_KEYS); only the locate unit may keep one.
     expect(steps).toContain("<b>Run a round</b> with your own Claude Code login, under your plan’s limits: check, preview, then send.");
-    expect(steps).toContain("For a work package (an API key works here too), set up the locate unit, then:");
+    expect(steps).toContain("For a work package, set up the locate unit (it can use an API key if you opt in), then:");
     expect(steps).not.toMatch(/plan or API key/);
     // By hand: a passage's one control, whatever it is called on that passage (Add the first…,
     // Confirm or report…), not a button only some passages have.

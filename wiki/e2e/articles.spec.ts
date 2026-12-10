@@ -2730,6 +2730,93 @@ test.describe("a statement-only article", () => {
     await removeLink(page, "a1b2c3d4", decl);
   });
 
+  // The self-review that followed: Undo of one of two links saved in place keeps the other's
+  // status and the control's words, and the agreement goes on to a form still open when the form
+  // holding it is cancelled, instead of hiding with it.
+  test("Undo of one of two saves keeps the other's status; the agreement follows the form still open", async ({ page }) => {
+    test.setTimeout(90_000);
+    await signInFresh(page, "Two saves");
+    let form = await openForm(page, "a1b2c3d4");
+    await form.locator("#articles-cc0-box").check();
+    const first = `Sprocket.two_a_${Date.now()}`, second = `Sprocket.two_b_${Date.now()}`;
+    for (const decl of [first, second]) {
+      if (decl === second) form = await ensureForm(page, "a1b2c3d4");
+      await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
+      await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+      await form.getByRole("button", { name: "Save link" }).click();
+      await expect(panelPassage(page).locator(".articles-card.is-new .articles-decl", { hasText: decl })).toHaveCount(1);
+    }
+    const summary = panelPassage(page).locator("details.articles-act > summary");
+    await panelPassage(page).locator(".articles-card.is-new", { hasText: first }).getByRole("button", { name: "Undo" }).click();
+    await expect(panelPassage(page).locator(".articles-card.is-new")).toHaveCount(1);
+    await expect(panelPassage(page)).not.toHaveAttribute("data-status", "not_checked");
+    await expect(summary).toHaveText("Change or add a link…");
+    await panelPassage(page).locator(".articles-card.is-new").getByRole("button", { name: "Undo" }).click();
+    await expect(panelPassage(page).locator(".articles-card.is-new")).toHaveCount(0);
+    await expect(panelPassage(page)).toHaveAttribute("data-status", "not_checked");
+    await expect(summary).toHaveText("Add the first Lean declaration…");
+
+    // A link of somebody else's, live; a new editor opens its Change, then the add form, then
+    // cancels the add form: the agreement is back in the Change form, beside its Save.
+    form = await ensureForm(page, "a1b2c3d4");
+    const theirs = `Sprocket.theirs_${Date.now()}`;
+    await form.getByRole("combobox", { name: "Declaration" }).fill(theirs);
+    await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+    await form.getByRole("button", { name: "Save link" }).click();
+    await expect(panelPassage(page).locator(".articles-card.is-new")).toHaveCount(1);
+    await signInFresh(page, "Follower");
+    await page.locator('#atlr-article mark.atl[data-p="a1b2c3d4"]').first().click();
+    const row = await controlsRow(panelPassage(page), theirs);
+    await row.getByRole("button", { name: "Change" }).click();
+    const change = row.locator(".articles-card-form");
+    await expect(change.locator("#articles-cc0")).toBeVisible();
+    await panelPassage(page).getByRole("button", { name: "Add a Lean link" }).click();
+    const add = panelPassage(page).locator(".articles-tag-form");
+    await expect(add.locator("#articles-cc0")).toBeVisible();
+    await add.getByRole("button", { name: "Cancel" }).click();
+    await expect(change.locator("#articles-cc0")).toBeVisible();
+    // Esc closes the Change form and hands focus back to its button.
+    await change.locator("#articles-cc0-box").focus();
+    await page.keyboard.press("Escape");
+    await expect(row.locator(".articles-card-form")).toHaveCount(0);
+    await expect(row.getByRole("button", { name: "Change" })).toBeFocused();
+    await expect(page.locator("#articles-cc0")).toBeHidden();
+    // Taken off again, by this editor, who agrees in the removal form.
+    await row.getByRole("button", { name: "This link is wrong" }).click();
+    await row.locator(".articles-card-form #articles-cc0-box").check();
+    await row.locator(".articles-card-form textarea").fill("Cleared by the test that added it.");
+    await row.locator(".articles-card-form").getByRole("button", { name: "Remove this link" }).click();
+    await expect(panelPassage(page).locator(".articles-removed .articles-decl", { hasText: theirs })).toHaveCount(1);
+  });
+
+  // On the card list a related link saved in place goes under the list's own "Related, but states
+  // something else" heading, and the heading goes when its last card is undone.
+  test("on the card list, related links saved in place sit under their heading, which goes with the last", async ({ page }) => {
+    await signInFresh(page, "Card list");
+    await page.goto(`${SPROCKET}?view=cards`);
+    const passage = page.locator("#p-b2c3d4e5");
+    await passage.locator("details.articles-act > summary").click();
+    let form = passage.locator(".articles-tag-form");
+    await form.locator("#articles-cc0-box").check();
+    const names = [`Sprocket.list_a_${Date.now()}`, `Sprocket.list_b_${Date.now()}`];
+    for (const decl of names) {
+      if (!(await form.isVisible())) {
+        await passage.locator("details.articles-act > summary").click();
+        form = passage.locator(".articles-tag-form");
+      }
+      await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
+      await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+      await form.locator("label", { hasText: "Related" }).click();
+      await form.getByRole("button", { name: "Save link" }).click();
+      await expect(passage.locator(".articles-cards.is-related .articles-decl", { hasText: decl })).toHaveCount(1);
+    }
+    await expect(passage.locator("h4.articles-related-h")).toHaveCount(1);
+    for (const decl of names) await passage.locator(".articles-card.is-new", { hasText: decl }).getByRole("button", { name: "Undo" }).click();
+    await expect(passage.locator(".articles-card.is-new")).toHaveCount(0);
+    await expect(passage.locator("h4.articles-related-h")).toHaveCount(0);
+    await expect(passage.locator(".articles-cards.is-related")).toHaveCount(0);
+  });
+
   test("the keyboard selects a statement, steps and goes back", async ({ page }) => {
     await page.goto(SPROCKET);
     await expect(page.locator("#atlr-article mark.atl[role=button]")).toHaveCount(3);

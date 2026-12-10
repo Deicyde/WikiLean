@@ -2544,7 +2544,8 @@ with its **timestamp** and the wording's version id, and it is never asked for a
 its checkbox and, when a site key is configured, the Turnstile widget; `articles.js`
 (`placeAgreement`) moves that one block into the form the person opens — the add form, a
 card's Change or removal form, the bundle form — just above its Save, or above a one-button
-action such as "Restore this link" when the server asks for it there. So a new editor ticks it
+action such as "Restore this link" when the server asks for it there. When the form holding it closes,
+it goes on to another form still open on the page, or back, hidden, where it was rendered. So a new editor ticks it
 and presses Save once, with no box elsewhere on the page to scroll to and back from. A rendered
 Turnstile widget is removed before a move and rendered again after it (an iframe moved in the
 page reloads under the widget). It is never shown where it is rendered. The

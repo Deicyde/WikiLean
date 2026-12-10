@@ -113,10 +113,13 @@ test("Contribute's commands wrap on a phone and each copies whole with its Copy 
     const right = await block.evaluate((el) => (el as unknown as { getBoundingClientRect(): { right: number } }).getBoundingClientRect().right);
     expect(right, `pre ${i}`).toBeLessThanOrEqual(390);
   }
+  // One per one-line command: the three-line block of step 3 has none, since pasted whole it would
+  // send straight after its preview.
   const copies = page.getByRole("button", { name: /^Copy: / });
-  await expect(copies).toHaveCount(4);
+  await expect(copies).toHaveCount(3);
   await expect(copies.first()).toHaveAccessibleName('Copy: uv tool install "git+https://github.com/Deicyde/WikiLean#subdirectory=worker"');
-  await expect(copies.nth(2)).toHaveAccessibleName("Copy: wikilean doctor …");
+  await expect(copies.nth(1)).toHaveAccessibleName("Copy: wikilean login");
+  await expect(copies.nth(2)).toHaveAccessibleName("Copy: wikilean work --unit locate --enable-locate");
   await copies.first().click();
   await expect(copies.first()).toHaveText("Copied");
   await expect(page.getByRole("status")).toHaveText("Copied to the clipboard.");
@@ -124,7 +127,7 @@ test("Contribute's commands wrap on a phone and each copies whole with its Copy 
     .toBe('uv tool install "git+https://github.com/Deicyde/WikiLean#subdirectory=worker"');
   await copies.nth(2).click();
   expect(await page.evaluate(() => (globalThis as unknown as { navigator: { clipboard: { readText(): Promise<string> } } }).navigator.clipboard.readText()))
-    .toBe("wikilean doctor\nwikilean work --dry-run\nwikilean work");
+    .toBe("wikilean work --unit locate --enable-locate");
   // Nothing scrolls sideways, buttons and all.
   expect(await page.locator("html").evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
 });
