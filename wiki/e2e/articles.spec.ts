@@ -1202,7 +1202,7 @@ test.describe("the article reader", () => {
 
   // "More detail" (2026-12-09) holds everything the card used to show and no longer does: the
   // status sentence, the absence's search, and in each card its library, module, lines,
-  // commit, proof status, note and provenance, beside its declaration. It stays open from
+  // commit, proof status (unless it is a warning), note and provenance, beside its declaration. It stays open from
   // passage to passage, as the viewer's does.
   test("More detail holds each fact the card moved out of view, beside its declaration, and stays open", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -1249,9 +1249,16 @@ test.describe("the article reader", () => {
     await page.goto(`${WIDGET}?view=cards`);
     const item = page.locator("#p-5b0e44a1");
     await expect(item.locator(".articles-prominence")).toBeHidden();
+    // An unfinished proof is a warning, not a detail (fix pass 4, nit 4): it is in the card's
+    // head with More detail closed, and the facts line does not say it again.
+    const alert = item.locator(".articles-card-head .articles-ps.is-alert");
+    await expect(alert).toBeVisible();
+    await expect(alert).toHaveText("statement only");
+    await expect(alert).toHaveAttribute("title", "Statement only: the proof is not finished");
     await item.locator(".articles-detail > summary").click();
     await expect(item.locator(".articles-prominence")).toHaveText("A supporting passage of the article.");
-    await expect(item.locator(".articles-module")).toHaveText(/^TauCeti · TauCeti\.Widget\.Bounds · lines 41–57 · commit 7a3642b · statement only$/);
+    await expect(item.locator(".articles-module")).toHaveText(/^TauCeti · TauCeti\.Widget\.Bounds · lines 41–57 · commit 7a3642b$/);
+    await expect(item.locator(".articles-ps")).toHaveCount(1);
   });
 
   test("with a passage selected, the keyboard moves from its title through its card in reading order", async ({ page }) => {

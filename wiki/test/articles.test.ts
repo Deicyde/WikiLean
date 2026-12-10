@@ -1011,6 +1011,41 @@ describe("articles pages with the fixture store", () => {
     }
   });
 
+  // Fix pass 4, nit 4: More detail is closed by default, so a proof status that is a warning
+  // (statement only, wanted, axiom-dependent, or one the renderer does not know) stays in the
+  // card's head, where it is seen; a quiet one (proved, a definition) stays in the detail.
+  it("keeps an alert proof status in the card's head, outside More detail, and says it once", async () => {
+    const cardOf = (html: string, decl: string) => {
+      const at = html.indexOf(decl, html.indexOf('id="articles-h-passages"'));
+      const start = html.lastIndexOf('<article class="articles-card', at);
+      return html.slice(start, html.indexOf("</article>", at));
+    };
+    for (const status of ["statement_only", "wanted", "axiom_dependent", "some_new_status"]) {
+      const h = setup();
+      const files = articlesFixtureFiles();
+      const article = JSON.parse(files.get(`articles/v1/articles/${WIDGET_PAGEID}.json`)!);
+      const loc = article.passages[0].locations[0];
+      loc.proof_status = status;
+      files.set(`articles/v1/articles/${WIDGET_PAGEID}.json`, JSON.stringify(article));
+      bindArticles(h.env, files);
+      const html = await (await get(h.env, WIDGET_PATH)).text();
+      const card = cardOf(html, `data-proof="${status}"`);
+      const head = card.slice(card.indexOf('<div class="articles-card-head">'), card.indexOf('<p class="articles-decl-line">'));
+      const detail = card.slice(card.indexOf('<div class="articles-card-detail">'));
+      expect(head, status).toMatch(new RegExp(`<span class="articles-card-words">.*<span class="articles-ps is-alert" data-proof="${status}" title="[^"]+">[^<]+</span></span>`));
+      expect(detail, status).not.toContain("articles-ps");
+      expect(card.match(/class="articles-ps/g), status).toHaveLength(1);
+    }
+    // A proved location keeps its status in the detail's facts line, and its head says nothing of it.
+    const h = setup();
+    bindArticles(h.env, articlesFixtureFiles());
+    const html = await (await get(h.env, WIDGET_PATH)).text();
+    const proved = cardOf(html, 'data-proof="proved"');
+    expect(proved.slice(0, proved.indexOf('<p class="articles-decl-line">'))).not.toContain("articles-ps");
+    expect(proved.slice(proved.indexOf('<div class="articles-card-detail">')))
+      .toContain('</code> · <span class="articles-ps" data-proof="proved" title="Proved">proved</span>');
+  });
+
   it("store numbers reach the HTML only as integers", async () => {
     const h = setup();
     const files = articlesFixtureFiles();
