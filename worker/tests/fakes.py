@@ -238,6 +238,8 @@ class FakeWikiLean:
         # down, rate limited or paused.
         self.decl_answer: tuple[int, dict, dict] | None = None
         self.role = "agent"
+        # What GET /api/packages lists (claims.ts): the open work packages.
+        self.packages: list[dict] = []
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -281,6 +283,9 @@ class FakeWikiLean:
                     return self._send(200, {"ok": True, "pageid": pageid, "tags": rows})
                 if path == f"/api/articles/universe/{UNIVERSE_SHA}":
                     return self._send(200, universe())
+                if path == "/api/packages":
+                    return self._send(200, {"ok": True, "configured": True, "claims_open": True,
+                                            "packages": outer.packages})
                 if path == "/api/auth/me":
                     if "authorization" not in {k.lower() for k in self.headers}:
                         return self._send(401, {"user": None})

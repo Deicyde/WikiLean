@@ -150,6 +150,13 @@ def run_checks(config: Config, *, site_factory=Site) -> list[Check]:
     if problem:
         checks.append(Check("config.json", False, problem, fatal=False))
 
+    from .extract import preconditions as extract_preconditions
+
+    missing = extract_preconditions(config)
+    checks.append(Check("extract unit", not missing,
+                        "ready: `work` cuts an extraction package first whenever one is open"
+                        if not missing else "; ".join(f"{gap.what}" for gap in missing[:4]),
+                        fatal=False))
     gaps = preconditions(config)
     checks.append(Check("locate unit", not gaps,
                         "ready" if not gaps else "; ".join(f"{gap.what}" for gap in gaps[:4]),

@@ -22,8 +22,9 @@ from pathlib import Path
 
 BASE_URL = "https://wikilean.jackmccarthy.org"
 
-# The three units, in the order `work` tries them.
-UNITS: tuple[str, ...] = ("review", "tag", "locate")
+# The units, in the order `work` tries them: extract first, whenever an extraction
+# package is open and this machine can cut one (extract.py).
+UNITS: tuple[str, ...] = ("extract", "review", "tag", "locate")
 
 # The shortest gap `work --loop` will leave between two rounds. A round is a
 # paid model call and (usually) a write against an account that may make 30 a
@@ -101,8 +102,9 @@ class Config:
     # A locate round is a paid run of many model calls, so the unit needs BOTH
     # this flag and --enable-locate on the command line before it runs.
     locate_enabled: bool = False
-    # An existing WikiLean checkout the locate unit runs the contributor
-    # pipeline from (in claims mode), and the work directory it uses.
+    # An existing WikiLean checkout the locate and extract units run the
+    # contributor pipeline from (in claims mode), and the work directory they use
+    # (extract keeps its own claims under <locate_workdir>/extract/).
     locate_checkout: str = ""
     locate_workdir: str = ""
     # The interpreter the pipeline runs under: the checkout's own venv, which

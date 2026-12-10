@@ -3,9 +3,11 @@
 The shape, and the three promises it keeps:
 
 * **Exactly one unit per round.** The units are tried in the order
-  ``review`` → ``tag`` → ``locate``; the first that has a candidate is the
-  round, and the round ends when its write is sent or refused. Nothing loops
-  inside a round.
+  ``extract`` → ``review`` → ``tag`` → ``locate``; the first that has a
+  candidate is the round, and the round ends when its write is sent or
+  refused. Nothing loops inside a round. ``extract`` (extract.py) has a
+  candidate when the site has an extraction package open, or this machine
+  holds one claimed, and the checkout it runs from is configured.
 * **Nothing is sent that was not validated here.** The model's answer passes
   through judge.py's vocabulary checks and, for any declaration it proposed,
   the site's own existence oracle, before a request body exists at all. A
@@ -94,7 +96,7 @@ class Outcome:
 def units_wanted(options: Options, config: Config) -> list[str]:
     if options.unit:
         return [options.unit]
-    wanted = ["review", "tag"]
+    wanted = ["extract", "review", "tag"]
     if config.locate_enabled and options.enable_locate:
         wanted.append("locate")
     return wanted
@@ -189,6 +191,14 @@ def run_round(site: Site, config: Config, options: Options, *, log=print) -> Out
         from .locate import run_locate
 
         return run_locate(config, options, log=log)
+    if options.unit == "extract":
+        from .extract import run_extract
+
+        return run_extract(config, options, log=log)
+    if "extract" in wanted:
+        outcome = _try_extract(site, config, options, log=log)
+        if outcome is not None:
+            return outcome
 
     run_id = "wikilean-cli-" + uuid.uuid4().hex[:12]
     try:
@@ -315,6 +325,23 @@ def run_round(site: Site, config: Config, options: Options, *, log=print) -> Out
                   sent=True, status=response.status, result=action.summary, response=response.data)
     log(f"  sent: {action.summary}")
     return Outcome(EX_OK, unit=candidate.unit, summary=action.summary, wrote=True, candidate=candidate)
+
+
+def _try_extract(site: Site, config: Config, options: Options, *, log=print) -> Outcome | None:
+    """The extract unit's round, when it has one; None hands the round to review and tag.
+
+    It has one when this machine holds an extraction claim (carried on with first) or
+    the site lists a free extraction package, and the checkout and work directory it
+    runs from are configured. A package another contributor took first is no failure.
+    """
+    from .extract import in_progress, open_package, preconditions, run_extract
+
+    if preconditions(config, sdk=False):
+        return None
+    if not (in_progress(config) or open_package(site)):
+        return None
+    outcome = run_extract(config, options, log=log)
+    return None if outcome.code == EX_NOTHING else outcome
 
 
 def _decide(candidate: Candidate, answer: dict, libraries: dict[str, str], site: Site,

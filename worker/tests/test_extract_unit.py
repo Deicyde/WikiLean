@@ -1,0 +1,300 @@
+#!/usr/bin/env python3
+"""The extract unit: its steps, its round, its safety, and `work` choosing it first."""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import fakes
+from test_locate_and_cli import TOKEN, FakeRunPackage, LocateCase
+from wikilean import doctor, extract, locate, secrets, work
+from wikilean.config import UNITS, Config
+from wikilean.site import Site
+from wikilean.work import EX_FAILED, EX_NOTHING, EX_OK, EX_WAIT, Options
+
+
+class FakeExtractPackage(FakeRunPackage):
+    """run_package.py --claims --mode extract, as the extract unit drives it.
+
+    The locate fake's answers, its renewals and its claim record, with the run leaving
+    the envelopes of its model calls under ``root/usage/`` as the pipeline's runner does.
+    """
+
+    def __call__(self, argv, env=None, cwd=None, capture_output=False, text=False, timeout=None):
+        if argv[0] == "python3" and "--claims" in argv and "--stage" in argv:
+            stage = argv[argv.index("--stage") + 1]
+            if stage == "claim" and "--package" not in argv:
+                assert argv[argv.index("--mode") + 1] == "extract", argv
+            if stage == "index":
+                raise AssertionError("an extraction round downloads no index")
+        answer = super().__call__(argv, env=env, cwd=cwd, capture_output=capture_output,
+                                  text=text, timeout=timeout)
+        if argv[0] == "python3" and "--claims" in argv and argv[argv.index("--stage") + 1] == "run" \
+                and "--execute" in argv:
+            usage = self.workdir / "root" / "usage"
+            usage.mkdir(parents=True, exist_ok=True)
+            (usage / f"inv-a.worker.attempt1.{len(self.calls)}.json").write_text(json.dumps(
+                {"total_cost_usd": 0.42, "duration_ms": 61000,
+                 "usage": {"input_tokens": 1200, "output_tokens": 800,
+                           "cache_read_input_tokens": 30000,
+                           "cache_creation_input_tokens": 4000}}), encoding="utf-8")
+        return answer
+
+
+class ExtractCase(LocateCase):
+    def ready_config(self) -> Config:
+        config = super().ready_config()
+        checkout = Path(config.locate_checkout)
+        path = checkout / extract.EXTRACT
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("# stand-in\n", encoding="utf-8")
+        # extract needs no opt-in of locate's: the checkout and the work directory are it
+        return Config(locate_checkout=config.locate_checkout, locate_workdir=config.locate_workdir)
+
+
+class StepsTest(ExtractCase):
+    def test_the_steps_claim_by_mode_and_never_download_an_index(self):
+        keys = [step.key for step in extract.steps(self.ready_config())]
+        self.assertEqual(keys, ["claim-preview", "claim", "run-preview", "run", "seal",
+                                "results-preview", "results", "release"])
+        claim = extract.steps(self.ready_config())[1].argv
+        self.assertEqual(claim[claim.index("--mode") + 1], "extract")
+        self.assertIn("--execute", claim)
+        for step in extract.steps(self.ready_config()):
+            self.assertNotIn(TOKEN, " ".join(step.argv))
+            self.assertIn("--claims", step.argv)
+
+    def test_the_unit_is_first_in_the_order_and_its_own_directory(self):
+        self.assertEqual(UNITS[0], "extract")
+        self.assertEqual(work.units_wanted(Options(), Config())[:3], ["extract", "review", "tag"])
+        config = self.ready_config()
+        self.assertEqual(extract.top_dir(config), Path(config.locate_workdir) / "extract")
+
+    def test_the_dry_run_prints_the_sequence_and_runs_nothing(self):
+        secrets.store_token(TOKEN, prefer="file")
+        printed: list[str] = []
+        with mock.patch.object(extract.subprocess, "run",
+                               side_effect=lambda argv, **_: mock.Mock(returncode=0)) as ran:
+            outcome = extract.run_extract(self.ready_config(), Options(dry_run=True),
+                                          log=printed.append)
+        self.assertEqual(outcome.code, EX_OK)
+        # only the SDK check ran, and it is a read
+        self.assertTrue(all(call.args[0][:2] == ["python3", "-I"] for call in ran.call_args_list))
+        self.assertIn("--mode extract", "\n".join(printed))
+
+    def test_missing_preconditions_are_named(self):
+        outcome = extract.run_extract(Config(), Options(), log=lambda *_: None)
+        self.assertEqual(outcome.code, EX_FAILED)
+        named = [gap.what for gap in extract.preconditions(Config(), sdk=False)]
+        self.assertIn("a WikiLean checkout", named)
+        self.assertIn("a work directory", named)
+
+    def test_a_python_without_the_agent_sdk_is_named(self):
+        secrets.store_token(TOKEN, prefer="file")
+        with mock.patch.object(extract.subprocess, "run",
+                               side_effect=lambda argv, **_: mock.Mock(returncode=1)):
+            named = [gap.what for gap in extract.preconditions(self.ready_config())]
+        self.assertEqual(named, ["the Claude Agent SDK"])
+
+    def test_a_checkout_from_before_extraction_packages_is_named(self):
+        config = self.ready_config()
+        (Path(config.locate_checkout) / extract.EXTRACT).unlink()
+        named = [gap.what for gap in extract.preconditions(config, sdk=False)]
+        self.assertIn(extract.EXTRACT, named)
+
+    def test_doctor_reports_the_unit(self):
+        secrets.store_token(TOKEN, prefer="file")
+        with mock.patch.object(doctor, "run_checks", wraps=doctor.run_checks):
+            with mock.patch.object(extract.subprocess, "run",
+                                   side_effect=lambda argv, **_: mock.Mock(returncode=0)):
+                checks = doctor.run_checks(self.ready_config(),
+                                           site_factory=lambda *a, **k: (_ for _ in ()).throw(
+                                               doctor.SiteError("offline")))
+        unit = next(check for check in checks if check.name == "extract unit")
+        self.assertTrue(unit.ok, unit.note)
+        self.assertFalse(unit.fatal)
+
+
+class ExtractRoundTest(ExtractCase):
+    ALL = ["interpreter", "interpreter", "claim-preview", "claim", "run-preview", "run", "seal",
+           "results-preview", "results", "release"]
+
+    def setUp(self):
+        super().setUp()
+        secrets.store_token(TOKEN, prefer="file")
+        self.config = self.ready_config()
+        self.top = extract.top_dir(self.config)
+
+    def round(self, fake: FakeRunPackage):
+        with mock.patch.object(extract.subprocess, "run", side_effect=fake), \
+                mock.patch.object(locate.subprocess, "run", side_effect=fake):
+            return extract.run_extract(self.config, Options(), log=lambda *_: None)
+
+    def progress(self) -> dict:
+        return json.loads((self.top / extract.PROGRESS_JSON).read_text(encoding="utf-8"))
+
+    def test_a_round_claims_cuts_seals_submits_releases_and_says_what_it_spent(self):
+        fake = FakeExtractPackage()
+        outcome = self.round(fake)
+        self.assertEqual(outcome.code, EX_OK, outcome.summary)
+        self.assertEqual(fake.calls, self.ALL)
+        self.assertIn("$0.42 at API prices", outcome.summary)
+        self.assertEqual(outcome.details["spend"]["output_tokens"], 800)
+        for environment in fake.environments:
+            self.assertEqual(environment[secrets.ENV_TOKEN], TOKEN)
+            self.assertNotIn("ANTHROPIC_API_KEY", environment)
+        # its claims live under extract/, apart from the locate unit's
+        self.assertTrue(str(fake.workdir).startswith(str(self.top / "claims")))
+
+    def test_an_anthropic_key_is_never_handed_to_a_step(self):
+        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "sk-x", "ANTHROPIC_BASE_URL": "x"}):
+            fake = FakeExtractPackage()
+            self.round(fake)
+        for environment in fake.environments:
+            self.assertNotIn("ANTHROPIC_API_KEY", environment)
+            self.assertNotIn("ANTHROPIC_BASE_URL", environment)
+
+    def test_nothing_free_is_no_work(self):
+        fake = FakeExtractPackage(free=False)
+        self.assertEqual(self.round(fake).code, EX_NOTHING)
+
+    def test_a_cut_that_fails_is_held_resumed_and_never_given_up(self):
+        for number in range(1, 5):
+            fake = FakeExtractPackage(fail="run")
+            outcome = self.round(fake)
+            self.assertEqual(outcome.code, EX_FAILED)
+            self.assertIn("never given up", outcome.summary)
+            self.assertNotIn("give-up", fake.calls)
+            self.assertEqual(self.progress()["started"], "run")
+        fake = FakeExtractPackage()
+        outcome = self.round(fake)
+        self.assertEqual(outcome.code, EX_OK, outcome.summary)
+        # resumed: renewed, then the run again (the runner skips what passed), then onwards
+        self.assertEqual(fake.calls, ["interpreter", "interpreter", "renew", "run", "seal",
+                                      "results-preview", "results", "release"])
+
+    def test_a_step_before_the_cut_that_keeps_failing_gives_the_claim_up(self):
+        for number in range(1, 4):
+            fake = FakeExtractPackage(fail="run-preview")
+            outcome = self.round(fake)
+        self.assertIn("give-up", fake.calls)
+        self.assertIn("released as gave_up", outcome.summary)
+
+    def test_a_release_intake_has_not_decided_waits(self):
+        fake = FakeExtractPackage(fail={"release": locate.RP_RETRY})
+        outcome = self.round(fake)
+        self.assertEqual(outcome.code, EX_WAIT)
+        fake = FakeExtractPackage()
+        outcome = self.round(fake)
+        self.assertEqual(outcome.code, EX_OK)
+        self.assertEqual(fake.calls[-2:], ["renew", "release"])
+
+    def test_a_lost_progress_file_resumes_the_live_claim(self):
+        self.round(FakeExtractPackage(fail="seal"))
+        (self.top / extract.PROGRESS_JSON).unlink()
+        fake = FakeExtractPackage()
+        outcome = self.round(fake)
+        self.assertEqual(outcome.code, EX_OK, outcome.summary)
+        self.assertNotIn("claim", fake.calls)
+
+    def test_a_second_round_stops_while_one_is_running(self):
+        held = locate.take_lock(self.top)
+        try:
+            outcome = self.round(FakeExtractPackage())
+        finally:
+            held.close()
+        self.assertEqual(outcome.code, EX_WAIT)
+
+    def test_the_spend_of_a_run_is_read_from_its_own_envelopes(self):
+        root = self.directory / "claim" / "root" / "usage"
+        root.mkdir(parents=True)
+        (root / "a.json").write_text(json.dumps({"total_cost_usd": 1.5, "duration_ms": 2000,
+                                                 "usage": {"input_tokens": 3}}))
+        (root / "b.json").write_text(json.dumps({"total_cost_usd": None,
+                                                 "agent_call": {"elapsed_s": 5}}))
+        (root / "c.json").write_text(json.dumps({"total_cost_usd": 0.0, "dry_run": True}))
+        total = extract.spend(self.directory / "claim")
+        self.assertEqual((total["calls"], total["unpriced"], total["usd"], total["seconds"],
+                          total["input_tokens"]), (2, 1, 1.5, 7.0, 3))
+
+
+class WorkChoosesExtractTest(ExtractCase):
+    """`work` tries extract first whenever an extraction package is open."""
+
+    def setUp(self):
+        super().setUp()
+        secrets.store_token(TOKEN, prefer="file")
+        self.site = fakes.FakeWikiLean()
+        self.addCleanup(self.site.close)
+        self.client = Site(self.site.base_url, TOKEN)
+
+    def run_round(self, config: Config, options: Options = Options()):
+        called = []
+
+        def fake_extract(cfg, opts, *, log=print):
+            called.append(opts.unit)
+            return work.Outcome(EX_OK, unit="extract", summary="cut")
+
+        with mock.patch.object(extract, "run_extract", side_effect=fake_extract), \
+                mock.patch.object(extract, "preconditions",
+                                  side_effect=lambda cfg, sdk=True: [] if cfg.locate_checkout
+                                  else [locate.Missing("a WikiLean checkout", "")]), \
+                mock.patch.object(work, "find_candidate", return_value=None):
+            outcome = work.run_round(self.client, config, options, log=lambda *_: None)
+        return outcome, called
+
+    def test_an_open_extraction_package_is_the_round(self):
+        self.site.packages = [{"run_id": "ext-1", "mode": "extract", "available": True}]
+        outcome, called = self.run_round(self.ready_config())
+        self.assertEqual((outcome.unit, called), ("extract", [None]))
+
+    def test_no_open_package_hands_the_round_to_review_and_tag(self):
+        self.site.packages = [{"run_id": "loc-1", "mode": "locate", "available": True},
+                              {"run_id": "ext-1", "mode": "extract", "available": False}]
+        outcome, called = self.run_round(self.ready_config())
+        self.assertEqual(called, [])
+        self.assertEqual(outcome.code, EX_NOTHING)
+
+    def test_a_machine_that_cannot_cut_is_never_handed_one(self):
+        self.site.packages = [{"run_id": "ext-1", "mode": "extract", "available": True}]
+        outcome, called = self.run_round(Config())
+        self.assertEqual(called, [])
+        self.assertFalse(any(call["path"] == "/api/packages" for call in self.site.calls))
+
+    def test_unit_extract_forces_it(self):
+        outcome, called = self.run_round(self.ready_config(), Options(unit="extract"))
+        self.assertEqual(called, ["extract"])
+        self.assertFalse(any(call["path"] == "/api/packages" for call in self.site.calls))
+
+    def test_a_claim_in_progress_is_carried_on_with_though_none_is_listed(self):
+        config = self.ready_config()
+        directory = extract.top_dir(config) / "claims" / "20261210T000000Z"
+        directory.mkdir(parents=True)
+        (directory / locate.CLAIM_JSON).write_text(json.dumps(
+            {"schema": locate.CLAIM_SCHEMA, "claim_id": "clm-1", "run_id": "ext-1",
+             "state": "live", "lease_until": (time.time() + 3600) * 1000}), encoding="utf-8")
+        outcome, called = self.run_round(config)
+        self.assertEqual(called, [None])
+
+    def test_a_package_another_contributor_took_first_is_no_failure(self):
+        self.site.packages = [{"run_id": "ext-1", "mode": "extract", "available": True}]
+        with mock.patch.object(extract, "run_extract",
+                               return_value=work.Outcome(EX_NOTHING, unit="extract")), \
+                mock.patch.object(extract, "preconditions", return_value=[]), \
+                mock.patch.object(work, "find_candidate", return_value=None):
+            outcome = work.run_round(self.client, self.ready_config(), Options(),
+                                     log=lambda *_: None)
+        self.assertIsNone(outcome.unit)
+        self.assertEqual(outcome.code, EX_NOTHING)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
