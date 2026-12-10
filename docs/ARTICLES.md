@@ -2369,13 +2369,17 @@ for the same choices, the same agreement and Turnstile flow.
   the server's own refusals of a declaration or a library. Enter in the field picks the
   highlighted suggestion, or saves.
 - **Saved in place, with Undo.** A new link is shown in the passage at once, as a community
-  card with **Saved · Undo** at its foot, and the passage's status follows the server's answer
-  ("With community edits: … As published it is …", the highlights and the panel's row); the page
-  no longer reloads. Undo is `POST …/tag/:pair_key/state` with `state: "removed"`, the reason
-  "Undone by its author right after saving." and the saved version: the API's soft delete, so
-  the row stays as a gravestone under "Removed by an editor". A save that changed a link the
-  passage already shows (the pipeline's, or a removed one) reloads, as before, so the merge is
-  the server's.
+  card with **Saved · Undo** at its foot, where a reload puts it (a related link under "Related,
+  but states something else"), and the passage's status follows the server's answer ("With
+  community edits: … As published it is …" and the panel's row; the article's highlights keep
+  the published status, as the marked revision paints them after a reload); the page no longer
+  reloads. Undo is `POST …/tag/:pair_key/state` with `state: "removed"`, the reason "Undone by
+  its author right after saving." and the saved version: the API's soft delete, so the row
+  stays as a gravestone under "Removed by an editor". A save that changed a link the passage
+  already shows (the pipeline's, a removed one, or one saved in place moments before: the new
+  card carries its `data-pair-key`) reloads, as before, so the merge is the server's and the
+  passage never shows one link twice. A 409 says "Somebody edited this first; reload the page
+  to see their version.", never the server's word "stale".
 - **The CC0 agreement in the form.** A first editor sees the agreement (below) inside the form,
   just above Save, from the moment the form opens: ticking it and pressing Save once is the first
   save. Request, wording, version and record are unchanged.

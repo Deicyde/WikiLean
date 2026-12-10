@@ -346,7 +346,9 @@
           return;
         }
         if (msgEl) {
-          msgEl.textContent = (r.data && r.data.error) || TAG_MESSAGES[r.res.status] || ("Could not save: " + r.res.status);
+          // A 409 is always the server's "stale", a word for code, not for the person.
+          msgEl.textContent = (r.res.status === 409 && TAG_MESSAGES[409]) || (r.data && r.data.error) ||
+            TAG_MESSAGES[r.res.status] || ("Could not save: " + r.res.status);
         }
       }).catch(function () {
         Array.prototype.forEach.call(buttons || [], function (b) { b.disabled = false; });
@@ -469,6 +471,12 @@
       return id;
     };
     var NAME_SHAPE = /^[^\s.]+(?:\.[^\s.]+)*$/;
+    // The server's own test (articles-overlay.ts CONTROL_RE): no control, format (zero-width),
+    // private-use or unassigned character, and no line or paragraph separator. Built at run time,
+    // so an engine without Unicode property escapes keeps the older C0/C1 test, not a dead script.
+    var HIDDEN_CHAR = (function () {
+      try { return new RegExp("[\\p{C}\\p{Zl}\\p{Zp}]", "u"); } catch (e) { return /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2064\ufeff]/; }
+    })();
     var MAX_SUGGESTIONS = 8;
 
     // What the index and the page say of one exact name: the libraries it is in, its module,
@@ -554,8 +562,9 @@
 
     // A passage's shown status, after a save the page shows in place (and back, after Undo):
     // its line's word, the "With community edits" line beside the published status, and the
-    // article's own highlights and the panel's row, as the server renders them after a reload.
-    var showStatus = function (passage, status, marks) {
+    // panel's row, as the server renders them after a reload. The article's own highlights are
+    // left alone: the marked revision paints them with the published status, reload or not.
+    var showStatus = function (passage, status) {
       var sealed = passage.getAttribute("data-sealed") || "";
       var hex = passage.getAttribute("data-p") || (passage.id || "").replace(/^p-/, "");
       passage.setAttribute("data-status", status);
@@ -593,19 +602,9 @@
         line.remove();
       }
       if (!hex) return;
-      Array.prototype.forEach.call(document.querySelectorAll('mark.atl[data-p="' + hex + '"], .atlr-row[data-p="' + hex + '"], .atlr-row[data-p="' + hex + '"] .atlr-swatch'), function (node) {
-        node.setAttribute("data-status", marks && marks.has(node) ? marks.get(node) : status);
+      Array.prototype.forEach.call(document.querySelectorAll('.atlr-row[data-p="' + hex + '"], .atlr-row[data-p="' + hex + '"] .atlr-swatch'), function (node) {
+        node.setAttribute("data-status", status);
       });
-    };
-    var statusMarks = function (passage) {
-      var hex = passage.getAttribute("data-p") || (passage.id || "").replace(/^p-/, "");
-      var saved = new Map();
-      if (hex) {
-        Array.prototype.forEach.call(document.querySelectorAll('mark.atl[data-p="' + hex + '"], .atlr-row[data-p="' + hex + '"], .atlr-row[data-p="' + hex + '"] .atlr-swatch'), function (node) {
-          saved.set(node, node.getAttribute("data-status"));
-        });
-      }
-      return saved;
     };
 
     Array.prototype.forEach.call(article.querySelectorAll(".articles-tag"), function (wrap) {
@@ -821,8 +820,10 @@
       // The new link, shown in the passage at once, with an Undo that takes it back off.
       var showSaved = function (data, body) {
         var before = passage ? passage.getAttribute("data-status") : null;
-        var marks = passage ? statusMarks(passage) : null;
         var card = el("article", "articles-card is-community is-new");
+        // Its pair key, as a server-rendered card's controls carry it: saving the same link again
+        // changes this row, so that save takes the reload below instead of drawing a second card.
+        card.setAttribute("data-pair-key", data.pair_key);
         card.setAttribute("data-library", body.library);
         card.setAttribute("data-relation", body.relation);
         card.setAttribute("data-origin", "community");
@@ -866,18 +867,48 @@
         undoMsg.setAttribute("role", "status");
         foot.appendChild(undoMsg);
         card.appendChild(foot);
-        var cards = passage && passage.querySelector(":scope > .articles-cards");
+        // Where the server puts it after a reload: a related link in "Related, but states something
+        // else" (a fold in the reader's panel, a heading and its cards in the card list), any
+        // other among the passage's own cards.
+        var related = body.relation === "relatedMatch";
+        var cards = passage && passage.querySelector(related
+          ? ":scope > .atlr-related > .articles-cards, :scope > .articles-cards.is-related"
+          : ":scope > .articles-cards:not(.is-related)");
+        var relatedFold = related && cards ? cards.closest(".atlr-related") : null;
+        var made = [];
         if (passage && !cards) {
-          cards = el("div", "articles-cards");
-          var after = passage.querySelector(":scope > .articles-absence, :scope > .atlr-related, :scope > .articles-related-h, :scope > .articles-removed, :scope > .articles-coverage, :scope > .articles-p-foot");
-          passage.insertBefore(cards, after);
+          cards = el("div", related ? "articles-cards is-related" : "articles-cards");
+          var after = passage.querySelector(related
+            ? ":scope > .articles-removed, :scope > .articles-coverage, :scope > .articles-p-foot"
+            : ":scope > .articles-absence, :scope > .atlr-related, :scope > .articles-related-h, :scope > .articles-cards.is-related, :scope > .articles-removed, :scope > .articles-coverage, :scope > .articles-p-foot");
+          if (related && passage.closest(".atlr-slot")) {
+            relatedFold = el("details", "atlr-related");
+            relatedFold.appendChild(el("summary", "articles-related-h", ""));
+            relatedFold.appendChild(cards);
+            made.push(relatedFold);
+          } else if (related) {
+            made.push(el("h4", "articles-related-h", "Related, but states something else"));
+            made.push(cards);
+          } else {
+            made.push(cards);
+          }
+          made.forEach(function (node) { passage.insertBefore(node, after); });
         }
         (cards || wrap).appendChild(card);
-        if (passage && typeof data.status === "string") showStatus(passage, data.status, null);
-        // The control no longer asks for the first declaration: there is one now.
+        // The fold's count, as the server writes it, and open, so the new card and its Undo show.
+        var countRelated = function () {
+          var summary = relatedFold && relatedFold.querySelector(":scope > summary");
+          if (summary) summary.textContent = "Related, but states something else (" + cards.children.length + ")";
+        };
+        countRelated();
+        if (relatedFold) relatedFold.open = true;
+        if (passage && typeof data.status === "string") showStatus(passage, data.status);
+        // The control no longer asks for the first declaration: there is one now. Its words are
+        // the server's for a passage whose only links are the community's (articles-render.ts
+        // contributionAsk); one that offers Confirm keeps its own.
         var ask = fold && fold.querySelector("summary");
         var asked = ask ? ask.textContent : "";
-        if (ask) ask.textContent = "Add a Lean link…";
+        if (ask && /^Add /.test(asked)) ask.textContent = "Change or add a link…";
         reset();
         show(false);
         done.textContent = "Saved " + body.declaration + ", in " + libraryLabel(select, body.library) + ".";
@@ -890,8 +921,14 @@
           }, undoMsg, [undo], {
             onSaved: function () {
               card.remove();
-              if (cards && !cards.children.length) cards.remove();
-              if (passage && before) showStatus(passage, before, marks);
+              if (cards && !cards.children.length) {
+                if (made.length) made.forEach(function (node) { node.remove(); });
+                else if (relatedFold) relatedFold.remove();
+                else cards.remove();
+              } else {
+                countRelated();
+              }
+              if (passage && before) showStatus(passage, before);
               if (ask) ask.textContent = asked;
               done.textContent = "Removed " + body.declaration + ".";
               if (fold) { var summary = fold.querySelector("summary"); if (summary) summary.focus(); }
@@ -907,7 +944,12 @@
         closeList();
         var decl = input.value.trim();
         if (!decl) { setError(input, declErr, "Name the Lean declaration first."); input.focus(); return; }
-        if (!NAME_SHAPE.test(decl) || /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(decl)) {
+        if (HIDDEN_CHAR.test(decl)) {
+          setError(input, declErr, "This name has an invisible or control character in it; type it again.");
+          input.focus();
+          return;
+        }
+        if (!NAME_SHAPE.test(decl)) {
           setError(input, declErr, "A Lean name has no spaces and no empty part between dots.");
           input.focus();
           return;

@@ -2067,7 +2067,8 @@ test.describe("the coverage bundle form", () => {
     const posts: Array<Record<string, unknown>> = [];
     await page.route("**/api/articles/tag", async (route) => {
       posts.push(JSON.parse(route.request().postData() ?? "{}") as Record<string, unknown>);
-      await route.fulfill({ status: 409, json: { ok: false, error: "Answered by the test." } });
+      // The server's own refusal of a stale write: its word "stale" is for code, not the person.
+      await route.fulfill({ status: 409, json: { ok: false, error: "stale", version: 1 } });
     });
     await page.goto(`/login?returnTo=${encodeURIComponent(GADGET)}`);
     const passage = page.locator(PASSAGE);
@@ -2102,7 +2103,7 @@ test.describe("the coverage bundle form", () => {
     await change.locator("label", { hasText: "More general" }).click();
     await expect(change.locator(".articles-kind-hint")).toHaveText("States a more general result, which implies it.");
     await change.getByRole("button", { name: "Save change" }).click();
-    await expect(row.locator(".articles-tag-msg")).toHaveText("Answered by the test.");
+    await expect(row.locator(".articles-tag-msg")).toHaveText("Somebody edited this first; reload the page to see their version.");
     // The request the Change form always sent, for this choice.
     expect(posts).toHaveLength(1);
     expect(Object.keys(posts[0]).sort()).toEqual(["base_version", "campaign", "declaration", "library", "pageid", "passage_key", "relation"]);
@@ -2372,6 +2373,11 @@ test.describe("a statement-only article", () => {
       await expect(field).not.toHaveAttribute("aria-invalid", "true");
       await page.keyboard.press("Enter");
       await expect(form.locator("#tagdecl-err-c3d4e5f6")).toHaveText("A Lean name has no spaces and no empty part between dots.");
+      // An invisible character (here a zero-width space) is the server's refusal too
+      // (articles-overlay.ts CONTROL_RE): said here, in words about it, and nothing is sent.
+      await field.fill("Sprocket.zero\u200bwidth");
+      await field.press("Enter");
+      await expect(form.locator("#tagdecl-err-c3d4e5f6")).toHaveText("This name has an invisible or control character in it; type it again.");
       // A name no index knows is never refused; the library is asked for beside the picker.
       const decl = `Sprocket.made_up_${Date.now()}_${width}`;
       await field.fill(decl);
@@ -2408,8 +2414,9 @@ test.describe("a statement-only article", () => {
       await expect(card.locator(".articles-tag-saved")).toContainText("Saved");
       await expect(shown.locator(".articles-p-head + .articles-overlay-line")).toContainText("With community edits:");
       await expect(page.locator("#articles-cc0")).toBeHidden();
-      // The control no longer asks for the first declaration.
-      await expect(shown.locator("details.articles-act > summary")).toHaveText("Add a Lean link…");
+      // The control no longer asks for the first declaration: it says what the server says of a
+      // passage whose only links are the community's.
+      await expect(shown.locator("details.articles-act > summary")).toHaveText("Change or add a link…");
       // The request is the one the form always sent, for these choices.
       expect(posts.map((p) => p.path)).toEqual(["/api/articles/tag"]);
       expect(posts[0].body).toEqual({
@@ -2513,6 +2520,73 @@ test.describe("a statement-only article", () => {
       await page.reload();
       await expect(page.locator("#articles-cc0")).toHaveCount(0);
       page.off("request", onRequest);
+      expect(errors).toEqual([]);
+    }
+  });
+
+  // Review S1: saving the same link twice in one visit is one card, not two. The in-place card
+  // carries its pair key, so the second save is a change the server merges, and the page reloads.
+  // And a link saved, undone and saved again is one card whose Undo works (its own version).
+  test("the same name saved twice is one card; saved, undone and saved again, its Undo works", async ({ page }) => {
+    test.setTimeout(120_000);
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: width > 600 ? 900 : 844 });
+      const errors = collectPageErrors(page);
+      await signInFresh(page, `Twice ${width}`);
+      const states: Array<{ status: number; body: Record<string, unknown> }> = [];
+      page.on("response", async (response) => {
+        if (/\/api\/articles\/tag\/[0-9a-f]{64}\/state$/.test(new URL(response.url()).pathname)) {
+          states.push({ status: response.status(), body: JSON.parse(response.request().postData() ?? "{}") as Record<string, unknown> });
+        }
+      });
+      const marks = page.locator('#atlr-article mark.atl[data-p="c3d4e5f6"]');
+      const painted = await attributes(marks, "data-status");
+      let form = await openForm(page, "c3d4e5f6");
+      await form.locator("#articles-cc0-box").check();
+      const decl = `Sprocket.twice_${Date.now()}_${width}`;
+      await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
+      await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+      await form.getByRole("button", { name: "Save link" }).click();
+      const shown = panelPassage(page);
+      await expect(shown.locator(".articles-card.is-new")).toHaveCount(1);
+      // The article's own highlights keep the published status the server paints them with.
+      expect(await attributes(marks, "data-status")).toEqual(painted);
+      // Again, the same name, now Related: the server changes the same row, and the page reloads.
+      form = await ensureForm(page, "c3d4e5f6");
+      await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
+      await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+      await form.locator("label", { hasText: "Related" }).click();
+      await form.getByRole("button", { name: "Save link" }).click();
+      await expect(panelPassage(page).locator(".articles-card.is-new")).toHaveCount(0);
+      await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-c3d4e5f6");
+      const live = panelPassage(page).locator(".articles-cards:not(.is-removed) .articles-decl", { hasText: decl });
+      await expect(live).toHaveCount(1);
+      // A related link is in the fold the server keeps for them, and the control says what the
+      // server says of a passage whose only links are the community's.
+      await expect(panelPassage(page).locator(".atlr-related .articles-decl", { hasText: decl })).toHaveCount(1);
+      await expect(panelPassage(page).locator("details.articles-act > summary")).toHaveText("Change or add a link…");
+      expect(await attributes(marks, "data-status")).toEqual(painted);
+      // Saved, undone, saved again: one card each time, and the second Undo is not stale.
+      const again = `${decl}_b`;
+      for (const round of [1, 2]) {
+        form = await ensureForm(page, "c3d4e5f6");
+        await form.getByRole("combobox", { name: "Declaration" }).fill(again);
+        await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+        await form.locator("label", { hasText: "Related" }).click();
+        await form.getByRole("button", { name: "Save link" }).click();
+        const card = panelPassage(page).locator(".articles-card.is-new");
+        await expect(card).toHaveCount(1);
+        // In place, a related link goes in the related fold too, with its count.
+        await expect(panelPassage(page).locator(".atlr-related .articles-card.is-new")).toHaveCount(1);
+        await expect(panelPassage(page).locator(".atlr-related > summary")).toHaveText("Related, but states something else (2)");
+        await expect(panelPassage(page).locator(".articles-cards:not(.is-removed) .articles-decl", { hasText: again })).toHaveCount(1);
+        await card.getByRole("button", { name: "Undo" }).click();
+        await expect(card).toHaveCount(0);
+        await expect(panelPassage(page).locator(".atlr-related > summary")).toHaveText("Related, but states something else (1)");
+        expect(states.at(-1)!.status, `round ${round}`).toBe(200);
+        expect(states.at(-1)!.body.base_version, `round ${round}`).toBe(round === 1 ? 1 : 3);
+      }
+      await removeLink(page, "c3d4e5f6", decl);
       expect(errors).toEqual([]);
     }
   });
