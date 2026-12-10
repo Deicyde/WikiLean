@@ -2132,7 +2132,7 @@ test.describe("the coverage bundle form", () => {
     await change.locator("label", { hasText: "More general" }).click();
     await expect(change.locator(".articles-kind-hint")).toHaveText("States a more general result, which implies it.");
     await change.getByRole("button", { name: "Save change" }).click();
-    await expect(row.locator(".articles-tag-msg")).toHaveText("Somebody edited this first; reload the page to see their version.");
+    await expect(row.locator(".articles-tag-actions .articles-tag-msg")).toHaveText("Somebody edited this first; reload the page to see their version.");
     // The request the Change form always sent, for this choice.
     expect(posts).toHaveLength(1);
     expect(Object.keys(posts[0]).sort()).toEqual(["base_version", "campaign", "declaration", "library", "pageid", "passage_key", "relation"]);
@@ -2534,7 +2534,7 @@ test.describe("a statement-only article", () => {
       // puts text in the hidden box, which nobody can see.
       await form.locator('textarea[name="note"]').evaluate((n) => { (n as unknown as { value: string }).value = "a note nobody can see"; });
       // In the bottom sheet too, the box and Save are in view together: no scroll between them.
-      await tick.scrollIntoViewIfNeeded();
+      await save.scrollIntoViewIfNeeded();
       await expect(tick).toBeInViewport();
       await expect(save).toBeInViewport();
       await tick.check();
