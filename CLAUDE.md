@@ -112,7 +112,7 @@ brain/acquire-wikidata-entities.sh /absolute/private/request-plan.json \
   them `ai-moderated` — **AI-changed bytes are never left marked `human`, and bots never
   mint `human`** (endorse stays session-only; 403). Humans gate only cross-site pushes.
 - **Render-cache keys are manually versioned + load-bearing** (currently `render:v26:`,
-  `page:home:v18`, `page:articles-index:v1`, `page:about:v8`,
+  `page:home:v19`, `page:articles-index:v1`, `page:about:v9`,
   `page:sitemap:v7`, `page:stats:v13`, `page:wikifunctions:v7`,
   `page:wikifunctions-verify:v7` — all in `index.ts`; `page:articles` is retired with the
   D1 article directory the formalization reader replaced at `/articles`) — bump the

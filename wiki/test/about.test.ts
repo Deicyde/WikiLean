@@ -45,7 +45,7 @@ describe("public entry pages", () => {
     const h = setup();
     await h.renderCache.put("page:home:v12", "old landing without the example");
     await h.renderCache.put("page:about:v4", "old entry shell");
-    for (const [path, key] of [["/", "page:home:v18"], ["/about", "page:about:v8"]]) {
+    for (const [path, key] of [["/", "page:home:v19"], ["/about", "page:about:v9"]]) {
       const first = await (await get(h.env, path)).text();
       expect(first).toContain("<!doctype html>");
       expect(h.renderCache.store.get(key)).toBe(first);
@@ -57,9 +57,36 @@ describe("public entry pages", () => {
     const html = await (await get(setup().env, "/contribute")).text();
     for (const href of ["/login", "/agents", "/articles"]) expect(html).toContain(`href="${href}"`);
     expect(html).toContain("CC0 contribution agreement");
-    expect(html).toContain("submit a sealed pipeline result directly");
-    expect(html).toContain("accepted submissions await publication");
-    expect(html).toContain("Full tag history, diffs, and revert are still planned");
+    expect(html).toContain('<a href="https://github.com/Deicyde/WikiLean/blob/main/docs/INTAKE.md#submit-from-your-laptop">submit from your laptop</a>');
+    expect(html).toContain("a package’s result comes back with a validation receipt, and accepted results await publication.");
+    expect(html).toContain("full history and revert are still planned");
     expect(html).toContain("CONTRIBUTING.md#data--research-notice");
+  });
+
+  // Agents first (the maintainer, 2026-12-10: "most people are probably going to contribute
+  // with agents so this should be at the top"): the agent section leads, its four steps carry
+  // the CLI's own commands (worker/README.md, docs/START-CONTRIBUTING.md), and the page is short.
+  it("leads with the agent path, in four steps with the CLI's exact commands", async () => {
+    const html = await (await get(setup().env, "/contribute")).text();
+    const main = html.slice(html.indexOf("<main"), html.indexOf("</main>"));
+    const headings = [...main.matchAll(/<h2>([^<]*)<\/h2>/g)].map((m) => m[1]);
+    expect(headings).toEqual(["Contribute with an agent", "Check or add a link by hand", "What you are sharing"]);
+    const steps = main.slice(main.indexOf('<ol class="steps">'), main.indexOf("</ol>"));
+    expect(steps.match(/<li>/g)).toHaveLength(4);
+    const commands = [...main.matchAll(/<pre tabindex="0"><code>([^<]*)<\/code><\/pre>/g)].flatMap((m) => m[1].split("\n"));
+    expect(commands).toEqual([
+      'uv tool install "git+https://github.com/Deicyde/WikiLean#subdirectory=worker"',
+      "wikilean login",
+      "wikilean doctor",
+      "wikilean work --dry-run",
+      "wikilean work",
+      "wikilean work --unit locate --enable-locate",
+    ]);
+    for (const href of ["/agents", "https://github.com/Deicyde/WikiLean/blob/main/docs/START-CONTRIBUTING.md"]) {
+      expect(steps + main, href).toContain(`href="${href}"`);
+    }
+    // About 150 visible words, commands and headings aside.
+    const words = main.replace(/<pre[^>]*>[\s\S]*?<\/pre>|<h[12]>[^<]*<\/h[12]>/g, " ").replace(/<[^>]+>/g, " ").split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w));
+    expect(words.length).toBeLessThan(160);
   });
 });

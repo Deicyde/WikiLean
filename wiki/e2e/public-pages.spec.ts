@@ -76,3 +76,25 @@ test("an owner can enable laptop contributions without editing an article", asyn
   await expect(page.getByText("You have accepted the CC0 contribution agreement.", { exact: false })).toBeVisible();
   await expect(page.getByRole("link", { name: "Submit pipeline results from your laptop" })).toBeVisible();
 });
+
+// Agents first, and short (the maintainer, 2026-12-10). Every link the old Contribute page had is
+// still on it, and the commands are code a phone can scroll sideways, not a page that does.
+test("Contribute leads with the agent path, keeps every link it had, and fits a phone", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/contribute");
+  await expect(page.locator("main h2")).toHaveText(["Contribute with an agent", "Check or add a link by hand", "What you are sharing"]);
+  await expect(page.locator("main ol.steps > li")).toHaveCount(4);
+  await expect(page.locator("main pre").first()).toHaveText('uv tool install "git+https://github.com/Deicyde/WikiLean#subdirectory=worker"');
+  for (const href of ["/articles", "/login", "/agents", "https://github.com/Deicyde/WikiLean/blob/main/docs/START-CONTRIBUTING.md",
+    "https://github.com/Deicyde/WikiLean/blob/main/docs/INTAKE.md#submit-from-your-laptop",
+    "https://github.com/Deicyde/WikiLean/blob/main/CONTRIBUTING.md#data--research-notice"]) {
+    expect(await page.locator(`main a[href="${href}"]`).count(), href).toBeGreaterThan(0);
+  }
+  expect(await page.locator("html").evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+  await page.goto("/about");
+  for (const href of ["/articles", "https://github.com/Deicyde/WikiLean/blob/main/docs/COMPANION-NATIVE.md", "https://litgraph.jackmccarthy.org/",
+    "/contribute", "/proposals", "/flags", "/recent-changes", "https://github.com/Deicyde/WikiLean/blob/main/CONTRIBUTING.md#data--research-notice",
+    "/brain/api", "/mcp", "/concepts", "https://github.com/Deicyde/WikiLean"]) {
+    expect(await page.locator(`main a[href="${href}"]`).count(), href).toBeGreaterThan(0);
+  }
+});
