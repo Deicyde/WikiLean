@@ -84,11 +84,16 @@ checkout while that cron exists, and, if the dependencies move, updates
 `.github/intake-validator/requirements.txt` and its byte-for-byte copy
 `site/ops/intake-container/requirements.txt`. The merge redeploys the Worker.
 
-**Cost.** A `basic` instance (1/4 vCPU, 1 GiB, 4 GB disk) running about 5 s a minute
-is 216,000 s a month: memory 216,000 GiB-s, minus 90,000 (25 GiB-h) included, at
-$0.0000025 is $0.32; disk 864,000 GB-s, minus 720,000 (200 GB-h), at $0.00000007 is
-$0.01; CPU about 10,800 vCPU-s of active use, inside the 22,500 (375 vCPU-min) included.
-About $0.33 a month beyond the $5 plan; about $0.93 at a pessimistic 10 s a pass.
+**Cost.** A `basic` instance (1/4 vCPU, 1 GiB, 4 GB disk), billed per 10 ms while
+running. Measured at `--cpus 0.25 --memory 1g` (12 passes each): an idle pass takes
+0.19 CPU-s and 0.87 s, a one-job pass 0.39 CPU-s and 1.70 s. A month of 43,200 idle
+passes at 0.87 s is 37,584 GiB-s of memory (90,000 included), 150,336 GB-s of disk
+(720,000 included) and 8,035 vCPU-s (22,500 included): $0 beyond the $5 plan. At twice
+that (1.74 s, 0.37 CPU-s) it is 75,168 GiB-s, 300,672 GB-s and 16,070 vCPU-s: still $0.
+Memory is the first allowance to run out, at about 2.08 s a pass; past it each further
+second a pass is about $0.11 a month. Cloudflare's own start-up time is not in these
+figures; the README's "Cost" has the arithmetic, and the account's Containers usage is
+the check.
 
 ## Log paths
 

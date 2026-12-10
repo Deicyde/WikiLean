@@ -60,8 +60,9 @@ directory, a read-only container on one side and `tempfile.tempdir` pointing now
 the other). The container validates one copy and `intake_worker.py` at
 `VALIDATOR_COMMIT`, outside any container, the other; the verdicts must be
 byte-identical apart from the two fields naming the job (its agent and its arrival
-time). It also checks that the image's `/opt/validator` is exactly the pin's files and
-that the container runs as uid 10001. The base URL is required and must be
+time). It also checks that the image's `/opt/validator` is exactly the pin's files (bar
+the `__pycache__/` bytecode the build compiles from them) and that the container runs
+as uid 10001. The base URL is required and must be
 `http://127.0.0.1:<port>`; production is refused (`e2e/guard.ts`). CI runs all of it
 (`ci.yml`, job `intake-container`).
 
@@ -127,20 +128,39 @@ not change what intake accepts.
 
 ## Cost
 
-A `basic` instance is 1/4 vCPU, 1 GiB of memory and 4 GB of disk. One tick a minute is
-43,200 passes in a 30-day month. Locally an idle pass took 0.5 s and a pass validating
-three submissions 1.7 s, so 5 s a pass allows about 4 s for a cold start; 10 s is the
-pessimistic case. Memory and disk are billed while the container runs; CPU only for
-active use.
+A `basic` instance is 1/4 vCPU, 1 GiB of memory and 4 GB of disk. Containers are billed
+per 10 ms while running: memory and disk on the provisioned size, CPU on active use only.
+One tick a minute is 43,200 passes in a 30-day month.
 
-| | 5 s a pass (216,000 s a month) | 10 s a pass (432,000 s) |
+**Measured** (the image as built here, `podman run --cpus 0.25 --memory 1g` against the
+loopback harness, 12 passes of each kind after one warm-up; CPU from the container's own
+cgroup, wall time from `podman run` start to exit):
+
+| Pass | CPU-s (mean, range) | Wall s (mean, range) |
 |---|---|---|
-| Memory, $0.0000025/GiB-s, 25 GiB-h (90,000 GiB-s) included | 216,000 GiB-s; (216,000 − 90,000) × $0.0000025 = **$0.32** | 432,000 GiB-s; 342,000 × $0.0000025 = **$0.86** |
-| Disk, $0.00000007/GB-s, 200 GB-h (720,000 GB-s) included | 864,000 GB-s; 144,000 × $0.00000007 = **$0.01** | 1,728,000 GB-s; 1,008,000 × $0.00000007 = **$0.07** |
-| CPU, $0.000020/vCPU-s, 375 vCPU-min (22,500 vCPU-s) included | about 0.25 vCPU-s a pass (1 s at the instance's 1/4 vCPU) = 10,800 vCPU-s: **$0** | 0.5 vCPU-s a pass = 21,600 vCPU-s: **$0** |
-| Total beyond the plan | **about $0.33 a month** | **about $0.93 a month** |
+| idle (one claim, nothing queued) | 0.19 (0.17–0.21) | 0.87 (0.78–0.95) |
+| one job (validate one submission, then one idle claim) | 0.39 (0.32–0.46) | 1.70 (1.40–2.04) |
 
-The Worker's 43,200 cron invocations and the Durable Object's requests and duration
-(128 MB while a pass runs, about 27,000 GB-s at 5 s a pass) are inside Workers Paid's
-included usage. So the validator costs the $5 Workers Paid plan plus well under $1 a
-month.
+Almost every minute the queue is empty (submissions are capped at 20 per owner per day),
+so the month below is 43,200 idle passes; a one-job pass adds about 0.8 s and 0.2 CPU-s.
+
+| Included (Workers Paid) and rate | at the measured 0.87 s and 0.19 CPU-s a pass | at twice that: 1.74 s and 0.37 CPU-s |
+|---|---|---|
+| Memory: 25 GiB-h (90,000 GiB-s), then $0.0000025/GiB-s | 43,200 × 0.87 s × 1 GiB = 37,584 GiB-s: **$0** | 75,168 GiB-s: **$0** |
+| Disk: 200 GB-h (720,000 GB-s), then $0.00000007/GB-s | 37,584 s × 4 GB = 150,336 GB-s: **$0** | 300,672 GB-s: **$0** |
+| CPU: 375 vCPU-min (22,500 vCPU-s), then $0.000020/vCPU-s | 43,200 × 0.186 = 8,035 vCPU-s: **$0** | 16,070 vCPU-s: **$0** |
+| Beyond the $5 plan | **$0** | **$0** |
+
+The included allowances run out at about 2.08 s a pass for memory (90,000 / 43,200),
+0.52 CPU-s a pass for CPU, and 4.17 s a pass for disk. Past them, each further second a
+pass costs about $0.11 a month in memory (43,200 × $0.0000025) and $0.01 in disk, and each
+further 0.1 CPU-s a pass $0.09 a month in CPU. Cloudflare's own container start
+(scheduling, an image pull on a cold machine) and its CPU speed were not measured and come
+on top of the wall times above; read the account's Containers usage after the first days
+rather than trusting these totals.
+
+The Durable Object is billed 128 MB of duration while it is active: even awake the whole
+month that is 2,592,000 s × 0.125 GB = 324,000 GB-s, inside Workers Paid's included
+400,000 GB-s. The 43,200 cron invocations are a small part of the plan's included
+requests. Logs (observability is on) are billed under Cloudflare's Observability pricing,
+shared across the account, and are not estimated here.

@@ -210,9 +210,10 @@ function imageChecks(image: string, dir: string) {
   check(user.status === 0 && user.stdout.trim() === "10001", `the container runs as uid ${user.stdout.trim()}, not 10001`);
   const config = run(engine, ["image", "inspect", image, "--format", "{{json .Config.Env}}"]).stdout;
   check(!config.includes("PIPELINE_TOKEN") && !config.includes(TOKEN), "the image's environment names the token");
-  // Every validator file in the image is the pin's, and nothing else is there.
+  // Every validator file in the image is the pin's, and nothing else is there (bar the
+  // __pycache__/ bytecode the image compiles from them).
   const listing = run(engine, ["run", "--rm", "--entrypoint", "python", image, "-B", "-c",
-    "import hashlib,os\nfor r,_,fs in os.walk('/opt/validator'):\n for f in fs:\n  p=os.path.join(r,f); print(hashlib.sha256(open(p,'rb').read()).hexdigest(), os.path.relpath(p,'/opt/validator'))"]);
+    "import hashlib,os\nfor r,ds,fs in os.walk('/opt/validator'):\n ds[:]=[d for d in ds if d!='__pycache__']\n for f in fs:\n  p=os.path.join(r,f); print(hashlib.sha256(open(p,'rb').read()).hexdigest(), os.path.relpath(p,'/opt/validator'))"]);
   check(listing.status === 0, `cannot list the image's validator: ${listing.stderr}`);
   const inImage = listing.stdout.trim().split("\n").sort();
   const expected: string[] = [`${sha(PIN + "\n")} VALIDATOR_COMMIT`];

@@ -39,6 +39,12 @@ COPY --from=source /out/wiki /opt/validator/wiki
 COPY --from=source /out/VALIDATOR_COMMIT /opt/validator/VALIDATOR_COMMIT
 COPY entrypoint.sh /usr/local/bin/intake-pass
 WORKDIR /opt/validator
+# Bytecode, compiled here by this interpreter, for the pinned sources and for the
+# standard library (the base image ships none), so a pass does not recompile argparse,
+# urllib, build_store.py and the rest every minute (-B only stops writing .pyc files; it
+# still reads them). Measured at 1/4 vCPU, it cuts an idle pass from 0.74 to 0.19 CPU-s.
+RUN python -m compileall -q -j 0 "$(python -c 'import sysconfig; print(sysconfig.get_path("stdlib"))')" \
+      /opt/validator/scripts/articles /opt/validator/site
 # The checker refuses any other interpreter (build_store.interpreter_problem); so does
 # this build. Then the pinned checker must accept the repository's own sealed fixture.
 RUN python -B -E -s -c "import sys; sys.path.insert(0, 'scripts/articles'); import build_store; problem = build_store.interpreter_problem(); print(problem or 'interpreter: ' + sys.version.split()[0]); sys.exit(1 if problem else 0)"
