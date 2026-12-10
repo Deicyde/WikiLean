@@ -344,6 +344,34 @@ test("a row's counts show in words on keyboard focus and on a tap, not only on h
   await expect(tip).toBeVisible();
 });
 
+// Fix pass 4, defect 3: forced colours (Windows High Contrast) paint every segment Canvas, so
+// the bar alone says nothing; there each row's counts are text under the bar, with no hover,
+// and a phone's row still fits the screen.
+for (const width of [1440, 390]) {
+  test(`under forced colours a row's counts are text under its bar at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.emulateMedia({ forcedColors: "active" });
+    await page.goto("/articles");
+    expect(await page.evaluate("matchMedia('(forced-colors: active)').matches")).toBe(true);
+    const row = page.locator("#articles-list tbody tr").filter({ hasText: "Widget lemma" });
+    const tip = row.locator(".articles-cov-tip");
+    await page.mouse.move(0, 0);
+    await expect(tip).toBeVisible();
+    await expect(tip).toHaveText("1 formalized · 1 statement only · 1 not formalized");
+    await expect(tip).toHaveCSS("position", "static");
+    // Every row's tip is shown, and it sits under the bar inside the row, not over the next one.
+    const tips = page.locator("#articles-list tbody .articles-cov-tip");
+    expect(await tips.count()).toBeGreaterThan(1);
+    for (let i = 0; i < await tips.count(); i++) await expect(tips.nth(i)).toBeVisible();
+    const box = await tip.boundingBox();
+    const bar = await row.locator(".articles-bar").boundingBox();
+    const cell = await row.locator("td.articles-cov").boundingBox();
+    expect(box!.y).toBeGreaterThanOrEqual(bar!.y + bar!.height - 1);
+    expect(box!.y + box!.height).toBeLessThanOrEqual(cell!.y + cell!.height + 1);
+    expect(await page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")).toBeLessThanOrEqual(0);
+  });
+}
+
 // On a phone (600px or narrower) the list is two columns, the name and the bar: the Passages
 // and Libraries figures are one muted line under the name, so a row fits with no sideways
 // scroll. At any width exactly one of the two is displayed, so the figures are read once.
