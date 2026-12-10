@@ -733,20 +733,17 @@
           input.removeAttribute("aria-activedescendant");
         }
       };
-      // Links of this name an editor removed from this passage, each with its library and reason,
-      // leaving out a library a live link of the same name here still carries. The form names the
-      // removed one and fills in no library for it, so one Enter cannot put a rejected link back.
+      // Links of this name an editor removed from this passage, each with its library and reason.
+      // (A live link of the same name and library here would be the same row, so none is live.)
+      // The form names the removed one and fills in no library for it, so one Enter cannot put a
+      // rejected link back; another library the page or the index knows the name in still fills.
       var removedHere = function (name) {
         var out = [];
         if (!passage || !name) return out;
-        var boxes = Array.prototype.filter.call(passage.querySelectorAll(".articles-tag-actions[data-declaration]"), function (box) {
-          return box.getAttribute("data-declaration") === name;
-        });
-        var live = {};
-        boxes.forEach(function (box) { if (!isRemoved(box)) live[box.getAttribute("data-library")] = true; });
-        boxes.forEach(function (box) {
-          var lib = box.getAttribute("data-library") || "";
-          if (isRemoved(box) && !live[lib]) out.push({ lib: lib, reason: box.getAttribute("data-reason") || "" });
+        Array.prototype.forEach.call(passage.querySelectorAll(".articles-tag-actions[data-declaration]"), function (box) {
+          if (box.getAttribute("data-declaration") === name && isRemoved(box)) {
+            out.push({ lib: box.getAttribute("data-library") || "", reason: box.getAttribute("data-reason") || "" });
+          }
         });
         return out;
       };
