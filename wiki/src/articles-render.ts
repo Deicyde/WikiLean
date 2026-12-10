@@ -59,7 +59,7 @@ import type { MergedArticle, MergedBundle, MergedLocation } from "./articles-ove
 
 // Asset versions: bump with any change to site/assets/articles.{css,js}.
 export const ARTICLES_CSS = "/assets/articles.css?v=32";
-export const ARTICLES_JS = "/assets/articles.js?v=29";
+export const ARTICLES_JS = "/assets/articles.js?v=30";
 // The article reader (articlesReaderPage) and the view switch on its card list: bump with any
 // change to site/assets/articles-reader.{css,js}.
 export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=26";
@@ -1712,7 +1712,7 @@ function agreementBlock(ctx: CardContext): string {
   const overlay = ctx.overlay;
   if (!overlay?.canEdit || !overlayAsksAgreement(overlay) || !overlay.taggable || !overlay.show) return "";
   const widget = overlay.turnstileSiteKey
-    ? `<div class="articles-turnstile" data-sitekey="${attr(overlay.turnstileSiteKey)}"></div>`
+    ? `<div class="articles-turnstile" id="articles-turnstile" data-sitekey="${attr(overlay.turnstileSiteKey)}"></div>`
     : "";
   // The licence is asked for only when it is not already granted; a grant that
   // never passed a Turnstile check brings the widget alone.

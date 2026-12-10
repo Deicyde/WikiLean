@@ -280,7 +280,8 @@
       if (!widget || !ts || widgetId !== null || cc0Box.hidden) return;
       widget.textContent = "";
       try {
-        var id = ts.render(widget, { sitekey: widget.getAttribute("data-sitekey"), size: widget.clientWidth < 300 ? "compact" : "normal" });
+        // By selector, as the guide's examples render: the page has the one container.
+        var id = ts.render("#articles-turnstile", { sitekey: widget.getAttribute("data-sitekey"), size: widget.clientWidth < 300 ? "compact" : "normal" });
         widgetId = id === undefined ? null : id;
       } catch (e) { /* not ours to fix */ }
     };

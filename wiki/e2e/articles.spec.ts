@@ -3018,6 +3018,7 @@ const TURNSTILE_STUB = (failFirst: boolean) => `(function () {
   var widget = function (id) { if (typeof id !== "string" || !widgets[id]) throw new Error("not a widget id: " + id); return widgets[id]; };
   window.turnstile = {
     render: function (el, opts) {
+      ts.targets = (ts.targets || []).concat([typeof el === "string" ? el : "element"]);
       if (typeof el === "string") el = document.querySelector(el);
       var id = "w" + (++ids);
       widgets[id] = el;
@@ -3102,6 +3103,8 @@ test.describe("the agreement in the form, with its Turnstile widget", () => {
     await expect(form.locator("#articles-cc0 .articles-turnstile")).toBeVisible();
     expect(await form.locator("#articles-cc0 .articles-turnstile").evaluate((w) => (w as unknown as { clientWidth: number }).clientWidth)).toBeLessThan(300);
     expect(await turnstileCounts(page)).toMatchObject({ renders: 1, removes: [], keys: [KEY], sizes: ["compact"] });
+    // Rendered by selector, as Cloudflare's guide does it.
+    expect(await page.evaluate(() => (globalThis as unknown as { __ts: { targets: string[] } }).__ts.targets)).toEqual(["#articles-turnstile"]);
     // And on into the next one: removed by its id, drawn afresh; one widget on the page, always.
     form = await openOn(page, "b2c3d4e5");
     await expect(form.locator("#articles-cc0 .articles-turnstile")).toBeVisible();
