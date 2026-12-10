@@ -2364,8 +2364,13 @@ for the same choices, the same agreement and Turnstile flow.
   load and the Save is not overwritten: the route's existing compare-and-set answers 409, and
   the form says "This link was saved here in <Library> while the form was open; reload the page
   to see it.", which is true too when the earlier save was the person's own whose answer was
-  lost. The route is unchanged: `base_version` stays optional for a person,
-  and a client that omits it saves as before.
+  lost. If the row the 409 carries is not live (taken off meanwhile, by an Undo in another tab
+  say), it says "This link was changed while the form was open; reload the page to see it."
+  Either way the library line says the same words, the picker is hidden with no library
+  chosen, and the message takes the form's error style. "its card" scrolls the link's row to
+  the middle of the panel, so the phone sheet's sticky header never covers it. The route is
+  unchanged: `base_version` stays optional for a person, and a client that omits it saves as
+  before.
 - **The Library picker only when it is needed:** a name in more than one library, a module no
   library of the universe claims, or a name the index does not know. It starts on "Choose a
   library", never on a guess. A name the index does not know is **never refused** (one line
