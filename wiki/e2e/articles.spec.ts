@@ -2259,6 +2259,37 @@ test.describe("a statement-only article", () => {
     return form;
   };
 
+  // The add form of a passage in whatever state the page is in: selected or not, its control open
+  // or not, the form behind an "Add a Lean link" button (a passage with links) or not.
+  const ensureForm = async (page: Page, hex: string) => {
+    if ((await page.locator(`section#atlr-pp-${hex}:not([hidden])`).count()) === 0) {
+      await page.locator(`#atlr-article mark.atl[data-p="${hex}"]`).first().click();
+      await expect(panelPassage(page)).toHaveAttribute("id", `atlr-pp-${hex}`);
+    }
+    const shown = panelPassage(page);
+    const fold = shown.locator("details.articles-act");
+    if ((await fold.getAttribute("open")) === null) await fold.locator("> summary").click();
+    const form = shown.locator(".articles-tag-form");
+    const open = shown.locator(".articles-tag-open");
+    if (!(await form.isVisible()) && (await open.count())) await open.click();
+    await expect(form.getByRole("combobox", { name: "Declaration" })).toBeFocused();
+    return form;
+  };
+
+  // Every listener of this store shares one database, and the tests after a save expect the
+  // statements unlinked: a test that leaves a link live takes it off again, as an editor would.
+  const removeLink = async (page: Page, hex: string, decl: string) => {
+    if ((await page.locator(`section#atlr-pp-${hex}:not([hidden])`).count()) === 0) {
+      await page.locator(`#atlr-article mark.atl[data-p="${hex}"]`).first().click();
+    }
+    const row = await controlsRow(panelPassage(page), decl);
+    await row.getByRole("button", { name: "This link is wrong" }).click();
+    await row.locator(".articles-card-form textarea").fill("Cleared by the test that added it.");
+    await row.locator(".articles-card-form").getByRole("button", { name: "Remove this link" }).click();
+    const exact = new RegExp(`^${decl.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`);
+    await expect(panelPassage(page).locator(".articles-removed .articles-decl", { hasText: exact })).toHaveCount(1);
+  };
+
   test("the form opens on its field and suggests declarations with their libraries; a pick fills the library", async ({ page }) => {
     test.setTimeout(120_000);
     for (const width of [1440, 390]) {
@@ -2482,6 +2513,57 @@ test.describe("a statement-only article", () => {
       await page.reload();
       await expect(page.locator("#articles-cc0")).toHaveCount(0);
       page.off("request", onRequest);
+      expect(errors).toEqual([]);
+    }
+  });
+
+  // Review B1: a link removed as wrong never fills in its library, and one Enter cannot put it
+  // back. The form says the link was removed, and why, and leaves the library to the person.
+  test("a link an editor removed never fills in its library: the form says why and asks", async ({ page }) => {
+    test.setTimeout(120_000);
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: width > 600 ? 900 : 844 });
+      const errors = collectPageErrors(page);
+      await signInFresh(page, `Removed ${width}`);
+      const posts: string[] = [];
+      page.on("request", (request) => { if (request.method() === "POST") posts.push(new URL(request.url()).pathname); });
+      const decl = `Sprocket.wrong_lib_${Date.now()}_${width}`;
+      let form = await openForm(page, "b2c3d4e5");
+      await form.locator("#articles-cc0-box").check();
+      await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
+      await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+      await form.getByRole("button", { name: "Save link" }).click();
+      await expect(panelPassage(page).locator(".articles-card.is-new")).toHaveCount(1);
+      // Another editor says it is wrong.
+      await page.reload();
+      await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-b2c3d4e5");
+      const row = await controlsRow(panelPassage(page), decl);
+      await row.getByRole("button", { name: "This link is wrong" }).click();
+      await row.locator(".articles-card-form textarea").fill("Wrong library: this is not TauCeti's.");
+      await row.locator(".articles-card-form").getByRole("button", { name: "Remove this link" }).click();
+      await expect(panelPassage(page).locator(".articles-removed .articles-decl", { hasText: decl })).toHaveCount(1);
+      // Typing its name: the picker, empty, and the reason; no "In TauCeti".
+      form = await ensureForm(page, "b2c3d4e5");
+      const field = form.getByRole("combobox", { name: "Declaration" });
+      await field.fill(decl);
+      await expect(form.locator(".articles-tag-libline")).toHaveText("This link was removed: Wrong library: this is not TauCeti's.");
+      await expect(form.getByLabel("Library", { exact: true })).toBeVisible();
+      await expect(form.getByLabel("Library", { exact: true })).toHaveValue("");
+      // No suggestion offers its library either.
+      await expect(form.getByRole("option", { name: new RegExp(`${decl.replace(/\./g, "\\.")}TauCeti`) })).toHaveCount(0);
+      // Enter does not put it back: the library is asked for, and nothing is sent.
+      const before = posts.length;
+      await field.press("Enter");
+      await expect(form.locator(".articles-tag-err").last()).toHaveText("Choose the library this declaration is in.");
+      expect(posts.length).toBe(before);
+      // Chosen on purpose, it goes back: a link the passage shows (as removed) is changed, not
+      // added, so the page reloads and shows it once, live.
+      await form.getByLabel("Library", { exact: true }).selectOption("tauceti");
+      await form.getByRole("button", { name: "Save link" }).click();
+      await expect(panelPassage(page).locator(".articles-removed .articles-decl", { hasText: decl })).toHaveCount(0);
+      await expect(panelPassage(page).locator(".articles-cards:not(.is-removed) .articles-decl", { hasText: decl })).toHaveCount(1);
+      await expect(panelPassage(page).locator(".articles-card.is-new")).toHaveCount(0);
+      await removeLink(page, "b2c3d4e5", decl);
       expect(errors).toEqual([]);
     }
   });

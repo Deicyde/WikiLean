@@ -430,10 +430,17 @@
       }
       return null;
     };
-    // The declarations this page already links, each with its library.
+    // A link an editor removed (its card folded under "Removed by an editor", its one action
+    // "Restore this link"): what the page says of it is what somebody judged wrong.
+    var isRemoved = function (node) {
+      return !!(node.closest(".articles-removed, .is-removed") || node.querySelector('[data-action="restore"]'));
+    };
+    // The declarations this page links live, each with its library. A removed link is no
+    // evidence of its library, so it never fills one in.
     var pageNames = function () {
       var out = [];
       Array.prototype.forEach.call(article.querySelectorAll("[data-declaration][data-library]"), function (node) {
+        if (isRemoved(node)) return;
         var name = node.getAttribute("data-declaration"), lib = node.getAttribute("data-library");
         if (name && lib) out.push({ name: name, lib: lib, module: "", page: true });
       });
@@ -657,9 +664,26 @@
           input.removeAttribute("aria-activedescendant");
         }
       };
+      // A link of this name an editor removed from this passage: its reason, or null. The form
+      // then says so and fills in no library, so one Enter cannot put a rejected link back.
+      var removedHere = function (name) {
+        if (!passage || !name) return null;
+        var boxes = passage.querySelectorAll(".articles-tag-actions[data-declaration]");
+        for (var i = 0; i < boxes.length; i++) {
+          if (boxes[i].getAttribute("data-declaration") === name && isRemoved(boxes[i])) return boxes[i].getAttribute("data-reason") || "";
+        }
+        return null;
+      };
       // The library line and the picker, from what is known of the exact name typed.
       var applyName = function (name, known) {
         if (!name) { libLine.textContent = ""; libBox.hidden = true; if (!picked) select.value = ""; return; }
+        var removed = removedHere(name);
+        if (removed !== null) {
+          if (!picked) select.value = "";
+          libLine.textContent = removed ? "This link was removed: " + removed : "This link was removed.";
+          libBox.hidden = false;
+          return;
+        }
         if (known.libs.length === 1) {
           select.value = known.libs[0];
           picked = false;
@@ -892,7 +916,7 @@
           ? Promise.resolve(select.value)
           : resolveName(select, decl).then(function (known) {
             applyName(decl, known);
-            return known.libs.length === 1 ? known.libs[0] : "";
+            return known.libs.length === 1 && removedHere(decl) === null ? known.libs[0] : "";
           });
         library.then(function (lib) {
           if (!lib) {

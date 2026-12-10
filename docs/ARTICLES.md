@@ -2349,7 +2349,11 @@ for the same choices, the same agreement and Turnstile flow.
   segment. That index is doc-gen4's Mathlib build, so it holds Lean core and Batteries too. An
   entry names a module, and each library option carries its universe roots (`data-roots`): the
   longest root that holds the module names the library, by `worker/wikilean/store.py`
-  `module_library`'s rule. A suggestion shows its library, and picking one fills it.
+  `module_library`'s rule. A suggestion shows its library, and picking one fills it. **A link an
+  editor removed is no evidence**: the page's links are read from live cards only, never from a
+  gravestone under "Removed by an editor", and a name typed that matches a link removed from
+  this passage says "This link was removed: <reason>" and leaves the library unchosen, so one
+  Enter cannot put a rejected link back.
 - **The Library picker only when it is needed:** a name in more than one library, a module no
   library of the universe claims, or a name the index does not know. It starts on "Choose a
   library", never on a guess. A name the index does not know is **never refused** (one line

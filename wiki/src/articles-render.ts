@@ -59,7 +59,7 @@ import type { MergedArticle, MergedBundle, MergedLocation } from "./articles-ove
 
 // Asset versions: bump with any change to site/assets/articles.{css,js}.
 export const ARTICLES_CSS = "/assets/articles.css?v=29";
-export const ARTICLES_JS = "/assets/articles.js?v=20";
+export const ARTICLES_JS = "/assets/articles.js?v=21";
 // The article reader (articlesReaderPage) and the view switch on its card list: bump with any
 // change to site/assets/articles-reader.{css,js}.
 export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=23";
@@ -1484,7 +1484,8 @@ function cardActions(m: MergedLocation, ctx: CardContext, passageKey: string): s
     ` data-declaration="${attr(String(m.loc.declaration ?? ""))}" data-library="${attr(m.loc.library)}"` +
     ` data-note="${attr(String(m.loc.note ?? ""))}"`;
   if (m.state === "removed") {
-    return `<div class="articles-tag-actions" ${common}>` +
+    // The reason goes with it: the add form says why when somebody types this name again.
+    return `<div class="articles-tag-actions" ${common} data-reason="${attr(String(m.tag?.removed_reason ?? ""))}">` +
       `<button type="button" class="articles-tag-btn" data-action="restore">Restore this link</button>` +
       `<span class="articles-tag-msg" role="status"></span></div>`;
   }
