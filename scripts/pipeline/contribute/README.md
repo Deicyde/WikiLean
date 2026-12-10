@@ -78,6 +78,10 @@ python3 scripts/pipeline/contribute/run_package.py --repo <clone> --workdir <dir
 # the coordinator
 python3 scripts/pipeline/contribute/collect_results.py --run-id loc-7 \
     --repo <clone> --out <dir> --fetch
+# or, for a package published through the claims API (PIPELINE_TOKEN in the environment):
+# every accepted set linked to its claims, checked again under the package's campaign
+# and universe, into <dir>/set/<submission id>/ for promote_submission.py
+python3 scripts/pipeline/contribute/collect_results.py --api --run-id loc-7 --out <dir>
 ```
 
 ## Staging: the contributor builds its own working directories

@@ -704,6 +704,11 @@ verification before posting. Here verification is a step of the command:
 - `collect_results.py` still runs `verify_submission.verify()` on the coordinator's
   side for the work-repository transport. Both transports use the same checker;
   a coordinator refusal after local acceptance is reported as an unexpected result.
+- `collect_results.py --api` is the coordinator's side for the claims API: it reads
+  the package's claims and their linked receipts, downloads each accepted body,
+  holds it to the digest intake stored, and runs `verify_submission.verify()` again
+  with the agent as the machine and the package's campaign and universe as the
+  scope, before laying the set out for `promote_submission.py`.
 
 **Three invariants that must not be lost in the move**, each with its reason:
 
