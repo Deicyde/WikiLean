@@ -2706,8 +2706,9 @@ test.describe("a statement-only article", () => {
   });
 
   // Review N-2: a link its author took back off with Undo, typed again after a reload, is not
-  // "removed" in the words for a link somebody judged wrong.
-  test("a link taken back off with Undo, typed again after a reload, says so in the person's words", async ({ page }) => {
+  // "removed" in the words for a link somebody judged wrong. The third review's S-2: in words true
+  // for whoever reads them, since the page cannot tell who pressed Undo.
+  test("a link taken back off with Undo, typed again after a reload, says so in words true for anyone", async ({ page }) => {
     test.setTimeout(60_000);
     await signInFresh(page, "Undone");
     const decl = `Sprocket.undone_${Date.now()}`;
@@ -2722,7 +2723,7 @@ test.describe("a statement-only article", () => {
     await page.reload();
     form = await ensureForm(page, "a1b2c3d4");
     await form.getByRole("combobox", { name: "Declaration" }).fill(decl);
-    await expect(form.locator(".articles-tag-libline")).toHaveText("You took this link back off; choose its library to add it again.");
+    await expect(form.locator(".articles-tag-libline")).toHaveText("Its author took this link back off right after saving; choose its library to add it again.");
     await expect(form.getByLabel("Library", { exact: true })).toBeVisible();
     await expect(form.getByLabel("Library", { exact: true })).toHaveValue("");
   });

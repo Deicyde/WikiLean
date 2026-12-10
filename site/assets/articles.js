@@ -752,10 +752,11 @@
       var fillable = function (known, removed) {
         return known.libs.filter(function (lib) { return !removed.some(function (r) { return r.lib === lib; }); });
       };
-      // The reason Undo writes (showSaved): the person's own link, taken back off.
+      // The reason Undo writes (showSaved): a link taken back off by whoever saved it, who may not
+      // be the person typing now.
       var UNDO_REASON = "Undone by its author right after saving.";
       var removedLine = function (removed) {
-        if (removed.reason === UNDO_REASON) return "You took this link back off; choose its library to add it again.";
+        if (removed.reason === UNDO_REASON) return "Its author took this link back off right after saving; choose its library to add it again.";
         var which = removed.lib ? "The " + libraryLabel(select, removed.lib) + " link" : "This link";
         return which + " was removed" + (removed.reason ? ": " + removed.reason : ".");
       };
