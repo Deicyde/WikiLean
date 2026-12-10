@@ -2357,7 +2357,7 @@ for the same choices, the same agreement and Turnstile flow.
 - **Somebody's link is changed from its card, never by the add form** (2026-12-10, the third
   review's B-1). A name live on this passage in the library the form would fill in fills
   nothing: the line says "Already linked here in <Library>; change it from its card." ("its
-  card" scrolls to that card and focuses its Change), and "Another library" stays offered. Save
+  card" brings that link's Change into view and focuses it), and "Another library" stays offered. Save
   checks the same before it sends, so an Enter pressed before the line shows sends nothing. The
   request carries `base_version`: the removed row's version when it puts a removed link back,
   else 0, "no row expected". So a link somebody else saves on the passage between the page
