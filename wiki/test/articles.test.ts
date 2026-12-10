@@ -942,6 +942,28 @@ describe("articles pages with the fixture store", () => {
     }
   });
 
+  // Fix pass 4, nit 6: a heading is never empty. The builder refuses an empty kind, but the
+  // renderer does not rely on it: an empty or blank one reads "Passage", in the card list and
+  // in the reader's panel, which focuses that heading on select.
+  it("an empty kind renders the heading Passage, in the card list and the panel", async () => {
+    for (const kind of ["", "   "]) {
+      for (const reader of [false, true]) {
+        const h = setup();
+        const files = reader ? articlesReaderFiles() : articlesFixtureFiles();
+        const key = `articles/v1/articles/${WIDGET_PAGEID}.json`;
+        const article = JSON.parse(files.get(key)!);
+        const passage = article.passages.find((p: { item: string }) => p.item.endsWith("#3fa91c07"));
+        passage.kind = kind;
+        files.set(key, JSON.stringify(article));
+        bindArticles(h.env, files);
+        const html = await (await get(h.env, WIDGET_PATH)).text();
+        const id = reader ? "atlr-pp-h-3fa91c07" : "p-h-3fa91c07";
+        expect(html, `${JSON.stringify(kind)} reader ${reader}`).toMatch(new RegExp(`<h3 class="articles-p-h" id="${id}"[^>]*>Passage</h3>`));
+        expect(html, `${JSON.stringify(kind)} reader ${reader}`).not.toMatch(/<h3 class="articles-p-h"[^>]*>\s*<\/h3>/);
+      }
+    }
+  });
+
   it("a lead passage (section []) that is the article's subject renders without a section", async () => {
     const h = bound();
     const html = await (await get(h.env, `/articles/${GADGET_PAGEID}/Gadget_(mathematics)`)).text();
