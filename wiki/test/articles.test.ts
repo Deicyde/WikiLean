@@ -3584,8 +3584,12 @@ describe("the article reader", () => {
     expect(html).toContain(`<link rel="stylesheet" href="${ARTICLES_CSS}">`);
     const js = readFileSync(new URL("../../site/assets/articles-reader.js", import.meta.url), "utf8");
     expect(js).toContain('el("span", "atlr-pos-n", ');
-    expect(js).toContain('if (current && !listAll && sec) pos.appendChild(el("span", "articles-sr", " in " + name));');
-    expect(js).toContain("var named = !!current && (listAll || !sec);");
+    // Fix pass 4: the count also names its section when the back link names another (the
+    // reader scrolled away from the selected passage), and the list's redraw redraws the strip.
+    expect(js).toContain('if (current && !named) pos.appendChild(el("span", "articles-sr", " in " + name));');
+    expect(js).toContain("var named = !!current && (listAll || !sec || sec !== inView);");
+    expect(js).toContain("    backBtn.textContent = backWords();\n    // A selected passage scrolled out of view");
+    expect(js).toContain("    if (current) updateStepper();\n");
     expect(js).toContain('pos.parentNode.classList.toggle("is-named", named);');
     // Only a stepper that names its section may shrink; the count alone keeps its width.
     const css = readFileSync(new URL("../../site/assets/articles-reader.css", import.meta.url), "utf8");

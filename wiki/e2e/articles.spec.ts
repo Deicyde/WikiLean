@@ -976,6 +976,21 @@ test.describe("the article reader", () => {
     await expect(page.locator('#atlr-article mark.atl[data-p="7a07c0de"]')).toBeInViewport();
     await back.click();
     await expect(page.locator("#atlr-h-index")).toHaveText("Properties");
+    // Fix pass 4, defect 2: a selected passage the reader scrolls away from leaves the back link
+    // naming the section in view, so the count names its own section, and comes back to the
+    // count alone when the passage is in view again.
+    await page.locator('#atlr-article mark.atl[data-p="7a01c0de"]').click();
+    await expectStepper(page, "1 of 2", "1 of 2 in Lead");
+    await scrollToHeading(page, "Properties");
+    await expect(back).toHaveText("← Properties");
+    await expectStepper(page, "Lead · 1 of 2");
+    await expect(pos.locator(".atlr-pos-sec")).toHaveAttribute("title", "Lead");
+    await expect(pos.locator(".articles-sr")).toHaveCount(0);
+    await wheelTick(page, -1);
+    await page.evaluate("window.scrollTo(0, 0)");
+    await expect(back).toHaveText("← Lead");
+    await expectStepper(page, "1 of 2", "1 of 2 in Lead");
+    await back.click();
     // With the full list on, the strip still counts within the section.
     await page.locator("#atlr-scope").click();
     await page.locator('a.atlr-row[data-p="7a04c0de"]').click();
