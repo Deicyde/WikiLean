@@ -924,6 +924,9 @@ describe("the reader shows the merge", () => {
     // Rendered explicitly by articles.js, which keeps the widget id reset and remove take: the
     // loader is told so, and the container has no cf-turnstile class for it to draw by itself.
     expect(html).toContain('<script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&amp;onload=wikileanTurnstileLoad" async defer></script>');
+    // After articles.js, which defines the onload callback before the loader can run.
+    expect(html.indexOf('<script src="/assets/articles.js')).toBeGreaterThan(-1);
+    expect(html.indexOf('<script src="/assets/articles.js')).toBeLessThan(html.indexOf("turnstile/v0/api.js"));
     expect(html).toContain('<div class="articles-turnstile" id="articles-turnstile" data-sitekey="0xSITEKEY"></div>');
     expect(html).not.toContain("cf-turnstile");
     // The policy widens by exactly that origin, and only on this page state.

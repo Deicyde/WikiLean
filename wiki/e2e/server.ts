@@ -345,8 +345,19 @@ const bundleTurnstileServer = serve({ fetch: (request) => fetch(request, bundleT
   console.log(`WikiLean bundle turnstile browser harness listening on http://${HOST}:${info.port}`);
 });
 
+// A site key with no secret (e2e/articles.spec.ts, "a site key with no secret"): a ninth loopback
+// listener over the statements store. The reader draws the widget and the server skips the check,
+// as a deployment the maintainer has not yet given a secret does.
+const NO_SECRET_PORT = PORT + 8;
+const noSecretEnv: Env = { ...harness.env, TURNSTILE_SITE_KEY: "1x00000000000000000000e2e" };
+bindArticles(noSecretEnv, articlesStatementReaderFiles());
+const noSecretServer = serve({ fetch: (request) => fetch(request, noSecretEnv), hostname: HOST, port: NO_SECRET_PORT }, (info) => {
+  console.log(`WikiLean no-secret turnstile browser harness listening on http://${HOST}:${info.port}`);
+});
+
 function shutdown(): void {
   oauthServer.close();
+  noSecretServer.close();
   turnstileServer.close();
   bundleTurnstileServer.close();
   readerServer.close();

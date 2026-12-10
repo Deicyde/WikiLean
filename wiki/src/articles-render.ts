@@ -59,7 +59,7 @@ import type { MergedArticle, MergedBundle, MergedLocation } from "./articles-ove
 
 // Asset versions: bump with any change to site/assets/articles.{css,js}.
 export const ARTICLES_CSS = "/assets/articles.css?v=32";
-export const ARTICLES_JS = "/assets/articles.js?v=31";
+export const ARTICLES_JS = "/assets/articles.js?v=32";
 // The article reader (articlesReaderPage) and the view switch on its card list: bump with any
 // change to site/assets/articles-reader.{css,js}.
 export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=26";
@@ -1035,7 +1035,7 @@ ${opts.footer ?? `<footer class="articles-foot">
   </details>
   <p>${SITE_TOOLS}</p>
 </footer>`}
-${opts.search === false ? "" : `${SEARCHBOX_SCRIPT}\n`}${opts.turnstile ? `<script src="${attr(TURNSTILE_SCRIPT)}" async defer></script>\n` : ""}${opts.script === false ? "" : `<script src="${ARTICLES_JS}"></script>\n`}${opts.readerJs ? `<script src="${ARTICLES_READER_JS}"></script>\n` : ""}</body>
+${opts.search === false ? "" : `${SEARCHBOX_SCRIPT}\n`}${opts.script === false ? "" : `<script src="${ARTICLES_JS}"></script>\n`}${opts.turnstile ? `<script src="${attr(TURNSTILE_SCRIPT)}" async defer></script>\n` : ""}${opts.readerJs ? `<script src="${ARTICLES_READER_JS}"></script>\n` : ""}</body>
 </html>
 `;
 }

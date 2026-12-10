@@ -264,11 +264,14 @@
     // returned for the one drawn now, or null. reset and remove take that id, as Cloudflare's
     // client-side rendering guide documents them, never the container.
     var widgetId = null;
+    // The drawn widget was reset after a refusal and its fresh token is not in yet.
+    var awaitingFresh = false;
     var dropWidget = function () {
       var widget = cc0Box && cc0Box.querySelector(".articles-turnstile");
       if (!widget) return;
       if (widgetId !== null && window.turnstile) { try { window.turnstile.remove(widgetId); } catch (e) { /* not ours to fix */ } }
       widgetId = null;
+      awaitingFresh = false;
       // Whatever the widget left behind, its token field included, goes with it.
       widget.textContent = "";
     };
@@ -294,11 +297,14 @@
       if (!widget) return;
       var field = widget.querySelector('[name="cf-turnstile-response"]');
       if (field) field.value = "";
-      if (widgetId !== null && window.turnstile) { try { window.turnstile.reset(widgetId); } catch (e) { /* not ours to fix */ } }
-      else drawWidget();
+      if (widgetId !== null && window.turnstile) {
+        try { window.turnstile.reset(widgetId); awaitingFresh = true; } catch (e) { /* not ours to fix */ }
+      } else drawWidget();
     };
+    // Only a reset widget holds a Save back. A first Save whose widget has issued no token goes to
+    // the server, which refuses it, or takes it where no secret is set (docs/ARTICLES.md).
     var checkPending = function () {
-      if (!cc0Box || agreed || cc0Box.hidden || widgetId === null) return false;
+      if (!cc0Box || agreed || cc0Box.hidden || widgetId === null || !awaitingFresh) return false;
       var field = cc0Box.querySelector('.articles-turnstile [name="cf-turnstile-response"]');
       return !field || !field.value;
     };
@@ -366,6 +372,9 @@
           : "Please agree to the licence above, then " + again;
       }
       cc0Box.scrollIntoView({ block: placed ? "nearest" : "center" });
+      // In a form, its buttons too: the block's message line can push Save below the fold.
+      var row = placed && form && form.querySelector(".articles-tag-buttons");
+      if (row && row.scrollIntoView) row.scrollIntoView({ block: "nearest" });
       var tick = cc0Box.querySelector("#articles-cc0-box");
       if (placed && tick && !tick.checked && !(data && data.turnstile_required)) tick.focus();
       if (msgEl) msgEl.textContent = placed && form && !form.contains(msgEl) ? "Waiting for the agreement below." : "Waiting for the agreement above.";

@@ -2548,7 +2548,13 @@ action such as "Restore this link" when the server asks for it there. When the f
 it goes on to another form still open on the page, or back, hidden, where it was rendered. So a new editor ticks it
 and presses Save once, with no box elsewhere on the page to scroll to and back from. A rendered
 Turnstile widget is removed before a move and rendered again after it (an iframe moved in the
-page reloads under the widget). It is never shown where it is rendered. The
+page reloads under the widget). It is never shown where it is rendered. The widget is rendered
+explicitly (`api.js?render=explicit&onload=…`, the loader after `articles.js`), so the page holds
+the id `turnstile.render` returns and gives that id to `reset` and `remove`. A token the server
+refuses is spent: the page empties its field and resets the widget, and until the fresh token
+arrives a Save sends nothing and asks for the check again. Only a reset widget holds a Save
+back; a first Save whose widget has issued no token is sent, so a deployment with no secret
+still takes it. The
 request is the one it always was: `cc0: true` (and `turnstile_token`) on the save that carries
 the tick, and neither once a save has gone through. The
 wording is in `wiki/src/articles-overlay.ts` (`CC0_AGREEMENT_TEXT`); changing it in a way
