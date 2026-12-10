@@ -103,6 +103,22 @@ describe("a cron tick", () => {
     expect((await health(h)).body.last_outcome).toBe("timeout");
   });
 
+  it("records a pass whose container died while the object restarted as lost, not ok", async () => {
+    // A deploy or an eviction mid-pass: storage still says running and the lock is held,
+    // but the new object instance finds no container. The library then reports exit 0.
+    const h = harness();
+    h.state.storage.data.set("__CF_CONTAINER_STATE", { status: "running", lastChange: Date.now() - 20_000 });
+    h.state.storage.data.set("lock", { started_at: Date.now() - 20_000, running: true });
+    const object = h.object() as IntakeValidator;
+    await new Promise(resolve => setTimeout(resolve, 10));
+    await object.alarm();
+    const body = (await health(h)).body;
+    expect(body.last_outcome).toBe("lost");
+    expect(body.last_ok_at).toBeNull();
+    await cron(h);
+    expect(h.container.starts).toHaveLength(1);
+  });
+
   it("starts nothing without the secret", async () => {
     const h = harness({ token: null });
     await cron(h);

@@ -13,8 +13,8 @@ export type Tick = "started" | "busy" | "misconfigured" | "start_failed";
 
 // Outcomes a finished pass is recorded with: `ok` (exit 0), `exit_<n>` (the pass's own
 // non-zero exit), `timeout` (killed at the deadline), `start_failed`, `misconfigured`
-// (no PIPELINE_TOKEN or base URL), or `lost` (the pass ended without a stop event,
-// noticed after the deadline).
+// (no PIPELINE_TOKEN or base URL), or `lost` (the pass ended and nobody saw how: no
+// stop event by the deadline, or a stop found only after the object restarted).
 export type Outcome = "ok" | `exit_${number}` | "timeout" | "start_failed" | "misconfigured" | "lost";
 
 export interface Store {

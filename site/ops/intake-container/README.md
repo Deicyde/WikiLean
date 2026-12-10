@@ -27,7 +27,9 @@ pass's. Everything goes to stdout; the token is never printed.
 instance (`intake`), which owns the container. Its storage is the lock: a tick while a
 pass holds it answers `busy`, so overlapping crons never run two passes. When the
 container exits, the object records the outcome (`ok`, `exit_<n>`, `timeout`,
-`start_failed`, `misconfigured`, `lost`) and releases the lock. A pass that runs past
+`start_failed`, `misconfigured`, `lost`) and releases the lock. `ok` and `exit_<n>` come
+only from an exit the object saw; a container that died while the object was restarting
+(a deploy, an eviction) is `lost`, never `ok`. A pass that runs past
 150 s is killed (the container's inactivity timeout; no request ever renews it), and a
 lock older than 180 s is stale whatever the runtime says. `GET /health` answers
 `{"last_run_at", "last_outcome", "last_ok_at"}` (when the last pass ended, how, and when

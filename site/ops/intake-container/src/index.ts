@@ -38,7 +38,10 @@ export class IntakeValidator extends Container<Env> {
   }
 
   override async onStop({ exitCode }: { exitCode: number }): Promise<void> {
-    await this.control.stopped(outcomeOf(exitCode));
+    // Only a stop the monitor saw carries a real exit code; a stop found later (the
+    // object restarted while the container went away) is reported as 0 by the library.
+    const { status } = await this.getState();
+    await this.control.stopped(status === "stopped_with_code" ? outcomeOf(exitCode) : "lost");
   }
 
   override async onActivityExpired(): Promise<void> {
