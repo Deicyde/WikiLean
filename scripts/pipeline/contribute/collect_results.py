@@ -53,6 +53,7 @@ import datetime as _dt
 import json
 import os
 import re
+import shlex
 import shutil
 import sys
 from pathlib import Path
@@ -163,6 +164,10 @@ TOKEN_ENV = "PIPELINE_TOKEN"
 INCOMING = ".incoming"
 SUBMISSION_RE = re.compile(r"sub-[0-9a-f]{64}")
 SHA_RE = re.compile(r"[0-9a-f]{64}")
+#: An account id this collector prints into a command: agents.ts mints ``agent-<12 hex>``.
+ACCOUNT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+#: Milliseconds up to 9999-12-31T23:59:59.999Z, the last time an ISO year of four digits holds.
+MAX_MS = 253_402_300_799_999
 
 
 def transports():
@@ -186,7 +191,8 @@ def _receipt_fields(claim: dict, sub: dict) -> None:
     if (any(not isinstance(sub.get(key), str) or not SHA_RE.fullmatch(sub[key])
             for key in ("body_sha256", "seal_sha256"))
             or not isinstance(sub.get("received_at"), int) or isinstance(sub["received_at"], bool)
-            or not isinstance(claim.get("agent_id"), str) or not claim["agent_id"]):
+            or not 0 <= sub["received_at"] <= MAX_MS
+            or not isinstance(claim.get("agent_id"), str) or not ACCOUNT_RE.fullmatch(claim["agent_id"])):
         raise CollectProblem(f"the claims view lists {sub['id']} as accepted without its digests, "
                              f"its receipt time or its agent")
 
@@ -201,16 +207,33 @@ def collect_api(*, base_url: str, token: str, run_id: str, out: Path, log=print,
         view = client.call(base_url, f"/api/packages/{run_id}/claims", token)
     except client.Refusal as exc:
         raise CollectProblem(f"the claims API refused the claims of {run_id}: {exc}") from None
-    package = view.get("package") if isinstance(view.get("package"), dict) else {}
+    package = view.get("package")
     claims = view.get("claims")
     if not isinstance(claims, list) or not all(isinstance(k, dict) for k in claims):
         raise CollectProblem(f"the claims view of {run_id} has no list of claims")
-    campaign, universe = package.get("campaign"), package.get("universe_sha256")
-    scope_campaigns = (campaign,) if isinstance(campaign, str) and campaign else ()
-    scope_universes = (universe,) if isinstance(universe, str) and universe else ()
+    # The scope is what refuses a set linked to the wrong package, and an empty one
+    # narrows nothing (verify_submission.KeyScope), so a view without it is refused.
+    if (not isinstance(package, dict) or package.get("run_id") != run_id
+            or not isinstance(package.get("campaign"), str) or not package["campaign"]
+            or not isinstance(package.get("universe_sha256"), str)
+            or not SHA_RE.fullmatch(package["universe_sha256"])):
+        raise CollectProblem(f"the claims view of {run_id} does not name the package's run id, "
+                             f"campaign and universe, which every set is held to")
+    scope_campaigns, scope_universes = (package["campaign"],), (package["universe_sha256"],)
 
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
+    # COLLECTED.json describes one collection: a stale one for another run would sit
+    # beside sets it does not list, and one for this run is rewritten at the end.
+    old = out / COLLECTED_JSON
+    if old.exists():
+        try:
+            previous = json.loads(old.read_text(encoding="utf-8")).get("run_id")
+        except (ValueError, AttributeError):
+            previous = None
+        if previous != run_id:
+            raise CollectProblem(f"{out} holds the collection of another run; use a fresh --out")
+        old.unlink()
     incoming = out / INCOMING
     receipt = {"schema": API_COLLECTED_SCHEMA, "run_id": run_id, "collected_at": now(),
                "base_url": base_url,
@@ -256,9 +279,13 @@ def collect_api(*, base_url: str, token: str, run_id: str, out: Path, log=print,
                     stream.write(data)
             scope = intake.KeyScope(machine_id=claim["agent_id"], campaigns=scope_campaigns,
                                     universes=scope_universes, max_body_bytes=transport.MAX_BYTES)
-            outcome = intake.verify(staging, scope=scope, received_at=iso_ms(sub["received_at"]),
-                                    envelope=intake.Envelope(len(body), sub["body_sha256"],
-                                                             sub["body_sha256"], sub["seal_sha256"]))
+            try:
+                outcome = intake.verify(staging, scope=scope, received_at=iso_ms(sub["received_at"]),
+                                        envelope=intake.Envelope(len(body), transport.sha(body),
+                                                                 sub["body_sha256"], sub["seal_sha256"]))
+            except Exception as exc:  # noqa: BLE001 — as intake_worker: a checker crash on untrusted bytes
+                shutil.rmtree(staging)
+                raise CollectProblem(f"the intake checker failed on {sid}: {type(exc).__name__}") from None
             if isinstance(outcome, intake.Refusal):
                 shutil.rmtree(staging)
                 raise CollectProblem(
@@ -318,10 +345,11 @@ def main_api(args) -> int:
              if receipt["skipped"] else ""))
     print("  next, the reviewed step, one set at a time:")
     for sid, row in sorted(receipt["submissions"].items()):
-        print(f"    python3 scripts/articles/promote_submission.py --record-set "
-              f"{Path(args.out) / results_mod.RECORD_SET / sid} --added-by {row['agent_id']} "
-              f"--machine-id {row['agent_id']} --run-id {args.run_id} --created-at {now()} "
-              f"--json <file> --report <file>")
+        command = ["python3", "scripts/articles/promote_submission.py",
+                   "--record-set", str(Path(args.out) / results_mod.RECORD_SET / sid),
+                   "--added-by", row["agent_id"], "--machine-id", row["agent_id"],
+                   "--run-id", args.run_id, "--created-at", now()]
+        print("    " + shlex.join(command) + " --json <file> --report <file>")
     return 0
 
 

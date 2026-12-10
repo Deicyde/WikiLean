@@ -1890,6 +1890,7 @@ class CollectApiTests(unittest.TestCase):
              "verdict": {"code": "schema"}},
         ]
         self.calls: list[str] = []
+        self.agent = "agent-" + "1" * 12
         self.refuse_view = False
         self.served = self.body
 
@@ -1903,7 +1904,7 @@ class CollectApiTests(unittest.TestCase):
         if self.refuse_view:
             raise self.Refusal("HTTP 404 (not_found): no package has that run id")
         return {"ok": True, "package": self.package, "claims": [{
-            "id": "clm-" + "1" * 32, "agent_id": "agt-1", "owner_id": "usr-1",
+            "id": "clm-" + "1" * 32, "agent_id": self.agent, "owner_id": "usr-1",
             "state": "completed", "submissions": self.subs}]}
 
     def request(self, base, path, token, *, body=None, headers=None, timeout=30):
@@ -1934,7 +1935,7 @@ class CollectApiTests(unittest.TestCase):
                                 if p.is_file()))
         row = receipt["submissions"][self.ACCEPTED]
         self.assertEqual((row["agent_id"], row["seal_sha256"], row["received_at"]),
-                         ("agt-1", self.seal_sha, RECEIVED_AT))
+                         (self.agent, self.seal_sha, RECEIVED_AT))
         self.assertEqual(receipt["skipped"], {self.REJECTED: {"claim_id": "clm-" + "1" * 32,
                                                               "state": "rejected"}})
         # only the accepted body is asked for
@@ -1974,13 +1975,53 @@ class CollectApiTests(unittest.TestCase):
         self.assertEqual(self.calls, ["/api/packages/loc-7/claims"])
 
     def test_a_malformed_listing_is_refused_before_any_download(self):
-        self.subs[0] = {**self.subs[0], "body_sha256": "../x"}
+        original = self.subs[0]
+        for change, words in (({"body_sha256": "../x"}, "without its digests"),
+                              ({"id": "sub-../../x"}, "malformed submission id"),
+                              ({"received_at": 10 ** 30}, "receipt time"),
+                              ({"received_at": True}, "receipt time")):
+            with self.subTest(change=change):
+                self.subs[0] = {**original, **change}
+                with self.assertRaises(collect_results.CollectProblem) as caught:
+                    self.collect()
+                self.assertIn(words, str(caught.exception))
+        self.subs[0] = original
+        self.agent = "agent-1 $(touch pwned)"
         with self.assertRaises(collect_results.CollectProblem):
             self.collect()
-        self.subs[0] = {**self.subs[0], "id": "sub-../../x"}
+        self.assertEqual(self.calls, ["/api/packages/loc-7/claims"] * 5)
+
+    def test_a_view_without_the_packages_scope_is_refused(self):
+        full = dict(self.package)
+        for change in ({"campaign": None}, {"campaign": ""}, {"universe_sha256": None},
+                       {"run_id": "loc-8"}, {"universe_sha256": "F" * 64}):
+            with self.subTest(change=change):
+                self.package = {**full, **change}
+                with self.assertRaises(collect_results.CollectProblem) as caught:
+                    self.collect()
+                self.assertIn("campaign and universe", str(caught.exception))
+        self.package = None
         with self.assertRaises(collect_results.CollectProblem):
             self.collect()
-        self.assertEqual(self.calls, ["/api/packages/loc-7/claims"] * 2)
+        # nothing was downloaded under a scope that narrows nothing
+        self.assertNotIn(f"/api/submissions/{self.ACCEPTED}/body", self.calls)
+
+    def test_an_out_directory_holding_another_runs_collection_is_refused(self):
+        out = self.tmp / "out"
+        out.mkdir()
+        (out / collect_results.COLLECTED_JSON).write_text('{"run_id": "loc-6"}', encoding="utf-8")
+        with self.assertRaises(collect_results.CollectProblem) as caught:
+            self.collect()
+        self.assertIn("fresh --out", str(caught.exception))
+
+    def test_a_checker_crash_is_a_collect_problem(self):
+        def boom(*_args, **_kwargs):
+            raise TypeError("a hostile body")
+        with patch.object(self.st.intake, "verify", boom), \
+                self.assertRaises(collect_results.CollectProblem) as caught:
+            self.collect()
+        self.assertIn("checker failed", str(caught.exception))
+        self.assertFalse((self.tmp / "out" / results_mod.RECORD_SET).exists())
 
     def test_a_refused_view_is_a_collect_problem(self):
         self.refuse_view = True
