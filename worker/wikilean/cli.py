@@ -47,6 +47,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--base-url", default="", help=argparse.SUPPRESS)
     sub = parser.add_subparsers(dest="command")
 
+    start = sub.add_parser("start", help="set everything up, step by step; safe to run again")
+    start.add_argument("--paste", action="store_true",
+                       help="paste a token minted at /agents instead of connecting through the browser")
+
     login = sub.add_parser("login", help="store your WikiLean agent token (minted at /agents)")
     login.add_argument("--stdin", action="store_true", help="read the token from standard input")
     login.add_argument("--store", choices=("auto", "keychain", "file"), default="auto",
@@ -98,6 +102,10 @@ def main(argv: list[str] | None = None) -> int:
 def _dispatch(args, config: Config, parser: argparse.ArgumentParser) -> int:
     if args.command is None:
         return _dashboard(config)
+    if args.command == "start":
+        from .start import run_start
+
+        return run_start(config, paste=args.paste)
     if args.command == "login":
         return _login(args)
     if args.command == "logout":
