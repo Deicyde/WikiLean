@@ -58,8 +58,8 @@ import {
 import type { MergedArticle, MergedBundle, MergedLocation } from "./articles-overlay.js";
 
 // Asset versions: bump with any change to site/assets/articles.{css,js}.
-export const ARTICLES_CSS = "/assets/articles.css?v=32";
-export const ARTICLES_JS = "/assets/articles.js?v=35";
+export const ARTICLES_CSS = "/assets/articles.css?v=33";
+export const ARTICLES_JS = "/assets/articles.js?v=36";
 // The article reader (articlesReaderPage) and the view switch on its card list: bump with any
 // change to site/assets/articles-reader.{css,js}.
 export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=26";

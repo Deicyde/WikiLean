@@ -385,7 +385,7 @@
     // the field it is about, or return the words the message shows instead.
     var postTag = function (url, body, msgEl, buttons, hooks) {
       Array.prototype.forEach.call(buttons || [], function (b) { b.disabled = true; });
-      if (msgEl) msgEl.textContent = "Saving…";
+      if (msgEl) { msgEl.textContent = "Saving…"; msgEl.classList.remove("is-error"); }
       var payload = {};
       for (var k in body) if (Object.prototype.hasOwnProperty.call(body, k)) payload[k] = body[k];
       // The widget drawn and reset after a refusal, its fresh token not in yet: the check is not
@@ -730,7 +730,7 @@
         box.hidden = !text;
         if (text) field.setAttribute("aria-invalid", "true"); else field.removeAttribute("aria-invalid");
       };
-      var clearErrors = function () { setError(input, declErr, ""); setError(select, libErr, ""); if (msg) msg.textContent = ""; };
+      var clearErrors = function () { setError(input, declErr, ""); setError(select, libErr, ""); if (msg) { msg.textContent = ""; msg.classList.remove("is-error"); } };
       var closeList = function () {
         list.hidden = true;
         list.textContent = "";
@@ -1178,9 +1178,17 @@
               // own Save whose answer never came back. What is saved stands, and the message says so in
               // words true either way.
               if (status === 409 && data.tag && typeof data.tag === "object") {
-                return data.tag.state === "live"
+                var words = data.tag.state === "live"
                   ? "This link was saved here in " + libraryLabel(select, lib) + " while the form was open; reload the page to see it."
                   : "This link was changed while the form was open; reload the page to see it.";
+                // The line above says so too, and no library stays chosen, as showLinked leaves it.
+                picked = false;
+                select.value = "";
+                libBox.hidden = true;
+                setError(select, libErr, "");
+                libLine.textContent = words;
+                if (msg) msg.classList.add("is-error");
+                return words;
               }
               if (status === 400 && /declaration/.test(said)) { setError(input, declErr, said); input.focus(); return true; }
               if (status === 400 && /library/.test(said)) { libBox.hidden = false; setError(select, libErr, said); select.focus(); return true; }

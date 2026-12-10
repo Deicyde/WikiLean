@@ -528,6 +528,8 @@
 .articles-tag-btn:disabled { opacity: .55; cursor: default; }
 .articles-tag-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .articles-tag-msg { font-size: 12px; color: var(--muted); margin: 0; }
+/* A save the server refused, said in the form's error style, apart from the muted notes. */
+.articles-tag-msg.is-error { font-weight: 600; color: var(--c-not_formalized-ink, #a8604f); }
 
 /* A community coverage bundle (issue #173): one group under the cards it is
    made of, not a card of its own — the parts are the cards above it. A

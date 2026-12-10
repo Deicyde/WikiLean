@@ -2883,6 +2883,22 @@ test.describe("a statement-only article", () => {
     });
     return posts;
   };
+  // A Save refused for a link saved here meanwhile: the library line says it as the message does,
+  // the picker is hidden with nothing chosen, and the message wears the error style of the form's
+  // field errors.
+  const expectRefusedLook = async (form: Locator, words: string) => {
+    await expect(form.locator(".articles-tag-libline")).toHaveText(words);
+    const picker = form.getByLabel("Library", { exact: true });
+    await expect(picker).toBeHidden();
+    await expect(picker).toHaveValue("");
+    const message = form.locator(":scope > .articles-tag-msg");
+    await expect(message).toHaveClass(/\bis-error\b/);
+    const errorLook = await form.locator(".articles-tag-err").first().evaluate((e) => {
+      const style = getComputedStyle(e);
+      return [style.color, style.fontWeight];
+    });
+    expect(await message.evaluate((e) => { const style = getComputedStyle(e); return [style.color, style.fontWeight]; })).toEqual(errorLook);
+  };
   const cardOf = (page: Page, decl: string, library: string) =>
     panelPassage(page).locator(`.articles-cards:not(.is-removed) .articles-card[data-library="${library}"]`, { has: page.locator(".articles-decl", { hasText: decl }) });
   const signInAs = async (page: Page, name: string) => {
@@ -3052,6 +3068,9 @@ test.describe("a statement-only article", () => {
     await form.getByRole("button", { name: "Save link" }).click();
     expect((await refused).status()).toBe(409);
     await expect(form.locator(":scope > .articles-tag-msg")).toHaveText("This link was saved here in TauCeti while the form was open; reload the page to see it.");
+    // The fourth review's N-a: the line above says the same, no library stays chosen, and the
+    // message is in the form's error style, not the muted one of the notes beside it.
+    await expectRefusedLook(form, "This link was saved here in TauCeti while the form was open; reload the page to see it.");
     await page.screenshot({ path: `${process.env.FIX3_SHOTS ?? "test-results"}/fix3-race-409.png` }).catch(() => undefined);
     expect(posts).toHaveLength(1);
     expect(posts[0]).toMatchObject({ declaration: decl, library: "tauceti", relation: "exactMatch", base_version: 0, cc0: true });
@@ -3091,6 +3110,7 @@ test.describe("a statement-only article", () => {
     await form.getByRole("button", { name: "Save link" }).click();
     expect((await again).status()).toBe(409);
     await expect(form.locator(":scope > .articles-tag-msg")).toHaveText("This link was saved here in TauCeti while the form was open; reload the page to see it.");
+    await expectRefusedLook(form, "This link was saved here in TauCeti while the form was open; reload the page to see it.");
     await page.unroute("**/api/articles/tag");
     await page.reload();
     const row = panelPassage(page).locator(".articles-act-row", { hasText: decl });
