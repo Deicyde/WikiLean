@@ -116,6 +116,51 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # The intake validator's Cloudflare Container (site/ops/intake-container/README.md):
+  # its Worker's unit tests, its image, and the image against wiki/'s loopback harness.
+  intake-container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+    defaults:
+      run:
+        working-directory: site/ops/intake-container
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            wiki/package-lock.json
+            site/ops/intake-container/package-lock.json
+
+      - name: Install dependencies
+        run: |
+          npm ci
+          npm ci --prefix ../../../wiki
+          python -m pip install --no-deps --require-hashes --requirement requirements.txt
+
+      - name: Typecheck and test the Worker
+        run: npm run test:ci
+
+      - name: Build the image
+        run: docker build -t wikilean-intake:ci .
+
+      - name: Run the image against the loopback harness
+        run: npm run test:e2e -- --base-url http://127.0.0.1:4273 --image wikilean-intake:ci --engine docker --python python
+
   attribution:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -139,7 +184,7 @@ jobs:
 
   required:
     if: always()
-    needs: [worker, python, browser, attribution]
+    needs: [worker, python, browser, intake-container, attribution]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -148,10 +193,11 @@ jobs:
           WORKER_RESULT: ${{ needs.worker.result }}
           PYTHON_RESULT: ${{ needs.python.result }}
           BROWSER_RESULT: ${{ needs.browser.result }}
+          INTAKE_CONTAINER_RESULT: ${{ needs.intake-container.result }}
           ATTRIBUTION_RESULT: ${{ needs.attribution.result }}
         run: |
-          if [[ "$WORKER_RESULT" != "success" || "$PYTHON_RESULT" != "success" || "$BROWSER_RESULT" != "success" || "$ATTRIBUTION_RESULT" != "success" ]]; then
-            echo "Required CI failed: worker=$WORKER_RESULT python=$PYTHON_RESULT browser=$BROWSER_RESULT attribution=$ATTRIBUTION_RESULT"
+          if [[ "$WORKER_RESULT" != "success" || "$PYTHON_RESULT" != "success" || "$BROWSER_RESULT" != "success" || "$INTAKE_CONTAINER_RESULT" != "success" || "$ATTRIBUTION_RESULT" != "success" ]]; then
+            echo "Required CI failed: worker=$WORKER_RESULT python=$PYTHON_RESULT browser=$BROWSER_RESULT intake-container=$INTAKE_CONTAINER_RESULT attribution=$ATTRIBUTION_RESULT"
             exit 1
           fi
-          echo "Required CI passed: worker=$WORKER_RESULT python=$PYTHON_RESULT browser=$BROWSER_RESULT attribution=$ATTRIBUTION_RESULT"
+          echo "Required CI passed: worker=$WORKER_RESULT python=$PYTHON_RESULT browser=$BROWSER_RESULT intake-container=$INTAKE_CONTAINER_RESULT attribution=$ATTRIBUTION_RESULT"
