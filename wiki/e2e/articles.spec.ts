@@ -802,6 +802,43 @@ test.describe("the article reader", () => {
     await expect(page.locator("#atlr-h-index")).toHaveText("Definitions");
   });
 
+  // Fix pass 4, defect 1: a heading id that is not ASCII (Wikipedia's often are) is percent-encoded
+  // in location.hash and not in the id, so the two are compared decoded. Compared as written they
+  // never matched, and the address was rewritten on every frame of a scroll through the section.
+  const MOBIUS = "Möbius_gizmos_and_their_frames";
+  test("a heading id that is not ASCII names the section in the address", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(GIZMO);
+    await scrollToHeading(page, MOBIUS);
+    await expect(page.locator("#atlr-h-index")).toHaveText("Möbius gizmos and their frames");
+    await expect(page).toHaveURL(new RegExp(`${GIZMO}#${encodeURIComponent(MOBIUS)}$`));
+    expect(await page.evaluate("decodeURIComponent(location.hash)")).toBe(`#${MOBIUS}`);
+    // Back in an ASCII section, the address follows as before.
+    await scrollToHeading(page, "History");
+    await expect(page).toHaveURL(new RegExp(`${GIZMO}#History$`));
+  });
+
+  test("scrolling within a section whose heading id is not ASCII writes the address once", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.addInitScript(`(() => {
+      const replace = history.replaceState.bind(history);
+      window.__e2eReplace = 0;
+      history.replaceState = (...args) => { window.__e2eReplace += 1; return replace(...args); };
+    })()`);
+    await page.goto(GIZMO);
+    await scrollToHeading(page, MOBIUS);
+    await expect(page).toHaveURL(new RegExp(`${GIZMO}#${encodeURIComponent(MOBIUS)}$`));
+    const start = (await page.evaluate("window.scrollY")) as number;
+    for (let i = 0; i < 6; i++) {
+      await wheelTick(page, 40);
+      // Two frames: the scroll's own, and the one followReader runs in.
+      await page.evaluate("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))");
+    }
+    expect((await page.evaluate("window.scrollY")) as number).toBeGreaterThan(start);
+    await expect(page.locator("#atlr-h-index")).toHaveText("Möbius gizmos and their frames");
+    expect(await page.evaluate("window.__e2eReplace")).toBeLessThanOrEqual(1);
+  });
+
   test("the full list is one press away and remembered, and a passage goes back to the section in view", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(GIZMO);

@@ -778,6 +778,12 @@
   function sectionHash() {
     return inView.id ? "#" + inView.id : "";
   }
+  // location.hash is percent-encoded (#M%C3%B6bius_...), a heading's id is not (#M\u00f6bius_...):
+  // compared as written, they would never be equal, and the address would be rewritten on every
+  // frame of a scroll through that section.
+  function sameHash(a, b) {
+    try { return decodeURIComponent(a) === decodeURIComponent(b); } catch (e) { return a === b; }
+  }
   // The reader has moved once they have used a wheel, a touch, a key or a pointer: the page's own
   // jump to the anchor it was opened at also scrolls, and must not rewrite that anchor.
   var readerMoved = false;
@@ -796,7 +802,7 @@
   function followReader(moved) {
     var sec = sectionAt();
     if (sec !== inView) { inView = sec; renderList(); }
-    if (moved && readerMoved && !current && location.hash !== sectionHash()) setHash(sectionHash());
+    if (moved && readerMoved && !current && !sameHash(location.hash, sectionHash())) setHash(sectionHash());
   }
   var following = false;
   window.addEventListener("scroll", function () {
