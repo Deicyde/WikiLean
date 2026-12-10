@@ -2006,6 +2006,13 @@ list, which `?view=cards` always gives.
   link text, a row of the index, the stepper, ← and →, a `#p-<hex>` link) strengthens its wash,
   draws the viewer's 4px bar in the margin from its first line to its last, writes `#p-<hex>`
   with `replaceState` and fills the panel. A filtered-out passage reads as plain text.
+  A formula inside a passage carries the highlight on its own box, top to bottom (the
+  maintainer's report of 2026-12-10: a matrix stood out of a one-line band, the stroke through
+  its middle): its wash over an opaque ground that covers the mark's band behind it, and the
+  stroke at its foot in the status's pattern, drawn as background layers so no line's height
+  changes; selected, the wash is three layers deep and the bar runs to the formula's foot;
+  focused, the formula has its own ring; under forced colours it takes `Mark`/`MarkText` and a
+  real bottom border whose height a negative margin gives back.
 - **Panel.** With nothing selected it follows the reader, as the Formal Companions viewer's
   summary of the page in view does (since 2026-12-09): its heading is the article section in
   view (the revision's own `h2` and `h3`, "Statement › Bounds" for a subsection, "Lead" before

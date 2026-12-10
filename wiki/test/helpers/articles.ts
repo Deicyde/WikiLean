@@ -615,6 +615,91 @@ export function longReaderFiles(): Map<string, string> {
   ]);
 }
 
+// ---- a formula taller than its line, inside a highlight ---------------------------------------
+//
+// The maintainer's report of 2026-12-10: a statement-only highlight on a displayed formula, a
+// character applied to a 2×2 matrix, painted a band one text line high through the middle of the
+// formula, its stroke cutting the matrix in half. Wikipedia writes such a formula inline, with
+// displaystyle, in an indented <dd>; a display formula proper is a block. Both are here, in a
+// made-up article with made-up mathematics, served by the reader listener (e2e/server.ts) and
+// measured by e2e/articles.spec.ts. Every word and symbol is invented.
+export const MATRIX_PAGEID = 1009;
+export const MATRIX_TITLE = "Matrix gizmo";
+export const MATRIX_PATH = "/articles/1009/Matrix_gizmo";
+export const MATRIX_INLINE_HEX = "9a01c0de";
+export const MATRIX_BLOCK_HEX = "9a02c0de";
+
+const MATRIX_ROWS = `<mtable rowspacing="4pt" columnspacing="1em"><mtr><mtd><mi>u</mi></mtd><mtd><mi>v</mi></mtd></mtr>` +
+  `<mtr><mtd><mn>0</mn></mtd><mtd><msup><mi>u</mi><mrow><mo>&#x2212;</mo><mn>1</mn></mrow></msup></mtd></mtr></mtable>`;
+const matrixMath = (block: boolean, tex: string, body: string) => {
+  const math = `<math xmlns="http://www.w3.org/1998/Math/MathML"${block ? ' display="block"' : ""} alttext="{\\displaystyle ${tex}}">` +
+    `<semantics><mrow class="MJX-TeXAtom-ORD"><mstyle displaystyle="true" scriptlevel="0">${body}</mstyle></mrow>` +
+    `<annotation encoding="application/x-tex">{\\displaystyle ${tex}}</annotation></semantics></math>`;
+  return block
+    ? `<span class="mwe-math-element mwe-math-element-block"><span class="mwe-math-mathml-display mwe-math-mathml-a11y">${math}</span></span>`
+    : `<span class="mwe-math-element mwe-math-element-inline"><span class="mwe-math-mathml-inline mwe-math-mathml-a11y">${math}</span></span>`;
+};
+export const MATRIX_INLINE_MATH = matrixMath(false, "\\psi _{k}{\\begin{pmatrix}u&amp;v\\\\0&amp;u^{-1}\\end{pmatrix}}=u^{k}.",
+  `<msub><mi>&#x3C8;</mi><mi>k</mi></msub><mrow><mo>(</mo>${MATRIX_ROWS}<mo>)</mo></mrow><mo>=</mo><msup><mi>u</mi><mi>k</mi></msup><mo>.</mo>`);
+export const MATRIX_BLOCK_MATH = matrixMath(true, "G={\\begin{pmatrix}u&amp;v\\\\0&amp;u^{-1}\\end{pmatrix}}",
+  `<mi>G</mi><mo>=</mo><mrow><mo>(</mo>${MATRIX_ROWS}<mo>)</mo></mrow>`);
+
+export function matrixReaderHtml(): string {
+  return `<div class="mw-parser-output">
+<p>In gizmo theory, a <b>matrix gizmo</b> carries a character on each of its upper triangular frames, and the frames are counted with it.</p>
+<p>For every frame the character is a power of its corner entry:</p>
+<dl><dd>${mark(MATRIX_INLINE_HEX, "statement_only", MATRIX_INLINE_MATH)}</dd></dl>
+<p>The line after the formula is ordinary prose, and keeps the height of every other line of the article.</p>
+<h2 id="Definition">Definition</h2>
+<p>${mark(MATRIX_BLOCK_HEX, "formalized", "The frame group of a gizmo is the group of matrices")}${mark(MATRIX_BLOCK_HEX, "formalized", MATRIX_BLOCK_MATH, false)}</p>
+<p>with entries in the gizmo's ring of weights.</p>
+</div>`;
+}
+
+export function matrixReaderFiles(): Map<string, string> {
+  const base = fixtureArticle(WIDGET_PAGEID);
+  const html = matrixReaderHtml();
+  const lib = LIBS.mathlib;
+  const rows = [
+    { hex: MATRIX_INLINE_HEX, status: "statement_only", kind: "theorem", prominence: "subject", section: [] as string[],
+      text: "ψ_k(u v; 0 u⁻¹) = u^k.", decl: "MatrixGizmo.psi_upperTriangular", proof: "statement_only", definition: false },
+    { hex: MATRIX_BLOCK_HEX, status: "formalized", kind: "definition", prominence: "central", section: ["Definition"],
+      text: "The frame group of a gizmo is the group of matrices G = (u v; 0 u⁻¹)", decl: "MatrixGizmo.frameGroup", proof: "definition", definition: true },
+  ];
+  const passages = rows.map((x, index) => {
+    const module = "Mathlib.Gizmo.Matrix";
+    const loc = {
+      challenge: "survived", commit: lib.commit, confidence: "high", declaration: x.decl, end_line: 30 + index * 20,
+      library: "mathlib", line: 21 + index * 20, location_key: sha256(`matrix:${x.hex}`), module, note: null,
+      path: "Mathlib/Gizmo/Matrix.lean", proof_status: x.proof, rank: 1, relation: "exactMatch", repo: lib.repo, statement: false,
+    };
+    return {
+      absence: null, basis: loc.location_key, coverage: null,
+      id: `enwiki-${MATRIX_PAGEID}-5005::In-text #${x.hex}`, item: `In-text #${x.hex}`, kind: x.kind, locations: [loc],
+      outcome: "located", passage_ends_in_suffix: false, prominence: x.prominence,
+      quote: { exact: x.text, prefix: "", suffix: "" }, quote_capped: false, section: x.section, status: x.status,
+      subject_uri: `https://en.wikipedia.org/w/index.php?title=Matrix_gizmo&oldid=5005`, unresolved: null,
+    };
+  });
+  const article = {
+    ...base, pageid: MATRIX_PAGEID, title: MATRIX_TITLE, revision: 5005, source_id: `enwiki-${MATRIX_PAGEID}-5005`,
+    wikidata: "Q99999009", passages, supplements: null,
+    summary: {
+      ...base.summary, passages: 2, locations: 2, related: 0,
+      by_status: { formalized: 1, statement_only: 1, partial: 0, not_formalized: 0, unresolved: 0 },
+      by_library: { mathlib: { complete: 1, incomplete: 1, locations: 2, passages: 2, related: 0 } },
+    },
+    reader: {
+      sha256: createHash("sha256").update(html, "utf8").digest("hex"), bytes: Buffer.byteLength(html, "utf8"),
+      marks: (html.match(/<mark class="atl"/g) ?? []).length, passages: 2, unplaced: [],
+    },
+  };
+  return new Map([
+    [`articles/v1/articles/${MATRIX_PAGEID}.json`, JSON.stringify(article)],
+    [`articles/v1/reader/${MATRIX_PAGEID}.html`, html],
+  ]);
+}
+
 // ---- the store the Python builder really writes (phase 1's two halves, joined) ---------------
 //
 // Every fixture above is written by hand in this file; this one is the committed golden store

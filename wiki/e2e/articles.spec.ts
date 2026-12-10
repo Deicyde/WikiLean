@@ -1,4 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
+import { inflateSync } from "node:zlib";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { CSP_REPORT_ONLY, SECURITY_HEADERS, articlesCsp } from "../src/security.js";
 
@@ -54,6 +55,44 @@ async function attributes(locator: Locator, name: string): Promise<Array<string 
   const values: Array<string | null> = [];
   for (let i = 0; i < count; i++) values.push(await locator.nth(i).getAttribute(name));
   return values;
+}
+
+// A screenshot's pixels: an 8-bit, non-interlaced RGB or RGBA PNG, as Chromium writes them,
+// decoded with zlib so a test can read the paint itself (the math highlight, below).
+function decodePng(png: Buffer): { width: number; height: number; pixel(x: number, y: number): number[] } {
+  let at = 8;
+  const idat: Buffer[] = [];
+  let width = 0, height = 0, channels = 0;
+  while (at < png.length) {
+    const length = png.readUInt32BE(at);
+    const type = png.toString("latin1", at + 4, at + 8);
+    const data = png.subarray(at + 8, at + 8 + length);
+    if (type === "IHDR") {
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      if (data[8] !== 8 || data[12] !== 0 || (data[9] !== 2 && data[9] !== 6)) throw new Error("unsupported PNG");
+      channels = data[9] === 6 ? 4 : 3;
+    } else if (type === "IDAT") {
+      idat.push(data);
+    }
+    at += 12 + length;
+  }
+  const raw = inflateSync(Buffer.concat(idat));
+  const stride = width * channels;
+  const out = Buffer.alloc(stride * height);
+  for (let y = 0; y < height; y++) {
+    const filter = raw[y * (stride + 1)];
+    for (let x = 0; x < stride; x++) {
+      const v = raw[y * (stride + 1) + 1 + x];
+      const a = x >= channels ? out[y * stride + x - channels] : 0;
+      const b = y > 0 ? out[(y - 1) * stride + x] : 0;
+      const c = x >= channels && y > 0 ? out[(y - 1) * stride + x - channels] : 0;
+      const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
+      const predictor = [0, a, b, (a + b) >> 1, pa <= pb && pa <= pc ? a : pb <= pc ? b : c][filter];
+      out[y * stride + x] = (v + predictor) & 0xff;
+    }
+  }
+  return { width, height, pixel: (x, y) => Array.from(out.subarray(y * stride + x * channels, y * stride + x * channels + 3)) };
 }
 
 async function expectNoSeriousViolations(page: Page): Promise<void> {
@@ -1804,6 +1843,125 @@ test.describe("the article reader", () => {
     await expect(card.getByRole("status")).toHaveText("Thanks: you confirmed this link.");
     expect(errors).toEqual([]);
   });
+  // ---- a formula taller than its line, inside a highlight (the maintainer's report, 2026-12-10) ----
+  //
+  // The highlight used to be the mark's own inline box: a band one text line high, with its stroke
+  // under that line, so a matrix stood out above and below it and the stroke cut it in half. The
+  // Matrix gizmo (test/helpers/articles.ts matrixReaderFiles) holds both shapes Wikipedia writes:
+  // an inline displaystyle formula alone in a <dd>, and a display formula, a block. Each is cut out
+  // of a screenshot and read pixel by pixel: the rows at the formula's top are washed (none is the
+  // bare page), the rows at its foot carry the status's stroke, and no row through its middle does.
+  const MATRIX = "/articles/1009/Matrix_gizmo";
+  const STATUSES = ["formalized", "statement_only", "partial", "not_formalized", "unchecked"];
+  const cssColour = (value: string): [number, number, number] => {
+    const v = value.trim();
+    const hex = /^#([0-9a-f]{6})$/i.exec(v);
+    if (hex) return [0, 2, 4].map((i) => Number.parseInt(hex[1].slice(i, i + 2), 16)) as [number, number, number];
+    const rgb = /rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)/.exec(v);
+    if (!rgb) throw new Error(`not a colour: ${v}`);
+    return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
+  };
+  const near = (px: number[], c: [number, number, number], d: number) =>
+    Math.abs(px[0] - c[0]) + Math.abs(px[1] - c[1]) + Math.abs(px[2] - c[2]) <= d;
+
+  async function measureFormula(page: Page, hex: string, block: boolean) {
+    const marks = page.locator(`#atlr-article mark.atl[data-p="${hex}"]`);
+    const box = block ? marks.locator(".mwe-math-element-block") : marks.locator("math");
+    await box.scrollIntoViewIfNeeded();
+    const geo = await box.evaluate((node, isBlock) => {
+      const g = globalThis as unknown as { getComputedStyle(e: unknown): { getPropertyValue(p: string): string; backgroundColor: string } };
+      const n = node as unknown as { getBoundingClientRect(): { top: number; bottom: number; left: number; right: number }; closest(s: string): unknown };
+      const mark = n.closest("mark") as { getClientRects(): ArrayLike<{ top: number; bottom: number }> } & object;
+      const article = n.closest("#atlr-article");
+      const r = n.getBoundingClientRect();
+      const lines = Array.from(mark.getClientRects()).map((x) => [x.top, x.bottom]);
+      return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, lines, isBlock,
+        st: g.getComputedStyle(mark).getPropertyValue("--st"), ground: g.getComputedStyle(article).backgroundColor };
+    }, block);
+    const top = Math.ceil(geo.top), bottom = Math.floor(geo.bottom), left = Math.ceil(geo.left) + 2, right = Math.floor(geo.right) - 2;
+    const png = await page.screenshot({ clip: { x: left, y: top, width: right - left, height: bottom - top } });
+    const img = decodePng(png);
+    const row = (y: number) => Array.from({ length: img.width }, (_, x) => img.pixel(x, y));
+    const share = (y: number, test: (px: number[]) => boolean) => row(y).filter(test).length / img.width;
+    const ground = cssColour(geo.ground), stroke = cssColour(geo.st);
+    return {
+      geo, img,
+      bareTop: Math.max(...[0, 1, 2].map((y) => share(y, (px) => near(px, ground, 6)))),
+      strokeFoot: Math.max(...[1, 2, 3, 4].map((d) => share(img.height - d, (px) => near(px, stroke, 90)))),
+      // The rows between the formula's top and its foot, past the text's own band, carry no stroke.
+      strokeMiddle: Math.max(...Array.from({ length: Math.max(0, img.height - 12) }, (_, i) => share(i + 6, (px) => near(px, stroke, 40)))),
+    };
+  }
+
+  for (const [width, scheme] of [[1440, "light"], [1440, "dark"], [390, "light"]] as const) {
+    test(`a highlight covers a formula taller than its line, top to bottom, its stroke at the foot, at ${width}px in ${scheme} mode`, async ({ page }) => {
+      test.setTimeout(120_000);
+      await page.setViewportSize({ width, height: width > 600 ? 900 : 844 });
+      await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
+      await page.goto(MATRIX);
+      // The prose either side of the formula keeps the article's line height.
+      const lineHeights = await page.locator("#atlr-article p").evaluateAll((ps) => ps.slice(0, 3).map((p) => {
+        const g = globalThis as unknown as { getComputedStyle(e: unknown): { lineHeight: string } };
+        return g.getComputedStyle(p).lineHeight;
+      }));
+      expect(new Set(lineHeights).size).toBe(1);
+      const prose = page.locator("#atlr-article p", { hasText: "The line after the formula" });
+      const proseHeight = (await prose.boundingBox())!.height;
+      for (const [hex, block] of [["9a01c0de", false], ["9a02c0de", true]] as const) {
+        for (const status of width === 1440 && scheme === "light" ? STATUSES : ["statement_only"]) {
+          for (const selected of [false, true]) {
+            await page.locator(`#atlr-article mark.atl[data-p="${hex}"]`).evaluateAll((marks, st) => {
+              for (const m of marks) (m as unknown as { setAttribute(a: string, v: string): void }).setAttribute("data-status", st);
+            }, status);
+            if (selected) await page.locator(`#atlr-article mark.atl[data-p="${hex}"]`).first().click({ position: { x: 4, y: 4 } });
+            else await page.mouse.move(1, 1);
+            if (selected && width < 600) await page.locator("#atlr-close").click();
+            const m = await measureFormula(page, hex, block);
+            const label = `${hex} ${status}${selected ? " selected" : ""}`;
+            if (!block) {
+              // The fixture is what the report showed: the formula stands above and below its text line.
+              const band = Math.max(...m.geo.lines.map(([t, b]) => b - t));
+              expect(m.geo.bottom - m.geo.top, label).toBeGreaterThan(band + 4);
+            }
+            expect(m.bareTop, label).toBeLessThan(0.02);
+            expect(m.strokeFoot, label).toBeGreaterThan(0.3);
+            expect(m.strokeMiddle, label).toBeLessThan(0.3);
+            if (selected && width > 600) {
+              // The margin bar runs from the formula's top to its foot.
+              const bar = (await page.locator("#atlr-mbar").boundingBox())!;
+              expect(bar.y, label).toBeLessThanOrEqual(m.geo.top + 1);
+              expect(bar.y + bar.height, label).toBeGreaterThanOrEqual(m.geo.bottom - 1);
+            }
+            await page.keyboard.press("Escape");
+          }
+        }
+      }
+      expect((await prose.boundingBox())!.height).toBe(proseHeight);
+    });
+  }
+
+  test("under forced colours a tall formula keeps its highlight and its stroke in the status's pattern, top to bottom", async ({ page }) => {
+    await page.emulateMedia({ forcedColors: "active" });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(MATRIX);
+    const lines: Record<string, string> = { formalized: "solid", statement_only: "dashed", partial: "dotted", not_formalized: "double", unchecked: "dashed" };
+    for (const status of STATUSES) {
+      const math = page.locator('#atlr-article mark.atl[data-p="9a01c0de"] math');
+      await page.locator('#atlr-article mark.atl[data-p="9a01c0de"]').evaluate((m, st) => {
+        (m as unknown as { setAttribute(a: string, v: string): void }).setAttribute("data-status", st);
+      }, status);
+      const style = await math.evaluate((node) => {
+        const s = (globalThis as unknown as { getComputedStyle(e: unknown): Record<string, string> }).getComputedStyle(node);
+        return { line: s.borderBottomStyle, width: Number.parseFloat(s.borderBottomWidth), margin: Number.parseFloat(s.marginBottom), adjust: s.forcedColorAdjust };
+      });
+      expect(style.line, status).toBe(lines[status]);
+      expect(style.width, status).toBeGreaterThan(0);
+      // The border's height is given back: no line moves.
+      expect(style.margin, status).toBeCloseTo(-style.width, 1);
+      expect(style.adjust, status).toBe("none");
+    }
+  });
+
 });
 
 // ---- the community coverage bundle (issue #173) ----------------------------------------------
