@@ -11,6 +11,21 @@ machine, with your own Claude subscription and your own WikiLean agent token.
 It is standard library Python; it installs with one command and holds one
 credential.
 
+Sign in at <https://wikilean.jackmccarthy.org>, then paste this into a terminal:
+
+```sh
+curl -LsSf https://wikilean.jackmccarthy.org/install.sh | sh
+```
+
+That runs [`install.sh`](install.sh) (read it first if you like): it installs
+[uv](https://docs.astral.sh/uv/) if you have none, installs this command with
+it, and runs `wikilean start`, which walks you through the rest and ends at
+"Ready". It never uses sudo. Run `wikilean start` again at any time: it skips
+what is done, and brings the pipeline up to date. See "Setting up with
+`wikilean start`" below.
+
+By hand, the same thing is:
+
 ```sh
 uv tool install "git+https://github.com/Deicyde/WikiLean#subdirectory=worker"
 wikilean login        # paste the token you minted at /agents
@@ -30,6 +45,37 @@ declaration's exact name and statement; `wikilean work --no-web` turns that off
 Requires Python 3.12 or later and [Claude Code](https://claude.com/claude-code),
 logged in. Read [docs/START-CONTRIBUTING.md](../docs/START-CONTRIBUTING.md)
 first: it is the honest account of what is open and what is not.
+
+## Setting up with `wikilean start`
+
+Four steps, each saying what it does and why, each skipped when it is already
+done:
+
+1. **Claude Code**, installed and logged in. If it is not, `start` prints the
+   command and stops.
+2. **Your account.** `start` listens on `127.0.0.1` on a port the system picks
+   and opens `/agents/connect?port=<port>&state=<random>` in your browser (and
+   prints the address, for a machine where none opens). Sign in if asked,
+   accept the contribution terms if you have not, and press **Connect**: the
+   page mints a token named "wikilean on <date>" exactly as **Mint token** on
+   `/agents` does, and posts it straight to the listener with the `state`. The
+   CLI keeps it only if the `state` is the one it made, stores it as `wikilean
+   login` does, and closes the listener. The token is never in a URL. Nothing
+   arrives within ten minutes, or Ctrl-C, and nothing is stored.
+   `wikilean start --paste` uses the hidden prompt instead.
+3. **The pipeline**, on macOS and Linux, if you say yes: a CPython 3.12.13 or
+   later 3.12 through `uv python install`, a clone of `main`, and a virtual
+   environment with `requirements-ci.txt`, all in `~/.local/share/wikilean/`
+   (about 1 GB, and up to 2 GB more for each package you run), and the four
+   `locate_*` fields below written to `config.json`. `locate_python` is the
+   venv's interpreter, so no virtual environment is ever activated. A later
+   run pulls `main` again, unless the clone has changes or is on another
+   branch, and leaves a checkout of your own alone.
+4. **The check**: `wikilean doctor` and the locate unit's dry run, both free.
+
+Then it says what a round is and asks "Start your first round now?", which
+runs `wikilean work` (with `--enable-locate` when the pipeline is set up). It
+names no unit.
 
 ## Getting a token
 
@@ -202,6 +248,7 @@ It is local. Nothing uploads it. Tokens are redacted on the way in.
 | `~/.local/state/wikilean/journal.jsonl` | every round and request |
 | `~/.local/state/wikilean/state.json` | the cursor, and what has been judged |
 | `~/.cache/wikilean/index.json` | the article index, re-read hourly |
+| `~/.local/share/wikilean/` | the pipeline `wikilean start` sets up: `WikiLean/`, `venv/`, `work/` |
 
 `config.json` is plain JSON; every field has a working default.
 
@@ -216,9 +263,14 @@ It is local. Nothing uploads it. Tokens are redacted on the way in.
   "locate_enabled": false,
   "locate_checkout": "",
   "locate_workdir": "",
+  "locate_python": "",
   "locate_keep_anthropic_env": false
 }
 ```
+
+`locate_python` is the interpreter the locate unit runs `run_package.py`
+with; `wikilean start` sets it to its venv's, and puts that venv first on the
+steps' PATH as activating it would. Empty means the `python3` on PATH.
 
 `interval` has a five-second floor, whatever the file says: a round is a paid
 model call and usually a write, and your account may make 30 writes a minute.
@@ -304,8 +356,8 @@ directory, so stages you run by hand are kept apart as well. A `locate_workdir`
 on a filesystem that cannot lock files (some SMB and NFS mounts) is refused
 with a message that says so; use a local disk.
 
-Before it claims anything, the unit asks the checkout whether `python3` is an
-interpreter `--stage results` accepts (CPython 3.12.13 or a later 3.12), so it
+Before it claims anything, the unit asks the checkout whether its Python
+(`locate_python`, or else `python3`) is an interpreter `--stage results` accepts (CPython 3.12.13 or a later 3.12), so it
 does not pay for a run whose set it could not send. It also runs `git fetch
 origin main` (which moves only `origin/main`, never your branches or working
 tree) and checks that your `HEAD` is on `origin/main`, because the package's
@@ -315,8 +367,11 @@ than a week ago (by its reflog, or failing that its tip's commit date). git runs
 with `GIT_TERMINAL_PROMPT=0` and SSH in batch mode, so a fetch never waits for a
 password or passphrase.
 
-**Not covered yet:** platforms other than macOS. The pinned client boundary
-has native evidence on macOS only; see docs/CONTRIBUTE-MAC-CHECKS.md.
+**Platforms:** macOS and Linux. On Linux, `wikilean start`'s whole set-up, the
+dry run and a real round as far as the claims API were run on 2026-12-10; the
+paid run itself, and the pinned client boundary it relies on, have native
+evidence on macOS only (docs/CONTRIBUTE-MAC-CHECKS.md). Not Windows; WSL is
+Linux.
 
 ## Development
 
@@ -326,9 +381,11 @@ python3.12 tests/test_token.py
 python3.12 tests/test_model_boundary.py
 python3.12 tests/test_round.py
 python3.12 tests/test_locate_and_cli.py
+python3.12 tests/test_start.py
+shellcheck install.sh
 ```
 
-All four are standard-library `unittest`, run by `scripts/ci-python.sh`, and
+All five are standard-library `unittest`, run by `scripts/ci-python.sh`, and
 offline: the site is a loopback `http.server` and `claude` is a stub script
 that calls nothing and fails loudly if it is handed a credential.
 
