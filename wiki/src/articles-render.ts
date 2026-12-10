@@ -58,12 +58,12 @@ import {
 import type { MergedArticle, MergedBundle, MergedLocation } from "./articles-overlay.js";
 
 // Asset versions: bump with any change to site/assets/articles.{css,js}.
-export const ARTICLES_CSS = "/assets/articles.css?v=23";
+export const ARTICLES_CSS = "/assets/articles.css?v=24";
 export const ARTICLES_JS = "/assets/articles.js?v=16";
 // The article reader (articlesReaderPage) and the view switch on its card list: bump with any
 // change to site/assets/articles-reader.{css,js}.
 export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=22";
-export const ARTICLES_READER_JS = "/assets/articles-reader.js?v=18";
+export const ARTICLES_READER_JS = "/assets/articles-reader.js?v=20";
 // The shared layer (the restyle of 2026-11-19): the token set, the one site header and
 // the status token. home.ts and pages.ts pin the same version.
 const STYLE_CSS = "/assets/style.css?v=13";
@@ -1717,8 +1717,8 @@ export function pageNeedsTurnstile(overlay: OverlayView | null | undefined): boo
 }
 
 // A location card is quiet, as the Formal Companions viewer's are: a head with the relation in
-// one muted word when the link is not exact (nothing when it is) and the source and LitGraph
-// links on the right; the declaration's name; its Lean signature when the store has one
+// one muted word when the link is not exact (nothing when it is), a proof status that is a
+// warning (statement only, wanted, axiom-dependent), and the source and LitGraph links on the right; the declaration's name; its Lean signature when the store has one
 // (build_store --signatures). Everything else it used to show (library, module and lines,
 // commit, proof status, the convention note, who in the community touched it, and its
 // provenance) is its passage's "More detail", which the stylesheet shows in the card itself, so
@@ -1747,18 +1747,22 @@ function locationCard(m: MergedLocation, ctx: CardContext, passageKey = ""): str
     graph ? `<a class="articles-litgraph" href="${attr(graph)}" rel="noopener">LitGraph<span aria-hidden="true"> ↗</span>` +
       `<span class="articles-sr"> (opens ${text(declarationName)} in LitGraph)</span></a>` : "",
   ].filter(Boolean).join("");
+  const proofBadge = `<span class="articles-ps${proof.alert ? " is-alert" : ""}" data-proof="${attr(loc.proof_status)}" title="${attr(capital(proof.phrase))}">${text(proof.label)}</span>`;
+  // An unfinished or axiom-dependent proof is a warning, not a detail: it stays in the head, in
+  // view with More detail closed, and the detail's facts line does not say it again.
+  const alertInHead = proof.alert && !community;
   const words = [
     loc.relation !== "exactMatch" ? relationWord(loc.relation) : "",
     overlayWord(m),
+    alertInHead ? proofBadge : "",
   ].filter(Boolean).join(" ");
   // The library by name, its repository in the title, as its chip had it.
   const library = `<span class="articles-lib-name" title="${attr(`${info.name} · ${info.repo}`)}">${text(info.name)}</span>`;
   const facts = community
     ? `<p class="articles-module">${library} · no module or line: an editor named the declaration, not a place in the source.</p>`
     : `<p class="articles-module">${library} · ${text(loc.module)} · ${text(lines)} · ` +
-      `commit <code class="articles-commit" title="${attr(`commit ${loc.commit}`)}">${text(short)}</code> · ` +
-      `<span class="articles-ps${proof.alert ? " is-alert" : ""}" data-proof="${attr(loc.proof_status)}" title="${attr(capital(proof.phrase))}">${text(proof.label)}</span>` +
-      `${src ? "" : " · no source link"}</p>`;
+      `commit <code class="articles-commit" title="${attr(`commit ${loc.commit}`)}">${text(short)}</code>` +
+      `${alertInHead ? "" : ` · ${proofBadge}`}${src ? "" : " · no source link"}</p>`;
   const detail = `<div class="articles-card-detail">${facts}` +
     `${overlayLine(m)}${loc.note ? `<p class="articles-note"><span class="articles-k">${text(NOTE_LABEL[loc.relation] ?? "Note")}:</span> ${text(loc.note)}</p>` : ""}` +
     `${community ? "" : provList(locationProvenance(loc, ctx))}</div>`;
@@ -2008,8 +2012,13 @@ function passageBlock(passage: ArticlesPassage, article: ArticlesArticle, ctx: C
     section ? `<span class="articles-section">${text(section)}</span>` : "",
     standing ? `<span class="articles-standing">${text(standing)}</span>` : "",
   ].filter(Boolean).join(" · ");
-  parts.push(`<div class="articles-p-head"><h3 class="articles-p-h"${panel ? ` id="atlr-pp-h-${hex}" tabindex="-1"` : ""}>${text(capital(passage.kind))}</h3>` +
-    `<p class="articles-p-meta"${panel ? ` id="atlr-pp-m-${hex}"` : ""}>${meta}</p></div>`);
+  // The heading is the passage's kind, never empty (a store's empty kind reads "Passage"). In
+  // the panel its section is named by the heading and the line together; in the card list,
+  // where a screen reader's list of headings would otherwise be "Theorem", "Theorem", …, the
+  // heading itself is.
+  const kind = capital(String(passage.kind ?? "").trim()) || "Passage";
+  parts.push(`<div class="articles-p-head"><h3 class="articles-p-h"${panel ? ` id="atlr-pp-h-${hex}" tabindex="-1"` : ` id="p-h-${hex}" aria-labelledby="p-h-${hex} p-m-${hex}"`}>${text(kind)}</h3>` +
+    `<p class="articles-p-meta" id="${panel ? "atlr-pp-m" : "p-m"}-${hex}">${meta}</p></div>`);
   // The merged status is labelled as merged, and the published one is said
   // beside it, so a reader always knows which they are looking at (§2.8). It stays in view.
   if (status !== sealedStatus) {

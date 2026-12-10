@@ -528,3 +528,9 @@
   .articles-overlay-line, .articles-tag-msg { color: var(--ink); }
   .articles-bundle[data-counts="false"], .articles-bundle.is-removed { opacity: 1; }
 }
+/* Forced colours paint every bar segment Canvas, so the bar says nothing: the row's counts
+   are shown as text under it, in the flow, instead of on hover or focus. */
+@media (forced-colors: active) {
+  .articles-list .articles-cov-line { flex-wrap: wrap; }
+  .articles-list .articles-cov-tip { display: block; position: static; flex-basis: 100%; margin: 0; padding: 0; border: 0; box-shadow: none; }
+}

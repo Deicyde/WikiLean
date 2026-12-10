@@ -132,10 +132,16 @@ test("a survived coverage claim names its parts under 'Formalized by 2 parts tog
 // its standing, with real dots between them, read as they are seen (2026-12-09).
 test("a passage's title is its kind, and its one line says its status, section and standing", async ({ page }) => {
   await page.goto(WIDGET);
-  await expect(page.locator("#p-91aa02de h3")).toHaveAccessibleName("Definition");
   await expect(page.locator("#p-91aa02de .articles-p-meta")).toHaveText("∅Not formalized · Definitions · main statement");
   await expect(page.locator("#p-3fa91c07 .articles-p-meta")).toHaveText("✓Formalized · Statement · subject of the article");
-  await expect(page.getByRole("heading", { level: 3, name: "Theorem" })).toHaveCount(2);
+  // The heading is named by its kind and its line together (fix pass 4, nit 5), as the panel's
+  // section is, so a list of headings tells the passages apart; the status's glyph is not read.
+  await expect(page.locator("#p-91aa02de h3")).toHaveAccessibleName("Definition Not formalized · § Definitions · main statement");
+  await expect(page.locator("#p-3fa91c07 h3")).toHaveAccessibleName("Theorem Formalized · § Statement · subject of the article");
+  await expect(page.locator("#p-91aa02de")).toMatchAriaSnapshot(`
+    - heading "Definition Not formalized · § Definitions · main statement" [level=3]
+  `);
+  await expect(page.getByRole("heading", { level: 3, name: /^Theorem / })).toHaveCount(2);
   // The status is in words; its colour is the bar's, never alone.
   await expect(page.locator("#p-91aa02de .articles-p-head")).toHaveCSS("border-left-style", "double");
   await expect(page.locator("#p-3fa91c07 .articles-p-head")).toHaveCSS("border-left-style", "solid");
@@ -343,6 +349,34 @@ test("a row's counts show in words on keyboard focus and on a tap, not only on h
   await row.locator("td.articles-cov").evaluate((node) => (node as unknown as { focus(): void }).focus());
   await expect(tip).toBeVisible();
 });
+
+// Fix pass 4, defect 3: forced colours (Windows High Contrast) paint every segment Canvas, so
+// the bar alone says nothing; there each row's counts are text under the bar, with no hover,
+// and a phone's row still fits the screen.
+for (const width of [1440, 390]) {
+  test(`under forced colours a row's counts are text under its bar at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.emulateMedia({ forcedColors: "active" });
+    await page.goto("/articles");
+    expect(await page.evaluate("matchMedia('(forced-colors: active)').matches")).toBe(true);
+    const row = page.locator("#articles-list tbody tr").filter({ hasText: "Widget lemma" });
+    const tip = row.locator(".articles-cov-tip");
+    await page.mouse.move(0, 0);
+    await expect(tip).toBeVisible();
+    await expect(tip).toHaveText("1 formalized · 1 statement only · 1 not formalized");
+    await expect(tip).toHaveCSS("position", "static");
+    // Every row's tip is shown, and it sits under the bar inside the row, not over the next one.
+    const tips = page.locator("#articles-list tbody .articles-cov-tip");
+    expect(await tips.count()).toBeGreaterThan(1);
+    for (let i = 0; i < await tips.count(); i++) await expect(tips.nth(i)).toBeVisible();
+    const box = await tip.boundingBox();
+    const bar = await row.locator(".articles-bar").boundingBox();
+    const cell = await row.locator("td.articles-cov").boundingBox();
+    expect(box!.y).toBeGreaterThanOrEqual(bar!.y + bar!.height - 1);
+    expect(box!.y + box!.height).toBeLessThanOrEqual(cell!.y + cell!.height + 1);
+    expect(await page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")).toBeLessThanOrEqual(0);
+  });
+}
 
 // On a phone (600px or narrower) the list is two columns, the name and the bar: the Passages
 // and Libraries figures are one muted line under the name, so a row fits with no sideways
@@ -802,6 +836,43 @@ test.describe("the article reader", () => {
     await expect(page.locator("#atlr-h-index")).toHaveText("Definitions");
   });
 
+  // Fix pass 4, defect 1: a heading id that is not ASCII (Wikipedia's often are) is percent-encoded
+  // in location.hash and not in the id, so the two are compared decoded. Compared as written they
+  // never matched, and the address was rewritten on every frame of a scroll through the section.
+  const MOBIUS = "Möbius_gizmos_and_their_frames";
+  test("a heading id that is not ASCII names the section in the address", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(GIZMO);
+    await scrollToHeading(page, MOBIUS);
+    await expect(page.locator("#atlr-h-index")).toHaveText("Möbius gizmos and their frames");
+    await expect(page).toHaveURL(new RegExp(`${GIZMO}#${encodeURIComponent(MOBIUS)}$`));
+    expect(await page.evaluate("decodeURIComponent(location.hash)")).toBe(`#${MOBIUS}`);
+    // Back in an ASCII section, the address follows as before.
+    await scrollToHeading(page, "History");
+    await expect(page).toHaveURL(new RegExp(`${GIZMO}#History$`));
+  });
+
+  test("scrolling within a section whose heading id is not ASCII writes the address once", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.addInitScript(`(() => {
+      const replace = history.replaceState.bind(history);
+      window.__e2eReplace = 0;
+      history.replaceState = (...args) => { window.__e2eReplace += 1; return replace(...args); };
+    })()`);
+    await page.goto(GIZMO);
+    await scrollToHeading(page, MOBIUS);
+    await expect(page).toHaveURL(new RegExp(`${GIZMO}#${encodeURIComponent(MOBIUS)}$`));
+    const start = (await page.evaluate("window.scrollY")) as number;
+    for (let i = 0; i < 6; i++) {
+      await wheelTick(page, 40);
+      // Two frames: the scroll's own, and the one followReader runs in.
+      await page.evaluate("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))");
+    }
+    expect((await page.evaluate("window.scrollY")) as number).toBeGreaterThan(start);
+    await expect(page.locator("#atlr-h-index")).toHaveText("Möbius gizmos and their frames");
+    expect(await page.evaluate("window.__e2eReplace")).toBeLessThanOrEqual(1);
+  });
+
   test("the full list is one press away and remembered, and a passage goes back to the section in view", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(GIZMO);
@@ -939,6 +1010,21 @@ test.describe("the article reader", () => {
     await expect(page.locator('#atlr-article mark.atl[data-p="7a07c0de"]')).toBeInViewport();
     await back.click();
     await expect(page.locator("#atlr-h-index")).toHaveText("Properties");
+    // Fix pass 4, defect 2: a selected passage the reader scrolls away from leaves the back link
+    // naming the section in view, so the count names its own section, and comes back to the
+    // count alone when the passage is in view again.
+    await page.locator('#atlr-article mark.atl[data-p="7a01c0de"]').click();
+    await expectStepper(page, "1 of 2", "1 of 2 in Lead");
+    await scrollToHeading(page, "Properties");
+    await expect(back).toHaveText("← Properties");
+    await expectStepper(page, "Lead · 1 of 2");
+    await expect(pos.locator(".atlr-pos-sec")).toHaveAttribute("title", "Lead");
+    await expect(pos.locator(".articles-sr")).toHaveCount(0);
+    await wheelTick(page, -1);
+    await page.evaluate("window.scrollTo(0, 0)");
+    await expect(back).toHaveText("← Lead");
+    await expectStepper(page, "1 of 2", "1 of 2 in Lead");
+    await back.click();
     // With the full list on, the strip still counts within the section.
     await page.locator("#atlr-scope").click();
     await page.locator('a.atlr-row[data-p="7a04c0de"]').click();
@@ -950,6 +1036,29 @@ test.describe("the article reader", () => {
     await page.locator("#atlr-next").click();
     await expectStepper(page, "Properties · 1 of 3");
     await expect(back).toHaveText("← All passages");
+  });
+
+  // Fix pass 4 (a gap CHECK3's mutation run found): selecting a passage makes its section the
+  // section in view at once, so the back link and the count name it from the first frame. The
+  // layout pass (debounced, 100 ms) would correct it later for a passage on screen, so the strip
+  // is read in the same task as the click; a passage the glide has not reached yet has no later
+  // correction until it arrives.
+  test("a passage selected below the reading line is in its own section at once", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(GIZMO);
+    await page.evaluate(`(() => { const h = document.getElementById("Definitions"); window.scrollTo(0, h.getBoundingClientRect().top + window.scrollY - 650); })()`);
+    await page.evaluate("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))");
+    await expect(page.locator("#atlr-h-index")).toHaveText("Lead");
+    await expect(page.locator('#atlr-article mark.atl[data-p="7a03c0de"]')).toBeInViewport();
+    const strip = await page.evaluate(`(() => {
+      document.querySelector('#atlr-article mark.atl[data-p="7a03c0de"]').click();
+      const pos = document.getElementById("atlr-pos");
+      return { back: document.getElementById("atlr-back").textContent, count: pos.querySelector(".atlr-pos-n").textContent,
+        named: pos.querySelectorAll(".atlr-pos-sec").length, heard: pos.textContent };
+    })()`);
+    expect(strip).toEqual({ back: "← Definitions", count: "1 of 2", named: 0, heard: "1 of 2 in Definitions" });
+    await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-7a03c0de");
+    await expectStepper(page, "1 of 2", "1 of 2 in Definitions");
   });
 
   // Fix pass 3: with only the count in the stepper, a long section name in the back link gives
@@ -1122,7 +1231,7 @@ test.describe("the article reader", () => {
 
   // "More detail" (2026-12-09) holds everything the card used to show and no longer does: the
   // status sentence, the absence's search, and in each card its library, module, lines,
-  // commit, proof status, note and provenance, beside its declaration. It stays open from
+  // commit, proof status (unless it is a warning), note and provenance, beside its declaration. It stays open from
   // passage to passage, as the viewer's does.
   test("More detail holds each fact the card moved out of view, beside its declaration, and stays open", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -1169,9 +1278,16 @@ test.describe("the article reader", () => {
     await page.goto(`${WIDGET}?view=cards`);
     const item = page.locator("#p-5b0e44a1");
     await expect(item.locator(".articles-prominence")).toBeHidden();
+    // An unfinished proof is a warning, not a detail (fix pass 4, nit 4): it is in the card's
+    // head with More detail closed, and the facts line does not say it again.
+    const alert = item.locator(".articles-card-head .articles-ps.is-alert");
+    await expect(alert).toBeVisible();
+    await expect(alert).toHaveText("statement only");
+    await expect(alert).toHaveAttribute("title", "Statement only: the proof is not finished");
     await item.locator(".articles-detail > summary").click();
     await expect(item.locator(".articles-prominence")).toHaveText("A supporting passage of the article.");
-    await expect(item.locator(".articles-module")).toHaveText(/^TauCeti · TauCeti\.Widget\.Bounds · lines 41–57 · commit 7a3642b · statement only$/);
+    await expect(item.locator(".articles-module")).toHaveText(/^TauCeti · TauCeti\.Widget\.Bounds · lines 41–57 · commit 7a3642b$/);
+    await expect(item.locator(".articles-ps")).toHaveCount(1);
   });
 
   test("with a passage selected, the keyboard moves from its title through its card in reading order", async ({ page }) => {
@@ -1657,6 +1773,25 @@ test.describe("the article reader", () => {
       await expect(row.getByRole("button", { name: "Confirm" })).toHaveAttribute("aria-pressed", "false");
     }
     for (const card of await signedIn.locator(".articles-card").all()) await expect(card.getByRole("button")).toHaveCount(0);
+  });
+
+  // Fix pass 4 (a gap CHECK3's mutation run found): the server writes each passage's sign-in link
+  // with its own #p-… already, so the card list, which the reader's script never rewrites, and
+  // a reader with no script come back to the passage too: to the reader's page, which opens on
+  // it. Signed out, in the card list.
+  test("the card list's sign-in link comes back to its own passage", async ({ page }) => {
+    await page.goto(`${WIDGET}?view=cards`);
+    const passages = page.locator("#articles-article li.articles-passage, ol.articles-passages > li.articles-passage");
+    const count = await passages.count();
+    expect(count).toBeGreaterThan(1);
+    for (let i = 0; i < count; i++) {
+      const item = passages.nth(i);
+      const id = (await item.getAttribute("id"))!;
+      expect(id).toMatch(/^p-[0-9a-f]{8}$/);
+      const ask = item.locator("a.articles-fb-signin");
+      await expect(ask).toHaveCount(1);
+      await expect(ask).toHaveAttribute("href", `/login?returnTo=${encodeURIComponent(`${WIDGET}#${id}`)}`);
+    }
   });
 
   test("a signed-in reader confirms a location from the panel", async ({ page }) => {

@@ -550,6 +550,8 @@ ${p("7a06c0de")}
 ${p("7a07c0de")}
 <h2 id="History">History</h2>
 ${filler(8)}
+<h2 id="Möbius_gizmos_and_their_frames">Möbius gizmos and their frames</h2>
+${filler(8)}
 <h2 id="Generalizations">Generalizations</h2>
 ${p("7a08c0de")}
 <h2 id="References">References</h2>

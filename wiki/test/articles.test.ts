@@ -339,7 +339,7 @@ describe("articles pages with the fixture store", () => {
     }
     expect(html).toContain('<a class="wl-navlink" href="/articles" aria-current="page">Articles</a>');
     expect(html).toContain('<script src="/assets/articles.js?v=16"></script>');
-    expect(html).toContain('<link rel="stylesheet" href="/assets/articles.css?v=23">');
+    expect(html).toContain('<link rel="stylesheet" href="/assets/articles.css?v=24">');
     expect(html).not.toMatch(/\son[a-z]+=/i); // no inline event handlers
     expect(html).not.toMatch(/\bAI\b|pipeline/); // no generic label anywhere a reader sees
   });
@@ -744,13 +744,14 @@ describe("articles pages with the fixture store", () => {
     expect(html.indexOf('id="articles-counts"')).toBeLessThan(html.indexOf('class="articles-chips articles-key"'));
     expect(html.indexOf('class="articles-chips articles-key"')).toBeLessThan(html.indexOf('id="articles-h-passages"'));
     // One h3 per passage with a status: the conjecture has none, so it is set aside until read.
-    expect(html.match(/<h3 class="articles-p-h">/g)).toHaveLength(3);
+    expect(html.match(/<h3 class="articles-p-h" id="p-h-[0-9a-f]{8}"/g)).toHaveLength(3);
     expect(html).not.toContain('id="p-0c4d77b1"');
     // A passage's title is its kind; the one muted line under it says its status in words,
     // its section and, for the article's subject, that it is (2026-12-09). Real dots separate
     // them, so the line reads as it looks. The block's class marks the subject too, and a
     // "Subject" row in the About fold links it.
-    expect(html).toContain('<div class="articles-p-head"><h3 class="articles-p-h">Theorem</h3><p class="articles-p-meta">' +
+    expect(html).toContain('<div class="articles-p-head"><h3 class="articles-p-h" id="p-h-3fa91c07" aria-labelledby="p-h-3fa91c07 p-m-3fa91c07">Theorem</h3>' +
+      '<p class="articles-p-meta" id="p-m-3fa91c07">' +
       '<span class="articles-p-st" data-status="formalized"><span class="articles-ico" aria-hidden="true">✓</span>Formalized</span> · ' +
       '<span class="articles-section">Statement</span> · <span class="articles-standing">subject of the article</span></p></div>');
     expect(html).toContain('<li class="articles-passage is-subject" id="p-3fa91c07" data-status="formalized" data-prominence="subject"');
@@ -759,7 +760,8 @@ describe("articles pages with the fixture store", () => {
     // The record's prominence reads in plain words ("central" is the store's token, not a
     // word a reader meets); the token itself stays in data-prominence. A supporting passage
     // says so only in its More detail.
-    expect(html).toContain('<h3 class="articles-p-h">Definition</h3><p class="articles-p-meta"><span class="articles-p-st" data-status="not_formalized">' +
+    expect(html).toContain('<h3 class="articles-p-h" id="p-h-91aa02de" aria-labelledby="p-h-91aa02de p-m-91aa02de">Definition</h3>' +
+      '<p class="articles-p-meta" id="p-m-91aa02de"><span class="articles-p-st" data-status="not_formalized">' +
       '<span class="articles-ico" aria-hidden="true">∅</span>Not formalized</span> · <span class="articles-section">Definitions</span> · ' +
       '<span class="articles-standing">main statement</span></p>');
     expect(html).toContain('<p class="articles-prominence">A supporting passage of the article.</p>');
@@ -925,10 +927,48 @@ describe("articles pages with the fixture store", () => {
     expect(html).not.toContain(`decl:Mathlib:Widget.foo'`);
   });
 
+  // Fix pass 4, nit 5: in the card list a passage's heading is named by its kind and its line
+  // together, as the panel's section is, so a screen reader's list of headings says which
+  // theorem each is, not "Theorem" again. The two ids are the passage's own and unique.
+  it("names each card-list heading by its kind and its line, with unique ids", async () => {
+    const h = bound();
+    const html = await (await get(h.env, WIDGET_PATH)).text();
+    const heads = [...html.matchAll(/<h3 class="articles-p-h" id="p-h-([0-9a-f]{8})" aria-labelledby="p-h-\1 p-m-\1">[^<]+<\/h3><p class="articles-p-meta" id="p-m-\1">/g)];
+    expect(heads.map((m) => m[1])).toEqual(["3fa91c07", "5b0e44a1", "91aa02de"]);
+    expect(html.match(/<h3 class="articles-p-h"/g)).toHaveLength(heads.length);
+    for (const [, hex] of heads) {
+      expect(html.match(new RegExp(`id="p-h-${hex}"`, "g"))).toHaveLength(1);
+      expect(html.match(new RegExp(`id="p-m-${hex}"`, "g"))).toHaveLength(1);
+    }
+  });
+
+  // Fix pass 4, nit 6: a heading is never empty. The builder refuses an empty kind, but the
+  // renderer does not rely on it: an empty or blank one reads "Passage", in the card list and
+  // in the reader's panel, which focuses that heading on select.
+  it("an empty kind renders the heading Passage, in the card list and the panel", async () => {
+    for (const kind of ["", "   "]) {
+      for (const reader of [false, true]) {
+        const h = setup();
+        const files = reader ? articlesReaderFiles() : articlesFixtureFiles();
+        const key = `articles/v1/articles/${WIDGET_PAGEID}.json`;
+        const article = JSON.parse(files.get(key)!);
+        const passage = article.passages.find((p: { item: string }) => p.item.endsWith("#3fa91c07"));
+        passage.kind = kind;
+        files.set(key, JSON.stringify(article));
+        bindArticles(h.env, files);
+        const html = await (await get(h.env, WIDGET_PATH)).text();
+        const id = reader ? "atlr-pp-h-3fa91c07" : "p-h-3fa91c07";
+        expect(html, `${JSON.stringify(kind)} reader ${reader}`).toMatch(new RegExp(`<h3 class="articles-p-h" id="${id}"[^>]*>Passage</h3>`));
+        expect(html, `${JSON.stringify(kind)} reader ${reader}`).not.toMatch(/<h3 class="articles-p-h"[^>]*>\s*<\/h3>/);
+      }
+    }
+  });
+
   it("a lead passage (section []) that is the article's subject renders without a section", async () => {
     const h = bound();
     const html = await (await get(h.env, `/articles/${GADGET_PAGEID}/Gadget_(mathematics)`)).text();
-    expect(html).toContain('<h3 class="articles-p-h">Definition</h3><p class="articles-p-meta"><span class="articles-p-st" data-status="formalized">' +
+    expect(html).toContain('<h3 class="articles-p-h" id="p-h-7d2c9e10" aria-labelledby="p-h-7d2c9e10 p-m-7d2c9e10">Definition</h3>' +
+      '<p class="articles-p-meta" id="p-m-7d2c9e10"><span class="articles-p-st" data-status="formalized">' +
       '<span class="articles-ico" aria-hidden="true">✓</span>Formalized</span> · <span class="articles-standing">subject of the article</span></p>');
     const lead = html.slice(html.indexOf('id="p-7d2c9e10"'), html.indexOf('<li class="articles-passage', html.indexOf('id="p-7d2c9e10"')));
     expect(lead.length).toBeGreaterThan(0);
@@ -1009,6 +1049,41 @@ describe("articles pages with the fixture store", () => {
         '<p class="articles-why">FormalFrontier · WidgetTheory states this up to a convention difference (proved).</p>');
       expect(html, `basis ${withBasis}`).not.toContain('<p class="articles-why">Mathlib');
     }
+  });
+
+  // Fix pass 4, nit 4: More detail is closed by default, so a proof status that is a warning
+  // (statement only, wanted, axiom-dependent, or one the renderer does not know) stays in the
+  // card's head, where it is seen; a quiet one (proved, a definition) stays in the detail.
+  it("keeps an alert proof status in the card's head, outside More detail, and says it once", async () => {
+    const cardOf = (html: string, decl: string) => {
+      const at = html.indexOf(decl, html.indexOf('id="articles-h-passages"'));
+      const start = html.lastIndexOf('<article class="articles-card', at);
+      return html.slice(start, html.indexOf("</article>", at));
+    };
+    for (const status of ["statement_only", "wanted", "axiom_dependent", "some_new_status"]) {
+      const h = setup();
+      const files = articlesFixtureFiles();
+      const article = JSON.parse(files.get(`articles/v1/articles/${WIDGET_PAGEID}.json`)!);
+      const loc = article.passages[0].locations[0];
+      loc.proof_status = status;
+      files.set(`articles/v1/articles/${WIDGET_PAGEID}.json`, JSON.stringify(article));
+      bindArticles(h.env, files);
+      const html = await (await get(h.env, WIDGET_PATH)).text();
+      const card = cardOf(html, `data-proof="${status}"`);
+      const head = card.slice(card.indexOf('<div class="articles-card-head">'), card.indexOf('<p class="articles-decl-line">'));
+      const detail = card.slice(card.indexOf('<div class="articles-card-detail">'));
+      expect(head, status).toMatch(new RegExp(`<span class="articles-card-words">.*<span class="articles-ps is-alert" data-proof="${status}" title="[^"]+">[^<]+</span></span>`));
+      expect(detail, status).not.toContain("articles-ps");
+      expect(card.match(/class="articles-ps/g), status).toHaveLength(1);
+    }
+    // A proved location keeps its status in the detail's facts line, and its head says nothing of it.
+    const h = setup();
+    bindArticles(h.env, articlesFixtureFiles());
+    const html = await (await get(h.env, WIDGET_PATH)).text();
+    const proved = cardOf(html, 'data-proof="proved"');
+    expect(proved.slice(0, proved.indexOf('<p class="articles-decl-line">'))).not.toContain("articles-ps");
+    expect(proved.slice(proved.indexOf('<div class="articles-card-detail">')))
+      .toContain('</code> · <span class="articles-ps" data-proof="proved" title="Proved">proved</span>');
   });
 
   it("store numbers reach the HTML only as integers", async () => {
@@ -2521,7 +2596,7 @@ describe("articles security headers and CSP", () => {
     expect(start).toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(start);
     const box = loads(article.slice(start, end));
-    expect(box.urls).toEqual(["/assets/articles.css?v=23"]);
+    expect(box.urls).toEqual(["/assets/articles.css?v=24"]);
     expect(box.embeds).toEqual([]);
     expect(box.handlers).toEqual([]);
   });
@@ -3584,8 +3659,12 @@ describe("the article reader", () => {
     expect(html).toContain(`<link rel="stylesheet" href="${ARTICLES_CSS}">`);
     const js = readFileSync(new URL("../../site/assets/articles-reader.js", import.meta.url), "utf8");
     expect(js).toContain('el("span", "atlr-pos-n", ');
-    expect(js).toContain('if (current && !listAll && sec) pos.appendChild(el("span", "articles-sr", " in " + name));');
-    expect(js).toContain("var named = !!current && (listAll || !sec);");
+    // Fix pass 4: the count also names its section when the back link names another (the
+    // reader scrolled away from the selected passage), and the list's redraw redraws the strip.
+    expect(js).toContain('if (current && !named) pos.appendChild(el("span", "articles-sr", " in " + name));');
+    expect(js).toContain("var named = !!current && (listAll || !sec || sec !== inView);");
+    expect(js).toContain("    backBtn.textContent = backWords();\n    // A selected passage scrolled out of view");
+    expect(js).toContain("    if (current) updateStepper();\n");
     expect(js).toContain('pos.parentNode.classList.toggle("is-named", named);');
     // Only a stepper that names its section may shrink; the count alone keeps its width.
     const css = readFileSync(new URL("../../site/assets/articles-reader.css", import.meta.url), "utf8");
@@ -3756,7 +3835,7 @@ describe("the article reader", () => {
     const scripts = [...html.matchAll(/<script\b[^>]*\ssrc="([^"]*)"/g)].map((m) => m[1]);
     expect(scripts).toEqual([ARTICLES_JS, ARTICLES_READER_JS]);
     const sheets = [...html.matchAll(/<link\b[^>]*\srel="stylesheet"[^>]*\shref="([^"]*)"/g)].map((m) => m[1]);
-    expect(sheets).toEqual(["/assets/style.css?v=13", "/assets/articles.css?v=23", ARTICLES_READER_CSS]);
+    expect(sheets).toEqual(["/assets/style.css?v=13", "/assets/articles.css?v=24", ARTICLES_READER_CSS]);
     expect([...html.matchAll(/<[a-z][^>]*\s(on[a-z]+)\s*=/gi)]).toEqual([]);
     const js = readFileSync(new URL("../../site/assets/articles-reader.js", import.meta.url), "utf8");
     const css = readFileSync(new URL("../../site/assets/articles-reader.css", import.meta.url), "utf8");
