@@ -60,26 +60,14 @@
   // articles-render.ts writes its own STATUS table on <body data-wl-status>
   // (STATUS_DATA): one definition of every glyph and word, shared by the HTML and by this
   // script, so a row this script rebuilds cannot name a status differently from the row
-  // the server sent. A page without the attribute (an old cached one) loses the glyphs,
-  // never the words: nothing here keeps a second copy of the vocabulary to drift from it.
+  // the server sent. A page without the attribute (an old cached one) falls back to the
+  // status keys as words: nothing here keeps a second copy of the vocabulary to drift from it.
   var STATUS = (function () {
     try { return JSON.parse((document.body && document.body.getAttribute("data-wl-status")) || "{}") || {}; }
     catch (e) { return {}; }
   })();
-  function statusIcon(s) {
-    return STATUS[s] && typeof STATUS[s].icon === "string" ? STATUS[s].icon : "";
-  }
   function statusPlural(s) {
     return STATUS[s] && STATUS[s].plural ? String(STATUS[s].plural) : String(s).replace(/_/g, " ");
-  }
-  // The 18px status token the server writes beside a count (articles-render.ts tok).
-  function statusTok(s) {
-    var icon = statusIcon(s);
-    if (!icon) return null;
-    var node = el("span", "wl-tok", icon);
-    node.setAttribute("data-status", s);
-    node.setAttribute("aria-hidden", "true");
-    return node;
   }
 
   // ---- article coverage page ----
@@ -602,42 +590,43 @@
       var noun = notChecked ? " checked passage" : " passage";
       STATUSES.forEach(function (s) {
         var n = Number(entry[s]) || 0;
+        // The name gives all four counts, zeros too: no count words sit beside the bar.
+        words.push(n + " " + statusPlural(s));
         if (!n) return;
         var seg = el("span", "articles-seg");
         seg.setAttribute("data-status", s);
         seg.style.width = ((n / total) * 100).toFixed(2) + "%";
         seg.setAttribute("title", n + " " + statusPlural(s));
         bar.appendChild(seg);
-        words.push(n + " " + statusPlural(s));
       });
       bar.setAttribute("role", "img");
-      bar.setAttribute("aria-label", total + noun + (total === 1 ? ": " : "s: ") + words.join(", "));
+      bar.setAttribute("aria-label", total + noun + (total === 1 ? ": " : "s: ") + words.join(", ") +
+        (notChecked ? "; " + notChecked + " " + statusPlural("not_checked") : ""));
       return bar;
     };
-    // Under the bar: the row's counts in words, each with its status token, exactly the
-    // cell the server renders (articles-render.ts covWords) — a status the article has
-    // none of is left out, and "not checked yet" comes last and apart, because nothing
-    // has searched for those statements. Without it a rebuilt row would be a bar and no
-    // words, which is not what the page was sent as.
-    var covWords = function (entry, notChecked) {
-      var words = el("span", "articles-cov-words");
-      var any = false;
-      var add = function (s, n) {
-        var part = el("span", "articles-cov-n");
-        part.setAttribute("data-status", s);
-        var tok = statusTok(s);
-        if (tok) part.appendChild(tok);
-        part.appendChild(el("span", "articles-n", String(n)));
-        part.appendChild(document.createTextNode(" " + statusPlural(s)));
-        words.appendChild(part);
-        any = true;
-      };
+    // Beside the bar: the one figure the server renders (articles-render.ts formalizedShare),
+    // the share of the checked passages that is formalized; none when nothing is checked.
+    var shareFor = function (entry, checked) {
+      if (checked <= 0) return null;
+      var n = Number(entry.formalized) || 0;
+      var pct = el("span", "articles-pct", Math.round((100 * n) / checked) + "%");
+      pct.setAttribute("title", n + " of " + checked + (checked === 1 ? " checked passage" : " checked passages") + " formalized");
+      return pct;
+    };
+    // The row's counts in words, shown on focus, tap or hover (articles-render.ts countsTip):
+    // only the statuses the row has, then the statements waiting; aria-hidden, as the bar's
+    // name says it all.
+    var tipFor = function (entry, notChecked) {
+      var parts = [];
       STATUSES.forEach(function (s) {
         var n = Number(entry[s]) || 0;
-        if (n > 0) add(s, n);
+        if (n) parts.push(n + " " + statusPlural(s));
       });
-      if (notChecked > 0) add("not_checked", notChecked);
-      return any ? words : null;
+      if (notChecked) parts.push(notChecked + " " + statusPlural("not_checked"));
+      if (!parts.length) return null;
+      var tip = el("span", "articles-cov-tip", parts.join(" \u00b7 "));
+      tip.setAttribute("aria-hidden", "true");
+      return tip;
     };
     var rowFor = function (entry) {
       var tr = el("tr");
@@ -662,11 +651,39 @@
       var a = el("a", null, entry.title);
       a.href = "/articles/" + entry.pageid + "/" + encodeURIComponent(titleKey(entry.title).replace(/ /g, "_"));
       th.appendChild(a);
+      // The Passages and Libraries figures as one line under the name, which a phone shows in
+      // place of those two columns (articles-render.ts rowSubline).
+      var sub = el("span", "articles-row-sub");
+      sub.appendChild(document.createTextNode(checked === 0 && notChecked > 0
+        ? notChecked + (notChecked === 1 ? " statement" : " statements")
+        : notChecked > 0 ? checked + " of " + shown + " passages checked"
+          : checked + (checked === 1 ? " passage" : " passages")));
+      var libWords = null;
+      if (ids.length) {
+        libWords = el("span", null, ids.length + (ids.length === 1 ? " library" : " libraries"));
+        libWords.setAttribute("title", ids.map(function (id) {
+          return Object.prototype.hasOwnProperty.call(libraryNames, id) ? libraryNames[id] : id;
+        }).join(", "));
+      } else if (checked === 0 && notChecked > 0) {
+        libWords = document.createTextNode("not searched yet");
+      } else if (checked > 0) {
+        libWords = document.createTextNode("in no library (" + universeLibraries + " searched)");
+      }
+      if (libWords) {
+        sub.appendChild(document.createTextNode(" \u00b7 "));
+        sub.appendChild(libWords);
+      }
+      th.appendChild(sub);
       tr.appendChild(th);
       var cov = el("td", "articles-cov");
-      cov.appendChild(barFor(entry));
-      var words = covWords(entry, notChecked);
-      if (words) cov.appendChild(words);
+      cov.setAttribute("tabindex", "-1");
+      var line = el("div", "articles-cov-line");
+      line.appendChild(barFor(entry));
+      var share = shareFor(entry, checked);
+      if (share) line.appendChild(share);
+      var tip = tipFor(entry, notChecked);
+      if (tip) line.appendChild(tip);
+      cov.appendChild(line);
       tr.appendChild(cov);
       tr.appendChild(el("td", "num", notChecked ? checked + " of " + shown + " checked" : checked));
       var libs = el("td", "num");

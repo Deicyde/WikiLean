@@ -10,6 +10,7 @@ import { migrateLegacyItems } from "../src/native-companion.js";
 import { installBrainFixture } from "../test/helpers/brain-fixture.js";
 import {
   articlesBuiltMixedFiles, articlesBundleFiles, articlesReaderFiles, articlesStatementReaderFiles, bindArticles,
+  longReaderFiles,
 } from "../test/helpers/articles.js";
 import { FORMULA_SLUG, SEED_ANNOTATIONS, WP_FIXTURE, WP_FORMULA_FIXTURE, REVID, setup } from "../test/helpers/fixture.js";
 
@@ -227,8 +228,13 @@ const oauthServer = serve({ fetch: oauthFetch, hostname: HOST, port: OAUTH_PORT 
 // and assets, with the golden store plus the Widget lemma's marked revision
 // (test/helpers/articles.ts articlesReaderFiles), so the main listener keeps the card list.
 const READER_PORT = PORT + 2;
+// It also serves the Gizmo theorem (longReaderFiles), an article long enough for the panel's
+// summary of the section in view to change as it scrolls; it is in no index shard, so /articles
+// on this listener lists the same rows as the golden store.
 const readerEnv: Env = { ...harness.env };
-bindArticles(readerEnv, articlesReaderFiles());
+const readerFiles = articlesReaderFiles();
+for (const [key, value] of longReaderFiles()) readerFiles.set(key, value);
+bindArticles(readerEnv, readerFiles);
 const readerServer = serve({ fetch: (request) => fetch(request, readerEnv), hostname: HOST, port: READER_PORT }, (info) => {
   console.log(`WikiLean articles-reader browser harness listening on http://${HOST}:${info.port}`);
 });

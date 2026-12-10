@@ -464,6 +464,155 @@ export function articlesReaderFiles(opts: { omit?: string[]; html?: string } = {
   return files;
 }
 
+// ---- a longer article, for the reader's "in view" panel -------------------------------------
+//
+// The Widget lemma fits on one screen, so the panel's summary of the section in view never
+// changes as it scrolls. The Gizmo theorem is long enough to: eight passages over four of its
+// six sections (one section has none), each followed by filler prose, and Lean signatures on
+// its located cards. It is served only by the reader listener (e2e/server.ts); the store's own
+// fixtures, and every unit test that reads them, are untouched. Every word is made up.
+
+export const LONG_PAGEID = 1007;
+export const LONG_TITLE = "Gizmo theorem";
+export const LONG_PATH = "/articles/1007/Gizmo_theorem";
+export const LONG_SECTIONS = ["Lead", "Definitions", "Properties", "History", "Generalizations", "References"];
+
+const LIBS: Record<string, { repo: string; commit: string; root: string }> = {
+  mathlib: { repo: MATHLIB_REPO, commit: "bcb35bd682db2d92ab4e8a54f5e183b8a0b6b795", root: "Mathlib" },
+  "ff-widgets": { repo: "https://github.com/FormalFrontier/WidgetTheory", commit: "4b544d8e10e33b0a8606c2eb7150f948885edfb8", root: "WidgetTheory" },
+  tauceti: { repo: "https://github.com/TauCetiProject/TauCeti", commit: "7a3642b093c7f44eff30457ccefb6cee2e1b292e", root: "TauCeti" },
+};
+
+interface LongLoc { decl: string; lib: string; relation: string; proof: string; sig?: string; note?: string }
+interface LongPassage {
+  hex: string; section: string[]; status: string; kind: string; prominence: string; text: string; locs: LongLoc[];
+}
+
+export const LONG_PASSAGES: LongPassage[] = [
+  { hex: "7a01c0de", section: [], status: "formalized", kind: "theorem", prominence: "subject",
+    text: "every gizmo has a unique minimal frame", locs: [
+      { decl: "Gizmo.exists_unique_minimalFrame", lib: "mathlib", relation: "exactMatch", proof: "proved",
+        sig: "theorem Gizmo.exists_unique_minimalFrame {α : Type*} (G : Gizmo α) :\n    ∃! F : Gizmo.Frame α, F.IsMinimal G" },
+      { decl: "WidgetTheory.Gizmo.minimal_frame_unique", lib: "ff-widgets", relation: "closeMatch", proof: "proved",
+        sig: "theorem WidgetTheory.Gizmo.minimal_frame_unique (G : Gizmo) [G.Finite] :\n    ∃! F, IsMinimalFrame G F",
+        note: "Stated for finite gizmos only." }] },
+  { hex: "7a02c0de", section: [], status: "statement_only", kind: "theorem", prominence: "supporting",
+    text: "the frame of a composite gizmo is the meet of the frames of its parts", locs: [
+      { decl: "TauCeti.Gizmo.frame_comp", lib: "tauceti", relation: "exactMatch", proof: "statement_only",
+        sig: "theorem TauCeti.Gizmo.frame_comp {α : Type*} (G H : Gizmo α) :\n    (G.comp H).frame = G.frame ⊓ H.frame" }] },
+  { hex: "7a03c0de", section: ["Definitions"], status: "formalized", kind: "definition", prominence: "central",
+    text: "a gizmo is a set together with a compatible family of frames", locs: [
+      { decl: "Gizmo", lib: "mathlib", relation: "exactMatch", proof: "definition", sig: "structure Gizmo (α : Type*) : Type*" }] },
+  { hex: "7a04c0de", section: ["Definitions"], status: "not_formalized", kind: "definition", prominence: "supporting",
+    text: "a gizmo is tame if each of its frames is finite", locs: [] },
+  { hex: "7a05c0de", section: ["Properties"], status: "formalized", kind: "theorem", prominence: "central",
+    text: "the product of two tame gizmos is tame", locs: [
+      { decl: "Gizmo.IsTame.prod", lib: "mathlib", relation: "exactMatch", proof: "proved",
+        sig: "theorem Gizmo.IsTame.prod {α β : Type*} {G : Gizmo α} {H : Gizmo β} :\n    G.IsTame → H.IsTame → (G.prod H).IsTame" }] },
+  { hex: "7a06c0de", section: ["Properties"], status: "partial", kind: "theorem", prominence: "supporting",
+    text: "every tame gizmo embeds in a free gizmo of the same rank", locs: [
+      { decl: "Gizmo.IsTame.embedding_free", lib: "mathlib", relation: "hasPart", proof: "proved",
+        sig: "theorem Gizmo.IsTame.embedding_free {α : Type*} {G : Gizmo α} (h : G.IsTame) :\n    ∃ F : Gizmo.Free α, Nonempty (G ↪g F)",
+        note: "Gives the embedding but says nothing about the rank." }] },
+  { hex: "7a07c0de", section: ["Properties"], status: "formalized", kind: "theorem", prominence: "supporting",
+    text: "the minimal frame of a gizmo depends only on its finite subgizmos", locs: [
+      { decl: "Gizmo.minimalFrame_eq_iSup_finite", lib: "mathlib", relation: "exactMatch", proof: "proved",
+        sig: "theorem Gizmo.minimalFrame_eq_iSup_finite {α : Type*} (G : Gizmo α) :\n    G.minimalFrame = ⨆ H ∈ G.finiteSubgizmos, H.minimalFrame" }] },
+  { hex: "7a08c0de", section: ["Generalizations"], status: "not_formalized", kind: "theorem", prominence: "supporting",
+    text: "every locally tame gizmo has a unique minimal frame", locs: [] },
+];
+
+// Prose that no passage covers, a few lines of it after each passage, so that each section is
+// taller than a screen and the panel's section changes as the reader scrolls.
+const FILLER = [
+  "Gizmos were first written down as a bookkeeping device for frames, and the name stuck.",
+  "Nothing in this paragraph is a statement the reader links; it is here to take up room.",
+  "A frame can be pictured as a scaffold around the gizmo, and most arguments build one by hand.",
+  "The examples in this section are all small enough to draw on one page of a notebook.",
+];
+const filler = (n: number) => Array.from({ length: n }, (_, i) => `<p>${FILLER[i % FILLER.length]} ${FILLER[(i + 1) % FILLER.length]}</p>`).join("\n");
+
+export function longReaderHtml(): string {
+  const p = (hex: string) => {
+    const passage = LONG_PASSAGES.find((x) => x.hex === hex)!;
+    return `<p>It is a classical fact that ${mark(hex, passage.status, passage.text)}.</p>\n${filler(3)}`;
+  };
+  return `<div class="mw-parser-output">
+${p("7a01c0de")}
+${p("7a02c0de")}
+<p>The name is due to Jones.<sup class="reference" id="cite_ref-1"><a href="#cite_note-1">[1]</a></sup></p>
+<h2 id="Definitions">Definitions</h2>
+${p("7a03c0de")}
+${p("7a04c0de")}
+<h2 id="Properties">Properties</h2>
+${p("7a05c0de")}
+${p("7a06c0de")}
+${p("7a07c0de")}
+<h2 id="History">History</h2>
+${filler(8)}
+<h2 id="Generalizations">Generalizations</h2>
+${p("7a08c0de")}
+<h2 id="References">References</h2>
+<ol class="references"><li id="cite_note-1"><span class="reference-text">B. Jones, <i>Gizmos</i> (2021).</span></li></ol>
+</div>`;
+}
+
+// The Gizmo theorem's view and marked revision, as articlesReaderFiles builds the Widget lemma's.
+export function longReaderFiles(): Map<string, string> {
+  const base = fixtureArticle(WIDGET_PAGEID);
+  const html = longReaderHtml();
+  const byStatus: Record<string, number> = { formalized: 0, statement_only: 0, partial: 0, not_formalized: 0, unresolved: 0 };
+  const byLibrary: Record<string, { complete: number; incomplete: number; locations: number; passages: number; related: number }> = {};
+  let locations = 0;
+  const passages = LONG_PASSAGES.map((x, index) => {
+    byStatus[x.status] += 1;
+    const locs = x.locs.map((loc, rank) => {
+      const lib = LIBS[loc.lib];
+      const module = loc.decl.startsWith(lib.root) ? loc.decl.split(".").slice(0, -1).join(".") : `${lib.root}.Gizmo.Basic`;
+      const line = 40 + 30 * index + 12 * rank;
+      locations += 1;
+      const row = (byLibrary[loc.lib] ??= { complete: 0, incomplete: 0, locations: 0, passages: 0, related: 0 });
+      row.locations += 1;
+      row.passages += 1;
+      row[loc.proof === "statement_only" ? "incomplete" : "complete"] += 1;
+      return {
+        challenge: "survived", commit: lib.commit, confidence: rank === 0 ? "high" : "medium", declaration: loc.decl,
+        end_line: line + 9, library: loc.lib, line, location_key: sha256(`gizmo:${x.hex}:${loc.decl}`), module,
+        note: loc.note ?? null, path: `${module.split(".").join("/")}.lean`, proof_status: loc.proof, rank: rank + 1,
+        relation: loc.relation, repo: lib.repo, statement: false,
+        ...(loc.sig ? { signature: { text: loc.sig } } : {}),
+      };
+    });
+    return {
+      absence: locs.length ? null : {
+        challenge: "survived", libraries: 5, receipt: { candidates: 3, queries: 5, sha256: sha256(`gizmo-receipt:${x.hex}`) },
+        universe: base.universe.id, universe_sha256: base.universe.sha256,
+      },
+      basis: locs.length ? locs[0].location_key : null, coverage: null,
+      id: `enwiki-${LONG_PAGEID}-4004::In-text #${x.hex}`, item: `In-text #${x.hex}`, kind: x.kind, locations: locs,
+      outcome: locs.length ? "located" : "absent", passage_ends_in_suffix: false, prominence: x.prominence,
+      quote: { exact: x.text, prefix: "It is a classical fact that ", suffix: "." }, quote_capped: false,
+      section: x.section, status: x.status,
+      subject_uri: `https://en.wikipedia.org/w/index.php?title=Gizmo_theorem&oldid=4004`, unresolved: null,
+    };
+  });
+  const article = {
+    ...base, pageid: LONG_PAGEID, title: LONG_TITLE, revision: 4004, source_id: `enwiki-${LONG_PAGEID}-4004`,
+    wikidata: "Q99999007", passages,
+    supplements: { signatures: { schema: "wikilean.articles.signatures/1", sha256: "b".repeat(64), corpus_sha256: "c".repeat(64),
+      corpus_built: "2026-10-18T06:14:30Z", universe: base.universe.id } },
+    summary: { ...base.summary, by_status: byStatus, by_library: byLibrary, passages: passages.length, locations, related: 0 },
+    reader: {
+      sha256: createHash("sha256").update(html, "utf8").digest("hex"), bytes: Buffer.byteLength(html, "utf8"),
+      marks: (html.match(/<mark class="atl"/g) ?? []).length, passages: passages.length, unplaced: [],
+    },
+  };
+  return new Map([
+    [`articles/v1/articles/${LONG_PAGEID}.json`, JSON.stringify(article)],
+    [`articles/v1/reader/${LONG_PAGEID}.html`, html],
+  ]);
+}
+
 // ---- the store the Python builder really writes (phase 1's two halves, joined) ---------------
 //
 // Every fixture above is written by hand in this file; this one is the committed golden store
