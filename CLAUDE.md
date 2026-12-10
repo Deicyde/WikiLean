@@ -169,9 +169,14 @@ brain/acquire-wikidata-entities.sh /absolute/private/request-plan.json \
 - `.github/workflows/ci.yml` is validation only: read-only repository permissions, checkout
   credentials disabled, no secrets, no deployments, no production writes, and no token-consuming
   agent calls. Its `required` job aggregates the hermetic `worker` and `python` gates, the
-  loopback-only `browser` gate, the `intake-container` gate (its image build pulls base
-  images and fetches `VALIDATOR_COMMIT` from GitHub; its test stays on loopback) and the
-  `attribution` check of the commit history.
+  loopback-only `browser` gate, the hermetic `intake-container` gate (the intake Worker's
+  unit and pin tests), the `intake-image` gate and the `attribution` check of the commit
+  history. `intake-image` builds the intake image (it pulls base images and fetches
+  `VALIDATOR_COMMIT` from GitHub; its test stays on loopback) and runs only when
+  `intake-image-changes`, a plain `git diff` against the PR base or the pushed-over commit,
+  finds a change under `site/ops/intake-container/`, `.github/intake-validator/`,
+  `.github/workflows/intake-validator.yml` or `ci.yml`, or has no usable base; `required`
+  passes it skipped only when that diff ran and found nothing, and fails it otherwise.
 - The Playwright `browser` job runs on every CI trigger and has been required since PR #72.
   Failures upload `wiki/playwright-report/` and `wiki/test-results/` as `browser-failure-artifacts`
   for 7 days.

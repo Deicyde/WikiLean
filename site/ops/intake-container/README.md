@@ -63,8 +63,11 @@ be byte-identical apart from the two fields naming the job (its agent and its ar
 time). It also checks that the image's `/opt/validator` is exactly the pin's files the
 Dockerfile copies (bar the `__pycache__/` bytecode the build compiles from them) and
 that the container runs as uid 10001. The base URL is required and must be
-`http://127.0.0.1:<port>`; production is refused (`e2e/guard.ts`). CI runs all of it
-(`ci.yml`, job `intake-container`).
+`http://127.0.0.1:<port>`; production is refused (`e2e/guard.ts`). CI (`ci.yml`) runs
+the unit tests on every run (job `intake-container`) and the image build and this test
+(job `intake-image`) whenever this directory, `.github/intake-validator/`,
+`.github/workflows/intake-validator.yml` or `ci.yml` changes; both are required when
+they run.
 
 `wrangler dev` with the container runs under rootless podman only with a shim (podman
 lacks `--provenance` and cannot read a Dockerfile from a socket on stdin) and the `runc`
