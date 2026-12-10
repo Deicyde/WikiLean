@@ -23,6 +23,7 @@ import submit
 import intake_worker
 
 FIXTURE = ROOT / "scripts/pipeline/fixtures/recordset"
+STATEMENTS = ROOT / "scripts/pipeline/fixtures/statementset"
 NOW = "2026-11-09T00:00:00Z"
 
 
@@ -175,6 +176,25 @@ class RealHTTPTests(unittest.TestCase):
         self.assertEqual(again, accepted)
         self.assertTrue(intake_worker.process_one(base_url=self.base, token="test-pipeline-token")["idle"])
         self.assertNotIn(self.token, json.dumps(accepted))
+
+    def test_a_statement_set_naming_no_package_is_rejected_by_the_validator_not_failed(self):
+        # The synthetic statement set's campaign names a run no package has: the
+        # validator asks the claims API for it (the pipeline bearer's route), and an
+        # unknown run is the set's fault, so the receipt says rejected, never failed.
+        files = {path.relative_to(STATEMENTS).as_posix(): path.read_text(encoding="utf-8")
+                 for path in sorted(STATEMENTS.rglob("*")) if path.is_file()}
+        body = json.dumps({"schema": transport.SCHEMA, "files": files}, ensure_ascii=True,
+                          sort_keys=True, separators=(",", ":")).encode()
+        seal = transport.sha(files["SEAL.json"].encode())
+        code, response = transport.request(self.base, "/api/submissions", self.token, body=body,
+            headers={"Idempotency-Key": seal, "Content-Digest": transport.sha(body)})
+        self.assertEqual(code, 202, response)
+        receipt = json.loads(response)["submission"]
+        outcome = intake_worker.process_one(base_url=self.base, token="test-pipeline-token")
+        self.assertEqual(outcome["state"], "rejected")
+        verdict = submit.status(receipt["id"], base_url=self.base, token=self.token)["submission"]["verdict"]
+        self.assertEqual((verdict["verifier"], verdict["code"]),
+                         ("scripts/articles/verify_statements.py/1", "package"))
 
     def test_malicious_but_digest_correct_upload_is_rejected_without_operator(self):
         body, _ = transport.prepare(FIXTURE, received_at=NOW)

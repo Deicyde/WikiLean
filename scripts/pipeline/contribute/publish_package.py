@@ -40,6 +40,24 @@ the envelope file you uploaded, not a rebuild of it. ``--register`` and ``--set-
 read ``PIPELINE_TOKEN`` from the environment, and print what they would send unless
 ``--execute``.
 
+**Extraction packages** (``--extract``, ``extract.py``): the cut itself as a package.
+``--extract`` plans one inventory run of the named articles and writes its envelope in
+one step; ``--check`` runs every offline check over any envelope, and for an extraction
+package also the contributor's free first step (render, stage, check every prompt path),
+so a package is checked here the way a contributor's machine will meet it::
+
+    python3 scripts/pipeline/contribute/publish_package.py --extract --run-id ext-w1-001 \
+        --sourceset <dir> --source <id> [--source <id> ...] --universe <universe.json> \
+        --bundle-dir <a directory holding the live bundle's MANIFEST.json> \
+        --producer-commit <40 hex> --envelope <ext-w1-001.json> [--plan <dir>] \
+        [--max-cost 30] [--created <ISO 8601 Z>]
+    python3 scripts/pipeline/contribute/publish_package.py --check <envelope> \
+        [--bundle-dir <dir>]
+
+An extraction package names the live index bundle of its universe, because the claims
+API records one for every package, and its contributor never downloads it: only the
+bundle's MANIFEST.json is read here.
+
 Exit codes: 0 published, 2 the package was refused, 3 the publisher failed.
 """
 from __future__ import annotations
@@ -61,6 +79,7 @@ for _path in (str(HERE), str(ARTICLES)):
         sys.path.insert(0, _path)
 
 import envelope as envelope_mod  # noqa: E402
+import extract as extract_mod  # noqa: E402
 import package as package_mod  # noqa: E402
 import workrepo  # noqa: E402
 
@@ -157,12 +176,14 @@ def publish_envelope(*, run_id: str, plan: Path, sources: Path, universe: Path, 
                      corpus_sha256: str | None = None, tasks: list[str] | None = None,
                      inputs: list[Path] | None = None,
                      recorded_argv: list[str] | None = None,
-                     created: str | None = None) -> dict:
+                     created: str | None = None, sourceset: dict | None = None) -> dict:
     """Build the package in a scratch directory and write its envelope to ``out``.
 
     Returns its manifest with ``envelope`` (path, sha256, bytes) beside it. The tasks
     are the plan's unless named: the claims API counts them, and a package of none is
-    no package.
+    no package. An extraction package (``mode="extract"``) is an inventory plan that
+    ships its sources' bytes and nothing else, sealed under ``sourceset`` (the pin its
+    statement set records, ``extract.package_seal``).
     """
     if not COMMIT_RE.fullmatch(producer_commit or ""):
         raise package_mod.PackageProblem(
@@ -178,7 +199,19 @@ def publish_envelope(*, run_id: str, plan: Path, sources: Path, universe: Path, 
                                          "takes (lowercase, at most 32 characters)")
     planned = package_mod.plan_json(plan, "run.json").get("mode") \
         if (plan / "run.json").is_file() else None
-    if planned is not None and planned != mode:
+    extracting = mode == extract_mod.MODE
+    if extracting:
+        import vocab  # noqa: PLC0415
+        if planned != vocab.MODE_INVENTORY:
+            raise package_mod.PackageProblem(f"an extraction package is an inventory plan, and "
+                                             f"this plan is a {planned!r} run")
+        if candidates_dir is not None or inventory_dir is not None:
+            raise package_mod.PackageProblem("an extraction package ships its sources' bytes and "
+                                             "nothing else: no candidates, no inventory")
+        if not isinstance(sourceset, dict):
+            raise package_mod.PackageProblem("an extraction package records the sourceset its "
+                                             "statement set is sealed under")
+    elif planned is not None and planned != mode:
         raise package_mod.PackageProblem(f"the plan is a {planned!r} run and --mode says "
                                          f"{mode!r}")
     universe_doc = json.loads(Path(universe).read_text(encoding="utf-8"))
@@ -198,11 +231,100 @@ def publish_envelope(*, run_id: str, plan: Path, sources: Path, universe: Path, 
             extra_roots=[str(plan.resolve().parent)], sources_dir=sources_dir,
             candidates_dir=candidates_dir, inventory_dir=inventory_dir,
             index_bundle=bundle_sha,
-            seal={"campaign": f"run:{run_id}", "unchallenged": True}, created=created)
+            seal=(extract_mod.package_seal(run_id, sourceset) if extracting
+                  else {"campaign": f"run:{run_id}", "unchallenged": True}), created=created)
+        if extracting:
+            found = extract_mod.problems(package_mod.package_dir(Path(scratch), run_id), manifest)
+            if found:
+                raise package_mod.PackageProblem("not an extraction package a contributor "
+                                                 "runs: " + "; ".join(found))
         data = envelope_mod.encode(package_mod.package_dir(Path(scratch), run_id))
     registration(data)
     sha, size = envelope_mod.save(data, out)
     return {**manifest, "envelope": {"path": str(out), "sha256": sha, "bytes": size}}
+
+
+def publish_extract(*, run_id: str, sourceset_dir: Path, source_ids: list[str], universe: Path,
+                    bundle_dir: Path, producer_commit: str, out: Path,
+                    plan_dir: Path | None = None, sourceset_id: str | None = None,
+                    max_cost: float | None = None, created: str | None = None,
+                    model: str = "") -> dict:
+    """Plan one extraction run of ``source_ids`` and write its envelope: ``--extract``.
+
+    The plan goes to ``plan_dir`` (kept, for the record) or a scratch directory; the
+    sources' pins come from the sourceset's newest version, and their fetched bytes from
+    its ``sources/<sid>/source.raw.html``, each rendered and held to the pins first.
+    """
+    with tempfile.TemporaryDirectory(prefix="wikilean-extract-") as scratch:
+        root = Path(plan_dir) if plan_dir is not None else Path(scratch) / "plan" / run_id
+        if root.exists() and any(root.iterdir()):
+            raise package_mod.PackageProblem(f"{root} is not empty; a plan is written once")
+        built = extract_mod.plan(run_id=run_id, out=root, sourceset_dir=Path(sourceset_dir),
+                                 source_ids=source_ids, universe=Path(universe),
+                                 sourceset_id=sourceset_id, model=model,
+                                 max_cost=float(max_cost or 0.0))
+        pins = Path(scratch) / "sources.jsonl"
+        pins.write_text("".join(json.dumps(entry, sort_keys=True) + "\n"
+                                for entry in built["entries"]), encoding="utf-8")
+        return publish_envelope(run_id=run_id, plan=root, sources=pins, universe=Path(universe),
+                                out=Path(out), sources_dir=Path(sourceset_dir) / "sources",
+                                bundle_dir=Path(bundle_dir), producer_commit=producer_commit,
+                                mode=extract_mod.MODE, max_cost=max_cost, created=created,
+                                sourceset=built["sourceset"])
+
+
+def check_envelope(path: Path, *, bundle_dir: Path | None = None, checkout: Path | None = None,
+                   log=print) -> list[str]:
+    """Every offline check of one envelope; the problems, ``[]`` when it is fit to publish.
+
+    The bucket's reader (``upload_contrib.load_envelope``) and the contributor's
+    (``envelope.unpack``, then ``package.read``), the Worker's registration rules, the
+    gate code held to the producer commit as a contributor's machine holds it
+    (``claims.gate_code_problems``, against ``checkout``'s ``origin/main``), the bundle
+    and universe when ``bundle_dir`` holds the bundle's MANIFEST.json, and for an
+    extraction package its shape and the contributor's free first step: render every
+    shipped source to its pins, stage every task, and check every path the prompts name.
+    """
+    import claims as claims_mod  # noqa: PLC0415
+    import upload_contrib  # noqa: PLC0415 — scripts/articles, the bucket's own reader
+    import work as work_mod  # noqa: PLC0415
+
+    found: list[str] = []
+    data = Path(path).read_bytes()
+    try:
+        upload_contrib.load_envelope(Path(path).absolute())
+        run_id, _files = envelope_mod.decode(data)
+        body = registration(data)
+    except (upload_contrib.Refused, package_mod.PackageProblem) as exc:
+        return [str(exc)]
+    log(f"  envelope : {run_id}, {len(data)} bytes, sha256 {body['envelope_sha256']}")
+    with tempfile.TemporaryDirectory(prefix="wikilean-check-") as scratch:
+        target, manifest = envelope_mod.unpack(data, Path(scratch) / "packages")
+        found += claims_mod.gate_code_problems(target, manifest, checkout)
+        if bundle_dir is not None:
+            raw = (Path(bundle_dir) / "MANIFEST.json").read_bytes()
+            bundled = json.loads(raw)
+            if hashlib.sha256(raw).hexdigest() != body["bundle_sha256"]:
+                found.append("the package names another index bundle than the one given")
+            if (bundled.get("universe") or {}).get("universe_sha256") != body["universe_sha256"]:
+                found.append("the package's universe is not the bundle's")
+        if manifest.get("mode") == extract_mod.MODE:
+            found += extract_mod.problems(target, manifest)
+            work = Path(scratch) / "work"
+            root = work_mod.materialise(target, work)
+            refused = work_mod.render_sources(root, manifest, log=lambda _line: None)
+            refused += work_mod.missing_inputs(root, shipped=work_mod.shipped_sources(manifest))
+            refused += work_mod.check_pins(root)
+            found += [f"preflight: {line}" for line in refused]
+            if not refused:
+                work_mod.stage_tasks(root, log=lambda _line: None)
+                prompts = work_mod.check_prompts(root, log=lambda _line: None)
+                found += [f"preflight: {task} names {', '.join(got['missing'])}, which staging "
+                          "did not put there" for task, got in sorted(prompts.items())
+                          if not got["ok"]]
+                log(f"  preflight: {len(manifest['sources'])} article(s) rendered to their pins, "
+                    f"{len(prompts)} task(s) staged, every prompt path present")
+    return found
 
 
 def registration(data: bytes) -> dict:
@@ -296,6 +418,35 @@ def set_state(run_id: str, state: str, *, base: str | None = None, execute: bool
     return _send(path, {"state": state}, base)
 
 
+def _publish_plan(parser: argparse.ArgumentParser, args: argparse.Namespace) -> dict:
+    """``main``'s publication of a plan the coordinator already wrote: a work repo or an envelope."""
+    missing = [flag for flag, value in (("--run-id", args.run_id), ("--plan", args.plan),
+                                        ("--sources", args.sources),
+                                        ("--universe", args.universe)) if not value]
+    if missing or (args.repo is None and args.envelope is None):
+        parser.error(f"publishing needs {', '.join(missing or ['--repo or --envelope'])}")
+    if args.envelope is not None:
+        if args.sources_dir is None or args.bundle_dir is None:
+            parser.error("--envelope needs --sources-dir and --bundle-dir: a claims "
+                         "package ships its sources' bytes and names its index bundle")
+        return publish_envelope(
+            run_id=args.run_id, plan=args.plan, sources=args.sources,
+            universe=args.universe, out=args.envelope, sources_dir=args.sources_dir,
+            bundle_dir=args.bundle_dir, producer_commit=args.producer_commit or "",
+            candidates_dir=args.candidates_dir, inventory_dir=args.inventory_corpus,
+            mode=args.mode, max_cost=args.max_cost, corpus_sha256=args.corpus_sha256,
+            tasks=args.tasks, inputs=args.inputs, recorded_argv=args.recorded_argv,
+            created=args.created)
+    return publish(run_id=args.run_id, plan=args.plan, sources=args.sources,
+                   universe=args.universe, repo=args.repo, mode=args.mode,
+                   max_cost=args.max_cost, producer_commit=args.producer_commit,
+                   corpus_sha256=args.corpus_sha256, tasks=args.tasks,
+                   inputs=args.inputs, recorded_argv=args.recorded_argv,
+                   commit=not args.no_commit, sources_dir=args.sources_dir,
+                   candidates_dir=args.candidates_dir,
+                   inventory_dir=args.inventory_corpus)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--run-id")
@@ -333,6 +484,16 @@ def main(argv: list[str] | None = None) -> int:
                         help="with --envelope: the package's creation time, ISO 8601 UTC "
                              "ending in Z (default: now)")
     parser.add_argument("--no-commit", action="store_true")
+    parser.add_argument("--extract", action="store_true",
+                        help="plan an extraction package of the --source articles from "
+                             "--sourceset and write its envelope (with --envelope)")
+    parser.add_argument("--sourceset", type=Path, default=None,
+                        help="with --extract: the sourceset directory the articles are pinned in")
+    parser.add_argument("--sourceset-id", default=None)
+    parser.add_argument("--source", dest="source_ids", action="append", default=[],
+                        help="with --extract: an article's source id (repeatable)")
+    parser.add_argument("--check", type=Path, metavar="FILE", default=None,
+                        help="every offline check of an envelope (with --bundle-dir, its bundle too)")
     parser.add_argument("--register", type=Path, metavar="FILE", default=None,
                         help="publish an uploaded envelope through the claims API")
     parser.add_argument("--set-state", nargs=2, metavar=("RUN_ID", "STATE"), default=None,
@@ -343,6 +504,12 @@ def main(argv: list[str] | None = None) -> int:
                         help="with --register or --set-state: send it; without, print it")
     args = parser.parse_args(argv)
     try:
+        if args.check is not None:
+            problems = check_envelope(args.check, bundle_dir=args.bundle_dir)
+            for line in problems:
+                print(f"  problem  : {line}", file=sys.stderr)
+            print("ALL OK" if not problems else f"{len(problems)} problem(s)")
+            return 0 if not problems else 2
         if args.register is not None or args.set_state is not None:
             if args.register is not None and args.set_state is not None:
                 parser.error("--register and --set-state are two commands")
@@ -353,32 +520,23 @@ def main(argv: list[str] | None = None) -> int:
             if not answer.get("dry_run"):
                 print(json.dumps(answer, indent=1, sort_keys=True))
             return 0
-        missing = [flag for flag, value in (("--run-id", args.run_id), ("--plan", args.plan),
-                                            ("--sources", args.sources),
-                                            ("--universe", args.universe)) if not value]
-        if missing or (args.repo is None and args.envelope is None):
-            parser.error(f"publishing needs {', '.join(missing or ['--repo or --envelope'])}")
-        if args.envelope is not None:
-            if args.sources_dir is None or args.bundle_dir is None:
-                parser.error("--envelope needs --sources-dir and --bundle-dir: a claims "
-                             "package ships its sources' bytes and names its index bundle")
-            manifest = publish_envelope(
-                run_id=args.run_id, plan=args.plan, sources=args.sources,
-                universe=args.universe, out=args.envelope, sources_dir=args.sources_dir,
-                bundle_dir=args.bundle_dir, producer_commit=args.producer_commit or "",
-                candidates_dir=args.candidates_dir, inventory_dir=args.inventory_corpus,
-                mode=args.mode, max_cost=args.max_cost, corpus_sha256=args.corpus_sha256,
-                tasks=args.tasks, inputs=args.inputs, recorded_argv=args.recorded_argv,
+        if args.extract:
+            missing = [flag for flag, value in (("--run-id", args.run_id),
+                                                ("--sourceset", args.sourceset),
+                                                ("--source", args.source_ids),
+                                                ("--universe", args.universe),
+                                                ("--bundle-dir", args.bundle_dir),
+                                                ("--envelope", args.envelope)) if not value]
+            if missing:
+                parser.error(f"--extract needs {', '.join(missing)}")
+            manifest = publish_extract(
+                run_id=args.run_id, sourceset_dir=args.sourceset, source_ids=args.source_ids,
+                universe=args.universe, bundle_dir=args.bundle_dir,
+                producer_commit=args.producer_commit or "", out=args.envelope,
+                plan_dir=args.plan, sourceset_id=args.sourceset_id, max_cost=args.max_cost,
                 created=args.created)
         else:
-            manifest = publish(run_id=args.run_id, plan=args.plan, sources=args.sources,
-                               universe=args.universe, repo=args.repo, mode=args.mode,
-                               max_cost=args.max_cost, producer_commit=args.producer_commit,
-                               corpus_sha256=args.corpus_sha256, tasks=args.tasks,
-                               inputs=args.inputs, recorded_argv=args.recorded_argv,
-                               commit=not args.no_commit, sources_dir=args.sources_dir,
-                               candidates_dir=args.candidates_dir,
-                               inventory_dir=args.inventory_corpus)
+            manifest = _publish_plan(parser, args)
     except (package_mod.PackageProblem, workrepo.WorkRepoProblem) as exc:
         print(str(exc), file=sys.stderr)
         return 2

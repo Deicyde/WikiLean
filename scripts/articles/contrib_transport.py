@@ -57,7 +57,7 @@ BUNDLE_PATH = re.compile(rf"{_SEGMENT}(?:/{_SEGMENT})*")
 # Every path this client requests, and nothing else; no query string anywhere.
 PATHS = re.compile(
     r"/api/packages"
-    rf"|/api/packages/{_RUN}/(?:claims|state)"
+    rf"|/api/packages/{_RUN}/(?:claims|state|package)"
     r"|/api/claims"
     r"|/api/claims/clm-[0-9a-f]{32}/(?:package|renew|release|submissions)"
     r"|/api/index/bundles"

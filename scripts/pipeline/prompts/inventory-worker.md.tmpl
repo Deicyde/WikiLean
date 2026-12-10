@@ -34,8 +34,8 @@ Two calls on what one statement is, said outright.
 ## For each passage decide
 
 - `prominence`, one of {{prominences}} (the subject rule above);
-- `scope`, one of {{scopes}}: `formal_math` — mathematics a library could state · `expository` — history, motivation, applications, and proof narration · `non_math` — anything else. Only `formal_math` passages are searched for later. While the candidates file `{{candidates_dir}}/<source-id>.json` holds a `curated` hit, keep at least one `formal_math` passage, the subject on the one that states it, and never scope it out;
-- `statement`: your informal restatement in one or two sentences, precise enough that a reader could check a Lean statement against it, and reading on its own;
+- `scope`, one of {{scopes}}: `formal_math` — mathematics a library could state · `expository` — history, motivation, applications, and proof narration · `non_math` — anything else. Only `formal_math` passages are searched for later{{curated_rule}}
+- `statement`: your informal restatement in one or two sentences, precise enough that a reader could check a Lean statement against it, and reading on its own. Write it **in your own words**: never more than {{quote_max_words}} consecutive words of the article, which is the quote cap the published cut is held to, and a restatement that copies a sentence whole is refused;
 - `conjuncts` and `shape`, on a compound `formal_math` passage only; a simple statement leaves both out, never `[]` or `null`;
 - `concept`: always `null` (a passage's own Wikidata item is assigned by a validated method, never by a worker).
 

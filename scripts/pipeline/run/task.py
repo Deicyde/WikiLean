@@ -20,6 +20,11 @@ One task, in order:
 4. **the gate** — ``gate/verify_locate.py``, out of tree, by absolute path, as the
    run's own validation call so the watchdog's gate-failure rule and the harvest's
    receipt both see it. **The runner runs it. The worker never did and never could;**
+   For an extraction package's cut (``run.json``'s ``work.export_check``), a gate pass
+   is followed by **the export check** (:func:`export_refusals`): stage 6b's own rule
+   set, which the contributor seals the cut under, run over every passage, so a
+   restatement that copies the article past the quote cap comes back to the worker
+   like a refusal of the gate instead of leaving a hole in the sealed set;
 5. **the retry** — an exit 1 is handed back to the worker as feedback, once per
    ``--max-attempts``. The plan's attempt rules are the caller's: ``--max-attempts 2``
    is one retry, and a task still refused after the last attempt is left unharvested
@@ -151,6 +156,57 @@ def run_gate(root: Path, task_id: str) -> dict:
             "documents": [path.name for path in documents], "output": output[-8000:]}
 
 
+#: What the export check prints above its refusals: the gate's own mark, so the worker
+#: and the reviewer read it as they read the gate (scripts/pipeline/prompts.py).
+EXPORT_REJECTED = ("VALIDATION FAILED: {count} problem(s) — the gate passed the document, and "
+                   "the statement set it is sealed into refuses these passages "
+                   "(scripts/pipeline/statements.py, the export's rule set)")
+
+
+def export_check(root: Path) -> bool:
+    """Whether the plan asks for the export check (``run.json``'s ``work.export_check``)."""
+    path = Path(root) / "run.json"
+    try:
+        work = json.loads(path.read_text(encoding="utf-8")).get("work") or {}
+    except (OSError, ValueError, AttributeError):
+        return False
+    return isinstance(work, dict) and work.get("export_check") is True
+
+
+def export_refusals(root: Path, task_id: str, sources: Path) -> list[str]:
+    """Every passage of the task's documents that stage 6b would refuse, by name.
+
+    The very function the seal runs (``export_statements.source_statements``), over the
+    keyed documents and the source's rendered layer, so a cut that passes here seals
+    whole. The gate already holds the cut's rules; what this adds is the statement
+    set's own, which the gate does not run on a cut: chiefly a restatement or a
+    conjunct that carries more of the article verbatim than the quote cap allows.
+    """
+    import export_statements  # noqa: PLC0415 — only a cut sealed as a statement set needs it
+
+    out: list[str] = []
+    for path in workdir_mod.documents(root, task_id):
+        try:
+            document = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            out.append(f"{path.name}: not readable JSON ({exc})")
+            continue
+        source_id = str((document or {}).get("source_id") or "") \
+            if isinstance(document, dict) else ""
+        parts = source_id.rsplit("-", 2)
+        layer_path = Path(sources) / source_id / "layer.txt"
+        if len(parts) != 3 or not parts[1].isdigit() or not layer_path.is_file():
+            out.append(f"{path.name}: no rendered layer for source {source_id!r}")
+            continue
+        layer = layer_path.read_text(encoding="utf-8")
+        _kept, refused = export_statements.source_statements(
+            {"source_id": source_id, "pageid": int(parts[1])},
+            [p for p in document.get("passages") or []], layer)
+        out.extend(f"{path.name}: {case['item'] or '(no item)'}: {case['reason']}"
+                   for case in refused)
+    return out
+
+
 def promote(root: Path, task_id: str) -> list[str]:
     """Copy the gated documents to ``<root>/findings/<task-id>/``, what the harvest reads."""
     target = Path(root) / workdir_mod.FINDINGS / task_id
@@ -186,6 +242,7 @@ def run_task(*, root: Path, task_id: str, sources: Path, candidates: Path | None
                     "attempts": [], "gate": None, "reviewer": None,
                     "promoted": [], "wrote_outside": []}
 
+    checked = mode == vocab.MODE_INVENTORY and export_check(root)
     system = read_prompt(prompts / "worker-system.md")
     base = read_prompt(prompts / "worker.md")
     gate: dict = {"exit": None, "ok": False, "output": "", "documents": []}
@@ -209,6 +266,16 @@ def run_task(*, root: Path, task_id: str, sources: Path, candidates: Path | None
         if mode == vocab.MODE_INVENTORY:
             step["ids"] = run_passage_ids(root, task_id)
         gate = run_gate(root, task_id)
+        if gate["ok"] and checked:
+            refused = export_refusals(root, task_id, Path(sources))
+            step["export"] = {"ok": not refused, "refused": len(refused)}
+            if refused:
+                output = "\n".join([EXPORT_REJECTED.format(count=len(refused)),
+                                    *(f"  export: {line}" for line in refused)])
+                gate = {**gate, "exit": GATE_REJECTED, "ok": False, "output": output}
+                (Path(root) / "work" / task_id / workdir_mod.GATE_VERDICT).write_text(
+                    f"$ export check --task-id {task_id}\nexit {GATE_REJECTED}\n\n{output}\n",
+                    encoding="utf-8")
         step["gate"] = {key: gate[key] for key in ("exit", "ok", "documents")}
         step["gate"]["output"] = gate["output"][-2000:]
         record["attempts"].append(step)

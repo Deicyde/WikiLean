@@ -19,9 +19,13 @@ import submission_transport as transport
 
 
 def submit(set_dir: Path, *, base_url: str = transport.BASE_URL, execute: bool = False,
-           token: str | None = None, wait_seconds: float = 0) -> dict:
+           token: str | None = None, wait_seconds: float = 0,
+           package: Path | None = None) -> dict:
+    """Preview, or with ``execute`` upload, one sealed set. A statement set is checked
+    against ``package``, the extraction package it was cut from, unpacked."""
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    body, seal = transport.prepare(set_dir, received_at=now)
+    body, seal = transport.prepare(set_dir, received_at=now,
+                                   **({"package": package} if package is not None else {}))
     if not execute:
         return {"ok": True, "dry_run": True, "bytes": len(body), "seal_sha256": seal,
                 "body_sha256": transport.sha(body), "destination": transport.origin(base_url),
@@ -57,8 +61,12 @@ def wait(result: dict, *, base_url: str, token: str, seconds: float) -> dict:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     choice = parser.add_mutually_exclusive_group(required=True)
-    choice.add_argument("--record-set", type=Path)
+    choice.add_argument("--record-set", type=Path,
+                        help="a sealed record set, or a sealed statement set with --package")
     choice.add_argument("--status", help="check a prior sub-… receipt")
+    parser.add_argument("--package", type=Path,
+                        help="with a statement set: the unpacked extraction package it was cut "
+                             "from, which the set is checked against before anything is sent")
     parser.add_argument("--base-url", default=transport.BASE_URL)
     parser.add_argument("--execute", action="store_true")
     parser.add_argument("--wait", type=float, default=0, help="wait up to this many seconds for validation (maximum 300)")
@@ -77,7 +85,7 @@ def main(argv: list[str] | None = None) -> int:
                           base_url=args.base_url, token=token, seconds=args.wait)
         else:
             result = submit(args.record_set, base_url=args.base_url,
-                            execute=args.execute, wait_seconds=args.wait)
+                            execute=args.execute, wait_seconds=args.wait, package=args.package)
         text = json.dumps(result, indent=2) + "\n"
         if args.out:
             args.out.write_text(text, encoding="utf-8")

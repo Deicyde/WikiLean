@@ -212,7 +212,7 @@ def plan(*, run_id: str, mode: str, out: Path, universe: Path, manifest: Path,
          model: str = "", max_cost: float = 0.0, source_ids: Iterable[str] = (),
          prompts: Path | None = None, render_prompts: bool = False,
          sources_as: str | None = None, candidates_as: str | None = None,
-         index_as: str | None = None) -> dict:
+         index_as: str | None = None, export_check: bool = False) -> dict:
     """Write the root and return its ``planned.json``.
 
     ``task_documents`` is what a mode module (stage 9b's :mod:`cut`, 9c's :mod:`locate`,
@@ -234,10 +234,19 @@ def plan(*, run_id: str, mode: str, out: Path, universe: Path, manifest: Path,
     refetching the pinned revisions. The view shas are still read from the real
     directory, so the plan pins the bytes the coordinator saw and the contributor's gate
     refuses anything else.
+
+    ``export_check`` (an inventory only) records in ``run.json``'s ``work`` block that the
+    runner holds each gated document to stage 6b's rule set before it promotes it
+    (``run/task.py``): an extraction package's cut is sealed as a statement set on the
+    contributor's machine, and a passage the export refuses would leave a hole in it.
+    A plan without it writes the ``run.json`` it always did.
     """
     if mode not in vocab.MODES:
         raise PlanProblem(f"a batch is planned in one of {sorted(vocab.MODES)}, "
                           f"not {mode!r}")
+    if export_check and mode != vocab.MODE_INVENTORY:
+        raise PlanProblem("the export check holds a cut to the statement set's rules, so "
+                          "it is an inventory's alone")
     out = Path(out)
     if out.exists() and not out.is_dir():
         raise PlanProblem(f"{out} is not a directory")
@@ -415,7 +424,8 @@ def plan(*, run_id: str, mode: str, out: Path, universe: Path, manifest: Path,
         # of run/workdir.py reads this beside the rendered prompt
         "work": {"staged": {task: len(files) for task, files in sorted(staged.items())},
                  "findings_dir": workdir_mod.FINDINGS,
-                 "search": bool(search), "candidates": bool(candidates)},
+                 "search": bool(search), "candidates": bool(candidates),
+                 **({"export_check": True} if export_check else {})},
         "locate": {
             "mode": mode, "status_rule": status_rule,
             "sourceset": {"id": None, "manifest_sha256": sha256_file(manifest)},
