@@ -5,7 +5,9 @@
 #
 # The validator code is the pinned VALIDATOR_COMMIT below, not this workflow's own
 # commit: a merge to main does not change what production intake accepts. Moving the
-# pin is a reviewed change to this file. The pinned dependencies come from this
+# pin is a reviewed change to this file and to site/ops/intake-container/VALIDATOR_COMMIT,
+# the Cloudflare Container's copy (its test/pin.test.ts holds the two equal). The pinned
+# dependencies come from this
 # workflow's own commit (.github/intake-validator/requirements.txt).
 #
 # Secret: PIPELINE_TOKEN (docs/SECRETS.md), given to the validation step only.

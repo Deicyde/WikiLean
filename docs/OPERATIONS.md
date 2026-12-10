@@ -33,6 +33,7 @@ records which machine runs the jobs today or at which commit.
 | Worker drift cron | 06:17 UTC daily | Cloudflare | `wiki/src/drift.ts` (`wiki/wrangler.jsonc` triggers) | `latest_revid`, `wp_drifted` |
 | `wikidata-poll.yml` | scheduled, every few hours in practice | GitHub Actions | `bot/poll.py` | mathlib4 batch PR, bot state |
 | `backup-d1.yml` | daily | GitHub Actions | its own inline `wrangler d1 export`; it does not run `wiki/scripts/backup-d1.sh` | backup artifacts |
+| Intake validator | every minute | ffmain cron; GitHub Actions `intake-validator.yml` (every 5 minutes as scheduled); Cloudflare Worker `wikilean-intake` once set up ([below](#the-intake-validator-on-cloudflare)) | `scripts/articles/intake_worker.py --once` at the pinned `VALIDATOR_COMMIT` | verdicts on `/api/submissions` jobs (staging only, `docs/INTAKE.md`) |
 
 One moderate night runs, in order: the `manage/refresh.py` control-plane refresh, a
 flush of checkpointed writes, the Wikidata embedding refresh, `moderate.py wp-update`
@@ -48,6 +49,46 @@ registers one `pipeline_runs` row; `flush` and dry runs don't.
 that date runs the older wrapper, which hardcodes `REPO`, `PY`, `PATH` and
 `WIKILEAN_MATHLIB`, has no preflight, and runs several steps with the bare name
 `python3`.
+
+## The intake validator on Cloudflare
+
+`site/ops/intake-container/` (its README is the full reference) is a Worker,
+`wikilean-intake`, whose per-minute cron runs one validation pass in a Cloudflare
+Container: `intake_worker.py --once` in a loop until idle or about 45 s, at the pinned
+`VALIDATOR_COMMIT`, under CPython 3.12 with the hash-pinned requirements. A container,
+because the checker refuses every interpreter but CPython 3.12.13 or a later 3.12, so a
+Python Worker (Pyodide) cannot run it. A Durable Object holds the lock (one pass at a
+time; a pass past 150 s is killed) and the last outcome, which
+`GET https://wikilean-intake.<subdomain>.workers.dev/health` shows as
+`{last_run_at, last_outcome, last_ok_at}`. It is not the site Worker: it has its own
+`wrangler.jsonc`, deploys through Workers Builds, and the release promoter never sees it.
+
+**One-time setup (the maintainer).** Workers Paid. Connect `Deicyde/WikiLean` in
+Workers Builds as `wikilean-intake`: root directory `site/ops/intake-container`, build
+command `npm ci`, deploy command `npx wrangler deploy`, build watch paths `site/ops/intake-container/*`,
+non-production branch builds off. Put the secret `PIPELINE_TOKEN` (Worker → Settings →
+Variables and Secrets, or `npx wrangler secret put PIPELINE_TOKEN --name
+wikilean-intake` at the prompt). Check `/health` shows `"last_outcome": "ok"`.
+
+**Cutover.** Keep the ffmain cron and `intake-validator.yml` until the Cloudflare
+validator has validated a real submission (a non-idle `"state"` line in its logs and
+the verdict on that receipt); leases make running all three safe. Then, on the
+maintainer's word, remove the ffmain crontab line and disable the workflow
+(`gh workflow disable intake-validator.yml --repo Deicyde/WikiLean`, then delete it in
+a reviewed PR).
+
+**Re-pinning.** One PR changes `VALIDATOR_COMMIT` in both
+`.github/workflows/intake-validator.yml` and `site/ops/intake-container/VALIDATOR_COMMIT`
+(the container's `test/pin.test.ts` fails CI when they differ), moves the ffmain
+checkout while that cron exists, and, if the dependencies move, updates
+`.github/intake-validator/requirements.txt` and its byte-for-byte copy
+`site/ops/intake-container/requirements.txt`. The merge redeploys the Worker.
+
+**Cost.** A `basic` instance (1/4 vCPU, 1 GiB, 4 GB disk) running about 5 s a minute
+is 216,000 s a month: memory 216,000 GiB-s, minus 90,000 (25 GiB-h) included, at
+$0.0000025 is $0.32; disk 864,000 GB-s, minus 720,000 (200 GB-h), at $0.00000007 is
+$0.01; CPU about 10,800 vCPU-s of active use, inside the 22,500 (375 vCPU-min) included.
+About $0.33 a month beyond the $5 plan; about $0.93 at a pessimistic 10 s a pass.
 
 ## Log paths
 
