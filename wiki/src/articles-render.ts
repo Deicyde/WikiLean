@@ -58,12 +58,12 @@ import {
 import type { MergedArticle, MergedBundle, MergedLocation } from "./articles-overlay.js";
 
 // Asset versions: bump with any change to site/assets/articles.{css,js}.
-export const ARTICLES_CSS = "/assets/articles.css?v=18";
-export const ARTICLES_JS = "/assets/articles.js?v=13";
+export const ARTICLES_CSS = "/assets/articles.css?v=24";
+export const ARTICLES_JS = "/assets/articles.js?v=16";
 // The article reader (articlesReaderPage) and the view switch on its card list: bump with any
 // change to site/assets/articles-reader.{css,js}.
-export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=15";
-export const ARTICLES_READER_JS = "/assets/articles-reader.js?v=11";
+export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=22";
+export const ARTICLES_READER_JS = "/assets/articles-reader.js?v=20";
 // The shared layer (the restyle of 2026-11-19): the token set, the one site header and
 // the status token. home.ts and pages.ts pin the same version.
 const STYLE_CSS = "/assets/style.css?v=13";
@@ -95,27 +95,24 @@ export type DashboardRow = IndexEntry & { href: string };
 
 // ---- vocabulary ------------------------------------------------------------
 
-// `short` is the status in ONE compact form, for a surface too narrow for the pill: the
-// reader index's row, where the status used to be spelled a third way ("not found", which
-// reads as a lookup error rather than as the claim the site is making; the UX audit of
-// 2026-12-02, item 4). It is part of this table and travels with it to the scripts in
-// <body data-wl-status>, so there is still exactly one definition of each status's words.
-const STATUS: Record<SummaryStatus, { label: string; icon: string; plural: string; short: string }> = {
-  formalized: { label: "Formalized", icon: "✓", plural: "formalized", short: "formalized" },
-  statement_only: { label: "Statement only", icon: "◐", plural: "statement only", short: "statement only" },
-  partial: { label: "Partial", icon: "◔", plural: "partial", short: "partial" },
+// Each status's words and glyph, in one table that travels to the scripts in
+// <body data-wl-status>, so there is exactly one definition of each status's words.
+const STATUS: Record<SummaryStatus, { label: string; icon: string; plural: string }> = {
+  formalized: { label: "Formalized", icon: "✓", plural: "formalized" },
+  statement_only: { label: "Statement only", icon: "◐", plural: "statement only" },
+  partial: { label: "Partial", icon: "◔", plural: "partial" },
   // The glyph is the empty set, not a cross (the Ledger restyle, 2026-11-19). A cross
   // reads as "wrong" or "failed"; the status claims that the set of formalizations found
   // is empty, which is what the empty set says, and it is at home on this site. The word
   // is unchanged, and so is the meaning.
-  not_formalized: { label: "Not formalized", icon: "∅", plural: "not formalized", short: "not formalized" },
+  not_formalized: { label: "Not formalized", icon: "∅", plural: "not formalized" },
   // Phase 1 (the statement-set design, section 3): the statement was cut and no library has
   // been searched for it. Shown only where there is one (shownStatuses), and never counted,
   // coloured or worded as "not formalized", which is the opposite claim.
-  not_checked: { label: "Not checked yet", icon: "○", plural: "not checked yet", short: "not checked yet" },
+  not_checked: { label: "Not checked yet", icon: "○", plural: "not checked yet" },
   // Never shown: a passage with no status is set aside (ARTICLE_STATUSES, below), so it gets no
   // status word, icon or count anywhere; this entry only completes the record.
-  unresolved: { label: "No status yet", icon: "", plural: "with no status yet", short: "no status yet" },
+  unresolved: { label: "No status yet", icon: "", plural: "with no status yet" },
 };
 const STATUS_ORDER: SummaryStatus[] = ["formalized", "statement_only", "partial", "not_formalized", "not_checked", "unresolved"];
 // The statuses the pages show. A passage with no status ("unresolved" in the store) gets no
@@ -670,6 +667,9 @@ export const ARTICLES_NOTICE = "Preliminary: these links have not yet had an ind
 
 // The notice as the pages place it, under the header.
 const NOTICE_LINE = `<p class="articles-notice" id="articles-notice">${text(ARTICLES_NOTICE)}</p>`;
+// The reader's form of it: the same words, ending the one line over the article that also
+// says how to use the page (the declutter pass of 2026-12-09: one line, not two).
+const NOTICE_SPAN = `<span class="articles-notice" id="articles-notice">${text(ARTICLES_NOTICE)}</span>`;
 
 // What a store without an audit summary says in its "About" fold: a statement about the build,
 // which may have been built without one whether or not an audit of its links exists.
@@ -733,11 +733,6 @@ function auditLines(raw: unknown): string[] {
   ];
 }
 
-function detailsFold(cls: string, summary: string, lines: string[]): string {
-  return `<details class="${cls}"><summary>${text(summary)}</summary><ul class="articles-prov-list">` +
-    lines.map((line) => `<li>${line}</li>`).join("") + `</ul></details>`;
-}
-
 function sha7(commit: string): string {
   return String(commit ?? "").slice(0, 7);
 }
@@ -792,18 +787,6 @@ function swatch(status: SummaryStatus): string {
 // It is always beside the status's word or count — never the only mark.
 function tok(status: SummaryStatus): string {
   return `<span class="wl-tok" data-status="${status}" aria-hidden="true">${STATUS[status].icon}</span>`;
-}
-
-// The map Key (the Terrain direction's one idea, transplanted): on every page that
-// shows a coverage bar, what each fill means, in words. Nobody has to guess a colour,
-// and "not checked yet" says plainly that it is not a kind of "not formalized".
-function mapKey(byStatus: Record<SummaryStatus, number>): string {
-  const rows = shownStatuses(byStatus).map((s) =>
-    `<li data-status="${s}">${swatch(s)}${tok(s)}<span><b>${text(STATUS[s].label)}</b>` +
-    `<span class="wl-key-mean">${text(READER_LEGEND[s])}</span></span></li>`).join("");
-  // Closed: the words are in every chip's title and in the "About this page" fold, and
-  // open it costs the list page 160px of first screen (the UX audit of 2026-12-02, item 3).
-  return `<details class="wl-key"><summary>Key</summary><ul>${rows}</ul></details>`;
 }
 
 // ---- quotes ----------------------------------------------------------------
@@ -1111,16 +1094,19 @@ function tableWrap(label: string, table: string): string {
 // The bar over the statuses a check can give (CHECKED_STATUSES): never a segment for passages
 // with no status, nor for statements no library has been searched for — the bar is how the
 // checked passages came out, and a statement nothing searched for is not a share of it.
-function statusBar(raw: Record<SummaryStatus, number>, one: string, many: string): string {
+// `all` names every status in the bar's accessible name, zeros too, for a bar that has no
+// count words beside it (the article list's rows): the name is then where the four counts
+// are, and `tail` adds what the bar leaves out ("; 3 not checked yet").
+function statusBar(raw: Record<SummaryStatus, number>, one: string, many: string, all = false, tail = ""): string {
   const counts = Object.fromEntries(CHECKED_STATUSES.map((s) => [s, count(raw?.[s])])) as Record<SummaryStatus, number>;
   const total = CHECKED_STATUSES.reduce((sum, s) => sum + counts[s], 0);
   if (total === 0) return "";
-  const label = CHECKED_STATUSES.filter((s) => counts[s]).map((s) => `${counts[s]} ${STATUS[s].plural}`).join(", ");
+  const label = CHECKED_STATUSES.filter((s) => all || counts[s]).map((s) => `${counts[s]} ${STATUS[s].plural}`).join(", ");
   const segments = CHECKED_STATUSES.filter((s) => counts[s]).map((s) => {
     const pct = ((counts[s] / total) * 100).toFixed(2);
     return `<span class="articles-seg" data-status="${s}" style="width:${pct}%" title="${attr(`${counts[s]} ${STATUS[s].plural}`)}"></span>`;
   }).join("");
-  return `<div class="articles-bar" role="img" aria-label="${attr(`${plural(total, one, many)}: ${label}`)}">${segments}</div>`;
+  return `<div class="articles-bar" role="img" aria-label="${attr(`${plural(total, one, many)}: ${label}${tail}`)}">${segments}</div>`;
 }
 
 // The same bar with nothing checked: the empty track, which says how many statements are
@@ -1206,11 +1192,13 @@ function statusSentence(
   chosen?: ArticlesLocation | null,
   community = false,
 ): string {
-  const meta = STATUS[status];
+  // The sentence no longer opens with the status's word ("Formalized: Mathlib states…"):
+  // the status pill beside the heading says it, one line above (the declutter pass of
+  // 2026-12-09). With no location to name there is nothing to add to the pill.
   const best = chosen !== undefined ? chosen : basisLocation(passage, status, statusRule);
-  if (!best) return `${meta.label}.`;
+  if (!best) return "";
   const name = libs.get(best.library)?.info.name ?? best.library;
-  const by = community ? `${meta.label}, by a community edit: ${name}` : `${meta.label}: ${name}`;
+  const by = community ? `By a community edit: ${name}` : name;
   const states = `${by} ${RELATION_PHRASE[best.relation] ?? best.relation}`;
   if (status === "partial" && !PART_RELATIONS.has(best.relation)) {
     const kind = String(passage.kind ?? "");
@@ -1296,10 +1284,10 @@ function passageView(passage: ArticlesPassage): PassageView | null {
   return html === null ? null : { html, before: contextHtml(t.before, "before"), after: contextHtml(t.after, "after") };
 }
 
-// A location's provenance, specific and behind a closed fold: the run that found
-// it (with its rank and confidence there), the run that re-checked it, the
-// export, what the record set does not record, and the keys an audit uses.
-function locationDetails(loc: ArticlesLocation, ctx: CardContext): string {
+// A location's provenance, specific, for its card's detail (behind its passage's closed "More
+// detail"): the run that found it (with its rank and confidence there), the run that re-checked
+// it, the export, what the record set does not record, and the keys an audit uses.
+function locationProvenance(loc: ArticlesLocation, ctx: CardContext): string[] {
   const runs = campaignRuns(ctx.campaign);
   const found = ctx.runs ? `Found ${runCite(ctx.runs.locate, "locate")}`
     : runs ? `Found in locate run <code>${text(runs.locate)}</code>` : `Found in campaign <code>${text(ctx.campaign)}</code>`;
@@ -1321,7 +1309,7 @@ function locationDetails(loc: ArticlesLocation, ctx: CardContext): string {
   }
   lines.push(`Location key <code title="${attr(loc.location_key)}">${text(String(loc.location_key ?? "").slice(0, 12))}</code>` +
     (typeof loc.pair_key === "string" ? ` · pair key <code title="${attr(loc.pair_key)}">${text(loc.pair_key.slice(0, 12))}</code>` : "") + ".");
-  return detailsFold("articles-prov", "Details", lines);
+  return lines;
 }
 
 // How the declaration relates to the passage, as a badge beside its name (a
@@ -1642,8 +1630,9 @@ function tagForm(passage: ArticlesPassage, ctx: CardContext): string {
   const key = typeof passage.passage_key === "string" ? passage.passage_key : "";
   if (!taggable(passage, ctx) || !overlay) return "";
   const hex = passageHex(passage) || key.slice(0, 8);
+  // Signed out, the passage's one sign-in link (passageBlock) covers tagging too.
   if (!overlay.canEdit) {
-    return `<p class="articles-tag-signin"><a href="${attr(ctx.loginHref)}">Sign in to tag this passage</a></p>`;
+    return ctx.user ? `<p class="articles-tag-signin"><a href="${attr(ctx.loginHref)}">Sign in to tag this passage</a></p>` : "";
   }
   const libs = overlay.libraries.map((lib) =>
     `<option value="${attr(lib.id)}">${text(lib.label)}</option>`).join("");
@@ -1727,12 +1716,16 @@ export function pageNeedsTurnstile(overlay: OverlayView | null | undefined): boo
     && !!overlay.turnstileSiteKey;
 }
 
-// A location card leads with the Lean code: the declaration, its signature when
-// the store has one (the export names the declaration only; build_store
-// --signatures adds the header), then its module and lines. Then the library,
-// commit, relation, proof status and the pinned source link; the convention
-// note; provenance under a closed Details fold; and the reader's own
-// Confirm/Report (never anyone else's).
+// A location card is quiet, as the Formal Companions viewer's are: a head with the relation in
+// one muted word when the link is not exact (nothing when it is), a proof status that is a
+// warning (statement only, wanted, axiom-dependent), and the source and LitGraph links on the right; the declaration's name; its Lean signature when the store has one
+// (build_store --signatures). Everything else it used to show (library, module and lines,
+// commit, proof status, the convention note, who in the community touched it, and its
+// provenance) is its passage's "More detail", which the stylesheet shows in the card itself, so
+// each fact stays beside its declaration (articles.css .articles-card-detail). The reader's own
+// Confirm and Report, and the overlay's Change and Remove, are the passage's one "Confirm or
+// report…" control at its foot (cardControls); only a removed card keeps its Restore, inside the
+// fold that holds it.
 function locationCard(m: MergedLocation, ctx: CardContext, passageKey = ""): string {
   const loc = m.loc;
   const view = ctx.libs.get(loc.library);
@@ -1748,44 +1741,77 @@ function locationCard(m: MergedLocation, ctx: CardContext, passageKey = ""): str
   // which names no place in the source, has neither (litgraph.ts).
   const declarationName = String(loc.declaration ?? "");
   const graph = community ? null : litgraphDeclHref(info.repo, declarationName);
+  const links = [
+    src ? `<a class="articles-src" href="${attr(src)}" rel="noopener" target="_blank">View in source<span aria-hidden="true"> ↗</span>` +
+      `<span class="articles-sr"> (opens ${text(info.name)} at commit ${text(short)}, ${text(lines)})</span></a>` : "",
+    graph ? `<a class="articles-litgraph" href="${attr(graph)}" rel="noopener">LitGraph<span aria-hidden="true"> ↗</span>` +
+      `<span class="articles-sr"> (opens ${text(declarationName)} in LitGraph)</span></a>` : "",
+  ].filter(Boolean).join("");
+  const proofBadge = `<span class="articles-ps${proof.alert ? " is-alert" : ""}" data-proof="${attr(loc.proof_status)}" title="${attr(capital(proof.phrase))}">${text(proof.label)}</span>`;
+  // An unfinished or axiom-dependent proof is a warning, not a detail: it stays in the head, in
+  // view with More detail closed, and the detail's facts line does not say it again.
+  const alertInHead = proof.alert && !community;
+  const words = [
+    loc.relation !== "exactMatch" ? relationWord(loc.relation) : "",
+    overlayWord(m),
+    alertInHead ? proofBadge : "",
+  ].filter(Boolean).join(" ");
+  // The library by name, its repository in the title, as its chip had it.
+  const library = `<span class="articles-lib-name" title="${attr(`${info.name} · ${info.repo}`)}">${text(info.name)}</span>`;
+  const facts = community
+    ? `<p class="articles-module">${library} · no module or line: an editor named the declaration, not a place in the source.</p>`
+    : `<p class="articles-module">${library} · ${text(loc.module)} · ${text(lines)} · ` +
+      `commit <code class="articles-commit" title="${attr(`commit ${loc.commit}`)}">${text(short)}</code>` +
+      `${alertInHead ? "" : ` · ${proofBadge}`}${src ? "" : " · no source link"}</p>`;
+  const detail = `<div class="articles-card-detail">${facts}` +
+    `${overlayLine(m)}${loc.note ? `<p class="articles-note"><span class="articles-k">${text(NOTE_LABEL[loc.relation] ?? "Note")}:</span> ${text(loc.note)}</p>` : ""}` +
+    `${community ? "" : provList(locationProvenance(loc, ctx))}</div>`;
+  const classes = `articles-card${community ? " is-community" : ""}${m.state === "removed" ? " is-removed" : ""}`;
+  // A removed card is folded away under "Removed by an editor"; its one action stays with it.
+  const restore = m.state === "removed" ? cardActions(m, ctx, passageKey) : "";
+  return `<article class="${classes}" data-library="${attr(loc.library)}" data-relation="${attr(loc.relation)}" data-proof="${attr(loc.proof_status)}"${m.tag ? ` data-origin="${attr(m.origin)}" data-state="${attr(m.state)}"` : ""}>
+${words || links ? `<div class="articles-card-head"><span class="articles-card-words">${words}</span>${links ? `<span class="articles-card-links">${links}</span>` : ""}</div>\n` : ""}<p class="articles-decl-line">${declName(declarationName)}</p>
+${signatureBlock(loc)}${detail}
+${restore ? `<div class="articles-card-foot">${restore}</div>\n` : ""}</article>`;
+}
+
+// The relation, when it is not exact, as one muted word beside the card's links; its title says
+// what it means, as the relation legend does.
+function relationWord(relation: string): string {
+  return `<span class="articles-rel-word" data-relation="${attr(relation)}" title="${attr(`${capital(RELATION_PHRASE[relation] ?? relation)} (${relation})`)}">${text(RELATION_WORD[relation] ?? relation)}</span>`;
+}
+
+// Who in the community touched a card, as one muted word in its head (the byline itself is in the
+// card's detail): attribution stays in view, as the community plan asks, without a badge.
+function overlayWord(m: MergedLocation): string {
+  if (!m.tag || m.state === "removed") return "";
+  const agent = m.tag.actor_type === "agent" ? " by an agent" : "";
+  const word = m.origin === "community" ? "community edit" : m.confirms ? "confirmed" : "edited";
+  return `<span class="articles-community-word" title="${attr(m.origin === "community"
+    ? "Added by a WikiLean editor, not by the locate pipeline. It is live, attributed and one edit away from being corrected."
+    : "A WikiLean editor changed or confirmed this link; More detail says who.")}">${text(word + agent)}</span>`;
+}
+
+// One live card's controls, for the passage's "Confirm or report…" at its foot: the declaration
+// it is about (so a verdict says which link it is on), the reader's own Confirm and Report on a
+// sealed location, and the overlay's Change and "This link is wrong". Each control is today's,
+// byte for byte; articles.js finds them by class and puts a form beside them in this row.
+// Confirm and Report are a verdict on a SEALED location: they seed the benchmark and their
+// provenance CHECK keeps them human labels. A community card has no sealed record behind it, so
+// it carries no verdict buttons; disagreeing with one is an overlay edit, labelled and revertable.
+function cardControls(m: MergedLocation, ctx: CardContext, passageKey: string): string {
+  const loc = m.loc;
   const verdict = ctx.verdicts.get(loc.location_key);
-  // Confirm and Report are a verdict on a SEALED location: they seed the
-  // benchmark and their provenance CHECK keeps them human labels. A community
-  // card has no sealed record behind it, so it carries no verdict buttons —
-  // disagreeing with one is an overlay edit, which is labelled and revertable.
-  const feedback = community ? ""
-    : ctx.user
-    ? `<div class="articles-fb" data-location-key="${attr(loc.location_key)}">` +
+  const feedback = m.origin === "community" || !ctx.user ? ""
+    : `<div class="articles-fb" data-location-key="${attr(loc.location_key)}">` +
       `<button type="button" class="articles-fb-btn" data-verdict="confirm" aria-pressed="${verdict === "confirm"}">` +
       `<span aria-hidden="true">✓ </span>Confirm</button>` +
       `<button type="button" class="articles-fb-btn" data-verdict="report" aria-pressed="${verdict === "report"}">` +
       `<span aria-hidden="true">⚑ </span>Report</button>` +
-      `<span class="articles-fb-msg" role="status">${verdict ? `You ${verdict === "confirm" ? "confirmed" : "reported"} this link.` : ""}</span></div>`
-    : `<a class="articles-fb-signin" href="${attr(ctx.loginHref)}">Sign in to confirm or report</a>`;
-  const where = community
-    ? `<p class="articles-module articles-muted">No module or line: an editor named the declaration, not a place in the source.</p>`
-    : `<p class="articles-module">${text(loc.module)} · ${text(lines)}</p>`;
-  const top = community
-    ? `<div class="articles-card-top">
-<span class="articles-lib" title="${attr(`${info.name} · ${info.repo}`)}">${text(info.short)}</span>
-</div>`
-    : `<div class="articles-card-top">
-<span class="articles-lib" title="${attr(`${info.name} · ${info.repo}`)}">${text(info.short)}</span>
-<code class="articles-commit" title="${attr(`commit ${loc.commit}`)}">@${text(short)}</code>
-<span class="articles-ps${proof.alert ? " is-alert" : ""}" data-proof="${attr(loc.proof_status)}" title="${attr(capital(proof.phrase))}">${proof.alert ? `<span aria-hidden="true">! </span>` : ""}${text(proof.label)}</span>
-${src ? `<a class="articles-src" href="${attr(src)}" rel="noopener" target="_blank">Source @${text(short)}<span aria-hidden="true"> ↗</span><span class="articles-sr"> (opens ${text(info.name)} at commit ${text(short)}, ${text(lines)})</span></a>` : `<span class="articles-src is-none">No source link</span>`}
-${graph ? `<a class="articles-litgraph" href="${attr(graph)}" rel="noopener">LitGraph<span class="articles-sr"> (opens ${text(declarationName)} in LitGraph)</span></a>\n` : ""}</div>`;
-  const classes = `articles-card${community ? " is-community" : ""}${m.state === "removed" ? " is-removed" : ""}`;
-  const foot = `${feedback}${cardActions(m, ctx, passageKey)}`;
-  return `<article class="${classes}" data-library="${attr(loc.library)}" data-relation="${attr(loc.relation)}" data-proof="${attr(loc.proof_status)}"${m.tag ? ` data-origin="${attr(m.origin)}" data-state="${attr(m.state)}"` : ""}>
-<p class="articles-decl-line">${declName(String(loc.declaration ?? ""))} ${relationBadge(loc.relation)}</p>
-${signatureBlock(loc)}${where}
-${top}
-${overlayLine(m)}${loc.note ? `<p class="articles-note"><span class="articles-k">${text(NOTE_LABEL[loc.relation] ?? "Note")}:</span> ${text(loc.note)}</p>\n` : ""}${community ? "" : locationDetails(loc, ctx)}
-<div class="articles-card-foot">
-${foot}
-</div>
-</article>`;
+      `<span class="articles-fb-msg" role="status">${verdict ? `You ${verdict === "confirm" ? "confirmed" : "reported"} this link.` : ""}</span></div>`;
+  const actions = cardActions(m, ctx, passageKey);
+  if (!feedback && !actions) return "";
+  return `<li class="articles-act-row"><p class="articles-act-name">${declName(String(loc.declaration ?? ""))}</p>${feedback}${actions}</li>`;
 }
 
 // The sealed status the store published. A statement set's passage carries no status at all
@@ -1831,10 +1857,6 @@ function passageHex(passage: ArticlesPassage): string {
 function isSubject(passage: ArticlesPassage): boolean {
   return passage.prominence === "subject";
 }
-
-// Between the pieces of a passage heading: read, never seen (the flex gap
-// separates them on screen).
-const HEADING_SEPARATOR = `<span class="articles-sr"> · </span>`;
 
 // The shown location that gives a passage its shown status, or null: the
 // store's own basis when it is still live, else the best-ranked shown card
@@ -1921,29 +1943,38 @@ function readerData(passage: ArticlesPassage, status: SummaryStatus, ctx: CardCo
     ` data-first="${attr(plainHead(passage))}"`;
 }
 
-// The panel's contribution ask, under the status pill: the one action the site wants,
-// where a reader on a 900px window sees it (the UX audit of 2026-12-02, B6). It is a
-// function of what the card below it actually carries, and nothing else — `verdict` is a
-// sealed location to confirm or report, `tag` the overlay's Tag form, `unsearched` a
-// statement no locate run has looked for. null where the card offers neither action.
+// The passage's contribution ask: its ONE control, at its foot, in the panel and in the card list
+// alike (2026-12-09). Signed in, `control` is the words of the fold that opens every card's
+// Confirm and Report and the Tag form; signed out, `signIn` is the words of the one sign-in link.
+// It is a function of what the card actually carries, and nothing else — `verdict` is a sealed
+// location to confirm or report, `tag` the overlay's Tag form, `unsearched` a statement no
+// locate run has looked for. null where the card offers neither action.
 export function contributionAsk(verdict: boolean, tag: boolean, unsearched: boolean):
-  { said: string; signIn: string } | null {
-  // "this search missed" is a claim that a search ran; an unchecked statement makes none.
-  const add = unsearched ? "add the first one" : "add one this search missed";
-  if (verdict && tag) {
-    return { said: `Confirm or report a link below, or ${add}.`, signIn: "Sign in to confirm, report or add a link" };
-  }
-  if (verdict) return { said: "Confirm or report a link below.", signIn: "Sign in to confirm or report a link" };
+  { control: string; signIn: string } | null {
+  if (verdict && tag) return { control: "Confirm, report or add a link…", signIn: "Sign in to confirm, report or add a link" };
+  if (verdict) return { control: "Confirm or report…", signIn: "Sign in to confirm or report a link" };
   if (!tag) return null;
+  // "this search missed" is a claim that a search ran; an unchecked statement makes none.
   return unsearched
-    ? { said: "No library has been searched for this statement: add the first Lean declaration.",
-        signIn: "Sign in to add the first Lean declaration for this statement" }
-    : { said: "Add a link this search missed.", signIn: "Sign in to add a link this search missed" };
+    ? { control: "Add the first Lean declaration…", signIn: "Sign in to add the first Lean declaration for this statement" }
+    : { control: "Add a link this search missed…", signIn: "Sign in to add a link this search missed" };
 }
 
 // One passage: an item of the card list (`panel` false), or the reader's panel for it, a
-// hidden section the reader's script shows when the passage is selected (`panel` true).
-// Both hold the same heading, status sentence, text, cards and Details.
+// hidden section the reader's script shows when the passage is selected (`panel` true). Both
+// are the same card, laid out as the Formal Companions viewer lays out a selected passage
+// (2026-12-09), so that nothing on it is said twice:
+//   - a title, the passage's kind, with a bar beside it in the status's colour and stroke, and
+//     under it one muted line: the status in words, "§ section", and "subject of the article"
+//     (or "main statement") when it is one. Colour is never the only signal: the words say it;
+//   - "More detail", closed: the status sentence, the absence's search, the prominence, and in
+//     each card its library, module, lines, commit, proof status, note, attribution and
+//     provenance (the stylesheet opens those in place, beside their declaration);
+//   - the passage's text: in the card list always, and in the panel where the article does not
+//     show it highlighted beside it (on a phone, and for a passage the revision leaves unmarked);
+//   - each declaration: its name, its links, its signature;
+//   - at the foot, its one "Confirm or report…" (signed in) or its one sign-in link (signed out),
+//     and in the panel "Copy link · Read on Wikipedia ↗".
 function passageBlock(passage: ArticlesPassage, article: ArticlesArticle, ctx: CardContext, panel = false): string {
   const status = shownStatus(passage, ctx);
   const sealedStatus = passageStatus(passage);
@@ -1957,55 +1988,82 @@ function passageBlock(passage: ArticlesPassage, article: ArticlesArticle, ctx: C
   const ownKey = typeof passage.passage_key === "string" ? passage.passage_key : "";
   const hex = passageHex(passage);
   const subject = isSubject(passage);
-  // A subject passage says so in its own tag, so its eyebrow is the kind alone.
-  const eyebrow = [capital(passage.kind), subject ? "" : PROMINENCE_WORD[String(passage.prominence ?? "")] ?? passage.prominence]
-    .filter(Boolean).join(" · ");
+  const prominence = String(passage.prominence ?? "");
   const section = Array.isArray(passage.section) && passage.section.length ? passage.section.join(" › ") : "";
   const context = inContextUrl(passage);
   const quote = passage.quote;
   const parts: string[] = [];
-  const prominence = typeof passage.prominence === "string" ? ` data-prominence="${attr(passage.prominence)}"` : "";
+  const prominenceAttr = typeof passage.prominence === "string" ? ` data-prominence="${attr(passage.prominence)}"` : "";
   // The producer's item id stays in the markup (data-item), not in the text.
   if (panel) {
-    parts.push(`<section class="articles-passage atlr-pp${subject ? " is-subject" : ""}" id="atlr-pp-${hex}" data-p="${hex}" data-status="${status}"${prominence} data-libraries="${attr(libraries.join(" "))}" data-item="${attr(passage.item)}"${readerData(passage, status, ctx)} aria-labelledby="atlr-pp-h-${hex}" hidden>`);
+    parts.push(`<section class="articles-passage atlr-pp${subject ? " is-subject" : ""}" id="atlr-pp-${hex}" data-p="${hex}" data-status="${status}"${prominenceAttr} data-libraries="${attr(libraries.join(" "))}" data-item="${attr(passage.item)}"${readerData(passage, status, ctx)} aria-labelledby="atlr-pp-h-${hex} atlr-pp-m-${hex}" hidden>`);
   } else {
-    parts.push(`<li class="articles-passage${subject ? " is-subject" : ""}" id="p-${hex}" data-status="${status}"${prominence} data-libraries="${attr(libraries.join(" "))}" data-item="${attr(passage.item)}">`);
+    parts.push(`<li class="articles-passage${subject ? " is-subject" : ""}" id="p-${hex}" data-status="${status}"${prominenceAttr} data-libraries="${attr(libraries.join(" "))}" data-item="${attr(passage.item)}">`);
   }
-  // The heading's pieces are flex items with a visual gap only, and the section's
-  // "§ " is CSS generated content, so a visually hidden " · " between them keeps
-  // its accessible name from running together ("Theorem · central · § Statement").
-  const heading = [
-    `<span class="articles-eyebrow">${text(eyebrow)}</span>`,
-    subject ? `<span class="articles-subject">Subject of the article</span>` : "",
+  // The title and its one line. The status's word leads the line, with its glyph, in the
+  // status's ink; the section and the passage's standing follow, separated by real dots, which a
+  // screen reader reads as the pause they are.
+  const standing = subject ? "subject of the article" : prominence === "central" ? PROMINENCE_WORD.central : "";
+  // A statement nothing has searched leaves its status out of the line: the box under it says
+  // "Not checked yet" in words already (and the title's bar in its pattern), so it is said once.
+  const meta = [
+    status === "not_checked" && sealedStatus === "not_checked" ? "" :
+      `<span class="articles-p-st" data-status="${status}"><span class="articles-ico" aria-hidden="true">${STATUS[status].icon}</span>${text(STATUS[status].label)}</span>`,
     section ? `<span class="articles-section">${text(section)}</span>` : "",
-  ].filter(Boolean).join(HEADING_SEPARATOR);
-  parts.push(`<div class="articles-p-head"><h3 class="articles-p-h"${panel ? ` id="atlr-pp-h-${hex}" tabindex="-1"` : ""}>${heading}</h3>${pill(status)}</div>`);
-  // In the panel the contribution ask rides directly under the status pill, not at the
-  // foot of the first card: on a 900px window that foot opened below the fold of a column
-  // the reader had to scroll (the UX audit of 2026-12-02, B6), so the one action the site
-  // asks for was never seen on first contact. The card list, which is wide and already
-  // reads well, keeps its own ordering.
-  // It names only what THIS card offers. Confirm and Report are a verdict on a sealed
-  // location (locationCard: a community card carries neither, and a passage with no
-  // location has no card at all); the Tag form is the overlay's (tagForm/taggable). And
-  // a statement nothing has searched for has no search that missed it: saying so would
-  // contradict the "no library has been searched" box directly under it
-  // (docs/ARTICLES.md §9a) and fold not_checked into not_formalized, which are opposite
-  // claims. With neither action on offer the panel says nothing.
-  if (panel) {
-    const cta = contributionAsk(liveShown.some((m) => m.origin !== "community"),
-      taggable(passage, ctx), sealedStatus === "not_checked");
-    if (cta) {
-      parts.push(ctx.user
-        ? `<p class="atlr-cta articles-muted">${text(cta.said)}</p>`
-        : `<p class="atlr-cta"><a href="${attr(ctx.loginHref)}">${text(cta.signIn)}</a></p>`);
-    }
-  }
+    standing ? `<span class="articles-standing">${text(standing)}</span>` : "",
+  ].filter(Boolean).join(" · ");
+  // The heading is the passage's kind, never empty (a store's empty kind reads "Passage"). In
+  // the panel its section is named by the heading and the line together; in the card list,
+  // where a screen reader's list of headings would otherwise be "Theorem", "Theorem", …, the
+  // heading itself is.
+  const kind = capital(String(passage.kind ?? "").trim()) || "Passage";
+  parts.push(`<div class="articles-p-head"><h3 class="articles-p-h"${panel ? ` id="atlr-pp-h-${hex}" tabindex="-1"` : ` id="p-h-${hex}" aria-labelledby="p-h-${hex} p-m-${hex}"`}>${text(kind)}</h3>` +
+    `<p class="articles-p-meta" id="${panel ? "atlr-pp-m" : "p-m"}-${hex}">${meta}</p></div>`);
   // The merged status is labelled as merged, and the published one is said
-  // beside it, so a reader always knows which they are looking at (§2.8).
+  // beside it, so a reader always knows which they are looking at (§2.8). It stays in view.
   if (status !== sealedStatus) {
     parts.push(`<p class="articles-overlay-line">With community edits: ${text(STATUS[status].label)}.` +
       ` As published it is ${text(STATUS[sealedStatus].label)}.</p>`);
+  }
+  // More detail. A located passage says, in words, which location gives it its status; when a
+  // survived coverage claim gives it its status (D1), the claim's line, with the parts listed,
+  // is that sentence, and otherwise it follows the sentence. A community removal of one part
+  // withdraws the claim: it no longer states every clause, so the page stops showing it as one.
+  const detail: string[] = [];
+  const goneKeys = new Set(gravestones.map((m) => m.loc.location_key));
+  const covering = located ? coverageParts(passage).filter((loc) => !goneKeys.has(loc.location_key)) : [];
+  const claimWhole = covering.length === coverageParts(passage).length;
+  const byClaim = claimWhole && covering.length > 0 && passage.coverage?.basis === true && passage.coverage.status === status;
+  if (located && !byClaim) {
+    const basis = shownBasis(passage, status, ctx);
+    const why = statusSentence(passage, status, ctx.libs, ctx.statusRule, basis ? basis.loc : null, basis !== null && basis.tag !== null);
+    if (why) detail.push(`<p class="articles-why">${text(why)}</p>`);
+  }
+  if (covering.length && claimWhole) detail.push(coverageBlock(passage, covering, ctx.libs));
+  if (prominence && !standing) {
+    detail.push(`<p class="articles-prominence">A ${text(PROMINENCE_WORD[prominence] ?? prominence)} passage of the article.</p>`);
+  }
+  // The search an absence ran: which run, how many queries and candidates, and its re-check.
+  if (passage.absence) {
+    const a = passage.absence;
+    const runs = campaignRuns(ctx.campaign);
+    const searched = ctx.runs ? `Searched ${runCite(ctx.runs.locate, "locate")}`
+      : runs ? `Searched in locate run <code>${text(runs.locate)}</code>` : `Searched in campaign <code>${text(ctx.campaign)}</code>`;
+    detail.push(`<div class="articles-absence-prov">${provList([
+      `${searched}: ` +
+        `the search receipt lists ${int(a.receipt?.queries)} queries and ${int(a.receipt?.candidates)} candidates examined` +
+        ` (receipt <code title="${attr(String(a.receipt?.sha256 ?? ""))}">${text(String(a.receipt?.sha256 ?? "").slice(0, 12))}</code>).`,
+      ctx.runs ? challengeCitation(String(a.challenge ?? ""), ctx.runs.challenge, runs, "upheld")
+        : challengeSentence(String(a.challenge ?? ""), runs),
+      ...(ctx.runs ? [] : [UNRECORDED]),
+    ])}</div>`);
+  }
+  // The toggle names itself both ways, as the viewer's does; with no detail of its own it still
+  // opens the cards' (each card always has some).
+  if (detail.length || liveShown.length || gravestones.length) {
+    parts.push(`<details class="articles-detail"><summary><span class="articles-detail-more">More detail</span>` +
+      `<span class="articles-detail-less">Less detail</span></summary>` +
+      (detail.length ? `<div class="articles-detail-body">${detail.join("\n")}</div>` : "") + `</details>`);
   }
   // A statement nothing has searched for says exactly that, in its own neutral box: the cut
   // found it and no locate run has run. It is said whenever the SEALED status is not_checked,
@@ -2015,23 +2073,6 @@ function passageBlock(passage: ArticlesPassage, article: ArticlesArticle, ctx: C
     parts.push(`<p class="articles-unchecked"><span class="articles-ico" aria-hidden="true">${STATUS.not_checked.icon}</span>` +
       `Not checked yet — no library has been searched for this statement.</p>`);
   }
-  // A located passage says, in words, which location gives it its status. An
-  // absence says so in its own box below (a passage with no status is set aside,
-  // articleParts, and never reaches here). When a
-  // survived coverage claim gives it its status (D1), the claim's line, with
-  // the parts listed, is that sentence; otherwise the line follows it.
-  // A community removal of one part withdraws the claim: it no longer states
-  // every clause, so the page stops showing it as one.
-  const goneKeys = new Set(gravestones.map((m) => m.loc.location_key));
-  const covering = located ? coverageParts(passage).filter((loc) => !goneKeys.has(loc.location_key)) : [];
-  const claimWhole = covering.length === coverageParts(passage).length;
-  const byClaim = claimWhole && covering.length > 0 && passage.coverage?.basis === true && passage.coverage.status === status;
-  if (located && !byClaim) {
-    const basis = shownBasis(passage, status, ctx);
-    parts.push(`<p class="articles-why">${text(statusSentence(passage, status, ctx.libs, ctx.statusRule,
-      basis ? basis.loc : null, basis !== null && basis.tag !== null))}</p>`);
-  }
-  if (covering.length && claimWhole) parts.push(coverageBlock(passage, covering, ctx.libs));
   // The quote verbatim, with its prefix and suffix as context. An ellipsis
   // after it means that the passage continues, and nothing else: it follows a
   // capped head (the passage goes on past the export's 12-word cap), outside
@@ -2053,15 +2094,17 @@ function passageBlock(passage: ArticlesPassage, article: ArticlesArticle, ctx: C
       (full.after ? `<span class="articles-affix">${full.after}</span>` : "") + `</blockquote>`;
   } else {
     const capped = quoteCapped(passage);
-    const shown = renderQuote(quote, capped && !endsInSuffix(passage));
+    const shownQuote = renderQuote(quote, capped && !endsInSuffix(passage));
     shownText = `<blockquote class="articles-quote" data-quote="${capped ? "head" : "whole"}">` +
-      (shown.prefix ? `<span class="articles-affix">…${shown.prefix}</span>` : "") +
-      `<mark>${shown.exact}</mark>` +
-      (shown.suffix ? `<span class="articles-affix">${shown.suffix}</span>` : "") +
+      (shownQuote.prefix ? `<span class="articles-affix">…${shownQuote.prefix}</span>` : "") +
+      `<mark>${shownQuote.exact}</mark>` +
+      (shownQuote.suffix ? `<span class="articles-affix">${shownQuote.suffix}</span>` : "") +
       (capped && !endsInSuffix(passage) ? QUOTE_CONTINUES : "") +
       `</blockquote>`;
   }
-  // In the panel the text is clamped to three lines, with a button the script shows when it is longer.
+  // In the panel the text is clamped to three lines, with a button the script shows when it is
+  // longer; beside the article, where the passage is highlighted and scrolled into view, the
+  // stylesheet leaves it out (articles-reader.css .atlr-in-text).
   parts.push(panel ? `<div class="atlr-clamp">${shownText}</div><button type="button" class="atlr-more" aria-expanded="false" hidden>Show all</button>` : shownText);
   const wikipedia = context ? `<a href="${attr(context)}" rel="noopener" target="_blank">Read it in context on Wikipedia<span aria-hidden="true"> ↗</span></a>` : "";
   if (!panel && ctx.readerHref) {
@@ -2074,7 +2117,8 @@ function passageBlock(passage: ArticlesPassage, article: ArticlesArticle, ctx: C
   }
   // The absence box stays whatever the overlay says: the sealed set is always
   // shown as the sealed set (plan section 2.8). What moves is the status above
-  // it, and the community card beside it says who disagreed.
+  // it, and the community card beside it says who disagreed. Its search's
+  // receipt is in More detail.
   if (passage.absence) {
     const a = passage.absence;
     // The glyph is the status's own (∅, the Ledger restyle): "searched and not found" is
@@ -2084,17 +2128,6 @@ function passageBlock(passage: ArticlesPassage, article: ArticlesArticle, ctx: C
       `Searched ${int(a.libraries)} libraries — not found. ` +
       `<a href="/articles/universe/${attr(a.universe_sha256)}">Which libraries, at which commits</a> ` +
       `(pinned ${text(article.universe.frozen)}).</p>`);
-    const runs = campaignRuns(ctx.campaign);
-    const searched = ctx.runs ? `Searched ${runCite(ctx.runs.locate, "locate")}`
-      : runs ? `Searched in locate run <code>${text(runs.locate)}</code>` : `Searched in campaign <code>${text(ctx.campaign)}</code>`;
-    parts.push(detailsFold("articles-prov articles-absence-prov", "Details", [
-      `${searched}: ` +
-        `the search receipt lists ${int(a.receipt?.queries)} queries and ${int(a.receipt?.candidates)} candidates examined` +
-        ` (receipt <code title="${attr(String(a.receipt?.sha256 ?? ""))}">${text(String(a.receipt?.sha256 ?? "").slice(0, 12))}</code>).`,
-      ctx.runs ? challengeCitation(String(a.challenge ?? ""), ctx.runs.challenge, runs, "upheld")
-        : challengeSentence(String(a.challenge ?? ""), runs),
-      ...(ctx.runs ? [] : [UNRECORDED]),
-    ]));
   }
   if (related.length && panel) {
     parts.push(`<details class="atlr-related"><summary class="articles-related-h">Related, but states something else (${int(related.length)})</summary>` +
@@ -2110,26 +2143,43 @@ function passageBlock(passage: ArticlesPassage, article: ArticlesArticle, ctx: C
       `Removed by an editor (${int(gravestones.length)})</summary>` +
       `<div class="articles-cards is-removed">${gravestones.map((m) => locationCard(m, ctx, ownKey)).join("\n")}</div></details>`);
   }
-  // The community's coverage bundles over the cards above (issue #173), and the
-  // form that makes one. Both are the merged view's: "As published" shows the
-  // sealed set alone, which has no bundle of this kind in it.
+  // The community's coverage bundles over the cards above (issue #173). They are the merged
+  // view's: "As published" shows the sealed set alone, which has no bundle of this kind in it.
   const merged = ctx.overlay?.show ? ctx.overlay.merged.byPassage.get(passage.id) : null;
   for (const bundle of merged?.bundles ?? []) parts.push(bundleBlock(bundle, ctx));
+  // The foot: the passage's ONE contribution control. Signed in, it is a fold that opens every
+  // live card's Confirm and Report (and Change, and "This link is wrong"), each beside the
+  // declaration it is about, then the bundle form and the Tag form that add a missing link.
+  // Signed out, it is the passage's one sign-in link, which comes back to this passage
+  // (#p-…), as the reader selects it and the card list scrolls to it (articles-reader.js keeps
+  // the class's links pointing there). Either way, every card used to repeat it.
+  const cta = contributionAsk(liveShown.some((m) => m.origin !== "community"),
+    taggable(passage, ctx), sealedStatus === "not_checked");
   const bundleParts = liveShown.filter((m) => m.loc.relation === BUNDLE_PART_RELATION
     && typeof m.loc.pair_key === "string" && m.loc.pair_key !== "");
-  const bundling = bundleForm(passage, bundleParts, ctx);
-  if (bundling) parts.push(bundling);
-  const form = tagForm(passage, ctx);
-  if (form) parts.push(form);
-  if (panel) {
-    parts.push(`<p class="atlr-links"><a href="${attr(ctx.cardsHref ?? "")}#p-${hex}">Open in card list</a>` +
-      ` · <button type="button" class="atlr-copy" data-p="${hex}">Copy link</button>` +
-      (context ? ` · <a href="${attr(context)}" rel="noopener" target="_blank">Read on Wikipedia<span aria-hidden="true"> ↗</span></a>` : "") +
-      ` <span class="atlr-copy-msg" role="status"></span></p>`);
-    parts.push(`</section>`);
-  } else {
-    parts.push(`</li>`);
+  const rows = [...strong, ...related].map((m) => cardControls(m, ctx, ownKey)).filter(Boolean).join("");
+  const forms = `${bundleForm(passage, bundleParts, ctx)}${tagForm(passage, ctx)}`;
+  const foot: string[] = [];
+  if (ctx.user && (rows || forms)) {
+    foot.push(`<details class="articles-act"><summary>${text(cta?.control ?? "Edit the links…")}</summary>` +
+      (rows ? `<ul class="articles-act-list">${rows}</ul>` : "") + forms + `</details>`);
+  } else if (forms) {
+    foot.push(forms);
   }
+  if (cta && !ctx.user) {
+    foot.push(`<p class="articles-login"><a class="articles-fb-signin" href="${attr(ctx.loginHref + encodeURIComponent(`#p-${hex}`))}">` +
+      `${text(cta.signIn)}</a></p>`);
+  }
+  if (panel) {
+    // "Open in card list" is for a phone, where the sheet covers the view switch that already
+    // carries the passage (articles-reader.css hides it beside the article).
+    foot.push(`<p class="atlr-links"><button type="button" class="atlr-copy" data-p="${hex}">Copy link</button>` +
+      (context ? `<span> · <a href="${attr(context)}" rel="noopener" target="_blank">Read on Wikipedia<span aria-hidden="true"> ↗</span></a></span>` : "") +
+      `<span class="atlr-open-cards"> · <a href="${attr(ctx.cardsHref ?? "")}#p-${hex}">Open in card list</a></span>` +
+      ` <span class="atlr-copy-msg" role="status"></span></p>`);
+  }
+  if (foot.length) parts.push(`<div class="articles-p-foot">${foot.join("\n")}</div>`);
+  parts.push(panel ? `</section>` : `</li>`);
   return parts.join("\n");
 }
 
@@ -2183,8 +2233,8 @@ function countsLine(byStatus: Record<SummaryStatus, number>, nUnread: number, le
 // means is the button's title and the "About this page" fold's first section.
 // "Not checked yet" is offered only where there is one: an article nobody left uncut
 // gains no fifth, always-empty chip.
-function statusKey(byStatus: Record<SummaryStatus, number>): string {
-  const chips = shownStatuses(byStatus).map((s) => {
+function statusChips(byStatus: Record<SummaryStatus, number>): string {
+  return shownStatuses(byStatus).map((s) => {
     // The swatch is the coverage bar's fill; the token is the status's sign. Both, so
     // the chip is the bar's legend and reads at a glance.
     const mark = `${swatch(s)}${tok(s)}`;
@@ -2194,7 +2244,9 @@ function statusKey(byStatus: Record<SummaryStatus, number>): string {
     return `<button type="button" class="articles-chip" data-filter="status:${s}" data-status="${s}" aria-pressed="false"` +
       ` title="${attr(`${STATUS[s].label}: ${READER_LEGEND[s]}. Show only these passages.`)}">${mark}${text(STATUS[s].label)}</button>`;
   }).join("");
-  return `<div class="articles-chips articles-key" role="group" aria-label="Show passages by status">${chips}</div>`;
+}
+function statusKey(byStatus: Record<SummaryStatus, number>): string {
+  return `<div class="articles-chips articles-key" role="group" aria-label="Show passages by status">${statusChips(byStatus)}</div>`;
 }
 
 // The line a filter writes, and the button that clears it. The reader's script finds
@@ -2209,13 +2261,16 @@ function filterNote(ids: boolean, noun = { one: "passage", many: "passages" }): 
 
 // The filters that are not the legend — by library, and, in the reader, the
 // article's own statements and the dimming of the text around them — folded away,
-// so the page opens with the article and not with a bar of eleven buttons.
-function moreFilters(libraryChips: string, extra: string): string {
-  if (!libraryChips && !extra) return "";
-  const row = (id: string, label: string, chips: string) =>
+// so the page opens with the article and not with a bar of eleven buttons. In the
+// reader the status filter is folded here too, first (2026-12-09): the panel's foot
+// carries the legend, so the article's head is its title and its counts.
+function moreFilters(libraryChips: string, extra: string, status = ""): string {
+  if (!libraryChips && !extra && !status) return "";
+  const row = (id: string, label: string, chips: string, cls = "") =>
     `<div class="articles-strip-row"><span class="articles-strip-h" id="${id}">${text(label)}</span>` +
-    `<div class="articles-chips" role="group" aria-labelledby="${id}">${chips}</div></div>`;
+    `<div class="articles-chips${cls}" role="group" aria-labelledby="${id}">${chips}</div></div>`;
   return `<details class="articles-filters"><summary>More ways to filter</summary>` +
+    (status ? row("articles-h-status", "Status", status, " articles-key") : "") +
     (libraryChips ? row("articles-h-where", "Library", libraryChips) : "") +
     (extra ? row("articles-h-more", "Passages", extra) : "") + `</details>`;
 }
@@ -2239,7 +2294,7 @@ function aboutFold(sections: Array<{ h: string; body: string; id?: string }>, su
     `<div class="articles-about-body">${body}</div></details>`;
 }
 
-// A list of "About" lines, the shape detailsFold gives them inside its own fold.
+// A list of provenance lines: an About section's, a card's detail's, an absence's search.
 function provList(lines: string[]): string {
   return lines.length ? `<ul class="articles-prov-list">${lines.map((line) => `<li>${line}</li>`).join("")}</ul>` : "";
 }
@@ -2318,6 +2373,7 @@ function articleParts(input: ArticlePageInput) {
     : "";
   const counts = countsLine(byStatus, nUnread);
   const key = statusKey(byStatus);
+  const statusRow = statusChips(byStatus);
   const libraryChips = [...libs.values()]
     .filter((view) => summary.by_library?.[view.id])
     .map((view) => {
@@ -2428,7 +2484,7 @@ function articleParts(input: ArticlePageInput) {
   // Only what a view places: the figures themselves are already built into `counts`,
   // `key` and `about` above, so neither page can say one of them a second time.
   return {
-    ctx, n, counts, key, libraryChips, nText, about, description, readerHref, passages, nUnread,
+    ctx, n, counts, key, statusRow, libraryChips, nText, about, description, readerHref, passages, nUnread,
     overlayRow, agreement, unchecked, noun, statuses: shownStatuses(byStatus),
   };
 }
@@ -2533,9 +2589,9 @@ function readingOrder(passages: ArticlesPassage[], html: string): ArticlesPassag
 
 // The panel's index with nothing selected: the passages under the article's section headings,
 // in reading order, each row its status, its first words and its lead declaration. A row's
-// words wrap and are cut at a word, never in the middle of one (articles-reader.css clamps
-// them to two lines), and the row's title carries the whole of what the quote has, for a
-// reader who hovers or focuses it.
+// words are clamped to one line (articles-reader.css), where the browser's ellipsis may cut the
+// last word but never a formula, and the excerpt's title carries the whole of what the quote
+// has, for a reader who hovers it; a keyboard focus unfolds it.
 function readerIndex(passages: ArticlesPassage[], placed: Set<string>, ctx: CardContext): string {
   const groups: { label: string; rows: string[] }[] = [];
   for (const passage of passages) {
@@ -2547,7 +2603,7 @@ function readerIndex(passages: ArticlesPassage[], placed: Set<string>, ctx: Card
     // The passage as the store holds it — the whole sentence (--passage-text) — and only
     // where the store has none the quote, which the record format caps at twelve words and
     // so cuts mid-clause; a cut quote says so with the same ellipsis the card gives it.
-    // The row itself is clamped to two lines by the stylesheet, which is where a long
+    // The row itself is clamped to one line by the stylesheet, which is where a long
     // sentence's ellipsis comes from: a mark is shown exactly where text was cut.
     const full = ctx.texts.get(passage) ?? null;
     const rowText = full !== null
@@ -2557,24 +2613,34 @@ function readerIndex(passages: ArticlesPassage[], placed: Set<string>, ctx: Card
     // The declaration with its namespace, dimmed before the emphasised final segment, as
     // the card renders it: the namespace is what tells a mathematician what a declaration
     // is about, and two declarations with the same final segment used to read alike.
-    // An absence says the status's own word and the scope of the claim, never "not found".
-    const searched = count(passage.absence?.libraries);
-    const leadHtml = head
-      ? `${declName(String(head.loc.declaration ?? ""))}${head.more ? ` +${int(head.more)}` : ""}`
-      : status === "not_formalized"
-      ? `<span class="atlr-row-st" data-status="${status}">${text(STATUS[status].short)}` +
-        `${searched ? ` · ${int(searched)} libraries searched` : ""}</span>`
-      // A statement nothing has searched for says neither: its lead is empty, because
-      // there is no claim to make about it. It is never shown as an absence.
-      : "";
-    groups[groups.length - 1].rows.push(`<li><a class="atlr-row" href="#p-${hex}" data-p="${hex}" data-status="${status}"` +
-      ` title="${attr(plainHead(passage, 220))}">` +
+    // A passage with no location has no lead line at all (the declutter pass of 2026-12-09):
+    // an absence used to repeat "not formalized · 48 libraries searched" on every such row,
+    // which the row's status mark already says; the scope is the card's absence box and the
+    // highlight's peek. A statement nothing has searched for has no claim to make either.
+    const note = placed.has(hex) ? "" : `<span class="atlr-row-note">not marked in the text</span>`;
+    const leadHtml = [head ? `${declName(String(head.loc.declaration ?? ""))}${head.more ? ` +${int(head.more)}` : ""}` : "", note]
+      .filter(Boolean).join(" ");
+    // The whole passage is the excerpt's title, uncut, for a pointer; a keyboard focus unfolds
+    // the one-line excerpt to the whole text (articles-reader.css), and a screen reader reads
+    // the row's full text, which the stylesheet only clips. The title sits on the excerpt, not
+    // on the link: on the link it became the link's description, and a screen reader read a
+    // long passage twice.
+    groups[groups.length - 1].rows.push(`<li><a class="atlr-row" href="#p-${hex}" data-p="${hex}" data-status="${status}">` +
       `<span class="atlr-swatch" data-status="${status}" aria-hidden="true"></span>` +
-      `<span class="atlr-row-text"><span class="articles-sr">${text(STATUS[status].label)}: </span>${rowText}</span>` +
-      `<span class="atlr-row-lead">${leadHtml}${placed.has(hex) ? "" : ` <span class="atlr-row-note">not marked in the text</span>`}</span></a></li>`);
+      `<span class="atlr-row-text" title="${attr(plainHead(passage, Number.POSITIVE_INFINITY))}"><span class="articles-sr">${text(STATUS[status].label)}: </span>${rowText}</span>` +
+      `${leadHtml ? `<span class="atlr-row-lead">${leadHtml}</span>` : ""}</a></li>`);
   }
   return `<ol class="atlr-groups">${groups.map((group) =>
     `<li class="atlr-group"><h3 class="atlr-group-h">${text(group.label)}</h3><ol class="atlr-rows">${group.rows.join("")}</ol></li>`).join("")}</ol>`;
+}
+
+// The panel's legend, at its foot as the Formal Companions viewer has it: the row swatch of each
+// status the page offers, beside its word, so the marks in the list and in the text read without
+// the article head's chips. Its title says what the status means.
+function readerLegend(statuses: SummaryStatus[]): string {
+  return `<ul class="atlr-legend" aria-label="What the marks mean">${statuses.map((s) =>
+    `<li title="${attr(`${STATUS[s].label}: ${READER_LEGEND[s]}`)}"><span class="atlr-swatch" data-status="${s}" aria-hidden="true"></span>` +
+    `${text(STATUS[s].label)}</li>`).join("")}</ul>`;
 }
 
 // The article reader (docs/ARTICLES.md, "Reader"): the pinned revision, readable as the article,
@@ -2586,7 +2652,7 @@ function readerIndex(passages: ArticlesPassage[], placed: Set<string>, ctx: Card
 export function articlesReaderPage(input: ArticlePageInput & { html: string }): string {
   const { article, user, selfHref, html } = input;
   const parts = articleParts({ ...input, readerHref: selfHref });
-  const { ctx, n, counts, key, libraryChips, about, description, overlayRow, agreement, unchecked, noun, statuses } = parts;
+  const { ctx, n, counts, statusRow, libraryChips, about, description, overlayRow, agreement, unchecked, noun, statuses } = parts;
   const passages = readingOrder(parts.passages, html);
   const placed = new Set<string>();
   for (const m of html.matchAll(/<mark class="atl" data-p="([0-9a-f]{8,16})"/g)) placed.add(m[1]);
@@ -2628,13 +2694,11 @@ export function articlesReaderPage(input: ArticlePageInput & { html: string }): 
 <div class="atlr-head">
 <h1 class="articles-h1">${text(article.title)}</h1>
 ${counts}
-${key}
 ${filterNote(true, noun)}
-${moreFilters(libraryChips, extraChips)}
+${moreFilters(libraryChips, extraChips, statusRow)}
 ${about}
-<p class="atlr-hint${gap ? " is-gap" : ""}">${gap || `${unchecked ? "Select a highlighted statement to read it on its own; no library has been searched for it yet" : "Select a highlighted passage to see where Lean formalizes it"}${unplaced ? `. ${plural(unplaced, `${noun.one} is`, `${noun.many} are`)} listed in the panel only` : ""}.`}</p>
+<p class="atlr-hint${gap ? " is-gap" : ""}">${gap || `${unchecked ? "Select a highlighted statement to read it on its own; no library has been searched for it yet" : "Select a highlighted passage to see where Lean formalizes it"}${unplaced ? `. ${plural(unplaced, `${noun.one} is`, `${noun.many} are`)} listed in the panel only` : ""}.`} ${NOTICE_SPAN}</p>
 <p class="atlr-to-panel"><a href="#atlr-panel" id="atlr-to-panel">${text(`See the ${n} ${n === 1 ? noun.one : noun.many} as a list`)}<span aria-hidden="true"> ↓</span></a></p>
-${NOTICE_LINE}
 </div>
 <article class="wl-article-body atlr-article" id="atlr-article" lang="en" aria-label="${attr(article.title)}, Wikipedia revision ${int(article.revision)}">
 <div class="atlr-mbar" id="atlr-mbar" aria-hidden="true" hidden></div>
@@ -2645,15 +2709,18 @@ ${html}
 <div class="atlr-sheet-head"><span class="atlr-handle" aria-hidden="true"></span><button type="button" class="atlr-close" id="atlr-close" aria-label="Close the panel">✕</button></div>
 <div class="atlr-nav" id="atlr-nav" hidden><button type="button" class="atlr-back" id="atlr-back">← All passages</button><span class="atlr-step"><button type="button" class="atlr-stepbtn" id="atlr-prev" aria-label="Previous passage">‹</button><span class="atlr-pos" id="atlr-pos" aria-live="polite"></span><button type="button" class="atlr-stepbtn" id="atlr-next" aria-label="Next passage">›</button></span></div>
 <div class="atlr-index" id="atlr-index">
-<h2 class="articles-h2 atlr-h2" id="atlr-h-index">${unchecked ? "Statements" : "Passages"}</h2>
-<p class="atlr-keys"><kbd>←</kbd> <kbd>→</kbd> previous and next passage · <kbd>Esc</kbd> back to this list</p>
+<div class="atlr-index-head"><h2 class="articles-h2 atlr-h2" id="atlr-h-index" tabindex="-1">${unchecked ? "Statements" : "Passages"}</h2><button type="button" class="atlr-scope" id="atlr-scope" hidden>${text(`All ${n} ${n === 1 ? noun.one : noun.many}`)}</button></div>
+<p class="atlr-index-meta" id="atlr-index-meta" hidden></p>
 <p class="atlr-missing" id="atlr-missing" role="status" hidden></p>
 <nav class="atlr-toc" aria-labelledby="atlr-h-index">${readerIndex(passages, placed, ctx)}</nav>
-${overlayRow}${agreement ? `${agreement}\n` : ""}${readerRelations}
+<div class="atlr-jump" id="atlr-jump" hidden></div>
+${readerLegend(statuses)}
+<p class="atlr-keys"><kbd>←</kbd> <kbd>→</kbd> previous and next passage, through each section in turn · <kbd>Esc</kbd> back to this list</p>
+${overlayRow}${readerRelations}
 <p class="articles-data">Data: ${dataLinks(article)} · <a href="${attr(selfHref)}?view=cards">card list</a></p>
 ${user ? `<p class="articles-muted articles-fb-help">Confirm says the link is right as stated (library, declaration and relation); Report says it is wrong. A report can carry a short note, which the WikiLean maintainers read when they audit the locate and challenge runs.</p>` : ""}
 </div>
-<div class="atlr-slot" id="articles-article" data-pageid="${int(article.pageid)}" data-campaign="${attr(article.campaign)}">
+${agreement ? `${agreement}\n` : ""}<div class="atlr-slot" id="articles-article" data-pageid="${int(article.pageid)}" data-campaign="${attr(article.campaign)}">
 ${passages.map((p) => passageBlock(p, article, ctx, true)).join("\n")}
 </div>
 </aside>
@@ -2727,19 +2794,27 @@ function listHeads(): string {
     ` data-sort="${col.key}" data-sort-title="${attr(col.title)}">${text(col.label)}</th>`).join("");
 }
 
-// Under a row's bar: its counts in words, each with its status token, so the row says
-// what the fills mean without the reader looking anything up (the Ledger list). A
-// status the article has none of is left out; "not checked yet" is counted apart from
-// every other status, because nothing has searched for those statements.
-function covWords(byStatus: Record<SummaryStatus, number>, notChecked: number): string {
-  const parts = CHECKED_STATUSES.filter((s) => count(byStatus[s]) > 0)
-    .map((s) => `<span class="articles-cov-n" data-status="${s}">${tok(s)}` +
-      `<span class="articles-n">${int(byStatus[s])}</span> ${text(STATUS[s].plural)}</span>`);
-  if (notChecked > 0) {
-    parts.push(`<span class="articles-cov-n" data-status="not_checked">${tok("not_checked")}` +
-      `<span class="articles-n">${int(notChecked)}</span> ${text(STATUS.not_checked.plural)}</span>`);
-  }
-  return parts.length ? `<span class="articles-cov-words">${parts.join("")}</span>` : "";
+// The row's counts in words, for a reader who cannot hover a segment: a keyboard focus on the
+// row's link, a tap on its bar, or a pointer over the row shows them (articles.css). Only the
+// statuses the row has, then the statements still waiting. It is aria-hidden, because the
+// bar's accessible name already says all of it.
+function countsTip(byStatus: Record<SummaryStatus, number>, notChecked: number): string {
+  const parts = CHECKED_STATUSES.filter((s) => count(byStatus[s]) > 0).map((s) => `${int(count(byStatus[s]))} ${STATUS[s].plural}`);
+  if (notChecked > 0) parts.push(`${int(notChecked)} ${STATUS.not_checked.plural}`);
+  return parts.length ? `<span class="articles-cov-tip" aria-hidden="true">${parts.join(" · ")}</span>` : "";
+}
+
+// Beside a row's bar: ONE figure, the share of its checked passages that is formalized
+// (the declutter pass of 2026-12-09, which took the count words out from under every
+// bar). The counts themselves are each segment's title, the bar's accessible name and the
+// row's tip (countsTip); the status chips above the list are the bar's legend. The column
+// sorts by this share (articles.js). An article with nothing checked has no share and shows
+// none.
+function formalizedShare(byStatus: Record<SummaryStatus, number>, checked: number): string {
+  if (checked <= 0) return "";
+  const n = count(byStatus.formalized);
+  const pct = Math.round((100 * n) / checked);
+  return `<span class="articles-pct" title="${attr(`${n} of ${plural(checked, "checked passage", "checked passages")} formalized`)}">${pct}%</span>`;
 }
 
 // The LIBRARIES cell of an article no library holds a match in. "none" read as "nothing
@@ -2760,6 +2835,19 @@ function emptyLibraryCell(checked: number, notChecked: number, universeLibraries
     `0 of ${int(universeLibraries)} searched</span>`;
 }
 
+// The Passages and Libraries cells as one muted line under the article's name, for a phone
+// (articles.css, at most 600px wide, hides the two columns and shows this line instead, so the
+// row fits the screen with no sideways scroll). Exactly one of the two is ever displayed, so a
+// screen reader never hears the figures twice.
+function rowSubline(checked: number, shown: number, notChecked: number, ids: string[], names: string, universeLibraries: number): string {
+  const passages = checked === 0 && notChecked > 0 ? plural(notChecked, "statement", "statements")
+    : notChecked > 0 ? `${int(checked)} of ${int(shown)} passages checked` : plural(checked, "passage", "passages");
+  const libraries = ids.length ? `<span title="${attr(names)}">${plural(ids.length, "library", "libraries")}</span>`
+    : checked === 0 && notChecked === 0 ? ""
+      : checked === 0 ? "not searched yet" : `in no library (${int(universeLibraries)} searched)`;
+  return `<span class="articles-row-sub">${[passages, libraries].filter(Boolean).join(" · ")}</span>`;
+}
+
 // One row of that list. Every key the script sorts by is a data attribute, so sorting
 // never re-reads a cell, and the library names a row counts are its cell's title.
 // data-has lists the statuses the article has at least one passage of, which is what the
@@ -2774,15 +2862,20 @@ function listRow(row: DashboardRow, libs: Map<string, LibraryView>, universeLibr
   // An article with statements nothing has searched for says how many of them are
   // checked, and its bar — over the checked ones, as the bar always is — is the empty
   // track when there are none (the statement-set design, section 3).
-  const bar = statusBar(byStatus, notChecked ? "checked passage" : "passage", notChecked ? "checked passages" : "passages")
+  // The bar names all four counts (zeros too), since no count words sit beside it any more.
+  const bar = statusBar(byStatus, notChecked ? "checked passage" : "passage", notChecked ? "checked passages" : "passages",
+    true, notChecked ? `; ${int(notChecked)} ${STATUS.not_checked.plural}` : "")
     || (notChecked > 0 ? emptyStatusBar(notChecked) : `<span class="articles-muted">no status yet</span>`);
   const has = ARTICLE_STATUSES.filter((s) => count(byStatus[s]) > 0);
   return `<tr data-title="${attr(foldTitle(row.title))}" data-passages="${int(checked)}" data-formalized="${int(byStatus.formalized)}"` +
     `${notChecked ? ` data-not-checked="${int(notChecked)}"` : ""}` +
     ` data-has="${attr(has.join(" "))}"` +
     ` data-libraries="${int(ids.length)}" data-importance="${attr(String(row.importance ?? ""))}">` +
-    `<th scope="row"><a href="${attr(row.href)}">${text(row.title)}</a></th>` +
-    `<td class="articles-cov">${bar}${covWords(byStatus, notChecked)}</td>` +
+    `<th scope="row"><a href="${attr(row.href)}">${text(row.title)}</a>` +
+    `${rowSubline(checked, shown, notChecked, ids, names, universeLibraries)}</th>` +
+    // tabindex -1: a tap on the cell focuses it, which shows the tip, and Tab never stops there.
+    `<td class="articles-cov" tabindex="-1"><div class="articles-cov-line">${bar}${formalizedShare(byStatus, checked)}` +
+    `${countsTip(byStatus, notChecked)}</div></td>` +
     `<td class="num">${notChecked > 0 ? `${int(checked)} of ${int(shown)} checked` : int(checked)}</td>` +
     `<td class="num">${ids.length ? `<span title="${attr(names)}">${plural(ids.length, "library", "libraries")}</span>`
       : emptyLibraryCell(checked, notChecked, universeLibraries)}</td></tr>`;
@@ -2793,6 +2886,10 @@ function listRow(row: DashboardRow, libs: Map<string, LibraryView>, universeLibr
 // reads data-list and sets aria-pressed). Progressive enhancement — without the script
 // the list is still the whole list, in title order, so the chips do nothing and the page
 // is not broken by them; the script is what makes them filter.
+// The status chips are also the bars' legend — each carries its fill's swatch, its sign and
+// its word, and its title says what the status means — so the list has no separate Key
+// fold (the declutter pass of 2026-12-09); the long form is the About fold's "What the
+// colours mean".
 function listFilters(statuses: SummaryStatus[]): string {
   const chips = statuses.map((s) =>
     `<button type="button" class="articles-chip" data-list="status:${s}" data-status="${s}" aria-pressed="false"` +
@@ -2955,7 +3052,6 @@ ${about}
 <form class="articles-search" method="get" action="/articles" role="search"><label for="articles-q">Search covered articles</label> <input id="articles-q" name="q" type="search" value="${attr(q)}" maxlength="200" autocomplete="off" placeholder="e.g. prime number"> <button type="submit">Search</button></form>
 ${listFilters(buildStatuses)}
 <p class="articles-count" id="articles-count" role="status">${showing}</p>
-${mapKey(byStatus)}
 ${tableWrap("Articles", `<table class="articles-table articles-list" id="articles-list" data-total="${int(total)}" data-shards="${attr(shards.join(" "))}" data-universe-libraries="${int(current.universe.libraries)}" data-library-names="${attr(libraryNames)}"><thead><tr>${listHeads()}</tr></thead><tbody>
 ${list}
 </tbody></table>`)}

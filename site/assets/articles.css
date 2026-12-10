@@ -118,21 +118,42 @@
 
 /* ---- passages ---- */
 .articles-passages { list-style: none; margin: 0; padding: 0; }
-.articles-passage { margin: 0 0 14px; padding: 12px 16px; background: var(--surface); border: 1px solid var(--line-strong); border-left: 5px var(--st-line) var(--st); border-radius: 8px; scroll-margin-top: 64px; }
-.articles-p-head { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
-.articles-p-h { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; margin: 0; font: inherit; }
+/* A passage is laid out as the Formal Companions viewer lays out a selected passage
+   (2026-12-09): its kind as the title, a bar beside it in the status's colour and stroke, one
+   muted line under it, a closed "More detail", the declarations, and one control at its foot. */
+.articles-passage { margin: 0 0 14px; padding: 14px 16px; background: var(--surface); border: 1px solid var(--line-strong); border-radius: 8px; scroll-margin-top: 64px; }
+.articles-p-head { padding: 1px 0 2px 12px; border-left: 4px var(--st-line) var(--st); }
+.articles-p-h { margin: 0; font: 500 var(--t-lg)/1.2 var(--serif); color: var(--ink); }
+.articles-p-meta { margin: 3px 0 0; font: var(--t-xs)/1.5 var(--sans); color: var(--muted); overflow-wrap: anywhere; }
+.articles-p-st { font-weight: 600; color: var(--st-ink, var(--ink)); }
+.articles-p-st .articles-ico { margin-right: 3px; min-width: 0; }
+/* More detail: closed, quiet, and naming itself both ways. Open, it shows its own lines under
+   it and, in every card of the passage, that card's facts beside its declaration. */
+.articles-detail { margin: 6px 0 0 16px; font-size: 12.5px; color: var(--muted); }
+.articles-detail > summary { cursor: pointer; width: max-content; max-width: 100%; list-style: none; color: var(--muted); }
+.articles-detail > summary::-webkit-details-marker { display: none; }
+.articles-detail > summary:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
+.articles-detail[open] > summary { text-decoration: underline; text-underline-offset: 3px; }
+.articles-detail[open] .articles-detail-more, .articles-detail:not([open]) .articles-detail-less { display: none; }
+.articles-detail-body { margin: 4px 0 0; }
+.articles-detail-body .articles-prov-list { margin: 4px 0 0; }
+@supports selector(:has(*)) {
+  .articles-card-detail { display: none; }
+  .articles-passage:has(> .articles-detail[open]) .articles-card-detail { display: block; }
+}
+.articles-card-detail { margin: 4px 0 0; font-size: 12px; color: var(--muted); }
+.articles-card-detail .articles-module { font-family: var(--sans); font-size: 12px; }
 .articles-why { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
 /* Decision D1: the hasPart locations a survived coverage claim names, listed under its line. */
 .articles-coverage-parts { margin: 2px 0 0; padding: 0 0 0 22px; list-style: decimal; font-size: 13px; color: var(--muted); }
 .articles-coverage-parts li { margin: 2px 0 0; overflow-wrap: anywhere; }
 .articles-coverage-parts .articles-decl { font-size: 13px; }
-.articles-eyebrow { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
 .articles-section { font-size: 12px; color: var(--muted); }
 .articles-section::before { content: "§ "; }
-/* The article's subject passages (prominence "subject"): a tag in the heading, an
-   accent frame around the block, and a "Subject" row in the coverage strip linking them. */
+/* The article's subject passages (prominence "subject"): "subject of the article" in the
+   title's line, an accent frame around the block in the card list, and a "Subject" row in the
+   About fold linking them. */
 .articles-passage.is-subject { box-shadow: 0 0 0 1px var(--accent); }
-.articles-subject { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--accent); border: 1px solid var(--accent); border-radius: 999px; padding: 0 8px; line-height: 1.6; }
 .articles-subject-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; flex: 1 1 0; min-width: 0; font-size: 13px; }
 .articles-subject-list li { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
 .articles-subject-list a { overflow-wrap: anywhere; }
@@ -221,7 +242,7 @@
    block wraps at the spaces between units and, where a single unit is still wider than
    the card, scrolls sideways instead — so it is a focusable scroll region (tabindex on
    the <pre>, articles-render.ts signatureBlock). */
-.articles-sig { margin: 4px 0; padding: 6px 9px; background: var(--surface); border: 1px solid var(--line); border-radius: 4px; color: var(--ink); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: normal; word-break: normal; overflow-x: auto; tab-size: 4; }
+.articles-sig { margin: 6px 0 4px; padding: 9px 12px; background: var(--sunken); border: 1px solid var(--line); border-radius: 6px; color: var(--ink); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: normal; word-break: normal; overflow-x: auto; tab-size: 4; }
 .articles-sig:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .articles-sig code { display: block; font: inherit; color: inherit; background: none; padding: 0 0 0 4ch; text-indent: -4ch; }
 .articles-sig-u { display: inline-block; max-width: none; text-indent: 0; vertical-align: top; }
@@ -231,11 +252,17 @@
 .articles-deprecated { margin: 2px 0 4px; font-size: 12px; color: var(--c-partial-ink); overflow-wrap: anywhere; }
 .articles-deprecated .articles-decl { font-size: 12px; }
 
-.articles-cards { display: grid; gap: 10px; margin: 10px 0 0; }
-.articles-card { padding: 9px 12px; background: var(--paper); border: 1px solid var(--line); border-radius: 6px; min-width: 0; }
-.articles-cards.is-related .articles-card { border-style: dashed; }
-/* Under the Lean code: library, commit, relation, proof status, source link. */
-.articles-card-top { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; margin: 6px 0 0; font-size: 12px; }
+.articles-cards { display: grid; gap: 18px; margin: 14px 0 0; }
+/* A declaration: its head (the relation word when it is not exact, and its links on the right),
+   its name, its signature. No frame: the code block is the card's one surface. */
+.articles-card { min-width: 0; }
+.articles-cards.is-related .articles-card { padding-left: 10px; border-left: 2px dotted var(--line-strong); }
+.articles-card-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 12px; font: 12.5px/1.5 var(--sans); }
+.articles-card-words { display: inline-flex; flex-wrap: wrap; gap: 0 8px; color: var(--muted); }
+.articles-card-links { display: inline-flex; flex: none; flex-wrap: wrap; gap: 0 14px; margin-left: auto; }
+.articles-card-links a { text-decoration: none; white-space: nowrap; }
+.articles-card-links a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.articles-rel-word, .articles-community-word { color: var(--muted); }
 .articles-lib { padding: 0 6px; border: 1px solid var(--line-strong); border-radius: 4px; font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--ink); background: var(--surface); }
 .articles-commit { font-size: 11px; color: var(--muted); }
 /* The relation: a badge beside the declaration, its stroke by strength (solid for
@@ -253,9 +280,7 @@
 /* An unfinished proof is the statement-only amber with its dashed stroke, not
    the not-formalized red: the declaration exists, its proof does not. */
 .articles-ps.is-alert { padding: 0 6px; border: 1.5px dashed var(--c-partial); border-radius: 4px; background: var(--c-partial-bg); color: var(--c-partial-ink); font-weight: 700; text-transform: uppercase; letter-spacing: .03em; }
-.articles-src { margin-left: auto; }
-.articles-src.is-none { color: var(--muted); }
-.articles-decl-line { margin: 6px 0 2px; overflow-wrap: anywhere; }
+.articles-decl-line { margin: 2px 0 0; overflow-wrap: anywhere; }
 .articles-card > .articles-decl-line:first-child { margin-top: 0; }
 .articles-decl { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; color: var(--ink); }
 .articles-ns { color: var(--muted); }
@@ -264,6 +289,18 @@
 .articles-note { margin: 6px 0 0; font-size: 13px; }
 .articles-k { font-weight: 700; }
 .articles-card-foot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px 12px; margin: 8px 0 0; font-size: 12px; color: var(--muted); }
+/* The passage's foot: its one "Confirm or report…" (signed in) or sign-in link (signed out), and
+   in the reader "Copy link · Read on Wikipedia ↗", muted under a hairline. */
+.articles-p-foot { margin: 16px 0 0; padding: 10px 0 0; border-top: 1px solid var(--line); font: var(--t-xs)/1.6 var(--sans); color: var(--muted); }
+.articles-p-foot > * + * { margin-top: 6px; }
+.articles-act > summary { cursor: pointer; width: max-content; max-width: 100%; color: var(--accent); }
+.articles-act > summary:hover { text-decoration: underline; text-underline-offset: 3px; }
+.articles-act-list { margin: 8px 0 0; padding: 0; list-style: none; }
+.articles-act-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 6px 0; border-top: 1px solid var(--line); }
+.articles-act-row:first-child { border-top: 0; }
+.articles-act-name { flex: 1 1 14em; min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.articles-act-name .articles-decl { font-size: 12.5px; }
+.articles-act-row .articles-fb-form, .articles-act-row .articles-card-form { flex-basis: 100%; }
 /* Provenance, closed by default (the display rule): a quiet fold under the card. */
 .articles-prov, .articles-about { margin: 8px 0 0; font-size: 12px; color: var(--muted); }
 .articles-prov > summary, .articles-about > summary { cursor: pointer; width: max-content; max-width: 100%; color: var(--muted); }
@@ -282,6 +319,10 @@
 .articles-fb-form textarea { width: 100%; box-sizing: border-box; min-height: 56px; padding: 6px 8px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface); color: var(--ink); font: inherit; font-size: 13px; }
 .articles-fb-form .articles-fb-actions { display: flex; gap: 6px; }
 .articles-fb-signin { font-size: 12px; }
+/* Signed out, a passage's one sign-in link, at its foot. */
+.articles-login { margin: var(--s3) 0 0; font: var(--t-xs)/1.6 var(--sans); }
+.articles-login .articles-fb-signin { font-size: inherit; }
+.articles-p-foot .articles-login { margin: 0; }
 .articles-fb-help { font-size: 12px; max-width: 75ch; }
 
 /* A statement no library has been searched for: the neutral counterpart of the absence box,
@@ -313,11 +354,21 @@
 .articles-list tbody th a:hover { color: var(--accent); text-decoration: underline; }
 .articles-list thead th.num { white-space: normal; min-width: 4em; }
 .articles-list .articles-cov { width: 34%; min-width: 150px; }
-.articles-list .articles-cov .articles-bar { margin: 0 0 5px; }
-.articles-cov-words { display: flex; flex-wrap: wrap; gap: 2px var(--s3); font: var(--t-xs)/1.5 var(--sans); color: var(--muted); }
-.articles-cov-n { display: inline-flex; align-items: center; gap: var(--s1); color: var(--st-ink); white-space: nowrap; }
-.articles-cov-n .wl-tok { font-size: 10px; }
+/* The bar and its one figure (the formalized share) on one line; the counts are the
+   segments' titles, the bar's accessible name and the tip under the bar. */
+.articles-cov-line { position: relative; display: flex; align-items: center; gap: var(--s2); }
+/* The row's counts in words, for a reader with no hover: shown while the row's link has the
+   keyboard focus, while its bar's cell is tapped (focused), or under a pointer. It floats
+   under the bar, as wide as the cell, so it never widens the table. */
+.articles-cov-tip { display: none; position: absolute; z-index: 2; top: 100%; left: 0; right: 0; margin-top: 2px; padding: 2px 6px; border: 1px solid var(--line-strong); border-radius: 4px; background: var(--surface); color: var(--ink); font: var(--t-xs)/1.4 var(--sans); box-shadow: 0 1px 3px rgba(0, 0, 0, .12); pointer-events: none; }
+.articles-list tbody tr:hover .articles-cov-tip, .articles-list tbody tr:focus-within .articles-cov-tip { display: block; }
+/* The last row's tip floats above its bar, so it never makes the table's region scroll. */
+.articles-list tbody tr:last-child .articles-cov-tip { top: auto; bottom: 100%; margin: 0 0 2px; }
+.articles-list .articles-cov .articles-bar { flex: 1 1 auto; min-width: 0; margin: 0; }
+.articles-pct { flex: none; min-width: 3.2em; text-align: right; font: 600 var(--t-xs)/1.5 var(--sans); color: var(--c-formalized-ink); font-variant-numeric: tabular-nums; }
 .articles-list .articles-libtag { margin: 0 0 2px; }
+/* A row's Passages and Libraries figures as one line under its name: a phone's (below). */
+.articles-row-sub { display: none; }
 /* A sortable column head: plain text without the script, a button with it
    (articles.js wraps the head's words), and an arrow for the column in force. */
 /* Every sortable head shows a muted "⇅"; the column in force shows its direction's
@@ -360,13 +411,15 @@
   .articles-notice { padding: 6px 16px; text-align: left; }
   .wl-articles-box { padding: 8px 16px; }
   .wl-articles-box-link { margin-left: 0; }
-  .articles-passage { padding: 10px 12px; }
+  .articles-passage { padding: 12px 12px; }
   .articles-pill { margin-left: 0; }
-  .articles-src { margin-left: 0; flex-basis: 100%; }
   .articles-strip-h { flex-basis: 100%; }
   .articles-search input { font-size: 16px; max-width: none; }
+  /* With no count words under it the bar needs little room: the share beside it is the figure. */
+  .articles-list .articles-cov { width: auto; min-width: 96px; }
+  .articles-list th, .articles-list td { padding-right: var(--s2); }
   .articles-fb-form textarea { font-size: 16px; }
-  .articles-sig { font-size: 11.5px; padding: 5px 7px; line-height: 1.45; }
+  .articles-sig { font-size: 11.5px; padding: 7px 9px; line-height: 1.45; }
   .articles-sig code { padding-left: 2ch; text-indent: -2ch; }
   /* An environment of many columns (alignedat) is wider than a phone: its rows stay
      stacked, each row's cells flowing as a line. */
@@ -377,6 +430,17 @@
   .articles-passage { scroll-margin-top: 120px; }
   /* A wide table scrolls sideways inside its region; the row label stays put. */
   .articles-table tbody th, .articles-table thead th:first-child { position: sticky; left: 0; z-index: 1; background: var(--surface); box-shadow: 1px 0 0 var(--line); }
+}
+/* On a phone the article list is two columns, the name and the bar: the Passages and
+   Libraries figures move to a muted line under the name (articles-render.ts rowSubline), so a
+   row fits the screen with no sideways scroll, and nothing is left to stick. Only one of the
+   two is ever displayed, so a screen reader hears the figures once. Sorting by those two
+   columns stays a wide screen's; the other two heads still sort. */
+@media (max-width: 600px) {
+  .articles-list thead th:nth-child(n+3), .articles-list tbody td.num { display: none; }
+  .articles-row-sub { display: block; margin-top: 2px; font: var(--t-xs)/1.4 var(--sans); color: var(--muted); }
+  .articles-list .articles-cov { width: 45%; }
+  .articles-list tbody th, .articles-list thead th:first-child { position: static; box-shadow: none; background: none; }
 }
 
 @media (prefers-contrast: more) {
@@ -463,4 +527,10 @@
   .articles-card.is-community, .articles-community, .articles-cc0, .articles-bundle { border-color: var(--ink); }
   .articles-overlay-line, .articles-tag-msg { color: var(--ink); }
   .articles-bundle[data-counts="false"], .articles-bundle.is-removed { opacity: 1; }
+}
+/* Forced colours paint every bar segment Canvas, so the bar says nothing: the row's counts
+   are shown as text under it, in the flow, instead of on hover or focus. */
+@media (forced-colors: active) {
+  .articles-list .articles-cov-line { flex-wrap: wrap; }
+  .articles-list .articles-cov-tip { display: block; position: static; flex-basis: 100%; margin: 0; padding: 0; border: 0; box-shadow: none; }
 }

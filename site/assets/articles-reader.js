@@ -4,9 +4,11 @@
 //     the first mark of each passage with id="p-<hex>" (so #p-<hex> works without this);
 //   - the panel: an index of the passages, and one hidden <section id="atlr-pp-<hex>"> per
 //     passage holding exactly the card list's block (its Confirm / Report are articles.js's).
-// This script selects a passage (click, tap, Enter or Space on a highlight, a row of the
+// This script keeps the panel on the section of the article in view while nothing is selected
+// (its name, its counts and its rows, and the address #<heading>), and selects a passage (click,
+// tap, Enter or Space on a highlight, a row of the
 // index, the stepper, the left and right arrow keys, a #p-<hex> link), shows its section in the panel, outlines
-// its highlight with a bar in the margin, filters by status (the legend under the title),
+// its highlight with a bar in the margin, filters by status (the first row of the filter fold),
 // by library and by prominence (the fold beside it), hides and shows the panel itself and
 // remembers which, peeks on hover, and on a phone turns the panel into a bottom sheet. It
 // also draws the revision's MathML the way Wikipedia does where MathML Core leaves
@@ -462,8 +464,9 @@
   // Kept per article for the tab's session: another article opens unfiltered.
   var filterKey = "atlr-filter:" + (root.getAttribute("data-pageid") || location.pathname);
   var active = { status: null, library: null, central: false, dim: false };
-  // The legend under the title is the status filter; the rest (library, the article's own
-  // statements, dimming) is in the "More ways to filter" fold beside it.
+  // The status filter is the first row of the "More ways to filter" fold under the title, with
+  // the rest (library, the article's own statements, dimming); the card list keeps its status
+  // chips under its title, as its legend.
   var chips = Array.prototype.slice.call(
     document.querySelectorAll(".articles-key .articles-chip[data-filter], .articles-filters .articles-chip[data-filter]"));
   var chipWords = {};
@@ -504,6 +507,7 @@
     if (active.central) words.push("central only");
     filterText.textContent = any ? "Showing " + shown + " of " + order.length + " " + noun + ": " + words.join(", ") + "." : "";
     clearBtn.hidden = !any;
+    renderList();
     if (current) updateStepper();
     placeBar();
     if (save) {
@@ -593,6 +597,8 @@
       if (!phone.matches) return;
       e.preventDefault();
       if (current) showIndex();
+      // The link names every passage, so it opens the whole list.
+      if (!listAll) { listAll = true; renderList(); }
       openSheet();
       panel.scrollTop = 0;
       panel.focus({ preventScroll: true });
@@ -623,20 +629,251 @@
     touchY = null;
   });
 
+  // ---- the panel follows the reader: the section in view ----
+  // With nothing selected the panel summarises the section of the article the reader is in,
+  // as the Formal Companions viewer summarises the page in view: its name, how many passages it
+  // has and how many are formalized, and their rows. The sections are the revision's own h2 and
+  // h3 headings (the text before the first is the lead), and a passage is in the section its
+  // first highlight is in. The one in view is the last whose heading has passed the reading line,
+  // a third of the way down the free part of the screen (where a selected passage is placed). The
+  // full list, grouped as the server wrote it, is one press away and is remembered. Without this
+  // script the panel is that full list.
+  var tocHead = document.getElementById("atlr-h-index");
+  var indexMeta = document.getElementById("atlr-index-meta");
+  var scopeBtn = document.getElementById("atlr-scope");
+  var jumpBox = document.getElementById("atlr-jump");
+  var allHeading = tocHead ? tocHead.textContent : "";
+  var one = noun.replace(/s$/, "");
+  var LIST_KEY = "wl-atlr-list";
+  var listAll = false;
+  try { listAll = localStorage.getItem(LIST_KEY) === "all"; } catch (e) { /* private mode */ }
+  var sections = [{ label: "Lead", id: "", head: null, passages: [], at: 0 }];
+  var h2Label = "";
+  each(art.querySelectorAll("h2, h3"), function (head) {
+    // A heading the page hides (inside a navigation box) is no section.
+    if (!head.getClientRects().length) return;
+    var copy = head.cloneNode(true);
+    each(copy.querySelectorAll(".mw-editsection"), function (n) { n.parentNode.removeChild(n); });
+    var name = copy.textContent.replace(/\s+/g, " ").trim();
+    if (!name) return;
+    var label = head.localName === "h2" ? (h2Label = name) : (h2Label ? h2Label + " \u203a " + name : name);
+    sections.push({ label: label, id: head.id || "", head: head, passages: [], at: sections.length });
+  });
+  order.forEach(function (p) {
+    p.sec = null;
+    if (!p.marks.length) return;
+    var at = 0;
+    for (var i = 1; i < sections.length; i++) {
+      if (sections[i].head.compareDocumentPosition(p.marks[0]) & Node.DOCUMENT_POSITION_FOLLOWING) at = i;
+      else break;
+    }
+    p.sec = sections[at];
+    p.sec.passages.push(p);
+  });
+  var unplacedCount = order.filter(function (p) { return !p.sec; }).length;
+  var inView = sections[0];
+
+  function readingLine() {
+    var free = window.innerHeight - headerH - sheetHeight();
+    return headerH + Math.max(24, free / 3);
+  }
+  // While a passage is selected and on screen, its section is the one in view: the reader is
+  // looking at it, wherever the reading line falls (a passage tapped low on the screen).
+  function sectionAt() {
+    if (current && current.sec && current.marks.length) {
+      var r = current.marks[0].getBoundingClientRect();
+      if (r.bottom > headerH && r.top < window.innerHeight - sheetHeight()) return current.sec;
+    }
+    var line = readingLine(), at = sections[0];
+    for (var i = 1; i < sections.length; i++) {
+      if (sections[i].head.getBoundingClientRect().top <= line) at = sections[i];
+      else break;
+    }
+    return at;
+  }
+  // "2 passages, 1 formalized" (with a middle dot), in the status table's own words.
+  function sectionCounts(sec) {
+    var n = sec.passages.length;
+    if (!n) return "No " + noun + " in this section";
+    var formalized = 0, unchecked = 0;
+    sec.passages.forEach(function (p) {
+      if (p.status === "formalized") formalized += 1;
+      if (p.status === "not_checked") unchecked += 1;
+    });
+    var words = [n + " " + (n === 1 ? one : noun)];
+    if (unchecked === n) words.push("none checked yet");
+    else {
+      words.push(formalized + " " + STATUS.formalized[1].toLowerCase());
+      if (unchecked) words.push(unchecked + " " + STATUS.not_checked[1].toLowerCase());
+    }
+    return words.join(" \u00b7 ");
+  }
+  // A section with nothing to list (no passage, or none the filter shows): the nearest sections
+  // before and after it that have one, as buttons that scroll there.
+  function renderJump(view) {
+    jumpBox.textContent = "";
+    var shown = inView.passages.filter(matches);
+    var empty = view && !shown.length;
+    if (empty && inView.passages.length) jumpBox.appendChild(el("p", "atlr-jump-note", "None of them matches the filter."));
+    if (empty) {
+      var before = null, after = null;
+      sections.forEach(function (sec) {
+        if (!sec.passages.some(matches)) return;
+        if (sec.at < inView.at) before = sec;
+        else if (sec.at > inView.at && !after) after = sec;
+      });
+      var row = el("p", "atlr-jump-row");
+      [[before, "\u2039 ", "", "Previous section with " + noun + ": "], [after, "", " \u203a", "Next section with " + noun + ": "]]
+        .forEach(function (spec) {
+          if (!spec[0]) return;
+          var sec = spec[0];
+          var btn = el("button", "atlr-jump-btn", spec[1] + sec.label + spec[2]);
+          btn.type = "button";
+          btn.setAttribute("aria-label", spec[3] + sec.label);
+          btn.addEventListener("click", function () {
+            var first = sec.passages.filter(matches)[0];
+            if (first) scrollToPassage(first, true);
+            if (tocHead) tocHead.focus({ preventScroll: true });
+          });
+          row.appendChild(btn);
+        });
+      if (row.childNodes.length) jumpBox.appendChild(row);
+    }
+    if (view && unplacedCount) {
+      jumpBox.appendChild(el("p", "atlr-jump-note", unplacedCount === 1
+        ? "1 " + one + " is not marked in the text; it is in the full list."
+        : unplacedCount + " " + noun + " are not marked in the text; they are in the full list."));
+    }
+    jumpBox.hidden = !jumpBox.childNodes.length;
+  }
+  function backWords() {
+    return "\u2190 " + (listAll ? "All " + noun : inView.label);
+  }
+  function renderList() {
+    var view = !listAll;
+    // A row with keyboard focus that this hides (its section scrolled away) hands focus to the
+    // heading, which now names the section in view, rather than dropping it to the page.
+    var had = index.contains(document.activeElement) ? document.activeElement : null;
+    index.classList.toggle("is-inview", view);
+    if (scopeBtn) {
+      scopeBtn.hidden = false;
+      scopeBtn.textContent = view ? "All " + order.length + " " + (order.length === 1 ? one : noun) : "Only the section in view";
+    }
+    if (tocHead) tocHead.textContent = view ? inView.label : allHeading;
+    order.forEach(function (p) {
+      if (p.row) p.row.parentNode.classList.toggle("atlr-away", view && p.sec !== inView);
+    });
+    each(index.querySelectorAll(".atlr-group"), function (group) {
+      group.classList.toggle("atlr-away", view && !group.querySelector(".atlr-rows > li:not(.atlr-away)"));
+    });
+    indexMeta.hidden = !view;
+    indexMeta.textContent = view ? sectionCounts(inView) : "";
+    renderJump(view);
+    backBtn.textContent = backWords();
+    // A selected passage scrolled out of view leaves the back link naming another section, so
+    // the strip's count is redrawn to name its own.
+    if (current) updateStepper();
+    if (had && !index.hidden && !had.getClientRects().length && tocHead) tocHead.focus({ preventScroll: true });
+  }
+  // The address follows the section too, as the viewer's #page= does: #<heading id>, or none in
+  // the lead. Only while nothing is selected (a selected passage's address is #p-<hex>), and only
+  // after the reader has moved, so a #cite_note-... or other link the page was opened at stays put.
+  function sectionHash() {
+    return inView.id ? "#" + inView.id : "";
+  }
+  // location.hash is percent-encoded (#M%C3%B6bius_...), a heading's id is not (#M\u00f6bius_...):
+  // compared as written, they would never be equal, and the address would be rewritten on every
+  // frame of a scroll through that section.
+  function sameHash(a, b) {
+    try { return decodeURIComponent(a) === decodeURIComponent(b); } catch (e) { return a === b; }
+  }
+  // The reader has moved once they have used a wheel, a touch, a key or a pointer: the page's own
+  // jump to the anchor it was opened at also scrolls, and must not rewrite that anchor.
+  var readerMoved = false;
+  ["wheel", "touchstart", "keydown", "pointerdown"].forEach(function (type) {
+    window.addEventListener(type, function () { readerMoved = true; }, { capture: true, passive: true });
+  });
+  // Following a footnote or any other in-page link is a jump of the same kind: the anchor it
+  // goes to stays in the address until the reader moves again (a #p- link selects instead).
+  art.addEventListener("click", function (e) {
+    var a = e.target.closest ? e.target.closest('a[href^="#"]') : null;
+    if (a && !/^#p-/.test(a.getAttribute("href"))) readerMoved = false;
+  }, true);
+  // The list follows the section the moment it changes; the address is written whenever it
+  // differs from the section's, so it catches up on the next scroll if the change was first
+  // seen by a layout pass or before the reader moved.
+  function followReader(moved) {
+    var sec = sectionAt();
+    if (sec !== inView) { inView = sec; renderList(); }
+    if (moved && readerMoved && !current && !sameHash(location.hash, sectionHash())) setHash(sectionHash());
+  }
+  var following = false;
+  window.addEventListener("scroll", function () {
+    if (following) return;
+    following = true;
+    var later = window.requestAnimationFrame ? window.requestAnimationFrame.bind(window) : setTimeout;
+    later(function () { following = false; followReader(true); });
+  }, { passive: true });
+  if (scopeBtn) {
+    scopeBtn.addEventListener("click", function () {
+      listAll = !listAll;
+      try { localStorage.setItem(LIST_KEY, listAll ? "all" : "view"); } catch (e) { /* private mode */ }
+      renderList();
+    });
+  }
+
   // ---- selection ----
   var current = null;
+  var detailOpen = false;
+  slot.addEventListener("toggle", function (e) {
+    var t = e.target;
+    if (t && t.classList && t.classList.contains("articles-detail") && current && current.el.contains(t)) detailOpen = t.open;
+  }, true);
+  // The stepper counts within the selected passage's section, as the viewer's counts within its
+  // page. The back link names the section ("\u2190 Properties"), so the strip shows only the
+  // count ("2 of 3"), whose text for a screen reader names it ("2 of 3 in Properties"). Where
+  // the back link names no section or another one (the full list, a passage not marked in the
+  // text, or a selected passage the reader has scrolled away from), the count carries the name: "Definitions \u00b7 2 of 2". The buttons still walk the whole
+  // reading order, in which a section's passages are adjacent, so past a section's last
+  // passage "\u203a" goes on to the first of the next section that has one, and the strip then
+  // names that section.
   function updateStepper() {
     var list = visible();
     var at = list.indexOf(current);
-    pos.textContent = at >= 0 ? (at + 1) + " of " + list.length : "\u2013 of " + list.length;
+    var sec = current ? current.sec : null;
+    var group = list.filter(function (p) { return p.sec === sec; });
+    var i = group.indexOf(current);
+    var name = sec ? sec.label : "Not marked in the text";
+    var named = !!current && (listAll || !sec || sec !== inView);
+    pos.textContent = "";
+    pos.parentNode.classList.toggle("is-named", named);
+    if (named) {
+      var label = el("span", "atlr-pos-sec", name);
+      // A long name is cut with an ellipsis in the strip; the whole of it is the title.
+      label.title = name;
+      pos.appendChild(label);
+      pos.appendChild(document.createTextNode(" \u00b7 "));
+    }
+    pos.appendChild(el("span", "atlr-pos-n", (i >= 0 ? i + 1 : "\u2013") + " of " + (current ? group.length : list.length)));
+    if (current && !named) pos.appendChild(el("span", "articles-sr", " in " + name));
     // A passage a filter hides is no stop of the stepper: from it, both buttons lead back in.
-    prevBtn.disabled = !list.length || at === 0;
-    nextBtn.disabled = !list.length || at === list.length - 1;
+    var noPrev = !list.length || at === 0;
+    var noNext = !list.length || at === list.length - 1;
+    // A button about to be disabled under keyboard focus hands it to the other one (at the
+    // article's last passage, "\u2039"), so focus is not dropped to the page.
+    var focused = document.activeElement;
+    if ((focused === nextBtn && noNext) || (focused === prevBtn && noPrev)) {
+      var other = focused === nextBtn ? (noPrev ? backBtn : prevBtn) : (noNext ? backBtn : nextBtn);
+      other.focus({ preventScroll: true });
+    }
+    prevBtn.disabled = noPrev;
+    nextBtn.disabled = noNext;
   }
   function setHash(hash) {
     try { history.replaceState(null, "", hash ? location.pathname + location.search + hash : location.pathname + location.search); }
     catch (e) { /* a sandboxed frame */ }
-    if (toCards) toCards.setAttribute("href", self + "?view=cards" + (hash || ""));
+    // The switch to the card list carries a passage, never a section (the card list has none).
+    if (toCards) toCards.setAttribute("href", self + "?view=cards" + (/^#p-/.test(hash || "") ? hash : ""));
   }
   function clampText(section) {
     var box = section.querySelector(".atlr-clamp");
@@ -660,8 +897,12 @@
     }
     current = p;
     p.marks.forEach(function (m) { m.classList.add("is-sel"); });
-    // On a phone the sheet leaves out the passage's text when the article shows it above.
-    p.el.classList.toggle("atlr-in-text", p.marks.length > 0);
+    // Beside the article the panel leaves out the passage's text, which is highlighted there.
+    // A highlight the reader hides (inside a navigation box) does not count: its text is shown.
+    p.el.classList.toggle("atlr-in-text", p.marks.some(function (m) { return m.getClientRects().length > 0; }));
+    // "More detail" stays as the reader left it, from passage to passage, as the viewer's does.
+    var detail = p.el.querySelector(".articles-detail");
+    if (detail) detail.open = detailOpen;
     // Signing in from the panel comes back to this passage, not to the top of the article.
     each(p.el.querySelectorAll("a.articles-fb-signin[href]"), function (a) {
       var href = a.getAttribute("href"), at = href.indexOf("returnTo=");
@@ -671,6 +912,9 @@
     if (p.row) p.row.setAttribute("aria-current", "true");
     index.hidden = true;
     nav.hidden = false;
+    // The selected passage is about to be in view (it is scrolled there if it is not).
+    if (p.sec && p.sec !== inView) { inView = p.sec; renderList(); }
+    backBtn.textContent = backWords();
     missing.hidden = true;
     updateStepper();
     if (opts.hash !== false) setHash("#p-" + p.hex);
@@ -699,25 +943,41 @@
       if (current.row) current.row.removeAttribute("aria-current");
     }
     var was = current;
+    // Back to the section in view, which is the passage's own while it is on screen.
+    inView = sectionAt();
     current = null;
     index.hidden = false;
     nav.hidden = true;
     mbar.hidden = true;
-    setHash("");
+    renderList();
+    setHash(sectionHash());
     return was;
   }
   function step(delta) {
     var list = visible();
     if (!list.length) return;
     var at = current ? list.indexOf(current) : -1;
-    var next = at === -1 ? (delta > 0 ? list[0] : list[list.length - 1]) : list[at + delta];
+    var next = at === -1 ? fromView(list, delta) : list[at + delta];
     if (next) select(next, { scroll: true, smooth: true });
+  }
+  // With nothing selected the arrows start where the reader is: the first passage of the
+  // section in view or after it (right), the last one in it or before it (left).
+  function fromView(list, delta) {
+    var placed = list.filter(function (p) { return p.sec; });
+    if (delta > 0) {
+      for (var i = 0; i < placed.length; i++) if (placed[i].sec.at >= inView.at) return placed[i];
+      return list[0];
+    }
+    for (var j = placed.length - 1; j >= 0; j--) if (placed[j].sec.at <= inView.at) return placed[j];
+    return list[list.length - 1];
   }
   prevBtn.addEventListener("click", function () { step(-1); });
   nextBtn.addEventListener("click", function () { step(1); });
   backBtn.addEventListener("click", function () {
     var was = showIndex();
-    if (was && was.row) was.row.focus({ preventScroll: false });
+    // Its row, unless the reader has scrolled to another section meanwhile: then the heading.
+    if (was && was.row && was.row.getClientRects().length) was.row.focus({ preventScroll: false });
+    else if (tocHead) tocHead.focus({ preventScroll: true });
     else panel.focus({ preventScroll: true });
   });
 
@@ -850,7 +1110,8 @@
         var was = showIndex();
         var back = was.stop;
         if (back && back.getAttribute("tabindex") === "0") back.focus({ preventScroll: false });
-        else if (was.row) was.row.focus();
+        else if (was.row && was.row.getClientRects().length) was.row.focus();
+        else if (tocHead) tocHead.focus({ preventScroll: true });
         return;
       }
       if (html.classList.contains("atlr-sheet-open")) closeSheet();
@@ -866,6 +1127,8 @@
       showIndex();
       missing.textContent = "No passage #" + m[1] + " on this page; here are its passages.";
       missing.hidden = false;
+      // "Here are its passages": all of them, whatever section the page opened at.
+      if (!listAll) { listAll = true; renderList(); }
       openSheet();
       return true;
     }
@@ -930,6 +1193,7 @@
     timer = setTimeout(function () {
       measure();
       if (art.clientWidth !== lastWidth) { lastWidth = art.clientWidth; fitWide(); }
+      followReader(false);
       placeBar();
     }, 100);
   }
@@ -939,12 +1203,14 @@
 
   lastWidth = art.clientWidth;
   fitWide();
+  inView = sectionAt();
   applyFilter(false);
   if (!fromHash(false)) updateStepper();
   // The browser's own jump to #p-<hex> happens before layout settles: place the passage again.
   window.addEventListener("load", function () {
     measure();
     if (current && /^#p-/.test(location.hash)) scrollToPassage(current, false);
+    followReader(false);
     placeBar();
   });
 })();

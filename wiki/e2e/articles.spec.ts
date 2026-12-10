@@ -28,7 +28,27 @@ async function openAbout(page: Page, name = "About this page"): Promise<void> {
   await expect(fold).toHaveAttribute("open", "");
 }
 
+// A passage's one "Confirm or report…" control (2026-12-09), opened, and the row in it of the
+// declaration whose name holds `declaration`: the row holds that card's Confirm and Report.
+async function controlsRow(passage: Locator, declaration: string): Promise<Locator> {
+  const fold = passage.locator("details.articles-act");
+  if ((await fold.getAttribute("open")) === null) await fold.locator("> summary").click();
+  return fold.locator(".articles-act-row", { hasText: declaration });
+}
+
 // One attribute of every element a locator matches, in document order.
+// The reader's stepper (#atlr-pos): what the strip shows, which leaves out the text kept for
+// screen readers (.articles-sr), and what the accessibility tree reads out of the live region.
+async function expectStepper(page: Page, shown: string, heard = shown): Promise<void> {
+  const pos = page.locator("#atlr-pos");
+  await expect.poll(() => pos.evaluate((node) => {
+    const copy = (node as unknown as { cloneNode(deep: boolean): { querySelectorAll(s: string): Array<{ remove(): void }>; textContent: string } }).cloneNode(true);
+    copy.querySelectorAll(".articles-sr").forEach((n) => n.remove());
+    return copy.textContent;
+  })).toBe(shown);
+  await expect(pos).toMatchAriaSnapshot(`- text: ${heard}`);
+}
+
 async function attributes(locator: Locator, name: string): Promise<Array<string | null>> {
   const count = await locator.count();
   const values: Array<string | null> = [];
@@ -97,26 +117,36 @@ for (const scheme of ["light", "dark"] as const) {
 test("a survived coverage claim names its parts under 'Formalized by 2 parts together'", async ({ page }) => {
   await page.goto(`${GADGET}#p-a41f6c2e`);
   const passage = page.locator("#p-a41f6c2e");
-  await expect(passage.locator(".articles-pill")).toContainText("Formalized");
+  await expect(passage.locator(".articles-p-st")).toContainText("Formalized");
+  // The claim is the status sentence, which is in More detail (2026-12-09).
   const claim = passage.locator(".articles-coverage");
+  await expect(claim).toBeHidden();
+  await passage.getByText("More detail", { exact: true }).click();
   await expect(claim.locator(".articles-why")).toHaveText("Formalized by 2 parts together:");
   await expect(claim.getByRole("listitem")).toHaveCount(2);
   await expect(claim.getByRole("listitem").first()).toContainText("Gadget.connected");
   await expect(claim.getByRole("listitem").first()).toBeVisible();
 });
 
-// The heading's pieces are flex items and the section's "§ " is CSS content:
-// hidden separators keep the accessible name from running them together.
-test("a passage heading's accessible name keeps its pieces apart", async ({ page }) => {
+// A passage's title is its kind, and the one line under it says its status, its section and
+// its standing, with real dots between them, read as they are seen (2026-12-09).
+test("a passage's title is its kind, and its one line says its status, section and standing", async ({ page }) => {
   await page.goto(WIDGET);
-  await expect(page.locator("#p-91aa02de h3")).toHaveAccessibleName("Definition · main statement · § Definitions");
-  await expect(page.getByRole("heading", { level: 3, name: "Theorem · Subject of the article · § Statement" })).toHaveCount(1);
-  // The separators are read, not seen: the visible heading is unchanged.
-  await expect(page.locator("#p-91aa02de h3 .articles-sr")).toHaveCount(1);
-  const hidden = await page.locator("#p-91aa02de h3 .articles-sr").boundingBox();
-  expect(hidden && hidden.width <= 1 && hidden.height <= 1).toBe(true);
+  await expect(page.locator("#p-91aa02de .articles-p-meta")).toHaveText("∅Not formalized · Definitions · main statement");
+  await expect(page.locator("#p-3fa91c07 .articles-p-meta")).toHaveText("✓Formalized · Statement · subject of the article");
+  // The heading is named by its kind and its line together (fix pass 4, nit 5), as the panel's
+  // section is, so a list of headings tells the passages apart; the status's glyph is not read.
+  await expect(page.locator("#p-91aa02de h3")).toHaveAccessibleName("Definition Not formalized · § Definitions · main statement");
+  await expect(page.locator("#p-3fa91c07 h3")).toHaveAccessibleName("Theorem Formalized · § Statement · subject of the article");
+  await expect(page.locator("#p-91aa02de")).toMatchAriaSnapshot(`
+    - heading "Definition Not formalized · § Definitions · main statement" [level=3]
+  `);
+  await expect(page.getByRole("heading", { level: 3, name: /^Theorem / })).toHaveCount(2);
+  // The status is in words; its colour is the bar's, never alone.
+  await expect(page.locator("#p-91aa02de .articles-p-head")).toHaveCSS("border-left-style", "double");
+  await expect(page.locator("#p-3fa91c07 .articles-p-head")).toHaveCSS("border-left-style", "solid");
   await page.goto(GADGET);
-  await expect(page.locator("#p-7d2c9e10 h3")).toHaveAccessibleName("Definition · Subject of the article");
+  await expect(page.locator("#p-7d2c9e10 .articles-p-meta")).toHaveText("✓Formalized · subject of the article");
 });
 
 // The export quotes at most a passage's first 12 words; a capped head ends in
@@ -217,21 +247,21 @@ test("the by-library table leads with the libraries that hold passages and lists
 test("a passage permalink is not hidden under the sticky header", async ({ page }) => {
   await page.goto(`${WIDGET}#p-5b0e44a1`);
   const header = await page.locator(".wl-header").boundingBox();
-  const pill = await page.locator("#p-5b0e44a1 .articles-pill").boundingBox();
-  expect(header && pill && pill.y >= header.y + header.height).toBe(true);
+  const head = await page.locator("#p-5b0e44a1 .articles-p-head").boundingBox();
+  expect(header && head && head.y >= header.y + header.height).toBe(true);
 });
 
 test("the About fold's Subject row links the article's subject passage", async ({ page }) => {
   await page.goto(WIDGET);
   const subject = page.locator(".articles-passage.is-subject");
   await expect(subject).toHaveCount(1);
-  await expect(subject.locator(".articles-subject")).toHaveText("Subject of the article");
+  await expect(subject.locator(".articles-standing")).toHaveText("subject of the article");
   await openAbout(page);
   await page.getByRole("list", { name: "Subject" }).getByRole("link").click();
   await expect(page).toHaveURL(new RegExp(`${WIDGET}#p-3fa91c07$`));
   const header = await page.locator(".wl-header").boundingBox();
-  const pill = await page.locator("#p-3fa91c07 .articles-pill").boundingBox();
-  expect(header && pill && pill.y >= header.y + header.height).toBe(true);
+  const head = await page.locator("#p-3fa91c07 .articles-p-head").boundingBox();
+  expect(header && head && head.y >= header.y + header.height).toBe(true);
 });
 
 test("the legend filters by status, and the fold beside it by library", async ({ page }) => {
@@ -272,14 +302,17 @@ test("the legend filters by status, and the fold beside it by library", async ({
 
 // ---- the article list (the reader-polish pass, 2026-11-11) -----------------------------------
 
-test("each row of the list is a name, a bar, a passage count and how many libraries", async ({ page }) => {
+test("each row of the list is a name, a bar and its share, a passage count and how many libraries", async ({ page }) => {
   await page.goto("/articles");
   const row = page.locator("#articles-list tbody tr").filter({ hasText: "Widget lemma" });
   const cells = row.locator("td");
   await expect(cells).toHaveCount(3);
-  // The bar is one image whose name says what it is made of, so it is never colour alone.
+  // The bar is one image whose name says what it is made of — all four counts, since no
+  // count words sit beside it — so it is never colour alone; the one figure is the share.
   await expect(cells.nth(0).getByRole("img"))
-    .toHaveAccessibleName("3 passages: 1 formalized, 1 statement only, 1 not formalized");
+    .toHaveAccessibleName("3 passages: 1 formalized, 1 statement only, 0 partial, 1 not formalized");
+  await expect(cells.nth(0).locator(".articles-pct")).toHaveText("33%");
+  await expect(cells.nth(0).locator(".articles-cov-tip")).toBeHidden();
   await expect(cells.nth(1)).toHaveText("3");
   await expect(cells.nth(2)).toHaveText("3 libraries");
   await expect(cells.nth(2).locator("span")).toHaveAttribute("title", "FormalFrontier · WidgetTheory, Mathlib, TauCeti");
@@ -290,6 +323,97 @@ test("each row of the list is a name, a bar, a passage count and how many librar
   // Importance is a figure in the fold's own table, not a column of the list.
   await expect(page.locator("#articles-list")).not.toContainText("Importance");
   await expect(page.locator("#articles-about")).toContainText("By WikiProject importance");
+});
+
+// A row's counts are not hover-only: a keyboard focus on the row's link shows them in words
+// under the bar, and so does a tap on the bar (its cell takes focus, never a Tab stop). The tip
+// is aria-hidden, because the bar's accessible name already says the same counts.
+test("a row's counts show in words on keyboard focus and on a tap, not only on hover", async ({ page }) => {
+  await page.goto("/articles");
+  const row = page.locator("#articles-list tbody tr").filter({ hasText: "Widget lemma" });
+  const tip = row.locator(".articles-cov-tip");
+  await expect(tip).toBeHidden();
+  await expect(tip).toHaveAttribute("aria-hidden", "true");
+  await row.getByRole("link", { name: "Widget lemma" }).focus();
+  await expect(tip).toBeVisible();
+  await expect(tip).toHaveText("1 formalized · 1 statement only · 1 not formalized");
+  // The tip floats: showing it moves nothing and widens nothing.
+  const wrap = page.locator(".articles-table-wrap").filter({ has: page.locator("#articles-list") });
+  expect(await wrap.evaluate((node) => (node as unknown as { scrollWidth: number; clientWidth: number }).scrollWidth
+    - (node as unknown as { clientWidth: number }).clientWidth)).toBeLessThanOrEqual(0);
+  await page.locator("body").click({ position: { x: 2, y: 2 } });
+  await page.mouse.move(0, 0);
+  await expect(tip).toBeHidden();
+  // A tap on the bar's cell focuses it, which shows the tip; the cell is no Tab stop.
+  await expect(row.locator("td.articles-cov")).toHaveAttribute("tabindex", "-1");
+  await row.locator("td.articles-cov").evaluate((node) => (node as unknown as { focus(): void }).focus());
+  await expect(tip).toBeVisible();
+});
+
+// Fix pass 4, defect 3: forced colours (Windows High Contrast) paint every segment Canvas, so
+// the bar alone says nothing; there each row's counts are text under the bar, with no hover,
+// and a phone's row still fits the screen.
+for (const width of [1440, 390]) {
+  test(`under forced colours a row's counts are text under its bar at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.emulateMedia({ forcedColors: "active" });
+    await page.goto("/articles");
+    expect(await page.evaluate("matchMedia('(forced-colors: active)').matches")).toBe(true);
+    const row = page.locator("#articles-list tbody tr").filter({ hasText: "Widget lemma" });
+    const tip = row.locator(".articles-cov-tip");
+    await page.mouse.move(0, 0);
+    await expect(tip).toBeVisible();
+    await expect(tip).toHaveText("1 formalized · 1 statement only · 1 not formalized");
+    await expect(tip).toHaveCSS("position", "static");
+    // Every row's tip is shown, and it sits under the bar inside the row, not over the next one.
+    const tips = page.locator("#articles-list tbody .articles-cov-tip");
+    expect(await tips.count()).toBeGreaterThan(1);
+    for (let i = 0; i < await tips.count(); i++) await expect(tips.nth(i)).toBeVisible();
+    const box = await tip.boundingBox();
+    const bar = await row.locator(".articles-bar").boundingBox();
+    const cell = await row.locator("td.articles-cov").boundingBox();
+    expect(box!.y).toBeGreaterThanOrEqual(bar!.y + bar!.height - 1);
+    expect(box!.y + box!.height).toBeLessThanOrEqual(cell!.y + cell!.height + 1);
+    expect(await page.evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth")).toBeLessThanOrEqual(0);
+  });
+}
+
+// On a phone (600px or narrower) the list is two columns, the name and the bar: the Passages
+// and Libraries figures are one muted line under the name, so a row fits with no sideways
+// scroll. At any width exactly one of the two is displayed, so the figures are read once.
+test("on a phone a row's figures move under its name, and the list fits with no sideways scroll", async ({ page }) => {
+  const shown = (p: Page) => p.locator("#articles-list tbody tr").filter({ hasText: "Widget lemma" });
+  const visibleText = (p: Page) => shown(p).evaluate((node) => (node as unknown as { innerText: string }).innerText);
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto("/articles");
+    const row = shown(page);
+    const sub = row.locator(".articles-row-sub");
+    const cells = row.locator("td.num");
+    if (width < 600) {
+      await expect(sub).toBeVisible();
+      await expect(sub).toHaveText("3 passages · 3 libraries");
+      await expect(sub.locator("span")).toHaveAttribute("title", "FormalFrontier · WidgetTheory, Mathlib, TauCeti");
+      await expect(cells.first()).toBeHidden();
+      await expect(page.locator("#articles-list thead th")).toHaveText([/^Article/, /^Formalized/, /^Passages/, /^Libraries/]);
+      await expect(page.locator("#articles-list thead th").nth(2)).toBeHidden();
+      // The two heads that remain still sort.
+      await expect(page.locator('#articles-list thead th[data-sort="formalized"] button')).toBeVisible();
+      const wrap = page.locator(".articles-table-wrap").filter({ has: page.locator("#articles-list") });
+      expect(await wrap.evaluate((node) => {
+        const el = node as unknown as { scrollWidth: number; clientWidth: number };
+        return el.scrollWidth - el.clientWidth;
+      })).toBeLessThanOrEqual(0);
+      const box = await row.boundingBox();
+      expect(box && box.x + box.width <= width).toBe(true);
+    } else {
+      await expect(sub).toBeHidden();
+      await expect(cells.first()).toBeVisible();
+    }
+    // The figures once, whichever way they are shown.
+    expect((await visibleText(page)).match(/3 libraries/g)).toHaveLength(1);
+    await expect(row.getByRole("rowheader")).toHaveAccessibleName(width < 600 ? "Widget lemma 3 passages · 3 libraries" : "Widget lemma");
+  }
 });
 
 test("the list's columns sort, and the server's order stands without the script", async ({ page }) => {
@@ -341,7 +465,7 @@ test("a signed-in reader confirms and reports a location", async ({ page }) => {
   const errors = collectPageErrors(page);
   await page.goto(`/login?returnTo=${encodeURIComponent(WIDGET)}`);
   await expect(page).toHaveURL(new RegExp(`${WIDGET}$`));
-  const card = page.locator('.articles-card[data-library="mathlib"]');
+  const card = await controlsRow(page.locator("#p-3fa91c07"), "Widget.exists_spanning_gadget");
   await card.getByRole("button", { name: "Confirm" }).click();
   await expect(card.getByRole("status")).toHaveText("Thanks: you confirmed this link.");
   await expect(card.getByRole("button", { name: "Confirm" })).toHaveAttribute("aria-pressed", "true");
@@ -351,7 +475,7 @@ test("a signed-in reader confirms and reports a location", async ({ page }) => {
   await expect(card.getByRole("status")).toHaveText("Thanks: your report was recorded.");
   await expect(card.getByRole("button", { name: "Report" })).toHaveAttribute("aria-pressed", "true");
   await page.reload();
-  await expect(page.locator('.articles-card[data-library="mathlib"]').getByRole("status")).toHaveText("You reported this link.");
+  await expect(await controlsRow(page.locator("#p-3fa91c07"), "Widget.exists_spanning_gadget")).toContainText("You reported this link.");
   expect(errors).toEqual([]);
 });
 
@@ -370,22 +494,43 @@ test("the dashboard filters its list as you type", async ({ page }) => {
 
 // The list is server-rendered and then kept live: a search for more than the rows the
 // server sent makes articles.js build them again from the index shards. A rebuilt row has
-// to be the row the server would have sent — the bar, the count words under it and their
-// status tokens — and the map Key above the list has to stay where it was. Both were lost
-// once (the finishing pass, 2026-11-19), so both are pinned here.
-test("a row rebuilt from the index shards is the row the server sent, and the Key stays", async ({ page }) => {
+// to be the row the server would have sent — the bar, its segments' titles, its accessible
+// name with all four counts, and the one figure beside it (the declutter pass of
+// 2026-12-09, which took the count words out from under every bar and the Key fold off the
+// page: the status chips are the legend). The rebuilt row was lost once (the finishing
+// pass, 2026-11-19), so it is pinned here.
+test("a row rebuilt from the index shards is the row the server sent: one figure, every count on the bar", async ({ page }) => {
   const errors = collectPageErrors(page);
   const cov = (p: Page) => p.locator("#articles-list tbody tr").filter({ hasText: "Widget lemma" }).locator("td.articles-cov");
   const shape = async (p: Page) => ({
     bar: await cov(p).locator(".articles-bar").getAttribute("aria-label"),
     segments: await attributes(cov(p).locator(".articles-seg"), "title"),
-    statuses: await attributes(cov(p).locator(".articles-cov-n"), "data-status"),
-    words: await cov(p).locator(".articles-cov-n").allTextContents(),
+    share: await cov(p).locator(".articles-pct").textContent(),
+    shareTitle: await cov(p).locator(".articles-pct").getAttribute("title"),
+    tip: await cov(p).locator(".articles-cov-tip").textContent(),
+    tabindex: await cov(p).getAttribute("tabindex"),
+    sub: await p.locator("#articles-list tbody tr").filter({ hasText: "Widget lemma" }).locator(".articles-row-sub")
+      .evaluate((node) => (node as unknown as { outerHTML: string }).outerHTML),
   });
   await page.goto("/articles");
-  await expect(page.locator(".wl-key")).toBeVisible();
-  await expect(cov(page).locator(".articles-cov-words")).toHaveText("✓1 formalized◐1 statement only∅1 not formalized");
+  await expect(page.locator(".wl-key")).toHaveCount(0);
+  await expect(page.locator(".articles-cov-words")).toHaveCount(0);
+  await expect(cov(page).locator(".articles-bar"))
+    .toHaveAccessibleName("3 passages: 1 formalized, 1 statement only, 0 partial, 1 not formalized");
   const sent = await shape(page);
+  expect(sent).toEqual({
+    bar: "3 passages: 1 formalized, 1 statement only, 0 partial, 1 not formalized",
+    segments: ["1 formalized", "1 statement only", "1 not formalized"],
+    share: "33%",
+    shareTitle: "1 of 3 checked passages formalized",
+    tip: "1 formalized · 1 statement only · 1 not formalized",
+    tabindex: "-1",
+    sub: '<span class="articles-row-sub">3 passages · <span title="FormalFrontier · WidgetTheory, Mathlib, TauCeti">3 libraries</span></span>',
+  });
+  // The bar and its figure sit on one line, and no row grows a second line of count words.
+  const bar = await cov(page).locator(".articles-bar").boundingBox();
+  const pct = await cov(page).locator(".articles-pct").boundingBox();
+  expect(bar && pct && Math.abs((bar.y + bar.height / 2) - (pct.y + pct.height / 2)) <= 2).toBe(true);
   // A query the page the server sent cannot answer from its own rows: it rendered none at
   // all, so the script fetches the shards and builds the matching rows itself.
   await page.goto("/articles?q=zzzz");
@@ -393,10 +538,47 @@ test("a row rebuilt from the index shards is the row the server sent, and the Ke
   await page.getByLabel("Search covered articles").fill("widget");
   await expect(page.locator("#articles-list tbody tr")).toHaveCount(1);
   expect(await shape(page)).toEqual(sent);
-  // The glyphs are the server's own, which the page hands both scripts (STATUS_DATA).
-  await expect(cov(page).locator('.wl-tok[data-status="not_formalized"]')).toHaveText("∅");
-  await expect(page.locator(".wl-key")).toBeVisible();
-  await expect(page.locator('.wl-key .wl-tok[data-status="not_formalized"]')).toHaveText("∅");
+  // The legend is the status chips, with the server's own glyphs (STATUS_DATA), still there.
+  await expect(page.locator('.articles-chip[data-list="status:not_formalized"] .wl-tok')).toHaveText("∅");
+  await expect(page.locator(".wl-key")).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+// The rebuilt row's tail: a row with checked passages AND statements waiting names them after
+// its four counts, in the bar's name and in its tip, as the server's row does
+// (test/articles.test.ts). No fixture store has such a row, so the shard is rewritten in flight,
+// on the built mixed store (e2e/server.ts, the sixth listener): its build has statements waiting,
+// so its pages carry the "not checked yet" words (statusData), as a real such build's would.
+test("a row rebuilt from a shard names the statements still waiting, after its four counts", async ({ page }) => {
+  const errors = collectPageErrors(page);
+  const built = `http://127.0.0.1:${Number.parseInt(process.env.WIKILEAN_E2E_PORT ?? "4173", 10) + 5}`;
+  await page.route("**/api/articles/index/*", async (route) => {
+    const response = await route.fetch();
+    const shard = await response.json() as { fields: string[]; articles: unknown[][] };
+    if (!shard.fields.includes("not_checked")) {
+      shard.fields.push("not_checked");
+      for (const row of shard.articles) row.push(0);
+    }
+    const at = (name: string) => shard.fields.indexOf(name);
+    for (const row of shard.articles) {
+      if (row[at("title")] !== "Widget lemma") continue;
+      row[at("not_checked")] = 2;
+      row[at("passages")] = Number(row[at("passages")]) + 2;
+    }
+    await route.fulfill({ response, json: shard });
+  });
+  await page.goto(`${built}/articles?q=zzzz`);
+  await expect(page.locator("#articles-list tbody tr")).toHaveCount(0);
+  await page.getByLabel("Search covered articles").fill("widget");
+  const row = page.locator("#articles-list tbody tr").filter({ hasText: "Widget lemma" });
+  await expect(row).toHaveCount(1);
+  await expect(row.locator(".articles-bar"))
+    .toHaveAccessibleName("3 checked passages: 1 formalized, 1 statement only, 0 partial, 1 not formalized; 2 not checked yet");
+  await expect(row.locator(".articles-pct")).toHaveText("33%");
+  await expect(row.locator(".articles-cov-tip")).toHaveText("1 formalized · 1 statement only · 1 not formalized · 2 not checked yet");
+  await expect(row).toHaveAttribute("data-not-checked", "2");
+  await expect(row.locator("td.num").first()).toHaveText("3 of 5 checked");
+  await expect(row.locator(".articles-row-sub")).toHaveText("3 of 5 passages checked · 3 libraries");
   expect(errors).toEqual([]);
 });
 
@@ -492,7 +674,7 @@ test("the reader's flows work under its enforced policy, and the article box und
   await expect(page.locator(".articles-passage:visible")).toHaveCount(1);
   await page.getByRole("button", { name: "Show all passages" }).click();
   await expect(page.locator(".articles-passage:visible")).toHaveCount(3);
-  const card = page.locator('.articles-card[data-library="mathlib"]');
+  const card = await controlsRow(page.locator("#p-3fa91c07"), "Widget.exists_spanning_gadget");
   await card.getByRole("button", { name: "Confirm" }).click();
   await expect(card.getByRole("status")).toHaveText("Thanks: you confirmed this link.");
   expect(await violations()).toEqual([]);
@@ -555,6 +737,390 @@ test.describe("the article reader", () => {
     });
   }
 
+  // The panel follows the reader, as the Formal Companions viewer's summary of the page in view
+  // does (2026-12-09): with nothing selected it names the article's section in view, counts its
+  // passages, lists their rows, and the address names the section. The Gizmo theorem
+  // (test/helpers/articles.ts longReaderFiles) is long enough to scroll through its sections.
+  const GIZMO = "/articles/1007/Gizmo_theorem";
+  // A wheel tick over the article, and the page has seen it: the reader's own listener (on the
+  // window, in the capture phase, registered at load) runs before this one, so once the flag is
+  // set the page knows the reader has moved. Waiting on the event, not on time: the tick can
+  // reach the page after a scroll sent later (review fix pass 2, defect 1).
+  const wheelTick = async (page: Page, dy: number) => {
+    await page.mouse.move(400, 500);
+    await page.evaluate(`window.__e2eWheel = false; window.addEventListener("wheel", () => { window.__e2eWheel = true; }, { capture: true, once: true })`);
+    await page.mouse.wheel(0, dy);
+    await page.waitForFunction(() => Reflect.get(globalThis, "__e2eWheel") === true);
+  };
+  // The heading near the top of the window, well above the reading line (a third of the way down),
+  // as a reader scrolls there: a wheel tick first, so the page knows the reader has moved.
+  const scrollToHeading = async (page: Page, id: string) => {
+    await wheelTick(page, 1);
+    await page.evaluate(`(() => { const h = document.getElementById(${JSON.stringify(id)}); window.scrollTo(0, h.getBoundingClientRect().top + window.scrollY - 160); })()`);
+  };
+  const shownRows = (page: Page) => page.locator("#atlr-index a.atlr-row:visible");
+
+  test("with nothing selected the panel names the section in view and follows the reader down the article", async ({ page }) => {
+    const errors = collectPageErrors(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(GIZMO);
+    const heading = page.locator("#atlr-h-index");
+    const meta = page.locator("#atlr-index-meta");
+    await expect(heading).toHaveText("Lead");
+    await expect(meta).toHaveText("2 passages · 1 formalized");
+    await expect(shownRows(page)).toHaveCount(2);
+    expect(await attributes(shownRows(page), "data-p")).toEqual(["7a01c0de", "7a02c0de"]);
+    // The heading names the section, so the list's own group headings are not shown with it.
+    await expect(page.locator("#atlr-index .atlr-group-h:visible")).toHaveCount(0);
+    await expect(page).toHaveURL(new RegExp(`${GIZMO}$`));
+    await scrollToHeading(page, "Properties");
+    await expect(heading).toHaveText("Properties");
+    await expect(meta).toHaveText("3 passages · 2 formalized");
+    expect(await attributes(shownRows(page), "data-p")).toEqual(["7a05c0de", "7a06c0de", "7a07c0de"]);
+    await expect(page).toHaveURL(new RegExp(`${GIZMO}#Properties$`));
+    // A section with no passage says so, and offers the nearest ones that have some.
+    await scrollToHeading(page, "History");
+    await expect(heading).toHaveText("History");
+    await expect(meta).toHaveText("No passages in this section");
+    await expect(shownRows(page)).toHaveCount(0);
+    await expect(page.locator("#atlr-jump .atlr-jump-btn")).toHaveText(["‹ Properties", "Generalizations ›"]);
+    await expect(page.getByRole("button", { name: "Next section with passages: Generalizations" })).toBeVisible();
+    await page.getByRole("button", { name: "Next section with passages: Generalizations" }).click();
+    await expect(heading).toHaveText("Generalizations");
+    await expect(heading).toBeFocused();
+    await expect(meta).toHaveText("1 passage · 0 formalized");
+    expect(await attributes(shownRows(page), "data-p")).toEqual(["7a08c0de"]);
+    // Back at the top, the lead, and an address with no section.
+    await wheelTick(page, -1);
+    await page.evaluate("window.scrollTo(0, 0)");
+    await expect(heading).toHaveText("Lead");
+    await expect(page).toHaveURL(new RegExp(`${GIZMO}$`));
+    expect(errors).toEqual([]);
+  });
+
+  test("an anchor the page was opened at stays in the address until the reader moves", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`${GIZMO}#cite_note-1`);
+    // The page's own jump took it to the end, and the panel follows it there (the references are
+    // too short to reach the reading line, so the section in view is the one above them).
+    await expect(page.locator("#atlr-h-index")).toHaveText("Generalizations");
+    await expect(page).toHaveURL(new RegExp(`${GIZMO}#cite_note-1$`));
+    await scrollToHeading(page, "History");
+    await expect(page.locator("#atlr-h-index")).toHaveText("History");
+    await expect(page).toHaveURL(new RegExp(`${GIZMO}#History$`));
+    // A footnote followed from the text is a jump of the same kind (review fix pass 2, defect 2):
+    // its anchor stays in the address, and Back returns to where the reader was, until the
+    // reader moves again. Clicking scrolls the lead's link into view first, and that scroll is
+    // the reader's (the address names the lead, which has no fragment).
+    await page.locator('#atlr-article a[href="#cite_note-1"]').click();
+    await expect(page.locator("#atlr-h-index")).toHaveText("Generalizations");
+    await expect(page).toHaveURL(new RegExp(`${GIZMO}#cite_note-1$`));
+    await scrollToHeading(page, "Properties");
+    await expect(page.locator("#atlr-h-index")).toHaveText("Properties");
+    await expect(page).toHaveURL(new RegExp(`${GIZMO}#Properties$`));
+  });
+
+  // Review fix pass 2, defect 1: the address follows the section whenever it differs, not only on
+  // the frame where the list changes. Here the list changes first, before the reader has moved
+  // (a scroll the page makes itself), and the address catches up on the reader's next scroll
+  // inside the same section.
+  test("the address catches up with the section in view on the reader's next scroll", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(GIZMO);
+    await expect(page.locator("#atlr-h-index")).toHaveText("Lead");
+    await page.evaluate(`(() => { const h = document.getElementById("Definitions"); window.scrollTo(0, h.getBoundingClientRect().top + window.scrollY - 160); })()`);
+    await expect(page.locator("#atlr-h-index")).toHaveText("Definitions");
+    await expect(page).toHaveURL(new RegExp(`${GIZMO}$`));
+    await wheelTick(page, 40);
+    await expect(page).toHaveURL(new RegExp(`${GIZMO}#Definitions$`));
+    await expect(page.locator("#atlr-h-index")).toHaveText("Definitions");
+  });
+
+  // Fix pass 4, defect 1: a heading id that is not ASCII (Wikipedia's often are) is percent-encoded
+  // in location.hash and not in the id, so the two are compared decoded. Compared as written they
+  // never matched, and the address was rewritten on every frame of a scroll through the section.
+  const MOBIUS = "Möbius_gizmos_and_their_frames";
+  test("a heading id that is not ASCII names the section in the address", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(GIZMO);
+    await scrollToHeading(page, MOBIUS);
+    await expect(page.locator("#atlr-h-index")).toHaveText("Möbius gizmos and their frames");
+    await expect(page).toHaveURL(new RegExp(`${GIZMO}#${encodeURIComponent(MOBIUS)}$`));
+    expect(await page.evaluate("decodeURIComponent(location.hash)")).toBe(`#${MOBIUS}`);
+    // Back in an ASCII section, the address follows as before.
+    await scrollToHeading(page, "History");
+    await expect(page).toHaveURL(new RegExp(`${GIZMO}#History$`));
+  });
+
+  test("scrolling within a section whose heading id is not ASCII writes the address once", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.addInitScript(`(() => {
+      const replace = history.replaceState.bind(history);
+      window.__e2eReplace = 0;
+      history.replaceState = (...args) => { window.__e2eReplace += 1; return replace(...args); };
+    })()`);
+    await page.goto(GIZMO);
+    await scrollToHeading(page, MOBIUS);
+    await expect(page).toHaveURL(new RegExp(`${GIZMO}#${encodeURIComponent(MOBIUS)}$`));
+    const start = (await page.evaluate("window.scrollY")) as number;
+    for (let i = 0; i < 6; i++) {
+      await wheelTick(page, 40);
+      // Two frames: the scroll's own, and the one followReader runs in.
+      await page.evaluate("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))");
+    }
+    expect((await page.evaluate("window.scrollY")) as number).toBeGreaterThan(start);
+    await expect(page.locator("#atlr-h-index")).toHaveText("Möbius gizmos and their frames");
+    expect(await page.evaluate("window.__e2eReplace")).toBeLessThanOrEqual(1);
+  });
+
+  test("the full list is one press away and remembered, and a passage goes back to the section in view", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(GIZMO);
+    const scope = page.locator("#atlr-scope");
+    await expect(scope).toHaveText("All 8 passages");
+    await scope.click();
+    await expect(page.locator("#atlr-h-index")).toHaveText("Passages");
+    await expect(page.locator("#atlr-index-meta")).toBeHidden();
+    await expect(shownRows(page)).toHaveCount(8);
+    await expect(page.locator("#atlr-index .atlr-group-h:visible")).toHaveText(["Lead", "Definitions", "Properties", "Generalizations"]);
+    await expect(scope).toHaveText("Only the section in view");
+    await expect(scope).toBeFocused();
+    await page.reload();
+    await expect(shownRows(page)).toHaveCount(8);
+    await page.locator("#atlr-scope").click();
+    await expect(page.locator("#atlr-h-index")).toHaveText("Lead");
+    expect(await page.evaluate("localStorage.getItem('wl-atlr-list')")).toBe("view");
+    // With nothing selected the arrow keys start in the section in view.
+    await scrollToHeading(page, "Properties");
+    await expect(page.locator("#atlr-h-index")).toHaveText("Properties");
+    await page.keyboard.press("ArrowRight");
+    await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-7a05c0de");
+    await expect(page.locator("#atlr-back")).toHaveText("← Properties");
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#atlr-h-index")).toHaveText("Properties");
+    await expect(page).toHaveURL(new RegExp(`${GIZMO}#Properties$`));
+  });
+
+  test("the panel's legend, at its foot, says each status in words beside its mark", async ({ page }) => {
+    await page.goto(WIDGET);
+    const legend = page.locator("#atlr-index ul.atlr-legend");
+    await expect(legend).toBeVisible();
+    await expect(legend).toHaveAttribute("aria-label", "What the marks mean");
+    await expect(legend.locator("li")).toHaveText(["Formalized", "Statement only", "Partial", "Not formalized"]);
+    await expect(legend.locator("li").first()).toHaveAttribute("title", /^Formalized: a Lean declaration states it/);
+    await expect(legend.locator(".atlr-swatch[aria-hidden=true]")).toHaveCount(4);
+    // Under the list, as the viewer has it.
+    const below = await page.evaluate(`!!(document.querySelector(".atlr-toc").compareDocumentPosition(document.querySelector(".atlr-legend")) & 4)`);
+    expect(below).toBe(true);
+  });
+
+  test("the keyboard moves through the section in view in order, past the rows it does not show", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(GIZMO);
+    await page.locator("#atlr-scope").focus();
+    await page.keyboard.press("Tab");
+    await expect(page.locator('a.atlr-row[data-p="7a01c0de"]')).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(page.locator('a.atlr-row[data-p="7a02c0de"]')).toBeFocused();
+    // The next stop is the relation legend under the list, not a row of another section.
+    await page.keyboard.press("Tab");
+    await expect(page.locator("#atlr-index .articles-legend-rel > summary")).toBeFocused();
+    // Enter on a row selects it and moves focus to its heading; Esc comes back to the row.
+    await page.locator('a.atlr-row[data-p="7a02c0de"]').focus();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#atlr-pp-h-7a02c0de")).toBeFocused();
+    await page.locator("#atlr-back").click();
+    await expect(page.locator('a.atlr-row[data-p="7a02c0de"]')).toBeFocused();
+    // A focused row whose section scrolls away hands focus to the heading, which names the
+    // section now in view, and the next Tab goes on from there (review fix pass 2, defect 3).
+    await scrollToHeading(page, "Properties");
+    await expect(page.locator("#atlr-h-index")).toHaveText("Properties");
+    await expect(page.locator("#atlr-h-index")).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(page.locator("#atlr-scope")).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(page.locator('a.atlr-row[data-p="7a05c0de"]')).toBeFocused();
+  });
+
+  // Review fix pass 2, defect 4: a passage whose only highlight is in content the reader hides
+  // (a navigation box) is not "in the text", so the panel keeps its quote.
+  test("a passage whose highlight the page hides keeps its quote in the panel", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.route(`**${GIZMO}`, async (route) => {
+      const response = await route.fetch();
+      const body = (await response.text()).replace(
+        /(<p>(?:(?!<\/p>).)*?<mark class="atl" data-p="7a04c0de"(?:(?!<\/p>).)*?<\/p>)/s, '<div class="navbox">$1</div>');
+      await route.fulfill({ response, body });
+    });
+    await page.goto(`${GIZMO}#p-7a04c0de`);
+    await expect(page.locator('#atlr-article mark.atl[data-p="7a04c0de"]')).toBeHidden();
+    await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-7a04c0de");
+    await expect(panelPassage(page).locator(".articles-quote")).toBeVisible();
+    await expect(panelPassage(page).locator(".articles-quote")).toContainText("a gizmo is tame if each of its frames is finite");
+    // A passage marked where the reader can see it still leaves its quote to the article.
+    await page.locator('#atlr-article mark.atl[data-p="7a05c0de"]').click();
+    await expect(panelPassage(page).locator(".articles-quote")).toBeHidden();
+  });
+
+  // Item 8 of review fix pass 2: the stepper counts within the selected passage's section, as the
+  // viewer's counts within its page, and goes on into the next section at the last one; the
+  // back link and the list name the same section. Fix pass 3: as in the viewer's strip
+  // ("← Page 4 … ‹ 1 of 2 ›"), the back link names the place and the stepper only counts; the
+  // count's screen-reader text names the section. With the full list on, the back link names
+  // none, so the count does.
+  test("the stepper counts within the passage's section and goes on into the next one", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(GIZMO);
+    const pos = page.locator("#atlr-pos");
+    const back = page.locator("#atlr-back");
+    await page.locator('#atlr-article mark.atl[data-p="7a01c0de"]').click();
+    await expectStepper(page, "1 of 2", "1 of 2 in Lead");
+    await expect(pos.locator(".atlr-pos-sec")).toHaveCount(0);
+    await expect(back).toHaveText("← Lead");
+    await expect(page.locator("#atlr-prev")).toBeDisabled();
+    await page.locator("#atlr-next").click();
+    await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-7a02c0de");
+    await expectStepper(page, "2 of 2", "2 of 2 in Lead");
+    // Past the section's last passage, "›" goes on to the next section's first, and the strip
+    // names that section.
+    await page.locator("#atlr-next").click();
+    await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-7a03c0de");
+    await expectStepper(page, "1 of 2", "1 of 2 in Definitions");
+    await expect(back).toHaveText("← Definitions");
+    // "‹" goes back across the boundary the same way.
+    await page.locator("#atlr-prev").click();
+    await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-7a02c0de");
+    await expectStepper(page, "2 of 2", "2 of 2 in Lead");
+    await expect(back).toHaveText("← Lead");
+    // The arrow keys step the same way, and a section with no passage (History) is passed by.
+    await page.locator('#atlr-article mark.atl[data-p="7a06c0de"]').click();
+    await expectStepper(page, "2 of 3", "2 of 3 in Properties");
+    await expect(back).toHaveText("← Properties");
+    await page.keyboard.press("ArrowRight");
+    await expectStepper(page, "3 of 3", "3 of 3 in Properties");
+    await page.keyboard.press("ArrowRight");
+    await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-7a08c0de");
+    await expectStepper(page, "1 of 1", "1 of 1 in Generalizations");
+    await expect(back).toHaveText("← Generalizations");
+    await page.keyboard.press("ArrowLeft");
+    await expectStepper(page, "3 of 3", "3 of 3 in Properties");
+    await expect(back).toHaveText("← Properties");
+    // Back goes to the section the strip named, and its list says the same (once the glide to
+    // the passage has brought it on screen).
+    await expect(page.locator('#atlr-article mark.atl[data-p="7a07c0de"]')).toBeInViewport();
+    await back.click();
+    await expect(page.locator("#atlr-h-index")).toHaveText("Properties");
+    // Fix pass 4, defect 2: a selected passage the reader scrolls away from leaves the back link
+    // naming the section in view, so the count names its own section, and comes back to the
+    // count alone when the passage is in view again.
+    await page.locator('#atlr-article mark.atl[data-p="7a01c0de"]').click();
+    await expectStepper(page, "1 of 2", "1 of 2 in Lead");
+    await scrollToHeading(page, "Properties");
+    await expect(back).toHaveText("← Properties");
+    await expectStepper(page, "Lead · 1 of 2");
+    await expect(pos.locator(".atlr-pos-sec")).toHaveAttribute("title", "Lead");
+    await expect(pos.locator(".articles-sr")).toHaveCount(0);
+    await wheelTick(page, -1);
+    await page.evaluate("window.scrollTo(0, 0)");
+    await expect(back).toHaveText("← Lead");
+    await expectStepper(page, "1 of 2", "1 of 2 in Lead");
+    await back.click();
+    // With the full list on, the strip still counts within the section.
+    await page.locator("#atlr-scope").click();
+    await page.locator('a.atlr-row[data-p="7a04c0de"]').click();
+    await expectStepper(page, "Definitions · 2 of 2");
+    await expect(pos.locator(".atlr-pos-sec")).toHaveAttribute("title", "Definitions");
+    await expect(pos.locator(".articles-sr")).toHaveCount(0);
+    await expect(back).toHaveText("← All passages");
+    // Stepping keeps the full list's form, into the next section too.
+    await page.locator("#atlr-next").click();
+    await expectStepper(page, "Properties · 1 of 3");
+    await expect(back).toHaveText("← All passages");
+  });
+
+  // Fix pass 4 (a gap CHECK3's mutation run found): selecting a passage makes its section the
+  // section in view at once, so the back link and the count name it from the first frame. The
+  // layout pass (debounced, 100 ms) would correct it later for a passage on screen, so the strip
+  // is read in the same task as the click; a passage the glide has not reached yet has no later
+  // correction until it arrives.
+  test("a passage selected below the reading line is in its own section at once", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(GIZMO);
+    await page.evaluate(`(() => { const h = document.getElementById("Definitions"); window.scrollTo(0, h.getBoundingClientRect().top + window.scrollY - 650); })()`);
+    await page.evaluate("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))");
+    await expect(page.locator("#atlr-h-index")).toHaveText("Lead");
+    await expect(page.locator('#atlr-article mark.atl[data-p="7a03c0de"]')).toBeInViewport();
+    const strip = await page.evaluate(`(() => {
+      document.querySelector('#atlr-article mark.atl[data-p="7a03c0de"]').click();
+      const pos = document.getElementById("atlr-pos");
+      return { back: document.getElementById("atlr-back").textContent, count: pos.querySelector(".atlr-pos-n").textContent,
+        named: pos.querySelectorAll(".atlr-pos-sec").length, heard: pos.textContent };
+    })()`);
+    expect(strip).toEqual({ back: "← Definitions", count: "1 of 2", named: 0, heard: "1 of 2 in Definitions" });
+    await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-7a03c0de");
+    await expectStepper(page, "1 of 2", "1 of 2 in Definitions");
+  });
+
+  // Fix pass 3: with only the count in the stepper, a long section name in the back link gives
+  // way, never the count; with the full list on, the stepper's own name is cut, never the count.
+  test("a long section name is cut in the strip, never the count, at 390 px", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.route(`**${GIZMO}`, async (route) => {
+      const response = await route.fetch();
+      const body = (await response.text()).replace('<h2 id="Properties">Properties</h2>',
+        '<h2 id="Properties">Properties of tame gizmos and their frames</h2><h3 id="Products_and_embeddings_of_tame_gizmos">Products and embeddings of tame gizmos</h3>');
+      await route.fulfill({ response, body });
+    });
+    await page.goto(GIZMO);
+    const strip = () => page.locator("#atlr-nav").evaluate((nav) => {
+      type Box = { scrollWidth: number; clientWidth: number; getBoundingClientRect(): { left: number; right: number } };
+      const q = (s: string) => (nav as unknown as { querySelector(s: string): Box | null }).querySelector(s);
+      const box = (s: string) => { const e = q(s); if (!e) return null; const r = e.getBoundingClientRect(); return { cut: e.scrollWidth > e.clientWidth + 1, left: r.left, right: r.right }; };
+      return { back: box("#atlr-back"), count: box(".atlr-pos-n"), name: box(".atlr-pos-sec"), next: box("#atlr-next") };
+    });
+    await page.locator('#atlr-article mark.atl[data-p="7a06c0de"]').click();
+    const label = "Properties of tame gizmos and their frames › Products and embeddings of tame gizmos";
+    await expectStepper(page, "2 of 3", `2 of 3 in ${label}`);
+    let got = await strip();
+    expect(got.back?.cut).toBe(true);
+    expect(got.count?.cut).toBe(false);
+    expect(got.count!.right).toBeLessThanOrEqual(got.next!.left);
+    expect(got.next!.right).toBeLessThanOrEqual(390);
+    // The full list: the stepper's own name gives way (the back link shares the cut, as before).
+    await page.locator("#atlr-back").click();
+    await page.locator("#atlr-scope").click();
+    await page.locator('a.atlr-row[data-p="7a06c0de"]').click();
+    await expect(page.locator("#atlr-back")).toHaveText("← All passages");
+    await expectStepper(page, `${label} · 2 of 3`);
+    got = await strip();
+    expect(got.name?.cut).toBe(true);
+    expect(got.count?.cut).toBe(false);
+    expect(got.count!.right).toBeLessThanOrEqual(got.next!.left);
+    expect(got.next!.right).toBeLessThanOrEqual(390);
+  });
+
+  test("at the article's last passage, focus stays on the stepper", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(GIZMO);
+    await page.locator('#atlr-article mark.atl[data-p="7a07c0de"]').click();
+    await page.locator("#atlr-next").focus();
+    await page.keyboard.press("Enter");
+    await expectStepper(page, "1 of 1", "1 of 1 in Generalizations");
+    // "›" is disabled now; focus moved to "‹" before it was, rather than falling to the page.
+    await expect(page.locator("#atlr-next")).toBeDisabled();
+    await expect(page.locator("#atlr-prev")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expectStepper(page, "3 of 3", "3 of 3 in Properties");
+    await expect(page.locator("#atlr-prev")).toBeFocused();
+    // And at the first passage, "‹" hands it to "›".
+    await page.locator('#atlr-article mark.atl[data-p="7a02c0de"]').click();
+    await page.locator("#atlr-prev").focus();
+    await page.keyboard.press("Enter");
+    await expectStepper(page, "1 of 2", "1 of 2 in Lead");
+    await expect(page.locator("#atlr-prev")).toBeDisabled();
+    await expect(page.locator("#atlr-next")).toBeFocused();
+  });
+
   // The UX audit of 2026-12-02, item 1 (B1/B2): the index used to render quote.exact, the
   // record format's twelve-word head, so most rows read as sentences cut mid-clause. It now
   // renders the whole passage the store carries, and an ellipsis marks a cut and nothing else.
@@ -567,7 +1133,7 @@ test.describe("the article reader", () => {
     // The quote alone stopped at "at most"; nothing in the row now ends there, and the row
     // carries no ellipsis, because nothing was cut.
     await expect(row.locator(".atlr-row-text")).not.toContainText("…");
-    await expect(row).toHaveAttribute("title", "Moreover, the number of spanning gadgets of a widget is at most its rank.");
+    await expect(row.locator(".atlr-row-text")).toHaveAttribute("title", "Moreover, the number of spanning gadgets of a widget is at most its rank.");
     // A passage the store has no text for keeps the quote, and a capped one says it is cut.
     const capped = page.locator('.atlr-row[data-p="3fa91c07"] .atlr-row-text');
     await expect(capped).toHaveText("Formalized: every finite widget admits a spanning gadget");
@@ -597,7 +1163,8 @@ test.describe("the article reader", () => {
   test("the notice heads the article column, and the panel still fits the window before any scroll", async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.goto(WIDGET);
-    const notice = page.locator(".atlr-head > #articles-notice");
+    // The notice ends the hint's own line: one line over the article, not two (2026-12-09).
+    const notice = page.locator(".atlr-head > .atlr-hint > #articles-notice");
     await expect(notice).toHaveText("Preliminary: these links have not yet had an independent audit.");
     const header = await page.locator(".wl-header").boundingBox();
     const strip = await page.locator(".wl-ctx").boundingBox();
@@ -612,7 +1179,7 @@ test.describe("the article reader", () => {
     expect(panel && panel.y + panel.height <= 800 + 1).toBe(true);
   });
 
-  test("selecting a highlight shows its status and its cards in the panel, Lean code first and Details closed", async ({ page }) => {
+  test("selecting a highlight shows its passage quietly in the panel: title, one line, the declarations, More detail closed", async ({ page }) => {
     const errors = collectPageErrors(page);
     await page.goto(WIDGET);
     await expect(page.locator("#atlr-index")).toBeVisible();
@@ -621,30 +1188,134 @@ test.describe("the article reader", () => {
     await expect(page).toHaveURL(new RegExp(`${WIDGET}#p-3fa91c07$`));
     const shown = panelPassage(page);
     await expect(shown).toHaveAttribute("id", "atlr-pp-3fa91c07");
-    await expect(shown.locator(".articles-pill")).toHaveText("✓Formalized");
-    await expect(shown.locator(".articles-why")).toContainText("Formalized");
+    // The viewer's selected item (2026-12-09): the kind as the title, the status in words with
+    // the section and standing on one line, and nothing else above the declarations.
+    await expect(shown.locator("h3")).toHaveText("Theorem");
+    await expect(shown).toHaveAccessibleName("Theorem Formalized · § Statement · subject of the article");
+    await expect(shown.locator(".articles-pill, .articles-lib, .articles-commit:visible, .articles-rel")).toHaveCount(0);
+    // Beside the article the passage is highlighted, so the panel does not quote it again.
+    await expect(shown.locator(".articles-quote")).toBeHidden();
+    // More detail is closed: the status sentence and each card's facts wait behind it.
+    await expect(shown.locator(".articles-detail")).not.toHaveAttribute("open", "");
+    await expect(shown.locator(".articles-why")).toBeHidden();
     const card = shown.locator(".articles-card").first();
-    await expect(card.locator(".articles-decl-line")).toContainText("Widget.exists_spanning_gadget");
-    await expect(card.locator(".articles-rel")).toHaveText("exact match");
-    await expect(card.locator("details.articles-prov")).not.toHaveAttribute("open", "");
-    await expect(card.locator("details.articles-prov .articles-prov-list")).toBeHidden();
+    await expect(card.locator(".articles-decl-line")).toHaveText("Widget.exists_spanning_gadget");
+    await expect(card.locator(".articles-card-links a")).toHaveText(["View in source ↗ (opens Mathlib at commit bcb35bd, lines 612–640)", "LitGraph ↗ (opens Widget.exists_spanning_gadget in LitGraph)"]);
+    await expect(card.locator(".articles-card-words")).toHaveText("");
+    await expect(shown.locator(".articles-card").nth(1).locator(".articles-card-words")).toHaveText("close match");
+    await expect(card.locator(".articles-card-detail")).toBeHidden();
     // Signing in from the panel comes back to this passage.
-    await expect(shown.locator("a.articles-fb-signin").first()).toHaveAttribute("href", `/login?returnTo=${encodeURIComponent(`${WIDGET}#p-3fa91c07`)}`);
+    await expect(shown.locator("a.articles-fb-signin")).toHaveCount(1);
+    await expect(shown.locator("a.articles-fb-signin")).toHaveAttribute("href", `/login?returnTo=${encodeURIComponent(`${WIDGET}#p-3fa91c07`)}`);
     await expect(page.locator("#atlr-index")).toBeHidden();
-    await expect(page.locator("#atlr-pos")).toHaveText("1 of 3");
+    await expectStepper(page, "1 of 1", "1 of 1 in Lead");
+    await expect(page.locator("#atlr-back")).toHaveText("← Lead");
     await expect(page.locator("#atlr-mbar")).toBeVisible();
     await expect(page.locator('#atlr-article mark.atl[data-p="3fa91c07"]')).toHaveClass(/is-sel/);
     // The switch to the card list carries the passage.
     await expect(page.locator("#atlr-to-cards")).toHaveAttribute("href", `${WIDGET}?view=cards#p-3fa91c07`);
-    // The stepper walks the article's reading order.
+    // The stepper walks the article's reading order, and counts within the section.
     await page.locator("#atlr-next").click();
     await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-91aa02de");
     await expect(panelPassage(page).locator(".articles-absence")).toContainText("Searched 5 libraries");
-    await expect(page.locator("#atlr-pos")).toHaveText("2 of 3");
-    await page.getByRole("button", { name: "← All passages" }).click();
+    await expectStepper(page, "1 of 1", "1 of 1 in Definitions");
+    // Back goes to the section in view, which it names; the address names that section too,
+    // and no longer the passage.
+    const back = page.locator("#atlr-back");
+    await expect.poll(async () => (await back.textContent()) === `← ${await page.locator("#atlr-h-index").textContent()}`).toBe(true);
+    await back.click();
     await expect(page.locator("#atlr-index")).toBeVisible();
-    await expect(page).toHaveURL(new RegExp(`${WIDGET}$`));
+    await expect(page).not.toHaveURL(/#p-/);
     expect(errors).toEqual([]);
+  });
+
+  // "More detail" (2026-12-09) holds everything the card used to show and no longer does: the
+  // status sentence, the absence's search, and in each card its library, module, lines,
+  // commit, proof status (unless it is a warning), note and provenance, beside its declaration. It stays open from
+  // passage to passage, as the viewer's does.
+  test("More detail holds each fact the card moved out of view, beside its declaration, and stays open", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(WIDGET);
+    await page.locator('#atlr-article mark.atl[data-p="3fa91c07"]').click();
+    const shown = panelPassage(page);
+    const toggle = shown.locator(".articles-detail > summary");
+    // It names itself both ways; the other word is not displayed, so it is not read either.
+    await expect(toggle).toHaveAccessibleName("More detail");
+    const [mathlib, ff] = [shown.locator(".articles-card").nth(0), shown.locator(".articles-card").nth(1)];
+    for (const hidden of [shown.locator(".articles-why"), mathlib.locator(".articles-card-detail"), ff.locator(".articles-note")]) {
+      await expect(hidden).toBeHidden();
+    }
+    await toggle.click();
+    await expect(toggle).toHaveAccessibleName("Less detail");
+    await expect(shown.locator(".articles-why")).toBeVisible();
+    await expect(shown.locator(".articles-why")).toHaveText("Mathlib states this exactly (proved).");
+    await expect(mathlib.locator(".articles-module")).toBeVisible();
+    await expect(mathlib.locator(".articles-module")).toHaveText("Mathlib · Mathlib.Combinatorics.Widget.Basic · lines 612–640 · commit bcb35bd · proved");
+    await expect(mathlib.locator(".articles-lib-name")).toHaveAttribute("title", "Mathlib · https://github.com/leanprover-community/mathlib4");
+    await expect(mathlib.locator(".articles-prov-list li").first()).toHaveText("Found in campaign fixture-2026-10: candidate 1 for this passage, high confidence.");
+    await expect(mathlib.locator(".articles-prov-list li").last()).toHaveText(/^Location key [0-9a-f]{12}\.$/);
+    await expect(ff.locator(".articles-module")).toHaveText(/^FormalFrontier · WidgetTheory · WidgetTheory\.Spanning · line 88 · commit 4b544d8 · proved$/);
+    await expect(ff.locator(".articles-note")).toHaveText("Why close, not exact: Counts gadgets from 1, where the article counts from 0.");
+    await expect(ff.locator(".articles-prov-list li").nth(1)).toHaveText("Re-checked in challenge run (unnamed), which downgraded it.");
+    // Each fact sits in its own card, under its declaration's name and above the next card.
+    const name = await mathlib.locator(".articles-decl-line").boundingBox();
+    const facts = await mathlib.locator(".articles-card-detail").boundingBox();
+    const next = await ff.boundingBox();
+    expect(name && facts && next && facts.y > name.y && facts.y + facts.height <= next.y).toBe(true);
+    // The next passage opens with More detail open too: its search's receipt and its re-check.
+    await page.locator("#atlr-next").click();
+    const absent = panelPassage(page);
+    await expect(absent).toHaveAttribute("id", "atlr-pp-91aa02de");
+    await expect(absent.locator(".articles-detail")).toHaveAttribute("open", "");
+    await expect(absent.locator(".articles-absence-prov")).toBeVisible();
+    await expect(absent.locator(".articles-absence-prov li").first()).toContainText("the search receipt lists 4 queries and 2 candidates examined");
+    await expect(absent.locator(".articles-prominence")).toHaveCount(0);
+    await absent.locator(".articles-detail > summary").click();
+    await expect(absent.locator(".articles-absence-prov")).toBeHidden();
+    await page.locator("#atlr-next").click();
+    await expect(panelPassage(page).locator(".articles-detail")).not.toHaveAttribute("open", "");
+    // The card list's passages are the same card, and its More detail works without the reader's script.
+    await page.goto(`${WIDGET}?view=cards`);
+    const item = page.locator("#p-5b0e44a1");
+    await expect(item.locator(".articles-prominence")).toBeHidden();
+    // An unfinished proof is a warning, not a detail (fix pass 4, nit 4): it is in the card's
+    // head with More detail closed, and the facts line does not say it again.
+    const alert = item.locator(".articles-card-head .articles-ps.is-alert");
+    await expect(alert).toBeVisible();
+    await expect(alert).toHaveText("statement only");
+    await expect(alert).toHaveAttribute("title", "Statement only: the proof is not finished");
+    await item.locator(".articles-detail > summary").click();
+    await expect(item.locator(".articles-prominence")).toHaveText("A supporting passage of the article.");
+    await expect(item.locator(".articles-module")).toHaveText(/^TauCeti · TauCeti\.Widget\.Bounds · lines 41–57 · commit 7a3642b$/);
+    await expect(item.locator(".articles-ps")).toHaveCount(1);
+  });
+
+  test("with a passage selected, the keyboard moves from its title through its card in reading order", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(GIZMO);
+    await page.locator('a.atlr-row[data-p="7a01c0de"]').focus();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#atlr-pp-h-7a01c0de")).toBeFocused();
+    const stops: string[] = [];
+    for (let i = 0; i < 10; i++) {
+      await page.keyboard.press("Tab");
+      stops.push(String(await page.evaluate(`(() => { const a = document.activeElement; return a.tagName.toLowerCase() + ":" + a.textContent.replace(/\\s+/g, " ").trim().slice(0, 24); })()`)));
+    }
+    expect(stops).toEqual([
+      "summary:More detailLess detail",
+      "a:View in source ↗ (opens ", "a:LitGraph ↗ (opens Gizmo.", "pre:theorem Gizmo.exists_uni",
+      "a:View in source ↗ (opens ", "a:LitGraph ↗ (opens Widget", "pre:theorem WidgetTheory.Giz",
+      "a:Sign in to confirm or re", "button:Copy link", "a:Read on Wikipedia ↗",
+    ]);
+    // Backwards from the title: the nav strip above it, the stepper then the back control (the
+    // first passage's "previous" is disabled, so focus passes it by).
+    await page.locator("#atlr-pp-h-7a01c0de").focus();
+    await page.keyboard.press("Shift+Tab");
+    await expect(page.locator("#atlr-next")).toBeFocused();
+    await expect(page.locator("#atlr-prev")).toBeDisabled();
+    await page.keyboard.press("Shift+Tab");
+    await expect(page.locator("#atlr-back")).toBeFocused();
+    await expect(page.locator("#atlr-back")).toHaveText("← Lead");
   });
 
   // The panel is a column beside the article, narrower than the article and foldable
@@ -681,19 +1352,78 @@ test.describe("the article reader", () => {
     })).toBe("open");
   });
 
-  // A row of the list wraps to two lines and is cut at the end of a line, never in the
-  // middle of a word; the whole of its first words is the row's title.
-  test("a passage row does not truncate mid-word, and carries its words in full", async ({ page }) => {
+  // A row of the list is a status mark, a one-line excerpt and its lead declaration (the
+  // declutter pass of 2026-12-09). The excerpt is clamped to one line, which the browser cuts
+  // at the end of the line with an ellipsis rather than by squeezing words; the whole
+  // passage is the row's title, a screen reader reads the row's whole text (the stylesheet
+  // only clips it), and a keyboard focus unfolds it in place.
+  test("a passage row is one line, carries its words in full, and unfolds on keyboard focus", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(WIDGET);
+    // Every row, not only the section in view's.
+    await page.locator("#atlr-scope").click();
     const row = page.locator('a.atlr-row[data-p="91aa02de"]');
-    await expect(row).toHaveAttribute("title", "a widget is balanced if every gadget has equal weight");
-    const cut = await row.locator(".atlr-row-text").evaluate((node) => {
-      const style = (Reflect.get(globalThis, "getComputedStyle") as (e: unknown) => Record<string, string>)(node);
-      return [style.whiteSpace, style.textOverflow, style.overflowWrap];
+    // The whole passage is the excerpt's title, not the link's: on the link it was also the
+    // link's description, and a screen reader read the passage twice.
+    await expect(row.locator(".atlr-row-text")).toHaveAttribute("title", "a widget is balanced if every gadget has equal weight");
+    await expect(row).not.toHaveAttribute("title");
+    await expect(row).toHaveAccessibleDescription("");
+    // An absence's row repeats nothing after its excerpt; its status is the mark's and the
+    // screen reader's word, and its scope is the card's.
+    await expect(row.locator(".atlr-row-lead")).toHaveCount(0);
+    await expect(row).not.toContainText("libraries searched");
+    await expect(row).toHaveAccessibleName("Not formalized: a widget is balanced if every gadget has equal weight");
+    const style = (selector: string) => page.locator(selector).first().evaluate((node) => {
+      const s = (Reflect.get(globalThis, "getComputedStyle") as (e: unknown) => Record<string, string>)(node);
+      return { whiteSpace: s.whiteSpace, clamp: s.webkitLineClamp, lineHeight: s.lineHeight };
     });
-    expect(cut[0]).not.toBe("nowrap");
-    expect(cut[1]).toBe("clip");
+    const text = 'a.atlr-row[data-p="5b0e44a1"] .atlr-row-text';
+    const clamped = await style(text);
+    expect(clamped.whiteSpace).not.toBe("nowrap");
+    expect(clamped.clamp).toBe("1");
+    const line = Number.parseFloat(clamped.lineHeight);
+    const before = await page.locator(text).boundingBox();
+    expect(before && before.height <= line + 1).toBe(true);
+    // The longest row is cut, and its full text is still the row's, for the title and for a
+    // screen reader.
+    await expect(page.locator(text)).toHaveText(/at most its rank\.$/);
+    // Tab to the row: the excerpt unfolds to the whole passage.
+    await page.locator('a.atlr-row[data-p="91aa02de"]').focus();
+    await page.keyboard.press("Tab");
+    await expect(page.locator('a.atlr-row[data-p="5b0e44a1"]')).toBeFocused();
+    const open = await page.locator(text).boundingBox();
+    expect(open && before && open.height).toBeGreaterThan(before!.height + 1);
+    expect((await style(text)).clamp).toBe("none");
   });
+
+  // The one-line clamp never cuts a formula: one that does not fit on the excerpt's line moves
+  // whole behind the ellipsis, so the excerpt never reads as if the formula ended early.
+  for (const width of [1440, 390]) {
+    test(`a passage row's clamp moves a long formula whole behind its ellipsis at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto(WIDGET);
+      if (width < 720) await page.locator("#atlr-to-panel").click();
+      const text = page.locator('a.atlr-row[data-p="3fa91c07"] .atlr-row-text');
+      await expect(text).toBeVisible();
+      await text.evaluate((node) => {
+        const terms = Array.from({ length: 14 }, (_, i) =>
+          `<i>a</i><sub>${i + 1}</sub><span class="m-frac"><span class="m-num"><i>x</i></span><span class="m-den">${i + 2}</span></span>`).join(" + ");
+        (node as { innerHTML: string }).innerHTML =
+          `<span class="articles-sr">Formalized: </span>the sum <span class="articles-math">${terms}</span> converges`;
+      });
+      // Both boxes in one frame: on a phone the sheet may still be sliding in.
+      const fits = await text.evaluate((node) => {
+        type Box = { top: number; bottom: number; right: number };
+        const el = node as unknown as { getBoundingClientRect(): Box; querySelector(s: string): { getBoundingClientRect(): Box } };
+        const box = el.getBoundingClientRect();
+        const math = el.querySelector(".articles-math").getBoundingClientRect();
+        // Either the whole formula is on the visible line, or none of it is.
+        return (math.bottom <= box.bottom + 1 && math.right <= box.right + 1) || math.top >= box.bottom - 1;
+      });
+      expect(fits).toBe(true);
+      await expect(text).toHaveCSS("-webkit-line-clamp", "1");
+    });
+  }
 
   test("the keyboard selects, steps and goes back, one stop per passage", async ({ page }) => {
     await page.goto(WIDGET);
@@ -736,6 +1466,9 @@ test.describe("the article reader", () => {
     await expect(page.locator("#atlr-missing")).toHaveText("No passage #0c4d77b1 on this page; here are its passages.");
     await expect(page.locator("#atlr-article")).toContainText("It is conjectured that every balanced widget is the image of a regular one.");
     await expect(page.locator("#atlr-index")).toBeVisible();
+    // "Here are its passages" is all of them, not the section the page opened at.
+    await expect(page.locator("#atlr-h-index")).toHaveText("Passages");
+    await expect(page.locator("#atlr-index a.atlr-row:visible")).toHaveCount(3);
     // The index row of a passage selects it.
     await page.locator('a.atlr-row[data-p="91aa02de"]').click();
     await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-91aa02de");
@@ -755,7 +1488,7 @@ test.describe("the article reader", () => {
     await page.locator('#atlr-article mark.atl[data-p="91aa02de"]').hover();
     await expect(page.locator("#atlr-peek")).toHaveText("∅ Not formalized · searched 5 libraries");
     await page.locator('#atlr-article mark.atl[data-p="91aa02de"]').click();
-    await expect(panelPassage(page).locator(".articles-pill")).toHaveText("∅Not formalized");
+    await expect(panelPassage(page).locator(".articles-p-st")).toHaveText("∅Not formalized");
     // The absence notice is marked with the status it states, not with a cross.
     await expect(panelPassage(page).locator(".articles-absence .articles-ico")).toHaveText("∅");
     // The one ✕ the reader still shows is the phone sheet's close icon, which is not a status.
@@ -776,10 +1509,24 @@ test.describe("the article reader", () => {
 
   test("a status filter leaves the other passages as plain text and the stepper among the rest", async ({ page }) => {
     await page.goto(WIDGET);
-    await page.locator('.articles-key .articles-chip[data-filter="status:not_formalized"]').click();
-    await expect(page.locator('.articles-key .articles-chip[data-filter="status:not_formalized"]')).toHaveAttribute("aria-pressed", "true");
+    // The status filter is the first row of the fold under the title (2026-12-09): the article's
+    // head is its title and its counts, and the legend is at the panel's foot.
+    const statusChip = page.locator('.articles-key .articles-chip[data-filter="status:not_formalized"]');
+    await expect(statusChip).toBeHidden();
+    await expect(page.locator(".atlr-head > .articles-key")).toHaveCount(0);
+    const fold = page.locator(".atlr-head details.articles-filters");
+    await fold.locator("summary").focus();
+    await page.keyboard.press("Enter");
+    await expect(fold.locator(".articles-strip-row").first().locator(".articles-strip-h")).toHaveText("Status");
+    await statusChip.click();
+    await expect(statusChip).toHaveAttribute("aria-pressed", "true");
     await expect(page.locator("#atlr-filter-text")).toHaveText("Showing 1 of 3 passages: Not formalized.");
     await expect(page.locator("#atlr-article mark.atl.is-off")).toHaveCount(4);
+    // The section in view (the lead) has no such passage: the panel says so and points to the one that has.
+    await expect(page.locator("a.atlr-row:visible")).toHaveCount(0);
+    await expect(page.locator("#atlr-jump")).toContainText("None of them matches the filter.");
+    await expect(page.locator("#atlr-jump .atlr-jump-btn")).toHaveText(["Definitions ›"]);
+    await page.locator("#atlr-scope").click();
     await expect(page.locator("a.atlr-row:visible")).toHaveCount(1);
     const off = page.locator('#atlr-article mark.atl[data-p="3fa91c07"]');
     // No wash once its transition has run.
@@ -788,9 +1535,11 @@ test.describe("the article reader", () => {
     await off.click();
     await expect(page.locator("#atlr-index")).toBeVisible();
     await page.locator('#atlr-article mark.atl[data-p="91aa02de"]').click();
-    await expect(page.locator("#atlr-pos")).toHaveText("1 of 1");
+    // The full list is on (above), so the back link names no section and the count does.
+    await expectStepper(page, "Definitions · 1 of 1");
+    await expect(page.locator("#atlr-back")).toHaveText("← All passages");
     await expect(page.locator("#atlr-next")).toBeDisabled();
-    await page.getByRole("button", { name: "← All passages" }).click();
+    await page.locator("#atlr-back").click();
     await page.getByRole("button", { name: "Show all passages" }).click();
     await expect(page.locator("#atlr-article mark.atl.is-off")).toHaveCount(0);
   });
@@ -834,6 +1583,7 @@ test.describe("the article reader", () => {
     await expect(apply).toHaveAttribute("rspace", "0.1667em");
     await expect(page.locator("#atlr-article annotation").first()).toHaveText("{\\displaystyle \\mathbb {R} }");
     // A filter is this article's: kept under its page id, never the tab's.
+    await page.getByText("More ways to filter", { exact: true }).click();
     await page.locator('.articles-key .articles-chip[data-filter="status:not_formalized"]').click();
     const saved = await page.evaluate(() => {
       const store = Reflect.get(globalThis, "sessionStorage") as { getItem(key: string): string | null };
@@ -842,8 +1592,8 @@ test.describe("the article reader", () => {
     expect(saved).toEqual([null, "not_formalized"]);
     await page.getByRole("button", { name: "Show all passages" }).click();
     // On a phone, the sheet leaves the article the screen above it: the site header alone,
-    // with the context strip folded away, and the passage's text not repeated; its button
-    // reopens the index from the top. The chrome is the header plus the strip (the Ledger
+    // with the context strip folded away; its button reopens the index from the top. The sheet
+    // quotes the passage (2026-12-09): it covers half the screen, so the text is not beside it. The chrome is the header plus the strip (the Ledger
     // restyle, 2026-11-19) — never a second header row.
     await page.setViewportSize({ width: 375, height: 812 });
     await page.goto(WIDGET);
@@ -856,7 +1606,10 @@ test.describe("the article reader", () => {
     await page.locator('#atlr-article mark.atl[data-p="91aa02de"]').click();
     await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-91aa02de");
     await expect(page.locator(".wl-ctx")).toBeHidden();
-    await expect(panelPassage(page).locator(".atlr-clamp")).toBeHidden();
+    await expect(panelPassage(page).locator(".atlr-clamp")).toBeVisible();
+    await expect(panelPassage(page).locator(".atlr-clamp mark")).toHaveText("a widget is balanced if every gadget has equal weight");
+    // The view switch is folded away with the strip, so the card list's link is in the foot.
+    await expect(panelPassage(page).getByRole("link", { name: "Open in card list" })).toBeVisible();
     await expect(panelPassage(page).locator(".articles-absence")).toBeVisible();
     expect(await chrome()).toBeLessThan(closed - 20);
     await page.locator("#atlr-panel").evaluate((panel) => { panel.scrollTop = 200; });
@@ -979,12 +1732,74 @@ test.describe("the article reader", () => {
     await expect(page.locator("#atlr-to-article")).toHaveAttribute("href", `${WIDGET}#p-91aa02de`);
   });
 
+  // Signed out, a passage asks to sign in once, at its foot — not under its pill and again under
+  // each of its cards — and the link comes back to the passage. Signed in, the foot is one
+  // "Confirm or report…" that opens every card's own Confirm and Report, each beside the
+  // declaration it is on (2026-12-09).
+  test("signed out a passage asks to sign in once, at its foot; signed in its one control has every card's buttons", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(WIDGET);
+    await page.locator('#atlr-article mark.atl[data-p="3fa91c07"]').click();
+    const shown = panelPassage(page);
+    await expect(shown.locator(".articles-card")).toHaveCount(2);
+    await expect(shown.getByText(/Sign in to/)).toHaveCount(1);
+    const ask = shown.getByRole("link", { name: "Sign in to confirm or report a link" });
+    await expect(ask).toHaveAttribute("href", `/login?returnTo=${encodeURIComponent(`${WIDGET}#p-3fa91c07`)}`);
+    await expect(shown.locator(".atlr-cta")).toHaveCount(0);
+    await expect(shown.getByRole("button", { name: "Confirm" })).toHaveCount(0);
+    // At the foot: below the last card, above the panel's own links.
+    const lastCard = await shown.locator(".articles-card").last().boundingBox();
+    const at = await ask.boundingBox();
+    const links = await shown.locator(".atlr-links").boundingBox();
+    expect(lastCard && at && links && at.y >= lastCard.y + lastCard.height && at.y < links.y).toBe(true);
+    // Signing in comes back to the passage, and its one control is there, closed, at its foot.
+    await ask.click();
+    await expect(page).toHaveURL(new RegExp(`${WIDGET}#p-3fa91c07$`));
+    const signedIn = panelPassage(page);
+    await expect(signedIn).toHaveAttribute("id", "atlr-pp-3fa91c07");
+    await expect(signedIn.getByText(/Sign in to/)).toHaveCount(0);
+    await expect(signedIn.locator(".atlr-cta")).toHaveCount(0);
+    const control = signedIn.locator("details.articles-act");
+    await expect(control).toHaveCount(1);
+    await expect(control.locator("> summary")).toHaveText("Confirm or report…");
+    await expect(signedIn.getByRole("button", { name: "Confirm" })).toHaveCount(0);
+    // Opened, it has each card's Confirm and Report, unchanged, named by its declaration.
+    await control.locator("> summary").click();
+    await expect(control.locator(".articles-act-row")).toHaveCount(2);
+    await expect(control.locator(".articles-act-name")).toHaveText(["Widget.exists_spanning_gadget", "WidgetTheory.spanning_gadget_exists"]);
+    for (const row of await control.locator(".articles-act-row").all()) {
+      await expect(row.getByRole("button", { name: "Confirm" })).toHaveCount(1);
+      await expect(row.getByRole("button", { name: "Report" })).toHaveCount(1);
+      await expect(row.getByRole("button", { name: "Confirm" })).toHaveAttribute("aria-pressed", "false");
+    }
+    for (const card of await signedIn.locator(".articles-card").all()) await expect(card.getByRole("button")).toHaveCount(0);
+  });
+
+  // Fix pass 4 (a gap CHECK3's mutation run found): the server writes each passage's sign-in link
+  // with its own #p-… already, so the card list, which the reader's script never rewrites, and
+  // a reader with no script come back to the passage too: to the reader's page, which opens on
+  // it. Signed out, in the card list.
+  test("the card list's sign-in link comes back to its own passage", async ({ page }) => {
+    await page.goto(`${WIDGET}?view=cards`);
+    const passages = page.locator("#articles-article li.articles-passage, ol.articles-passages > li.articles-passage");
+    const count = await passages.count();
+    expect(count).toBeGreaterThan(1);
+    for (let i = 0; i < count; i++) {
+      const item = passages.nth(i);
+      const id = (await item.getAttribute("id"))!;
+      expect(id).toMatch(/^p-[0-9a-f]{8}$/);
+      const ask = item.locator("a.articles-fb-signin");
+      await expect(ask).toHaveCount(1);
+      await expect(ask).toHaveAttribute("href", `/login?returnTo=${encodeURIComponent(`${WIDGET}#${id}`)}`);
+    }
+  });
+
   test("a signed-in reader confirms a location from the panel", async ({ page }) => {
     const errors = collectPageErrors(page);
     await page.goto(`/login?returnTo=${encodeURIComponent(WIDGET)}`);
     await expect(page).toHaveURL(new RegExp(`${WIDGET}$`));
     await page.locator('#atlr-article mark.atl[data-p="3fa91c07"]').click();
-    const card = panelPassage(page).locator('.articles-card[data-library="mathlib"]');
+    const card = await controlsRow(panelPassage(page), "Widget.exists_spanning_gadget");
     await card.getByRole("button", { name: "Confirm" }).click();
     await expect(card.getByRole("status")).toHaveText("Thanks: you confirmed this link.");
     expect(errors).toEqual([]);
@@ -1012,6 +1827,8 @@ test.describe("the coverage bundle form", () => {
     await expect(passage).toHaveAttribute("data-status", "partial");
     await expectNoSeriousViolations(page);
 
+    // The bundle form, like the Tag form, is in the passage's one control at its foot.
+    await passage.locator("details.articles-act > summary").click();
     await passage.getByRole("button", { name: "These together state the passage" }).click();
     const form = passage.locator(".articles-bundle-form");
     await expect(form).toBeVisible();
@@ -1126,13 +1943,56 @@ test.describe("a statement-only article", () => {
     await page.locator('#atlr-article mark.atl[data-p="b2c3d4e5"]').click();
     const shown = panelPassage(page);
     await expect(shown).toHaveAttribute("id", "atlr-pp-b2c3d4e5");
-    await expect(shown.locator(".articles-pill")).toHaveText("○Not checked yet");
+    // The box under the title says it, so the title's line does not say it again.
+    await expect(shown.locator(".articles-p-st")).toHaveCount(0);
     await expect(shown.locator(".articles-unchecked")).toHaveText("○Not checked yet — no library has been searched for this statement.");
     await expect(shown.locator(".articles-fb")).toHaveCount(0);
     await expect(shown.locator(".articles-card")).toHaveCount(0);
+    // Its one control offers the Tag form, and names nothing to confirm or report.
+    const control = shown.locator("details.articles-act > summary");
+    await expect(control).toHaveText("Add the first Lean declaration…");
+    await control.click();
     await expect(shown.getByRole("button", { name: "Tag this passage" })).toBeVisible();
     await expectNoSeriousViolations(page);
     expect(errors).toEqual([]);
+  });
+
+  // Review fix pass 2, defect 7: a first edit from the reader's panel asks for the CC0 agreement,
+  // and the box it asks to be ticked is on screen beside the selected passage (it used to sit in
+  // the index, which the panel hides while a passage is selected). A person of their own, so the
+  // agreement is still owed whatever ran before; the second save is answered here, so nothing
+  // is written to the shared store.
+  test("a first editor tags from the reader's panel and ticks the agreement it shows", async ({ page }, info) => {
+    const name = `First editor ${info.workerIndex} ${info.repeatEachIndex} ${info.retry}`;
+    await page.goto(`/api/auth/dev-login?name=${encodeURIComponent(name)}&returnTo=${encodeURIComponent(SPROCKET)}`);
+    await expect(page).toHaveURL(new RegExp(`${SPROCKET}$`));
+    const posts: Array<Record<string, unknown>> = [];
+    await page.route("**/api/articles/tag", async (route) => {
+      posts.push(JSON.parse(route.request().postData() ?? "{}") as Record<string, unknown>);
+      if (posts.length === 1) await route.continue();
+      else await route.fulfill({ status: 503, json: { ok: false, error: "Answered by the test." } });
+    });
+    await page.locator('#atlr-article mark.atl[data-p="a1b2c3d4"]').click();
+    const shown = panelPassage(page);
+    await expect(shown).toHaveAttribute("id", "atlr-pp-a1b2c3d4");
+    await shown.locator("details.articles-act > summary").click();
+    await shown.getByRole("button", { name: "Tag this passage" }).click();
+    const form = shown.locator(".articles-tag-form");
+    await form.locator("input[name=declaration]").fill("Sprocket.made_up_decl");
+    await form.getByRole("button", { name: "Save tag" }).click();
+    // The server asks for the licence; the box is in the panel, outside the hidden index, and
+    // above the passage.
+    const agreement = page.locator("#articles-cc0");
+    await expect(agreement).toBeVisible();
+    await expect(page.locator("#atlr-index")).toBeHidden();
+    expect(await agreement.evaluate((box) => !(box as unknown as { closest: (s: string) => unknown }).closest("#atlr-index"))).toBe(true);
+    await expect(page.locator("#articles-cc0-msg")).toHaveText("Please agree to the licence above, then press Save again.");
+    await agreement.locator("#articles-cc0-box").check();
+    await form.getByRole("button", { name: "Save tag" }).click();
+    await expect(form.locator(".articles-tag-msg")).toHaveText("Answered by the test.");
+    expect(posts).toHaveLength(2);
+    expect(posts[0].cc0).toBeUndefined();
+    expect(posts[1]).toMatchObject({ cc0: true, declaration: "Sprocket.made_up_decl" });
   });
 
   test("the keyboard selects a statement, steps and goes back", async ({ page }) => {
@@ -1144,7 +2004,8 @@ test.describe("a statement-only article", () => {
     await stop.focus();
     await page.keyboard.press("Enter");
     await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-a1b2c3d4");
-    await expect(page.locator("#atlr-pos")).toHaveText("1 of 3");
+    await expect(page.locator("#atlr-pos")).toHaveText(/^1 of \d in Lead$/);
+    await expect(page.locator("#atlr-back")).toHaveText("← Lead");
     await page.keyboard.press("ArrowRight");
     await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-b2c3d4e5");
     await page.keyboard.press("Escape");
@@ -1155,6 +2016,7 @@ test.describe("a statement-only article", () => {
     await page.goto(SPROCKET);
     await expect(page.locator("#articles-counts")).toHaveText("3 statements·○none checked yet");
     const chip = page.locator('.articles-key .articles-chip[data-filter="status:not_checked"]');
+    await page.getByText("More ways to filter", { exact: true }).click();
     await expect(chip).toBeVisible();
     await chip.click();
     await expect(page.locator("#atlr-filter-text")).toHaveText("Showing 3 of 3 statements: Not checked yet.");

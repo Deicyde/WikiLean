@@ -1570,13 +1570,16 @@ shows now, in this order:
 2. **one line of counts** (`countsLine`): "3 passages · ✓1 formalized · ◐1 statement only ·
    ✕1 not formalized · 1 with no status yet". A status no passage has is left out; the
    passages with no status are counted apart, in the muted tail, as everywhere else;
-3. **the legend, which is also the filter** (`statusKey`): one swatch, icon and word per
-   status, each a button the scripts press (`data-filter="status:<s>"`, `aria-pressed`).
-   It carries no counts — the line above it does — and what each status means is the
-   button's `title` and the About fold's "What the colours mean";
+3. in the card list, **the legend, which is also the filter** (`statusKey`): one swatch, icon
+   and word per status, each a button the scripts press (`data-filter="status:<s>"`,
+   `aria-pressed`). It carries no counts — the line above it does — and what each status means
+   is the button's `title` and the About fold's "What the colours mean". The reader has no
+   chips here (since 2026-12-09): its legend is at the foot of the passage panel, and the same
+   status buttons are the first row ("Status") of "More ways to filter";
 4. the line a filter writes, and its "Show all passages" button;
-5. **"More ways to filter"**, a closed fold holding the library chips and, in the reader,
-   "The article's own statements" and "Dim the rest of the text";
+5. **"More ways to filter"**, a closed fold holding, in the reader, the status buttons, then the
+   library chips and "The article's own statements" and "Dim the rest of the text" (the card
+   list's holds the library chips);
 6. **"About this page"**, ONE closed fold (`aboutFold`) holding every other figure: the
    pinned revision and the WikiProject assessment, the article's own statements and its
    subject passages, what the colours mean, the libraries searched, what an audit measured
@@ -1585,23 +1588,46 @@ shows now, in this order:
 
 The words outside that fold are a reader's: "libraries searched", "pinned revision", "main
 statement". The pipeline's own — universe, frozen, central, campaign, coverage — stay
-inside it, in the card Details folds, and in `data-*` attributes, which is where the store's
+inside it, in the cards' detail behind More detail, and in `data-*` attributes, which is where the store's
 tokens belong. `test/articles.test.ts` (`outsideAbout`) holds that line.
 
 The article list (`/articles`) is one row per article: its name, a stacked bar of its
-statuses (one image whose accessible name is "3 passages: 1 formalized, 1 statement only,
-1 not formalized"), how many passages were checked, and how many libraries hold a match
-(named in the cell's title). Its four heads carry the key `articles.js` sorts by; without
-the script they are plain words over the server's own title order. The per-status columns,
-the per-row library chips and the importance column are gone; importance stays as a table
-inside the list's "About this build" fold.
+statuses with ONE figure beside it, the share of its checked passages that is formalized
+("33%", whose title is "1 of 3 checked passages formalized"), how many passages were checked,
+and how many libraries hold a match (named in the cell's title). The bar is one image whose
+accessible name gives all four counts, zeros too ("3 passages: 1 formalized, 1 statement
+only, 0 partial, 1 not formalized", then "; 2 not checked yet" where statements wait), and
+each segment's title is its count ("1 formalized"). The same counts, only those the row has,
+are a tip under the bar ("1 formalized · 1 statement only · 1 not formalized"), shown while the
+row's link has keyboard focus, while the bar's cell is tapped (it takes focus with
+`tabindex="-1"`, never a Tab stop) or under a pointer; it is `aria-hidden`, since the bar's
+name says it. Under forced colours (Windows High Contrast), which paint every segment Canvas,
+the tip is shown in the flow under every bar instead (fix pass 4). At 600px and narrower the Passages and Libraries columns are hidden and their
+figures are one muted line under the article's name ("3 passages · 3 libraries"), so a row
+fits a phone with no sideways scroll; sorting by those two columns is then a wide screen's,
+and only one of the two forms is ever displayed, so a screen reader reads the figures once.
+Since the declutter pass of 2026-12-09
+no count words sit under the bars and there is no separate Key fold: the status chips over
+the list are the bars' legend (swatch, sign and word, with what the status means in each
+chip's title) and its filter, and the long form is the About fold's "What the colours mean".
+Its four heads carry the key `articles.js` sorts by (the Formalized column sorts by the
+share the figure shows); without the script they are plain words over the server's own
+title order. The per-status columns, the per-row library chips and the importance column
+are gone; importance stays as a table inside the list's "About this build" fold.
 
 The reader's side panel is a narrower column (`clamp(300px, 26vw, 400px)`), can be folded
 away ("Hide the passage list", remembered in `localStorage` under `wl-atlr-panel`, wrapped
 in try/catch), and comes back when a passage is selected, because that is where its cards
-are. Its rows wrap to two lines and are cut at the end of a line, never inside a word; the
-whole of a row's first words is its `title`. On a phone the panel is the bottom sheet it
-always was.
+are. Each row is a status mark (the highlight's swatch), a one-line excerpt cut at the end
+of its line with an ellipsis (a formula in it is never cut: one that does not fit moves whole
+behind the ellipsis), and under it the lead declaration and its "+N"; a row with no
+location has no second line (since 2026-12-09 an absence no longer repeats "not formalized ·
+N libraries searched" on every row: the mark and the screen reader's status word say the
+status, and the card's absence box and the highlight's peek give the scope). The whole
+passage is the excerpt's `title` (not the link's, which made it the link's description too,
+so a screen reader read it twice), a screen reader reads the row's whole text, which the
+stylesheet only clips, and a keyboard focus unfolds the excerpt in place. On a phone the
+panel is the bottom sheet it always was, and a row stays one line there too.
 
 The home page (`wiki/src/home.ts`) shows one real example — a passage of a real article
 beside the Lean declaration that formalizes it — and the published build's own totals, both
@@ -1641,18 +1667,34 @@ the head and the About fold above.
   (`quote_capped`) is followed, after its closing quotation mark, by an ellipsis. The meta
   line names the campaign, or for a run outside any campaign, the runs ("run L with
   challenge run C, outside any campaign").
-- **Passage block.** Under a "Passages" heading, one `<h3>` per passage with its kind,
-  prominence and section path, beside a status pill (icon and word). The heading's pieces
-  are flex items separated only by a gap, and the section's "§ " is CSS generated content,
-  so a visually hidden " · " (`articles-sr`) sits between them and the heading's accessible
-  name reads "Theorem · central · § Statement" rather than running the pieces together. A
-  subject passage carries a "Subject of the article" tag in place of the prominence word,
-  the class `is-subject` (an accent frame) and `data-prominence="subject"`. A located passage
-  then says in visible text which location gives it its status, for example
-  "Formalized: Mathlib states this exactly (proved).", naming the store's `basis`, not
-  simply the rank-1 location. A partial status whose basis is an exact, close or more
+- **Passage block.** Since 2026-12-09 a passage is laid out as the Formal Companions viewer lays
+  out a selected item, in the card list and in the reader's panel alike, so that nothing on it
+  is said twice. Under a "Passages" heading, one `<h3>` per passage: its kind ("Theorem", or
+  "Passage" for an empty kind, which the builder refuses anyway, so a heading is never empty), with
+  a bar beside it in the status's colour and stroke (solid, dashed, dotted, double), and one
+  muted line under it (`articles-p-meta`): the status in words with its glyph, "§ section" and
+  "subject of the article" for a subject passage (or "main statement" for a central one), with
+  real " · " between them. In the card list the heading is named by its kind and this line
+  together (`aria-labelledby="p-h-<hex> p-m-<hex>"`), as the panel's section is, so a screen
+  reader's list of headings tells the passages apart (fix pass 4). No pill. A statement no library has been searched for leaves the
+  status out of the line, because the "Not checked yet" box under it says so (section 9a); a
+  community tag that gives it a status puts that status back in the line. A subject passage also has the class `is-subject` (an
+  accent frame in the card list) and `data-prominence="subject"`; a supporting passage says so
+  in its More detail. Under the line, **"More detail"**, a closed fold (it reads "Less detail"
+  open) that holds what the card no longer shows by default: the status sentence below, a
+  supporting passage's prominence, an absence's search receipt and re-check, and in each card
+  of the passage that card's facts (see "Location card"), which the stylesheet shows in place
+  beside their declaration while the fold is open (`:has()`; a browser without it shows them
+  always). In the reader it stays open from passage to passage, as the viewer's does. A located
+  passage says in More detail which location gives it its status, for example
+  "Mathlib states this exactly (proved).", naming the store's `basis`, not
+  simply the rank-1 location (since 2026-12-09 it no longer opens with the status's word,
+  "Formalized: …", which the title's line already says; a located status with no
+  location to name has no sentence at all). A merged status unlike the sealed one says so in
+  view, under the title ("With community edits: … As published it is …"), and a statement no
+  library has been searched for keeps its "Not checked yet" box in view (section 9a). A partial status whose basis is an exact, close or more
   general match says why, since the card beside it reads as a strong match: a definition,
-  construction or notation passage is formalized only by a Lean definition ("Partial: Mathlib
+  construction or notation passage is formalized only by a Lean definition ("Mathlib
   states this exactly, but as a proved theorem, not a definition; a definition passage is
   formalized only by a Lean definition."), and under status rules 1 and 2 a more general
   definition leaves a theorem partial. A survived coverage claim (decision D1) adds a line with
@@ -1695,12 +1737,20 @@ the head and the About fold above.
   reads as a head. The producer's item
   id (`In-text #<hex>`) is a `data-item` attribute, not reader-facing text. Passage
   permalinks (`#p-<hex>`) clear the sticky header (`scroll-margin-top`).
-- **Location card.** One card per location, and it leads with the Lean code: the
-  declaration (namespace faint, leaf bold, wrapping at `.` and `_`), then its module and
-  lines ("lines 612–640", or "line 88" when the record has no `end_line`). Beside the
-  declaration, the relation is a badge in words (exact match, close match, more general,
-  special case, states part, related), its stroke solid for exact and close, dashed for more
-  general, special case and part, and dotted grey for related. Under the declaration, when the
+- **Location card.** One card per location, quiet as the viewer's (since 2026-12-09): a head
+  with the relation in one muted word when the link is not exact (close match, more general,
+  special case, states part, related; nothing for an exact match; the record's term in its
+  title) and "View in source ↗" and "LitGraph ↗" on the right; the declaration (namespace
+  faint, leaf bold, wrapping at `.` and `_`); its signature. A card the community added or
+  changed says so in one muted word ("community edit", "edited", "confirmed", "… by an
+  agent"). Its facts are its detail, shown by its passage's More detail: the library by name
+  (its repository as the title), the module and lines ("lines 612–640", or "line 88" when the
+  record has no `end_line`), "commit <sha7>", the proof status, the record's note, the
+  community byline and the provenance. A proof status that is a warning (statement only,
+  wanted, axiom-dependent, or one the renderer does not know) is not a detail: it stays in the
+  card's head, in its amber dashed badge, and the facts line leaves it out (fix pass 4). No library chip, commit hash or relation badge is in
+  view. The relation badges (stroke solid for exact and close, dashed for more general,
+  special case and part, dotted for related) remain in the relation legend. Under the declaration, when the
   store has its signature (`--signatures`), the Lean header is a monospace code block that
   the page flows at the card's width, breaking only between the keyword and name, the binder
   groups and the hypotheses (each with its arrow), with a four-column continuation indent (two
@@ -1710,19 +1760,31 @@ the head and the About fold above.
   name says what replaced it. A note under Passages says once what the code is: the type as
   Lean prints it, laid out as a header (the corpus keeps no hypothesis names, so hypotheses
   show as arrows), in Mathlib's notation, and not the source text. A store without signatures
-  shows the name alone (the export names the declaration only). Then the
-  library chip, `@<sha7>`, a proof-status badge and "Source @<sha7>" linking
-  `<repo>/blob/<commit>/<path>#L<line>-L<end_line>`, or `#L<line>` without an `end_line`.
-  `statement only`, `wanted` and `axiom-dependent` are drawn as amber dashed alerts (the
-  statement-only colour, not the not-formalized red) and are never hidden. Then the
-  record's note, labelled by what it explains for that relation ("Note" for an exact match,
-  "Why close, not exact", "Why more general", "Why a special case", "Why only part", "How it
-  differs"), and the provenance under a closed **Details** fold.
+  shows the name alone (the export names the declaration only). "View in source" links
+  `<repo>/blob/<commit>/<path>#L<line>-L<end_line>`, or `#L<line>` without an `end_line`, and
+  says the library, commit and lines to a screen reader; a card with no source link says so in
+  its facts. In the facts, `statement only`, `wanted` and `axiom-dependent` are amber dashed
+  alerts (the statement-only colour, not the not-formalized red). The record's note is
+  labelled by what it explains for that relation ("Note" for an exact match, "Why close, not
+  exact", "Why more general", "Why a special case", "Why only part", "How it differs"), and the
+  provenance is a list after it (it used to sit under its own closed **Details** fold).
+- **The passage's foot.** One control (since 2026-12-09). Signed out, it is the passage's one
+  sign-in link, worded for what the card offers ("Sign in to confirm or report a link", "…to
+  confirm, report or add a link", "…to add the first Lean declaration for this statement"),
+  which comes back to the passage (`#p-<hex>`). Signed in, it is a closed fold, "Confirm or
+  report…" (or "Confirm, report or add a link…", "Add a link this search missed…", "Add the
+  first Lean declaration…"), holding every live card's Confirm and Report and the overlay's
+  Change and "This link is wrong", unchanged, each in a row beside the declaration it is about,
+  then the bundle form and the Tag form. A removed card keeps its Restore inside the "Removed
+  by an editor" fold. In the reader the foot ends with "Copy link · Read on Wikipedia ↗",
+  muted, and "Open in card list" where the view switch is hidden (a phone's sheet).
 - **The notice (the maintainer's decision, 2026-11-02).** Every page of the plane (the list, a
   reader, a card list, the universe page and the 404, 429 and 503 pages) has one line under its
   header, exactly "Preliminary: these links have not yet had an independent audit."
   (`ARTICLES_NOTICE`); the reader puts it at the top of its article column, beside the sticky
-  panel rather than above it, so the panel still fills the window below the header. It
+  panel rather than above it, so the panel still fills the window below the header, and since
+  2026-12-09 it ends the hint's own line ("Select a highlighted passage to see where Lean
+  formalizes it. Preliminary: …"), one line over the article rather than two. It
   states the dataset's audit status, so it is never a badge on a card, and it is these pages'
   own line: the article box (section 9) does not carry it. The notice changes only with a
   release.
@@ -1907,15 +1969,18 @@ list, which `?view=cards` always gives.
 
 - **Layout.** WikiLean's header with a second row: an "Article | Card list" switch (which
   carries the selected `#p-<hex>` across) and the "Hide the passage list" button. Below it, the
-  page head (title, counts line, legend-filter, the two folds — see "The article first" above),
+  page head (title, counts line, the two folds and one line of hint and notice — see "The
+  article first" above),
   the revision in WikiLean's `.wl-article-body` (its headings, figures, tables and MathML
   formulas as the parse output gives them, links to Wikipedia or, for an articles article, to
   its reader), and a sticky panel beside it, `clamp(300px, 26vw, 400px)` wide. Below 1000px the
   article is the page and the panel a bottom
   sheet (46% of the screen, 52% below 600px) that a tap opens; a "N passages" button opens it on
   the index, from its top. With the sheet open the header drops its second row (the switch and
-  the button come back when it closes), the sheet's handle, nav and ✕ share one strip, and it leaves
-  out the passage's text, which the article shows just above it; below 600px the header leaves
+  the button come back when it closes), and the sheet's handle, nav and ✕ share one strip. The
+  sheet quotes the selected passage, clamped to three lines (it covers half the screen); the
+  panel beside the article does not, since the passage is highlighted and scrolled into view
+  there (a passage the revision leaves unmarked is quoted everywhere). Below 600px the header leaves
   out the search box and the "Articles" title link (the breadcrumb names it). Every
   in-page jump, Wikipedia's own `[1]`, `↑` and section links among them, stops below the sticky
   header (`scroll-padding-top`, set to its measured height), and the note a link jumped to is
@@ -1941,19 +2006,53 @@ list, which `?view=cards` always gives.
   link text, a row of the index, the stepper, ← and →, a `#p-<hex>` link) strengthens its wash,
   draws the viewer's 4px bar in the margin from its first line to its last, writes `#p-<hex>`
   with `replaceState` and fills the panel. A filtered-out passage reads as plain text.
-- **Panel.** With nothing selected: the passages in the article's reading order under its
-  section headings (status, first words over two lines with the whole of them as the row's
-  `title`, lead declaration and "+N", or "not found"), the community-edit switch when the
-  article has one, the fold of relation labels and the data links. The counts, the legend
-  and every other figure are in the page head beside the article, said once. With a passage selected: "← All passages",
-  a stepper "‹ 2 of 58 ›" over the passages the filters show, and the passage's section, which
-  the server renders hidden for every passage: the card list's own block (heading, status pill
-  and sentence, the passage's text clamped to three lines with "Show all", then exactly the
-  card list's cards, Lean code first, the relation badge, the note, Details closed, Confirm or
-  Report), the absence box, related declarations folded, and "Open in card list",
-  "Copy link" and "Read on Wikipedia". `articles.js` binds Confirm and Report there as on the card
-  list, and its "Sign in to confirm or report" comes back to the passage (`returnTo` carries its
-  `#p-<hex>`). Esc closes the peek, then leaves the passage (focus returns to its highlight). A filter
+- **Panel.** With nothing selected it follows the reader, as the Formal Companions viewer's
+  summary of the page in view does (since 2026-12-09): its heading is the article section in
+  view (the revision's own `h2` and `h3`, "Statement › Bounds" for a subsection, "Lead" before
+  the first; the one in view is the last whose heading has passed a line a third of the way down
+  the free part of the window, or the selected passage's own while it is on screen), then one
+  muted line ("3 passages · 2 formalized", "No passages in this section", "3 statements · none
+  checked yet") and the rows of that section's passages alone (status mark, a one-line excerpt
+  with the whole passage as its `title`, lead declaration and "+N" where there is one). The
+  address follows too: `#<heading id>`, none in the lead, written with `replaceState` while
+  nothing is selected and only once the reader moves (a wheel, a touch, a key or a pointer).
+  It is written whenever it differs from the section in view, so it catches up on the next
+  scroll when a layout pass saw the change first. The two are compared decoded: `location.hash`
+  is percent-encoded and a heading's id is not (`#M%C3%B6bius_…` against `Möbius_…`), and
+  compared as written they never matched, so the address was rewritten on every frame in such a
+  section (fix pass 4). The page's own jump to the anchor it was
+  opened at, and a jump that follows a footnote or other in-page link from the text, keep that
+  anchor until the reader moves again. A focused row whose section scrolls away hands focus to
+  the heading. A section with no passage (or none the
+  filter shows) offers buttons to the nearest sections before and after it that have one, and
+  passages the revision leaves unmarked are named in one line, since they are in no section.
+  One quiet button beside the heading switches to "All N passages", the full list under the
+  store's section headings as before, and back; the choice is kept in `localStorage`
+  (`wl-atlr-list`), and a `#p-` link to a passage the page does not have opens the full list.
+  Then the legend, each status's row swatch beside its word, the keys line, the community-edit
+  switch when the article has one, the fold of relation labels and the data links. With the
+  arrows and nothing selected, ← and → start from the section in view. Without the script the
+  panel is the full list. With a passage selected: "← <section>" (or "← All passages") and a
+  stepper that counts within the passage's section, as the viewer's counts within its page,
+  over the passages the filters show (since 2026-12-10). As in the viewer's strip ("← Page 4
+  … ‹ 1 of 2 ›"), the back link names the place and the stepper only counts: "← Properties …
+  ‹ 2 of 3 ›", the count's screen-reader text naming the section ("2 of 3 in Properties").
+  Where the back link names no section, with the full list on or for a passage unmarked in
+  the text (counted under "Not marked in the text"), or names another, once the reader has
+  scrolled away from the selected passage into another section, the count carries the name: "‹
+  Definitions · 2 of 2 ›", "← Properties … ‹ Lead · 1 of 2 ›" (fix pass 4). Selecting a
+  passage makes its section the one in view at once. Its buttons and ← → still walk the whole reading order, so past a
+  section's last passage "›" goes on to the next section that has one and the strip names
+  that section. A long section name is cut with an ellipsis (its whole name is the title),
+  never the count. At the article's first or
+  last passage the disabled button hands keyboard focus to the other. They are quiet text
+  buttons in the accent. Then the passage's section, which the server renders hidden for every passage: exactly the card list's
+  block (see "Passage block", "Location card" and "The passage's foot" above), named by its
+  title and its line (`aria-labelledby`). Beside the article the panel leaves out the passage's
+  quote, which is highlighted there, unless its every highlight is one the page hides (inside a
+  navigation box). A first edit's CC0 agreement sits between the index and the passages, not
+  in the index, which is hidden while a passage is selected. `articles.js` binds Confirm and Report there as on the
+  card list. Esc closes the peek, then leaves the passage (focus returns to its highlight). A filter
   is kept per article for the tab's session (`atlr-filter:<pageid>`), so another article opens
   unfiltered. A smooth jump to a passage is placed again where it ends when the page moved under
   it (an image that does not load gives way to its description, in the image's own box).
@@ -2248,7 +2347,7 @@ overlay, always; and the default view is both, merged, labelled.**
   merged into it. The merge happens server-side, per request, on pages that send no
   `Cache-Control`, so **no `render:vN` bump is needed for any of this**.
 - Jack's display rule holds on a community card exactly as on a pipeline one: the Lean code
-  leads, provenance sits behind a closed Details fold, and no voting data is shown. A
+  leads, provenance sits behind a closed More detail, and no voting data is shown. A
   community card carries no Confirm/Report: those are a verdict on a *sealed* location, and
   their `provenance` CHECK keeps that column honest.
 

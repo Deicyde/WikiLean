@@ -16,7 +16,7 @@ import {
 import {
   ARTICLES_STORE_ROOT, articlesFixtureFiles, articlesMixedFiles, articlesPairedFiles, articlesReaderFiles,
   articlesStatementFiles, articlesStatementReaderFiles, bindArticles, fixtureArticle, FIXTURE_CAMPAIGN,
-  FIXTURE_UNIVERSE_SHA, GADGET_PAGEID, MATHLIB_REPO, pairKeyFor, READER_ORDER, readerHtml, SPROCKET_HEXES,
+  FIXTURE_UNIVERSE_SHA, GADGET_PAGEID, MATHLIB_REPO, pairKeyFor, READER_FULL_TEXT_HEX, READER_ORDER, readerHtml, SPROCKET_HEXES,
   SPROCKET_PAGEID, SPROCKET_REVISION, SPROCKET_TITLE, statementReaderHtml, STATEMENT_CAMPAIGN, WIDGET_PAGEID,
 } from "./helpers/articles.js";
 import {
@@ -25,7 +25,7 @@ import {
   parsePageid, staticReader, titleKey, titleShard, wikileanSlugFor, type ArticlesLocation,
 } from "../src/articles.js";
 import {
-  ARTICLES_JS, ARTICLES_NOTICE, ARTICLES_READER_CSS, ARTICLES_READER_JS, NO_LOCATE_RUN, UNMEASURED, articlesSummaryBox,
+  ARTICLES_CSS, ARTICLES_JS, ARTICLES_NOTICE, ARTICLES_READER_CSS, ARTICLES_READER_JS, NO_LOCATE_RUN, UNMEASURED, articlesSummaryBox,
   campaignLabel, campaignRuns, challengeSentence, contributionAsk, coverageStatus, locationStatus, plainHead,
   statusData,
 } from "../src/articles-render.js";
@@ -61,6 +61,7 @@ function bound(opts: Parameters<typeof setup>[0] = {}): Harness & { gets: string
 // fold and nowhere else (the reader-polish pass, 2026-11-11).
 function outsideAbout(html: string): string {
   return html.replace(/<details[^>]*>[\s\S]*?<\/details>/g, "")      // every fold, all closed
+    .replace(/<div class="articles-card-detail">[\s\S]*?<\/div>/g, "") // a card's facts: its passage's More detail
     .replace(/\sdata-[a-z-]+="[^"]*"/g, "")                          // the store's own tokens, for the scripts
     .replace(/\/articles\/universe\/[0-9a-f]{64}/g, "/articles/libraries");
 }
@@ -275,7 +276,7 @@ describe("articles pages with the fixture store", () => {
     // By importance and per article: the passages that have a status, and four status columns.
     expect(html).toContain('<tr><th scope="row">High</th><td class="num">1</td><td class="num">3</td><td class="num" data-status="formalized">1</td>' +
       '<td class="num" data-status="statement_only">1</td><td class="num" data-status="partial">0</td><td class="num" data-status="not_formalized">1</td></tr>');
-    expect(html).toMatch(/<a href="\/articles\/1001\/Widget_lemma">Widget lemma<\/a><\/th><td class="articles-cov"><div class="articles-bar" role="img" aria-label="3 passages: 1 formalized, 1 statement only, 1 not formalized">/);
+    expect(html).toMatch(/<a href="\/articles\/1001\/Widget_lemma">Widget lemma<\/a><span class="articles-row-sub">3 passages · <span title="FormalFrontier · WidgetTheory, Mathlib, TauCeti">3 libraries<\/span><\/span><\/th><td class="articles-cov" tabindex="-1"><div class="articles-cov-line"><div class="articles-bar" role="img" aria-label="3 passages: 1 formalized, 1 statement only, 0 partial, 1 not formalized">/);
     expect(html).toContain('data-title="widget lemma" data-passages="3" data-formalized="1" data-has="formalized statement_only not_formalized" data-libraries="3" data-importance="high"');
     // By library: most passages first, then most complete locations, then by
     // name (FormalFrontier and TauCeti hold one passage each, and only
@@ -337,8 +338,8 @@ describe("articles pages with the fixture store", () => {
       expect(html).toContain(`<div class="articles-table-wrap" role="region" tabindex="0" aria-label="Table: ${name}">`);
     }
     expect(html).toContain('<a class="wl-navlink" href="/articles" aria-current="page">Articles</a>');
-    expect(html).toContain('<script src="/assets/articles.js?v=13"></script>');
-    expect(html).toContain('<link rel="stylesheet" href="/assets/articles.css?v=18">');
+    expect(html).toContain('<script src="/assets/articles.js?v=16"></script>');
+    expect(html).toContain('<link rel="stylesheet" href="/assets/articles.css?v=24">');
     expect(html).not.toMatch(/\son[a-z]+=/i); // no inline event handlers
     expect(html).not.toMatch(/\bAI\b|pipeline/); // no generic label anywhere a reader sees
   });
@@ -395,11 +396,34 @@ describe("articles pages with the fixture store", () => {
     }
   });
 
-  it("the list says a row's coverage in words as well as in colour, and counts its libraries", async () => {
+  // The declutter pass of 2026-12-09: a row is its title, its bar and ONE figure beside the
+  // bar, the formalized share. The count words that sat under every bar are gone, and every
+  // count they gave is still on the row: each segment's title, and the bar's accessible
+  // name, which gives all four counts, zeros too. The status chips over the list are the
+  // legend, so there is no separate Key fold.
+  it("the list says a row's coverage in one figure, with every count on the bar and its segments", async () => {
     const h = bound();
     const html = await (await get(h.env, "/articles")).text();
     const row = html.slice(html.indexOf('data-title="widget lemma"'), html.indexOf("</tr>", html.indexOf('data-title="widget lemma"')));
-    expect(row).toContain('<div class="articles-bar" role="img" aria-label="3 passages: 1 formalized, 1 statement only, 1 not formalized">');
+    expect(row).toContain('<div class="articles-bar" role="img" aria-label="3 passages: 1 formalized, 1 statement only, 0 partial, 1 not formalized">');
+    for (const title of ["1 formalized", "1 statement only", "1 not formalized"]) {
+      expect(row, title).toContain(`style="width:33.33%" title="${title}"></span>`);
+    }
+    // The counts in words, for a reader with no hover: the statuses the row has, shown on focus,
+    // tap or hover by the stylesheet, and aria-hidden, as the bar's name already says them.
+    expect(row).toContain('<td class="articles-cov" tabindex="-1"><div class="articles-cov-line">');
+    expect(row).toContain('<span class="articles-pct" title="1 of 3 checked passages formalized">33%</span>' +
+      '<span class="articles-cov-tip" aria-hidden="true">1 formalized · 1 statement only · 1 not formalized</span></div></td>');
+    const gadget = html.slice(html.indexOf('data-title="gadget (mathematics)"'), html.indexOf("</tr>", html.indexOf('data-title="gadget (mathematics)"')));
+    expect(gadget).toContain('aria-label="3 passages: 3 formalized, 0 statement only, 0 partial, 0 not formalized"');
+    expect(gadget).toContain('<span class="articles-pct" title="3 of 3 checked passages formalized">100%</span>' +
+      '<span class="articles-cov-tip" aria-hidden="true">3 formalized</span>');
+    // No count words under the bar, no Key fold: the chips carry the swatch, the sign, the word
+    // and, in their title, what the status means.
+    expect(html).not.toContain("articles-cov-words");
+    expect(html).not.toContain('class="wl-key"');
+    expect(html).toContain('title="Show only articles with at least one passage that is not formalized: searched every library and not found">' +
+      '<span class="articles-swatch" data-status="not_formalized" aria-hidden="true"></span>');
     expect(row).toContain('<td class="num">3</td>');
     expect(row).toContain('<td class="num"><span title="FormalFrontier · WidgetTheory, Mathlib, TauCeti">3 libraries</span></td>');
     // Four columns, each a sort key for the script; no per-status column and no chips.
@@ -720,21 +744,27 @@ describe("articles pages with the fixture store", () => {
     expect(html.indexOf('id="articles-counts"')).toBeLessThan(html.indexOf('class="articles-chips articles-key"'));
     expect(html.indexOf('class="articles-chips articles-key"')).toBeLessThan(html.indexOf('id="articles-h-passages"'));
     // One h3 per passage with a status: the conjecture has none, so it is set aside until read.
-    expect(html.match(/<h3 class="articles-p-h">/g)).toHaveLength(3);
+    expect(html.match(/<h3 class="articles-p-h" id="p-h-[0-9a-f]{8}"/g)).toHaveLength(3);
     expect(html).not.toContain('id="p-0c4d77b1"');
-    // The article's subject passage is marked: a tag in its heading, a class on
-    // its block, and a "Subject" row in the strip linking it. Other passages
-    // keep their prominence in the eyebrow.
-    // Visually hidden separators keep the heading's accessible name apart:
-    // "Theorem · Subject of the article · § Statement", not "…articleStatement".
-    expect(html).toContain('<h3 class="articles-p-h"><span class="articles-eyebrow">Theorem</span><span class="articles-sr"> · </span>' +
-      '<span class="articles-subject">Subject of the article</span><span class="articles-sr"> · </span><span class="articles-section">Statement</span></h3>');
+    // A passage's title is its kind; the one muted line under it says its status in words,
+    // its section and, for the article's subject, that it is (2026-12-09). Real dots separate
+    // them, so the line reads as it looks. The block's class marks the subject too, and a
+    // "Subject" row in the About fold links it.
+    expect(html).toContain('<div class="articles-p-head"><h3 class="articles-p-h" id="p-h-3fa91c07" aria-labelledby="p-h-3fa91c07 p-m-3fa91c07">Theorem</h3>' +
+      '<p class="articles-p-meta" id="p-m-3fa91c07">' +
+      '<span class="articles-p-st" data-status="formalized"><span class="articles-ico" aria-hidden="true">✓</span>Formalized</span> · ' +
+      '<span class="articles-section">Statement</span> · <span class="articles-standing">subject of the article</span></p></div>');
     expect(html).toContain('<li class="articles-passage is-subject" id="p-3fa91c07" data-status="formalized" data-prominence="subject"');
     expect(html.match(/class="articles-passage is-subject"/g)).toHaveLength(1);
-    expect(html.match(/class="articles-subject"/g)).toHaveLength(1);
+    expect(html.match(/class="articles-standing">subject of the article</g)).toHaveLength(1);
     // The record's prominence reads in plain words ("central" is the store's token, not a
-    // word a reader meets); the token itself stays in data-prominence.
-    expect(html).toContain('<span class="articles-eyebrow">Definition · main statement</span><span class="articles-sr"> · </span><span class="articles-section">Definitions</span></h3>');
+    // word a reader meets); the token itself stays in data-prominence. A supporting passage
+    // says so only in its More detail.
+    expect(html).toContain('<h3 class="articles-p-h" id="p-h-91aa02de" aria-labelledby="p-h-91aa02de p-m-91aa02de">Definition</h3>' +
+      '<p class="articles-p-meta" id="p-m-91aa02de"><span class="articles-p-st" data-status="not_formalized">' +
+      '<span class="articles-ico" aria-hidden="true">∅</span>Not formalized</span> · <span class="articles-section">Definitions</span> · ' +
+      '<span class="articles-standing">main statement</span></p>');
+    expect(html).toContain('<p class="articles-prominence">A supporting passage of the article.</p>');
     expect(html).toContain('<li class="articles-passage" id="p-5b0e44a1" data-status="statement_only" data-prominence="supporting"');
     expect(html).toContain('<div class="articles-strip-row"><span class="articles-strip-h" id="articles-h-subject">Subject</span>' +
       '<ul class="articles-subject-list" aria-labelledby="articles-h-subject"><li><a href="#p-3fa91c07">Theorem: “every finite widget admits a spanning gadget”</a> ' +
@@ -769,41 +799,47 @@ describe("articles pages with the fixture store", () => {
     expect(html).toContain("3 passages checked, 3 Lean locations (and 1 related declaration).");
     expect(html).not.toContain("no status yet");
     expect(html).toContain("Batteries <span class=\"articles-n\">related only</span>");
-    // The status in words is visible text beside the pill, not a hover-only
-    // title, and the pill is not read twice.
-    expect(html).toContain('<p class="articles-why">Formalized: Mathlib states this exactly (proved).</p>');
-    expect(html).toContain('<p class="articles-why">Statement only: TauCeti states this exactly (statement only: the proof is not finished).</p>');
-    expect(html).toContain('<span class="articles-pill" data-status="formalized"><span class="wl-tok" data-status="formalized" aria-hidden="true">✓</span>Formalized</span>');
-    expect(html).not.toContain('class="articles-pill" data-status="formalized" title=');
+    // The status sentence names the location that gives the status, in More detail, closed;
+    // the status itself is the title's line, in words, and no passage carries a pill.
+    expect(html).toContain('<details class="articles-detail"><summary><span class="articles-detail-more">More detail</span>' +
+      '<span class="articles-detail-less">Less detail</span></summary><div class="articles-detail-body"><p class="articles-why">Mathlib states this exactly (proved).</p>');
+    expect(html).toContain('<p class="articles-why">TauCeti states this exactly (statement only: the proof is not finished).</p>');
+    expect(html).not.toContain('<details class="articles-detail" open');
+    expect(html.slice(html.indexOf('id="articles-h-passages"'))).not.toContain('class="articles-pill"');
     expect(html.match(/class="articles-why"/g)).toHaveLength(2); // the absence has its own box
     // The producer's item id is markup, not reader-facing text.
     expect(html).toContain('data-item="In-text #3fa91c07"');
     expect(html).not.toMatch(/>In-text #/);
     // The status chips carry the coverage bar's fills as their legend.
     expect(html).toContain('<span class="articles-swatch" data-status="statement_only" aria-hidden="true"></span>');
-    // Location card: it leads with the Lean code (the declaration, then its module and lines),
-    // then the library chip, short commit, relation, proof status and pinned source link.
+    // Location card (2026-12-09): a head with its links (no word: the link is exact), the
+    // declaration, then its facts, which its passage's More detail shows in place: library,
+    // module and lines, short commit and proof status.
     const mathlib = fixtureArticle().passages[0].locations[0];
     const sha7 = mathlib.commit.slice(0, 7);
     expect(html).toContain('<article class="articles-card" data-library="mathlib" data-relation="exactMatch" data-proof="proved">\n' +
-      '<p class="articles-decl-line"><code class="articles-decl"><span class="articles-ns">Widget.<wbr></span><b>exists_<wbr>spanning_<wbr>gadget</b></code> ' +
-      '<span class="articles-rel" data-relation="exactMatch" title="States this exactly (exactMatch)">exact match</span></p>\n' +
-      '<p class="articles-module">Mathlib.Combinatorics.Widget.Basic · lines 612–640</p>\n<div class="articles-card-top">');
-    // Its provenance is specific and behind a closed Details fold, after the Lean code.
-    expect(html).toContain('<details class="articles-prov"><summary>Details</summary><ul class="articles-prov-list">' +
+      '<div class="articles-card-head"><span class="articles-card-words"></span><span class="articles-card-links"><a class="articles-src" href="');
+    expect(html).toContain('<p class="articles-decl-line"><code class="articles-decl"><span class="articles-ns">Widget.<wbr></span><b>exists_<wbr>spanning_<wbr>gadget</b></code></p>\n' +
+      '<div class="articles-card-detail"><p class="articles-module"><span class="articles-lib-name" title="Mathlib · https://github.com/leanprover-community/mathlib4">Mathlib</span> · ' +
+      'Mathlib.Combinatorics.Widget.Basic · lines 612–640 · ' +
+      `commit <code class="articles-commit" title="commit ${mathlib.commit}">${sha7}</code> · <span class="articles-ps" data-proof="proved" title="Proved">proved</span></p>`);
+    // Its provenance is specific, in its detail, after the facts.
+    expect(html).toContain('<ul class="articles-prov-list">' +
       "<li>Found in campaign <code>fixture-2026-10</code>: candidate 1 for this passage, high confidence.</li>" +
       "<li>Re-checked in challenge run (unnamed): it survived.</li>" +
       "<li>The record set does not record the model or the operator that ran these runs.</li>" +
-      `<li>Location key <code title="${mathlib.location_key}">${mathlib.location_key.slice(0, 12)}</code>.</li></ul></details>`);
-    expect(html).not.toContain("<details class=\"articles-prov\" open");
-    expect(html).toContain(`<code class="articles-commit" title="commit ${mathlib.commit}">@${sha7}</code>`);
+      `<li>Location key <code title="${mathlib.location_key}">${mathlib.location_key.slice(0, 12)}</code>.</li></ul></div>`);
+    expect(html).not.toContain('<details class="articles-prov"');
+    // An exact link says nothing of its relation; any other says it in one muted word.
+    expect(html).not.toContain('<span class="articles-rel-word" data-relation="exactMatch"');
+    expect(html).toContain('<span class="articles-rel-word" data-relation="closeMatch" title="States this up to a convention difference (closeMatch)">close match</span>');
     // The relation is a badge beside the declaration, and the legend under Passages names each one.
     expect(html).toContain('<details class="articles-legend-rel"><summary>What “exact match”, “more general” and the other labels mean</summary><ul>' +
       '<li><span class="articles-rel" data-relation="exactMatch" title="States this exactly (exactMatch)">exact match</span> states the passage exactly</li>');
     expect(html).toContain('<span class="articles-rel" data-relation="relatedMatch" title="States something related (relatedMatch)">related</span> states something related but different; never counted</li>');
     expect(html).toContain('<code class="articles-decl"><span class="articles-ns">Widget.<wbr></span><b>exists_<wbr>spanning_<wbr>gadget</b></code>');
     expect(html).toContain(`href="https://github.com/leanprover-community/mathlib4/blob/${mathlib.commit}/Mathlib/Combinatorics/Widget/Basic.lean#L612-L640"`);
-    expect(html).toContain(`Source @${sha7}`);
+    expect(html).toContain(`View in source<span aria-hidden="true"> ↗</span><span class="articles-sr"> (opens Mathlib at commit ${sha7}, lines 612–640)</span></a>`);
     // Proof status shown prominently when it is not "proved".
     expect(html).toContain('<span class="articles-ps is-alert" data-proof="statement_only"');
     expect(html).toContain("close match");
@@ -813,25 +849,24 @@ describe("articles pages with the fixture store", () => {
     const ff = fixtureArticle().passages[0].locations[1];
     expect(ff.library).toBe("ff-widgets");
     expect(ff).not.toHaveProperty("end_line");
-    expect(html).toContain('<p class="articles-module">WidgetTheory.Spanning · line 88</p>');
+    expect(html).toContain(' · WidgetTheory.Spanning · line 88 · commit <code class="articles-commit"');
     expect(html).toContain(`href="https://github.com/FormalFrontier/WidgetTheory/blob/${ff.commit}/WidgetTheory/Spanning.lean#L88"`);
     expect(html).toContain(`(opens FormalFrontier · WidgetTheory at commit ${ff.commit.slice(0, 7)}, line 88)`);
     expect(html).toContain("<li>Re-checked in challenge run (unnamed), which downgraded it.</li>");
-    expect(html).toContain('<p class="articles-module">Mathlib.Combinatorics.Widget.Basic · lines 612–640</p>');
     // An absence; no passage is labelled undecided, and no status chip offers it.
     expect(html).toContain("Searched 5 libraries — not found. " +
       `<a href="/articles/universe/${FIXTURE_UNIVERSE_SHA}">Which libraries, at which commits</a> (pinned 2026-10-17).`);
     expect(html).toContain("Related, but states something else");
     expect(html).not.toMatch(/Undecided|undecided|data-status="unresolved"/);
-    // The absence's receipt and challenge are under its own Details fold.
-    expect(html).toContain('<details class="articles-prov articles-absence-prov"><summary>Details</summary><ul class="articles-prov-list">' +
+    // The absence's receipt and challenge are in its passage's More detail.
+    expect(html).toContain('<div class="articles-absence-prov"><ul class="articles-prov-list">' +
       "<li>Searched in campaign <code>fixture-2026-10</code>: the search receipt lists 4 queries and 2 candidates examined (receipt <code");
     // Quote, in context at the pinned revision.
     expect(html).toContain("<mark>every finite widget admits a spanning gadget</mark>");
     expect(html).toContain("https://en.wikipedia.org/w/index.php?title=Widget_lemma&amp;oldid=2002#:~:text=every%20finite%20widget");
-    // Anonymous: no feedback buttons, a sign-in link back to this page.
+    // Anonymous: no feedback buttons, a sign-in link back to this page, at the passage.
     expect(html).not.toContain('class="articles-fb"');
-    expect(html).toContain(`href="/login?returnTo=${encodeURIComponent(WIDGET_PATH)}"`);
+    expect(html).toContain(`href="/login?returnTo=${encodeURIComponent(`${WIDGET_PATH}#p-3fa91c07`)}"`);
     expect(html).not.toMatch(/\son[a-z]+=/i);
   });
 
@@ -854,7 +889,7 @@ describe("articles pages with the fixture store", () => {
       const html = await (await get(h.env, path)).text();
       expect(html, path).toContain(`<li><a class="articles-litgraph" href="${node}page:enwiki:${WIDGET_PAGEID}" rel="noopener">Open in LitGraph</a>.</li>`);
       expect(html, path).toContain(`<a class="articles-litgraph" href="${node}decl:Mathlib:Widget.exists_spanning_gadget" rel="noopener">LitGraph` +
-        `<span class="articles-sr"> (opens Widget.exists_spanning_gadget in LitGraph)</span></a>\n</div>`);
+        `<span aria-hidden="true"> ↗</span><span class="articles-sr"> (opens Widget.exists_spanning_gadget in LitGraph)</span></a></span></div>`);
       // FormalFrontier/WidgetTheory is not in LitGraph's registry: gh:<owner>/<repo>, lower case.
       expect(html, path).toContain(`href="${node}decl:gh:formalfrontier/widgettheory:WidgetTheory.spanning_gadget_exists"`);
       expect(html, path).toContain(`href="${node}decl:TauCeti:TauCeti.Widget.gadget_count_le_rank"`);
@@ -874,7 +909,7 @@ describe("articles pages with the fixture store", () => {
     files.set(`articles/v1/articles/${WIDGET_PAGEID}.json`, JSON.stringify(article));
     bindArticles(h.env, files);
     const html = await (await get(h.env, WIDGET_PATH)).text();
-    expect(html).toContain("No source link");
+    expect(html).toContain(" · no source link</p>");
     expect(html).not.toContain("Widget.exists_spanning_gadget\"");
     expect(html.match(/#\/n\/decl:/g)).toHaveLength(3);
     expect(html).toContain(`href="https://litgraph.jackmccarthy.org/#/n/page:enwiki:${WIDGET_PAGEID}"`);
@@ -892,15 +927,54 @@ describe("articles pages with the fixture store", () => {
     expect(html).not.toContain(`decl:Mathlib:Widget.foo'`);
   });
 
+  // Fix pass 4, nit 5: in the card list a passage's heading is named by its kind and its line
+  // together, as the panel's section is, so a screen reader's list of headings says which
+  // theorem each is, not "Theorem" again. The two ids are the passage's own and unique.
+  it("names each card-list heading by its kind and its line, with unique ids", async () => {
+    const h = bound();
+    const html = await (await get(h.env, WIDGET_PATH)).text();
+    const heads = [...html.matchAll(/<h3 class="articles-p-h" id="p-h-([0-9a-f]{8})" aria-labelledby="p-h-\1 p-m-\1">[^<]+<\/h3><p class="articles-p-meta" id="p-m-\1">/g)];
+    expect(heads.map((m) => m[1])).toEqual(["3fa91c07", "5b0e44a1", "91aa02de"]);
+    expect(html.match(/<h3 class="articles-p-h"/g)).toHaveLength(heads.length);
+    for (const [, hex] of heads) {
+      expect(html.match(new RegExp(`id="p-h-${hex}"`, "g"))).toHaveLength(1);
+      expect(html.match(new RegExp(`id="p-m-${hex}"`, "g"))).toHaveLength(1);
+    }
+  });
+
+  // Fix pass 4, nit 6: a heading is never empty. The builder refuses an empty kind, but the
+  // renderer does not rely on it: an empty or blank one reads "Passage", in the card list and
+  // in the reader's panel, which focuses that heading on select.
+  it("an empty kind renders the heading Passage, in the card list and the panel", async () => {
+    for (const kind of ["", "   "]) {
+      for (const reader of [false, true]) {
+        const h = setup();
+        const files = reader ? articlesReaderFiles() : articlesFixtureFiles();
+        const key = `articles/v1/articles/${WIDGET_PAGEID}.json`;
+        const article = JSON.parse(files.get(key)!);
+        const passage = article.passages.find((p: { item: string }) => p.item.endsWith("#3fa91c07"));
+        passage.kind = kind;
+        files.set(key, JSON.stringify(article));
+        bindArticles(h.env, files);
+        const html = await (await get(h.env, WIDGET_PATH)).text();
+        const id = reader ? "atlr-pp-h-3fa91c07" : "p-h-3fa91c07";
+        expect(html, `${JSON.stringify(kind)} reader ${reader}`).toMatch(new RegExp(`<h3 class="articles-p-h" id="${id}"[^>]*>Passage</h3>`));
+        expect(html, `${JSON.stringify(kind)} reader ${reader}`).not.toMatch(/<h3 class="articles-p-h"[^>]*>\s*<\/h3>/);
+      }
+    }
+  });
+
   it("a lead passage (section []) that is the article's subject renders without a section", async () => {
     const h = bound();
     const html = await (await get(h.env, `/articles/${GADGET_PAGEID}/Gadget_(mathematics)`)).text();
-    expect(html).toContain('<span class="articles-eyebrow">Definition</span><span class="articles-sr"> · </span><span class="articles-subject">Subject of the article</span></h3>');
+    expect(html).toContain('<h3 class="articles-p-h" id="p-h-7d2c9e10" aria-labelledby="p-h-7d2c9e10 p-m-7d2c9e10">Definition</h3>' +
+      '<p class="articles-p-meta" id="p-m-7d2c9e10"><span class="articles-p-st" data-status="formalized">' +
+      '<span class="articles-ico" aria-hidden="true">✓</span>Formalized</span> · <span class="articles-standing">subject of the article</span></p>');
     const lead = html.slice(html.indexOf('id="p-7d2c9e10"'), html.indexOf('<li class="articles-passage', html.indexOf('id="p-7d2c9e10"')));
     expect(lead.length).toBeGreaterThan(0);
     expect(lead).not.toContain("articles-section");
     expect(html).toContain('<a href="#p-7d2c9e10">Definition: “a gadget is a widget together with a chosen basepoint”</a>');
-    expect(html).toContain('<p class="articles-why">Formalized: Mathlib states this exactly (a definition).</p>');
+    expect(html).toContain('<p class="articles-why">Mathlib states this exactly (a definition).</p>');
     // Its prominence was overturned to subject after the challenge ran: challenge_pending,
     // which reads as unchallenged.
     expect(html).toContain("high confidence.</li><li>Not re-checked yet: a challenge is owed (the passage's prominence changed after the challenge ran).</li>");
@@ -931,7 +1005,7 @@ describe("articles pages with the fixture store", () => {
     files.set(`articles/v1/articles/${GADGET_PAGEID}.json`, JSON.stringify(article));
     bindArticles(h.env, files);
     const html = await (await get(h.env, `/articles/${GADGET_PAGEID}`)).text();
-    expect(html).toContain('<p class="articles-why">Partial: Mathlib states this exactly, but as a proved theorem, not a definition; ' +
+    expect(html).toContain('<p class="articles-why">Mathlib states this exactly, but as a proved theorem, not a definition; ' +
       "a definition passage is formalized only by a Lean definition.</p>");
     // A part relation needs no reason beyond its own words.
     expect(html).not.toMatch(/states part of this, but/);
@@ -972,9 +1046,44 @@ describe("articles pages with the fixture store", () => {
       bindArticles(h.env, files);
       const html = await (await get(h.env, WIDGET_PATH)).text();
       expect(html, `basis ${withBasis}`).toContain(
-        '<p class="articles-why">Formalized: FormalFrontier · WidgetTheory states this up to a convention difference (proved).</p>');
-      expect(html, `basis ${withBasis}`).not.toContain("Formalized: Mathlib");
+        '<p class="articles-why">FormalFrontier · WidgetTheory states this up to a convention difference (proved).</p>');
+      expect(html, `basis ${withBasis}`).not.toContain('<p class="articles-why">Mathlib');
     }
+  });
+
+  // Fix pass 4, nit 4: More detail is closed by default, so a proof status that is a warning
+  // (statement only, wanted, axiom-dependent, or one the renderer does not know) stays in the
+  // card's head, where it is seen; a quiet one (proved, a definition) stays in the detail.
+  it("keeps an alert proof status in the card's head, outside More detail, and says it once", async () => {
+    const cardOf = (html: string, decl: string) => {
+      const at = html.indexOf(decl, html.indexOf('id="articles-h-passages"'));
+      const start = html.lastIndexOf('<article class="articles-card', at);
+      return html.slice(start, html.indexOf("</article>", at));
+    };
+    for (const status of ["statement_only", "wanted", "axiom_dependent", "some_new_status"]) {
+      const h = setup();
+      const files = articlesFixtureFiles();
+      const article = JSON.parse(files.get(`articles/v1/articles/${WIDGET_PAGEID}.json`)!);
+      const loc = article.passages[0].locations[0];
+      loc.proof_status = status;
+      files.set(`articles/v1/articles/${WIDGET_PAGEID}.json`, JSON.stringify(article));
+      bindArticles(h.env, files);
+      const html = await (await get(h.env, WIDGET_PATH)).text();
+      const card = cardOf(html, `data-proof="${status}"`);
+      const head = card.slice(card.indexOf('<div class="articles-card-head">'), card.indexOf('<p class="articles-decl-line">'));
+      const detail = card.slice(card.indexOf('<div class="articles-card-detail">'));
+      expect(head, status).toMatch(new RegExp(`<span class="articles-card-words">.*<span class="articles-ps is-alert" data-proof="${status}" title="[^"]+">[^<]+</span></span>`));
+      expect(detail, status).not.toContain("articles-ps");
+      expect(card.match(/class="articles-ps/g), status).toHaveLength(1);
+    }
+    // A proved location keeps its status in the detail's facts line, and its head says nothing of it.
+    const h = setup();
+    bindArticles(h.env, articlesFixtureFiles());
+    const html = await (await get(h.env, WIDGET_PATH)).text();
+    const proved = cardOf(html, 'data-proof="proved"');
+    expect(proved.slice(0, proved.indexOf('<p class="articles-decl-line">'))).not.toContain("articles-ps");
+    expect(proved.slice(proved.indexOf('<div class="articles-card-detail">')))
+      .toContain('</code> · <span class="articles-ps" data-proof="proved" title="Proved">proved</span>');
   });
 
   it("store numbers reach the HTML only as integers", async () => {
@@ -1090,7 +1199,7 @@ describe("articles pages with the fixture store", () => {
     expect(block.match(/<article class="articles-card"[^>]* data-relation="hasPart"/g)?.length).toBe(2);
     expect(block.match(/<li>Re-checked in challenge run \(unnamed\): it survived\.<\/li>/g)?.length).toBe(2);
     // The theorem an equivalence states is formalized by that one data declaration.
-    expect(html).toContain('<p class="articles-why">Formalized: Mathlib states this exactly (a definition).</p>');
+    expect(html).toContain('<p class="articles-why">Mathlib states this exactly (a definition).</p>');
     expect(html.match(/parts together/g)?.length).toBe(1);
   });
 
@@ -1107,7 +1216,7 @@ describe("articles pages with the fixture store", () => {
       const html = await (await get(h.env, `/articles/${GADGET_PAGEID}`)).text();
       expect(html, challenge).not.toContain("parts together");
       expect(html, challenge).not.toContain("articles-coverage");
-      expect(html, challenge).toContain('<p class="articles-why">Partial: Mathlib states part of this (proved).</p>');
+      expect(html, challenge).toContain('<p class="articles-why">Mathlib states part of this (proved).</p>');
     }
   });
 
@@ -1129,7 +1238,7 @@ describe("articles pages with the fixture store", () => {
       ["a survived claim the store gives no status", (p) => {
         Object.assign(p, { status: "partial", basis: p.locations[0].location_key });
         Object.assign(p.coverage, { status: null, basis: false });
-      }, ['<p class="articles-why">Partial: Mathlib states part of this (proved).</p>',
+      }, ['<p class="articles-why">Mathlib states part of this (proved).</p>',
         '<p class="articles-why">Covered by 2 parts together, not all of which count toward the status:</p>']],
     ];
     for (const [label, edit, expected] of cases) {
@@ -1143,7 +1252,7 @@ describe("articles pages with the fixture store", () => {
       for (const fragment of expected) expect(html, label).toContain(fragment);
       if (label === "a location reaches the same status") {
         // The exact match is named, and the claim's line still lists the parts.
-        expect(html, label).toContain('<p class="articles-why">Formalized: Mathlib states this exactly (proved).</p>');
+        expect(html, label).toContain('<p class="articles-why">Mathlib states this exactly (proved).</p>');
         expect(html, label).toContain('<p class="articles-why">Formalized by 2 parts together:</p>');
       }
     }
@@ -1167,8 +1276,11 @@ describe("articles pages with the fixture store", () => {
       const html = await res.text();
       for (const tag of ["<b>x", "<i>p", "<u>k", "<s>k"]) expect(html).not.toContain(tag);
       expect(html).not.toContain("parts together");
-      // Without a claim to name, the sentence falls back to the store's status alone.
-      expect(html).toContain('<p class="articles-why">Formalized.</p>');
+      // Without a claim to name there is no sentence: the status pill says the status, and
+      // a sentence of the status's word alone only repeated it (the declutter pass, 2026-12-09).
+      expect(html).not.toContain('<p class="articles-why">Formalized.</p>');
+      expect(html).not.toContain('<p class="articles-why"></p>');
+      expect(html).toContain('<span class="articles-pill" data-status="formalized">');
     }
   });
 
@@ -1182,7 +1294,7 @@ describe("articles pages with the fixture store", () => {
     files.set(`articles/v1/articles/${WIDGET_PAGEID}.json`, JSON.stringify(article));
     bindArticles(h.env, files);
     const html = await (await get(h.env, WIDGET_PATH)).text();
-    expect(html).toContain('<p class="articles-why">Statement only: TauCeti states this exactly (a Prop-valued definition: it states the claim without proving it).</p>');
+    expect(html).toContain('<p class="articles-why">TauCeti states this exactly (a Prop-valued definition: it states the claim without proving it).</p>');
     expect(html).toContain(">Prop definition</span>");
   });
 
@@ -1270,12 +1382,12 @@ describe("articles pages with the fixture store", () => {
     expect(universePage).not.toMatch(/>Lean core <span/);
 
     const page = await (await get(h.env, WIDGET_PATH)).text();
-    const std = `<span class="articles-lib" title="Lean core · Std · ${LEAN4}">Lean core · Std</span>`;
+    const std = `<span class="articles-lib-name" title="Lean core · Std · ${LEAN4}">Lean core · Std</span>`;
     expect(page).toContain(std);
-    expect(page).toContain(`<span class="articles-lib" title="Lean core · Init · ${LEAN4}">Lean core · Init</span>`);
+    expect(page).toContain(`<span class="articles-lib-name" title="Lean core · Init · ${LEAN4}">Lean core · Init</span>`);
     expect(page).toContain('data-filter="library:std"');
     expect(page).toContain("Lean core · Init <span class=\"articles-n\">related only</span>");
-    expect(page).toContain("Statement only: Lean core · Std states this exactly");
+    expect(page).toContain('<p class="articles-why">Lean core · Std states this exactly');
     expect(page).toContain(`href="${LEAN4}/blob/${core.commit}/src/Std/Data/Widget.lean#L41-L57"`);
     expect(page).not.toMatch(/>Lean core</);
 
@@ -1319,7 +1431,7 @@ describe("articles pages with the fixture store", () => {
     expect(html).toContain("&lt;script&gt;alert(&quot;t&quot;)&lt;/script&gt;");
     expect(html).not.toContain("javascript:");
     expect(html).not.toContain("etc/passwd\"");
-    expect(html).toContain("No source link");
+    expect(html).toContain(" · no source link</p>");
   });
 
   // The export quotes at most a passage's first 12 words (build_store.QUOTE_MAX_WORDS), and
@@ -2018,12 +2130,13 @@ describe("a store built with the optional side files", () => {
     const lead = card(html, "Widget.exists_spanning_gadget");
     // The store's line break is read as a space: the page flows the header, one piece per
     // binder and per hypothesis, the header's colon ending the last binder's piece.
-    expect(lead).toContain('<span class="articles-rel" data-relation="exactMatch" title="States this exactly (exactMatch)">exact match</span></p>\n' +
+    expect(lead).toContain('<b>exists_<wbr>spanning_<wbr>gadget</b></code></p>\n' +
       '<pre class="articles-sig" tabindex="0"><code><span class="articles-sig-u">theorem Widget.exists_spanning_gadget</span> <span class="articles-sig-u">{W : Widget} :</span> ' +
       '<span class="articles-sig-u">W.Finite →</span> <span class="articles-sig-u">∃ g,</span> <span class="articles-sig-u">W.Spans g</span></code></pre>\n' +
-      '<p class="articles-module">Mathlib.Combinatorics.Widget.Basic · lines 612–640</p>');
+      '<div class="articles-card-detail"><p class="articles-module">');
+    expect(lead).toContain(" · Mathlib.Combinatorics.Widget.Basic · lines 612–640 · commit ");
     expect(lead.indexOf("articles-decl-line")).toBeLessThan(lead.indexOf("articles-sig"));
-    expect(lead.indexOf("articles-sig")).toBeLessThan(lead.indexOf("articles-card-top"));
+    expect(lead.indexOf("articles-sig")).toBeLessThan(lead.indexOf("articles-card-detail"));
     // Its Details say what the code is and where it is from; a card without one shows the name alone.
     expect(lead).toContain("<li>Lean code: the declaration&#x27;s type as Lean prints it, laid out as a header (the corpus keeps no " +
       "hypothesis names), from the declaration corpus of universe u-fixture at commit " +
@@ -2119,8 +2232,9 @@ describe("a store built with the optional side files", () => {
       `u-fixture (built 18 Oct 2026, sha256 <code title="${"c".repeat(64)}">cccccccccccc</code>), at the commit its card links.</li>`);
     expect(html).not.toContain("does not record the model");
     expect(html).not.toMatch(/\bAI\b|pipeline|challenger/);
-    // Provenance stays folded: every citation is inside a closed <details>.
-    const open = html.replace(/<details[\s\S]*?<\/details>/g, "");
+    // Provenance stays folded: every citation is inside a closed <details>, or in a card's
+    // detail, which only its passage's More detail shows.
+    const open = outsideAbout(html);
     expect(open).not.toContain("Model X");
     expect(open).not.toContain("alice");
   });
@@ -2474,7 +2588,7 @@ describe("articles security headers and CSP", () => {
       expect(urls.filter((url) => !sameOrigin(url)), path).toEqual([]);
       expect(embeds, path).toEqual([]);
       expect(handlers, path).toEqual([]);
-      expect(html, path).toContain('<script src="/assets/articles.js?v=13"></script>');
+      expect(html, path).toContain('<script src="/assets/articles.js?v=16"></script>');
     }
     const article = await (await get(h.env, `/${SLUG}`)).text();
     const start = article.indexOf('<link rel="stylesheet" href="/assets/articles.css');
@@ -2482,7 +2596,7 @@ describe("articles security headers and CSP", () => {
     expect(start).toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(start);
     const box = loads(article.slice(start, end));
-    expect(box.urls).toEqual(["/assets/articles.css?v=18"]);
+    expect(box.urls).toEqual(["/assets/articles.css?v=24"]);
     expect(box.embeds).toEqual([]);
     expect(box.handlers).toEqual([]);
   });
@@ -2605,8 +2719,8 @@ describe("articles security headers and CSP", () => {
     expect(data, "the status table on <body>").not.toBeNull();
     const table = JSON.parse(data![1].replace(/&quot;/g, '"').replace(/&#x27;/g, "'").replace(/&amp;/g, "&")) as
       Record<string, { label: string; icon: string; plural: string }>;
-    expect(table.not_formalized).toEqual({ label: "Not formalized", icon: "∅", plural: "not formalized", short: "not formalized" });
-    expect(table.formalized).toEqual({ label: "Formalized", icon: "✓", plural: "formalized", short: "formalized" });
+    expect(table.not_formalized).toEqual({ label: "Not formalized", icon: "∅", plural: "not formalized" });
+    expect(table.formalized).toEqual({ label: "Formalized", icon: "✓", plural: "formalized" });
     // Only the statuses the build shows: nothing in this one is unchecked, so the page
     // carries no "not checked yet" in its data either, exactly as it carries none in its text.
     expect(Object.keys(table)).toEqual(["formalized", "statement_only", "partial", "not_formalized"]);
@@ -2922,16 +3036,20 @@ describe("the plane says the links are preliminary, and what measured them", () 
       const res = await get(env.env, path);
       expect(res.status, path).toBe(status);
       const html = await res.text();
-      // The reader closes its article column's head with it — one quiet line under the
-      // hint, never a banner over the page (the Ledger restyle, 2026-11-19). An article
-      // with a reader carries the context strip between the header and the line; every
-      // other page has the line right after the header.
+      // The reader closes its article column's head with it — the quiet end of the hint's
+      // own line, never a banner over the page (the Ledger restyle, 2026-11-19; one line, not
+      // two, since the declutter pass of 2026-12-09). An article with a reader carries the
+      // context strip between the header and the line; every other page has the line right
+      // after the header.
       const line = `<p class="articles-notice" id="articles-notice">${ARTICLES_NOTICE}</p>\n`;
       const reader = path === WIDGET_PATH && status === 200;
       const strip = path === `${WIDGET_PATH}?view=cards` && status === 200;
       expect(html, path).toContain(reader || strip ? `</header>\n<div class="wl-ctx">` : `</header>\n${line}`);
       if (strip) expect(html, path).toContain(`</div></div>\n${line}`);
-      if (reader) expect(html, path).toContain(`</p>\n${line}</div>\n<article class="wl-article-body atlr-article"`);
+      if (reader) {
+        expect(html, path).toContain(`Select a highlighted passage to see where Lean formalizes it. <span class="articles-notice" id="articles-notice">${ARTICLES_NOTICE}</span></p>\n<p class="atlr-to-panel">`);
+        expect(html, path).not.toContain(line);
+      }
       expect(html.match(/Preliminary/g), path).toHaveLength(1);
       expect(html.match(/independent audit/g), path).toHaveLength(1);
     }
@@ -2967,7 +3085,7 @@ describe("the plane says the links are preliminary, and what measured them", () 
       expect(about![1].startsWith(lines.join("")), path).toBe(true);
       expect(about![1], path).not.toContain(UNMEASURED);
       // The notice stays: the line under the header states the data's audit status, not the figure.
-      expect(html, path).toContain(`<p class="articles-notice" id="articles-notice">${ARTICLES_NOTICE}</p>`);
+      expect(html, path).toMatch(new RegExp(`<(p|span) class="articles-notice" id="articles-notice">${ARTICLES_NOTICE.replace(/\./g, "\\.")}</\\1>`));
       // The figures are in the fold only, never on a card or a passage.
       expect(html.match(/judged right/g), path).toHaveLength(2);
     }
@@ -3462,18 +3580,22 @@ describe("the article reader", () => {
       expect(s).toMatch(new RegExp(`^<section class="articles-passage atlr-pp[^"]*" id="atlr-pp-${hex}" data-p="${hex}" data-status="[a-z_]+"`));
       expect(s).toContain(" hidden>");
       expect(s).toContain(`<h3 class="articles-p-h" id="atlr-pp-h-${hex}" tabindex="-1">`);
-      expect(s).not.toContain("<details class=\"articles-prov\" open");
+      // Named by its title and its one line.
+      expect(s).toContain(`aria-labelledby="atlr-pp-h-${hex} atlr-pp-m-${hex}"`);
+      expect(s).toContain(`<p class="articles-p-meta" id="atlr-pp-m-${hex}">`);
+      expect(s).toContain('<details class="articles-detail"><summary>');
+      expect(s).not.toContain('<details class="articles-detail" open');
       expect(s).toContain(`<a href="${WIDGET_PATH}?view=cards#p-${hex}">Open in card list</a>`);
       expect(s).toContain(`<button type="button" class="atlr-copy" data-p="${hex}">Copy link</button>`);
     }
-    // The subject theorem: its Mathlib card leads with the declaration, then the module, then the library.
+    // The subject theorem: its Mathlib card leads with its links and the declaration, then its facts.
     const subject = section(reader, "3fa91c07");
     expect(subject).toContain('data-lead="Widget.exists_spanning_gadget" data-lead-lib="Mathlib" data-more="1" data-rel="exact match"');
     expect(subject).toContain('data-first="every finite widget admits a spanning gadget"');
     const card = cards(subject)[0];
-    expect(card.indexOf('<p class="articles-decl-line">')).toBeLessThan(card.indexOf('<p class="articles-module">'));
-    expect(card.indexOf('<p class="articles-module">')).toBeLessThan(card.indexOf('<span class="articles-lib"'));
-    expect(card).toContain('<details class="articles-prov"><summary>Details</summary>');
+    expect(card.indexOf('<span class="articles-card-links">')).toBeLessThan(card.indexOf('<p class="articles-decl-line">'));
+    expect(card.indexOf('<p class="articles-decl-line">')).toBeLessThan(card.indexOf('<div class="articles-card-detail">'));
+    expect(card.indexOf('<div class="articles-card-detail">')).toBeLessThan(card.indexOf('<ul class="articles-prov-list">'));
     // The absence says what was searched; the panel's text is clamped behind "Show all".
     expect(section(reader, "91aa02de")).toContain('data-searched="5"');
     expect(subject).toContain('<div class="atlr-clamp"><blockquote class="articles-quote"');
@@ -3482,6 +3604,119 @@ describe("the article reader", () => {
     expect(reader).toContain(`<div class="atlr-slot" id="articles-article" data-pageid="${WIDGET_PAGEID}" data-campaign="${FIXTURE_CAMPAIGN}">`);
     // Related declarations are folded under their own summary.
     expect(section(reader, "91aa02de")).toContain('<details class="atlr-related"><summary class="articles-related-h">Related, but states something else (1)</summary>');
+  });
+
+  // The reader's head is its title, the counts line, the filter fold and one hint line
+  // (2026-12-09): the status chips are the fold's first row, since the panel's foot carries the
+  // legend. The card list, which has no panel, keeps its chips under its title as its legend.
+  it("folds the reader's status filter into More ways to filter, first, and leaves the card list's in place", async () => {
+    const h = withReader();
+    const html = await (await get(h.env, WIDGET_PATH)).text();
+    const head = html.slice(html.indexOf('<div class="atlr-head">'), html.indexOf('<article class="wl-article-body atlr-article"'));
+    expect(head).toMatch(/<\/h1>\n<p class="articles-counts" id="articles-counts">[^\n]*<\/p>\n<p class="articles-filter-note" role="status">/);
+    expect(head).toContain('<details class="articles-filters"><summary>More ways to filter</summary>' +
+      '<div class="articles-strip-row"><span class="articles-strip-h" id="articles-h-status">Status</span>' +
+      '<div class="articles-chips articles-key" role="group" aria-labelledby="articles-h-status">' +
+      '<button type="button" class="articles-chip" data-filter="status:formalized"');
+    expect(head.indexOf('id="articles-h-status"')).toBeLessThan(head.indexOf('id="articles-h-where"'));
+    expect(head).not.toContain('aria-label="Show passages by status"');
+    expect(head.match(/<p class="atlr-hint/g)).toHaveLength(1);
+    const list = await (await get(h.env, `${WIDGET_PATH}?view=cards`)).text();
+    expect(list).toMatch(/<p class="articles-counts" id="articles-counts">[^\n]*<\/p>\n<div class="articles-chips articles-key" role="group" aria-label="Show passages by status">/);
+    expect(list).not.toContain('id="articles-h-status"');
+  });
+
+  // The panel follows the reader (2026-12-09): the script turns the index into the section in
+  // view. The server writes what it needs — the scope button and the counts line, hidden until
+  // the script shows them — and the legend at the list's foot, before the keys.
+  it("writes the index's head, its hidden scope control and the legend at the list's foot", async () => {
+    const h = withReader();
+    const html = await (await get(h.env, WIDGET_PATH)).text();
+    expect(html).toContain('<div class="atlr-index-head"><h2 class="articles-h2 atlr-h2" id="atlr-h-index" tabindex="-1">Passages</h2>' +
+      '<button type="button" class="atlr-scope" id="atlr-scope" hidden>All 3 passages</button></div>\n' +
+      '<p class="atlr-index-meta" id="atlr-index-meta" hidden></p>');
+    expect(html).toContain('<ul class="atlr-legend" aria-label="What the marks mean"><li title="Formalized: ');
+    for (const [status, word] of [["formalized", "Formalized"], ["statement_only", "Statement only"], ["partial", "Partial"], ["not_formalized", "Not formalized"]]) {
+      expect(html).toMatch(new RegExp(`<li title="${word}: [^"]+"><span class="atlr-swatch" data-status="${status}" aria-hidden="true"></span>${word}</li>`));
+    }
+    // A page with nothing unchecked offers no "Not checked yet" in its legend.
+    expect(html.slice(html.indexOf('class="atlr-legend"'), html.indexOf("</ul>", html.indexOf('class="atlr-legend"')))).not.toContain("Not checked");
+    const at = (needle: string) => html.indexOf(needle);
+    expect(at('<nav class="atlr-toc"')).toBeLessThan(at('<div class="atlr-jump" id="atlr-jump" hidden></div>'));
+    expect(at('<div class="atlr-jump"')).toBeLessThan(at('<ul class="atlr-legend"'));
+    expect(at('<ul class="atlr-legend"')).toBeLessThan(at('<p class="atlr-keys">'));
+  });
+
+  // The stepper counts within the section (review fix pass 2): the script fills the position
+  // into the polite live region between the two buttons, and the keys line says the arrows go
+  // through each section in turn. Since fix pass 3 the back link names the section and the
+  // count shows only "2 of 3", as the Formal Companions viewer's strip does; the section's name
+  // stays in the count's screen-reader text ("2 of 3 in Properties"), which needs articles.css's
+  // .articles-sr on the page.
+  it("writes the nav strip's stepper and a key line that says what the arrows do", async () => {
+    const h = withReader();
+    const html = await (await get(h.env, WIDGET_PATH)).text();
+    expect(html).toContain(`<link rel="stylesheet" href="${ARTICLES_CSS}">`);
+    const js = readFileSync(new URL("../../site/assets/articles-reader.js", import.meta.url), "utf8");
+    expect(js).toContain('el("span", "atlr-pos-n", ');
+    // Fix pass 4: the count also names its section when the back link names another (the
+    // reader scrolled away from the selected passage), and the list's redraw redraws the strip.
+    expect(js).toContain('if (current && !named) pos.appendChild(el("span", "articles-sr", " in " + name));');
+    expect(js).toContain("var named = !!current && (listAll || !sec || sec !== inView);");
+    expect(js).toContain("    backBtn.textContent = backWords();\n    // A selected passage scrolled out of view");
+    expect(js).toContain("    if (current) updateStepper();\n");
+    expect(js).toContain('pos.parentNode.classList.toggle("is-named", named);');
+    // Only a stepper that names its section may shrink; the count alone keeps its width.
+    const css = readFileSync(new URL("../../site/assets/articles-reader.css", import.meta.url), "utf8");
+    expect(css).toContain(".atlr-step { display: inline-flex; flex: none;");
+    expect(css).toContain(".atlr-step.is-named { flex: 0 1 auto; min-width: 0; }");
+    expect(html).toContain('<div class="atlr-nav" id="atlr-nav" hidden><button type="button" class="atlr-back" id="atlr-back">← All passages</button>' +
+      '<span class="atlr-step"><button type="button" class="atlr-stepbtn" id="atlr-prev" aria-label="Previous passage">‹</button>' +
+      '<span class="atlr-pos" id="atlr-pos" aria-live="polite"></span>' +
+      '<button type="button" class="atlr-stepbtn" id="atlr-next" aria-label="Next passage">›</button></span></div>');
+    expect(html).toContain('<p class="atlr-keys"><kbd>←</kbd> <kbd>→</kbd> previous and next passage, through each section in turn · ' +
+      '<kbd>Esc</kbd> back to this list</p>');
+  });
+
+  // Review fix pass 2, defect 7: the CC0 agreement a first edit asks for sits beside the index,
+  // not inside it, because the script hides the index while a passage is selected, and the box
+  // has to be ticked from the selected passage's Tag form.
+  it("puts a first editor's agreement outside the index the script hides, just before the passages", async () => {
+    const h = setup();
+    bindArticles(h.env, articlesPairedFiles(articlesReaderFiles()));
+    const html = await (await get(h.env, WIDGET_PATH, { user: "u-human" })).text();
+    expect(html).toContain('id="articles-cc0-box"');
+    const index = html.indexOf('<div class="atlr-index" id="atlr-index">');
+    const cc0 = html.indexOf('<section class="articles-cc0" id="articles-cc0"');
+    const slot = html.indexOf('<div class="atlr-slot" id="articles-article"');
+    expect(index).toBeGreaterThan(0);
+    expect(html.indexOf("</section>\n<div class=\"atlr-slot\"", cc0)).toBe(slot - "</section>\n".length);
+    // The index's own div closes before it: its last child is the data line or the help.
+    expect(html.slice(index, cc0)).toMatch(/<\/p>\n<\/div>\n$/);
+  });
+
+  // The declutter pass of 2026-12-09: a row's visible text is a one-line excerpt, so its
+  // title is the whole passage — never a head of it cut at 220 characters, as it was while
+  // the row showed two lines of its own.
+  it("a passage row's title is the whole passage, however long", async () => {
+    const h = setup();
+    const files = articlesReaderFiles();
+    const key = `articles/v1/articles/${WIDGET_PAGEID}.json`;
+    const article = JSON.parse(files.get(key)!) as { passages: Array<{ item: string; text?: unknown }> };
+    const long = Array.from({ length: 30 }, (_, i) => `widget ${i} has a spanning gadget`).join(", ") + ".";
+    expect(long.length).toBeGreaterThan(600);
+    for (const passage of article.passages) {
+      if (passage.item.endsWith(`#${READER_FULL_TEXT_HEX}`)) passage.text = { layer: long, segments: [{ text: long }] };
+    }
+    files.set(key, JSON.stringify(article));
+    bindArticles(h.env, files);
+    const html = await (await get(h.env, WIDGET_PATH)).text();
+    // The title is the excerpt's, not the link's: on the link it was the link's description,
+    // and a screen reader read the passage twice.
+    expect(html).toContain(`<a class="atlr-row" href="#p-${READER_FULL_TEXT_HEX}" data-p="${READER_FULL_TEXT_HEX}" data-status="statement_only">`);
+    // The row's own text is the whole passage too; the stylesheet only clips it to a line.
+    expect(html).toContain(`<span class="atlr-row-text" title="${long}"><span class="articles-sr">Statement only: </span>${long}</span>`);
+    expect(html).not.toMatch(/<a class="atlr-row"[^>]* title=/);
   });
 
   it("lists the passages in the article's reading order, under its section headings", async () => {
@@ -3494,12 +3729,26 @@ describe("the article reader", () => {
     // The conjecture, with no status, is set aside: no row, no section, no heading of its own.
     expect([...html.matchAll(/<h3 class="atlr-group-h">([^<]*)<\/h3>/g)].map((m) => m[1]))
       .toEqual(["Statement", "Definitions", "Statement › Bounds"]);
-    expect(html).toContain('<a class="atlr-row" href="#p-91aa02de" data-p="91aa02de" data-status="not_formalized"' +
-      ' title="a widget is balanced if every gadget has equal weight">');
-    // The row's absence says the status's own word and the scope of the claim. The bare
-    // "not found" is gone; the absence box's scoped sentence, which is honest, stays.
+    expect(html).toContain('<a class="atlr-row" href="#p-91aa02de" data-p="91aa02de" data-status="not_formalized">');
+    // An absence's row is its status mark and its excerpt, and nothing repeated after them
+    // (the declutter pass of 2026-12-09): no "not formalized · 5 libraries searched" on every
+    // such row. The status is still the row's: the mark draws it, a screen reader hears its
+    // word first, and the card's absence box and the highlight's peek keep the scope.
     expect(html).not.toContain(">not found<");
-    expect(html).toContain('<span class="atlr-row-st" data-status="not_formalized">not formalized · 5 libraries searched</span>');
+    expect(html).not.toContain("libraries searched");
+    expect(html).not.toContain("atlr-row-st");
+    const absent = html.slice(html.indexOf('<a class="atlr-row" href="#p-91aa02de"'), html.indexOf("</a>", html.indexOf('<a class="atlr-row" href="#p-91aa02de"')));
+    expect(absent).toContain('<span class="atlr-swatch" data-status="not_formalized" aria-hidden="true"></span>' +
+      '<span class="atlr-row-text" title="a widget is balanced if every gadget has equal weight"><span class="articles-sr">Not formalized: </span>a widget is balanced if every gadget has equal weight</span>');
+    expect(absent).not.toContain("atlr-row-lead");
+    expect(html).toContain('data-p="91aa02de" data-status="not_formalized"');
+    expect(html).toMatch(/id="atlr-pp-91aa02de"[^>]* data-searched="5"/);
+    expect(html).toContain("Searched 5 libraries — not found.");
+    // A row's title is the WHOLE passage, never a head of it: the excerpt is one line. It is
+    // the excerpt's title, so the link has no description that repeats its name.
+    expect(html).toContain('<a class="atlr-row" href="#p-5b0e44a1" data-p="5b0e44a1" data-status="statement_only">' +
+      '<span class="atlr-swatch" data-status="statement_only" aria-hidden="true"></span>' +
+      '<span class="atlr-row-text" title="Moreover, the number of spanning gadgets of a widget is at most its rank.">');
     // A located row keeps the declaration's namespace, not its final segment alone.
     expect(html).toContain('<span class="articles-ns">Widget.<wbr></span><b>exists_<wbr>spanning_<wbr>gadget</b>');
   });
@@ -3586,7 +3835,7 @@ describe("the article reader", () => {
     const scripts = [...html.matchAll(/<script\b[^>]*\ssrc="([^"]*)"/g)].map((m) => m[1]);
     expect(scripts).toEqual([ARTICLES_JS, ARTICLES_READER_JS]);
     const sheets = [...html.matchAll(/<link\b[^>]*\srel="stylesheet"[^>]*\shref="([^"]*)"/g)].map((m) => m[1]);
-    expect(sheets).toEqual(["/assets/style.css?v=13", "/assets/articles.css?v=18", ARTICLES_READER_CSS]);
+    expect(sheets).toEqual(["/assets/style.css?v=13", "/assets/articles.css?v=24", ARTICLES_READER_CSS]);
     expect([...html.matchAll(/<[a-z][^>]*\s(on[a-z]+)\s*=/gi)]).toEqual([]);
     const js = readFileSync(new URL("../../site/assets/articles-reader.js", import.meta.url), "utf8");
     const css = readFileSync(new URL("../../site/assets/articles-reader.css", import.meta.url), "utf8");
@@ -3651,24 +3900,23 @@ describe("the article reader", () => {
   // Review of 2026-12-02, F1: the ask lifted under the status pill named Confirm and
   // Report on cards that carry neither, and told a reader that a search had missed a
   // statement no library had been searched for.
-  it("the panel's contribution ask names only what the card offers", () => {
+  it("the passage's one contribution control names only what the card offers", () => {
     expect(contributionAsk(true, true, false)).toEqual({
-      said: "Confirm or report a link below, or add one this search missed.",
+      control: "Confirm, report or add a link…",
       signIn: "Sign in to confirm, report or add a link",
     });
     // No sealed location: nothing to confirm or report, so neither word is used.
-    expect(contributionAsk(false, true, false)?.said).toBe("Add a link this search missed.");
+    expect(contributionAsk(false, true, false)?.control).toBe("Add a link this search missed…");
     expect(contributionAsk(false, true, false)?.signIn).toBe("Sign in to add a link this search missed");
     // A statement nothing has searched for makes no claim of a search that missed it.
     for (const ask of [contributionAsk(false, true, true), contributionAsk(true, true, true)]) {
-      expect(`${ask?.said} ${ask?.signIn}`).not.toMatch(/search missed/);
+      expect(`${ask?.control} ${ask?.signIn}`).not.toMatch(/search missed/);
     }
-    expect(contributionAsk(false, true, true)?.said)
-      .toBe("No library has been searched for this statement: add the first Lean declaration.");
-    // No Tag form and no sealed location: the panel says nothing at all.
+    expect(contributionAsk(false, true, true)?.control).toBe("Add the first Lean declaration…");
+    // No Tag form and no sealed location: the passage offers nothing at all.
     expect(contributionAsk(false, false, false)).toBeNull();
     expect(contributionAsk(false, false, true)).toBeNull();
-    expect(contributionAsk(true, false, false)?.said).toBe("Confirm or report a link below.");
+    expect(contributionAsk(true, false, false)?.control).toBe("Confirm or report…");
   });
 
   it("the panel never asks for a contribution the page cannot take", async () => {
@@ -3678,12 +3926,102 @@ describe("the article reader", () => {
     // This store's pages render no Tag surface at all (no "Tag this passage", no
     // "Sign in to tag this passage"), so the ask must not offer to add a link.
     expect(html).not.toMatch(/Tag this passage|articles-tag-signin/);
-    const asks = [...html.matchAll(/<p class="atlr-cta[^"]*">([\s\S]*?)<\/p>/g)].map((m) => m[1]);
+    // Signed out, the ask is each passage's one sign-in link, at its foot.
+    const asks = [...html.matchAll(/<p class="articles-login">([\s\S]*?)<\/p>/g)].map((m) => m[1]);
     expect(asks).toHaveLength(3);
     for (const ask of asks) {
       expect(ask).toContain(">Sign in to confirm or report a link</a>");
       expect(ask).not.toMatch(/add|missed/i);
     }
+  });
+
+  // The declutter pass of 2026-12-09: signed out, a passage said "Sign in to confirm or report"
+  // under its status pill and again under every card, three times for a passage with two
+  // links. It now says it once, at the passage's foot, and signing in comes back to that
+  // passage. Signed in, the foot is one "Confirm or report…" fold holding every card's
+  // Confirm and Report, unchanged, each beside the declaration it is about.
+  it("signed out, a passage asks to sign in once, at its foot; signed in, its one control holds every card's buttons", async () => {
+    const h = setup();
+    bindArticles(h.env, articlesReaderFiles());
+    const out = await (await get(h.env, WIDGET_PATH)).text();
+    const panel = section(out, "3fa91c07");
+    expect(panel.match(/Sign in to/g)).toHaveLength(1);
+    expect(panel).not.toContain("atlr-cta");
+    expect(panel).not.toContain('class="articles-fb"');
+    const link = `<p class="articles-login"><a class="articles-fb-signin" href="/login?returnTo=${encodeURIComponent(`${WIDGET_PATH}#p-3fa91c07`)}">` +
+      "Sign in to confirm or report a link</a></p>";
+    expect(panel).toContain(link);
+    // At the foot: after the cards, before the panel's own links.
+    expect(panel.indexOf(link)).toBeGreaterThan(panel.lastIndexOf('class="articles-card"'));
+    expect(panel.indexOf(link)).toBeLessThan(panel.indexOf('<p class="atlr-links">'));
+    // The card list says it once per passage too.
+    const cards = await (await get(h.env, `${WIDGET_PATH}?view=cards`)).text();
+    const from = cards.indexOf('id="p-3fa91c07"');
+    expect(from).toBeGreaterThan(-1);
+    const item = cards.slice(from, cards.indexOf('<li class="articles-passage', from + 1));
+    expect(item.match(/Sign in to/g)).toHaveLength(1);
+    // It comes back to the reader with this passage selected (the card list's sign-in has always
+    // returned to the reader).
+    expect(item).toContain(`href="/login?returnTo=${encodeURIComponent(`${WIDGET_PATH}#p-3fa91c07`)}"`);
+    // Signed in: one closed control at the foot, and inside it Confirm and Report for each of
+    // the passage's two cards, named by its declaration; none in the cards themselves.
+    const signedIn = section(await (await get(h.env, WIDGET_PATH, { user: "u-human" })).text(), "3fa91c07");
+    expect(signedIn).not.toContain("Sign in to");
+    expect(signedIn).not.toContain("atlr-cta");
+    expect(signedIn.match(/<details class="articles-act">/g)).toHaveLength(1);
+    expect(signedIn).toContain('<details class="articles-act"><summary>Confirm or report…</summary><ul class="articles-act-list">' +
+      '<li class="articles-act-row"><p class="articles-act-name"><code class="articles-decl"><span class="articles-ns">Widget.<wbr></span>' +
+      `<b>exists_<wbr>spanning_<wbr>gadget</b></code></p><div class="articles-fb" data-location-key="${MATHLIB_KEY}">`);
+    expect(signedIn.match(/class="articles-fb" data-location-key=/g)).toHaveLength(2);
+    expect(signedIn.match(/data-verdict="confirm"/g)).toHaveLength(2);
+    expect(signedIn.match(/data-verdict="report"/g)).toHaveLength(2);
+    for (const card of signedIn.match(/<article class="articles-card"[\s\S]*?<\/article>/g) ?? []) expect(card).not.toContain("articles-fb");
+    expect(signedIn.indexOf('<details class="articles-act">')).toBeGreaterThan(signedIn.lastIndexOf('class="articles-card"'));
+    expect(signedIn.indexOf('<details class="articles-act">')).toBeLessThan(signedIn.indexOf('<p class="atlr-links">'));
+  });
+
+  it("signed out, every passage of the reader and of the card list has exactly one sign-in link", async () => {
+    const h = setup();
+    bindArticles(h.env, articlesReaderFiles());
+    const reader = await (await get(h.env, WIDGET_PATH)).text();
+    for (const hex of READER_ORDER) {
+      expect(section(reader, hex).match(/<a class="articles-fb-signin"/g), hex).toHaveLength(1);
+      expect(section(reader, hex).match(/Sign in/g), hex).toHaveLength(1);
+    }
+    const list = await (await get(h.env, `${WIDGET_PATH}?view=cards`)).text();
+    const items = list.split('<li class="articles-passage').slice(1);
+    expect(items).toHaveLength(3);
+    for (const item of items) expect(item.match(/Sign in/g)).toHaveLength(1);
+  });
+
+  // The quiet card (2026-12-09): what it no longer shows by default is all still there, in its
+  // passage's More detail (the status sentence) or in each card's detail, which the stylesheet
+  // shows in place when More detail is open: library (with its repository), module, lines,
+  // commit, proof status, the note and the provenance. Nothing is dropped.
+  it("keeps every fact a card moved out of view in its More detail or its card's detail", async () => {
+    const h = setup();
+    bindArticles(h.env, articlesReaderFiles());
+    const reader = await (await get(h.env, WIDGET_PATH)).text();
+    const subject = section(reader, "3fa91c07");
+    const more = subject.slice(subject.indexOf('<details class="articles-detail">'), subject.indexOf("</details>", subject.indexOf('<details class="articles-detail">')));
+    expect(more).toContain('<p class="articles-why">Mathlib states this exactly (proved).</p>');
+    const details = [...subject.matchAll(/<div class="articles-card-detail">([\s\S]*?)<\/div>/g)].map((m) => m[1]);
+    expect(details).toHaveLength(2);
+    const ff = fixtureArticle().passages[0].locations[1];
+    expect(details[1]).toContain('<span class="articles-lib-name" title="FormalFrontier · WidgetTheory · https://github.com/FormalFrontier/WidgetTheory">FormalFrontier · WidgetTheory</span>');
+    expect(details[1]).toContain(` · WidgetTheory.Spanning · line 88 · commit <code class="articles-commit" title="commit ${ff.commit}">${ff.commit.slice(0, 7)}</code> · `);
+    expect(details[1]).toContain('data-proof="proved"');
+    expect(details[1]).toContain('<p class="articles-note"><span class="articles-k">Why close, not exact:</span> Counts gadgets from 1, where the article counts from 0.</p>');
+    expect(details[1]).toContain("<li>Re-checked in challenge run (unnamed), which downgraded it.</li>");
+    expect(details[1]).toContain(`<li>Location key <code title="${ff.location_key}">${ff.location_key.slice(0, 12)}</code>.</li>`);
+    // None of it is anywhere else on the card.
+    const rest = subject.replace(/<details class="articles-detail">[\s\S]*?<\/details>/, "").replace(/<div class="articles-card-detail">[\s\S]*?<\/div>/g, "");
+    expect(rest).not.toMatch(/Why close, not exact|candidate \d|Location key|WidgetTheory\.Spanning|states this exactly/);
+    // The stylesheet shows the cards' detail exactly when their passage's More detail is open,
+    // and where :has() is not supported it never hides it.
+    const css = readFileSync(new URL("../../site/assets/articles.css", import.meta.url), "utf8");
+    expect(css).toContain("@supports selector(:has(*)) {\n  .articles-card-detail { display: none; }\n" +
+      "  .articles-passage:has(> .articles-detail[open]) .articles-card-detail { display: block; }\n}");
   });
 });
 
@@ -3730,6 +4068,8 @@ describe("a statement-only article", () => {
     expect(html).toContain('<span class="articles-pill" data-status="not_checked"><span class="wl-tok" data-status="not_checked" aria-hidden="true">○</span>Not checked yet</span>');
     // The card's exact words (the design, section 3).
     expect(html.match(/Not checked yet — no library has been searched for this statement\./g)).toHaveLength(3);
+    // The box says it, so the line under the title does not say it again (review fix pass 2).
+    expect(html).not.toContain('<span class="articles-p-st" data-status="not_checked">');
     // No Confirm/Report: they are a verdict on a sealed location, and there is none.
     expect(html).not.toContain('class="articles-fb"');
     expect(html).not.toContain("Sign in to confirm or report");
@@ -3891,26 +4231,39 @@ describe("the article reader on a statement-only article", () => {
       expect(html, hex).toContain(`id="atlr-pp-${hex}" data-p="${hex}" data-status="not_checked"`);
     }
     expect(html).toContain("Select a highlighted statement to read it on its own; no library has been searched for it yet.");
-    expect(html).toContain('<h2 class="articles-h2 atlr-h2" id="atlr-h-index">Statements</h2>');
+    expect(html).toContain('<h2 class="articles-h2 atlr-h2" id="atlr-h-index" tabindex="-1">Statements</h2>' +
+      '<button type="button" class="atlr-scope" id="atlr-scope" hidden>All 3 statements</button>');
     expect(html).toContain("3 statements <span aria-hidden=\"true\">▴</span>");
     expect(html).toContain('aria-label="Statements cut from this article"');
-    // Each index row takes the neutral swatch and says the status to a screen reader.
-    expect(html.match(/<span class="atlr-swatch" data-status="not_checked" aria-hidden="true"><\/span>/g)).toHaveLength(3);
+    // Each index row takes the neutral swatch and says the status to a screen reader; the
+    // panel's legend has the fourth.
+    expect(html.match(/<span class="atlr-swatch" data-status="not_checked" aria-hidden="true"><\/span>/g)).toHaveLength(4);
     expect(html).toContain('<span class="articles-sr">Not checked yet: </span>');
-    // A row's lead names the declaration, or says "not found" for an absence: a statement
-    // nothing searched for has neither, and its lead is empty.
+    // A row's lead names the declaration: a statement nothing searched for has none, so its
+    // row has no lead line at all (and never an absence's words).
     expect(html).not.toContain(">not found<");
     expect(html).not.toContain("atlr-row-st");
-    expect(html.match(/<span class="atlr-row-lead"><\/span>/g)).toHaveLength(3);
+    expect(html).not.toContain("atlr-row-lead");
     // Review of 2026-12-02, F1: the panel's contribution ask must not name Confirm or
     // Report — this card carries neither (docs/ARTICLES.md §9a) — and must not say a
     // search missed the statement, which is the not_formalized claim, not this one.
-    const asks = [...html.matchAll(/<p class="atlr-cta[^"]*">([\s\S]*?)<\/p>/g)].map((m) => m[1]);
-    expect(asks).toHaveLength(3);
+    // Signed out the ask is each statement's one sign-in link, at its foot: it covers the Tag
+    // form too, which says no sign-in of its own.
+    const asks = [...html.matchAll(/<p class="articles-login">([\s\S]*?)<\/p>/g)].map((m) => m[1]);
+    expect(asks.length % 3).toBe(0);
+    expect(asks.length).toBeGreaterThan(0);
     for (const ask of asks) {
       expect(ask).not.toMatch(/confirm|report|search missed/i);
       expect(ask).toContain("Sign in to add the first Lean declaration for this statement");
     }
+    expect(html).not.toContain("Sign in to tag this passage");
+    const signedIn = await (await get(h.env, SPROCKET_PATH, { user: "u-human" })).text();
+    // Signed in, each statement's one control opens its Tag form, and says only that.
+    const signedInAsks = [...signedIn.matchAll(/<details class="articles-act"><summary>([\s\S]*?)<\/summary>/g)].map((m) => m[1]);
+    expect(signedInAsks.length % 3).toBe(0);
+    expect(signedInAsks.length).toBeGreaterThan(0);
+    for (const ask of signedInAsks) expect(ask).toBe("Add the first Lean declaration…");
+    expect(signedIn).not.toContain("atlr-cta");
     expect(html).toContain('<link rel="stylesheet" href="' + ARTICLES_READER_CSS + '">');
   });
 
@@ -4037,6 +4390,44 @@ describe("a build of both kinds of article", () => {
       '<td class="num" data-status="formalized">1</td><td class="num" data-status="statement_only">1</td>' +
       '<td class="num" data-status="partial">0</td><td class="num" data-status="not_formalized">1</td>' +
       '<td class="num" data-status="not_checked">0</td></tr>');
+  });
+
+  // A row with checked passages AND statements nothing has searched for: the bar is over the
+  // checked ones, its name gives all four counts and then the statements waiting, and the one
+  // figure beside it is the formalized share of the checked passages only.
+  it("a row's bar names the statements waiting after its four counts, and its share is of the checked ones", async () => {
+    const h = setup();
+    const files = articlesMixedFiles();
+    for (const [key, body] of files) {
+      if (!key.startsWith("articles/v1/index/")) continue;
+      const shard = JSON.parse(body) as { fields: string[]; articles: unknown[][] };
+      if (!shard.fields.includes("not_checked")) {
+        shard.fields.push("not_checked");
+        for (const row of shard.articles) row.push(0);
+      }
+      const at = (name: string) => shard.fields.indexOf(name);
+      for (const row of shard.articles) {
+        if (row[at("title")] !== "Widget lemma") continue;
+        row[at("not_checked")] = 2;
+        row[at("passages")] = Number(row[at("passages")]) + 2;
+      }
+      files.set(key, JSON.stringify(shard));
+    }
+    bindArticles(h.env, files);
+    const html = await (await get(h.env, "/articles")).text();
+    const row = html.slice(html.indexOf('data-title="widget lemma"'), html.indexOf("</tr>", html.indexOf('data-title="widget lemma"')));
+    expect(row).toContain('aria-label="3 checked passages: 1 formalized, 1 statement only, 0 partial, 1 not formalized; 2 not checked yet"');
+    expect(row).toContain('<span class="articles-pct" title="1 of 3 checked passages formalized">33%</span>');
+    expect(row).toContain('<span class="articles-cov-tip" aria-hidden="true">1 formalized · 1 statement only · 1 not formalized · 2 not checked yet</span>');
+    expect(row).toContain('<td class="num">3 of 5 checked</td>');
+    // A phone shows the two figures as one line under the name instead (articles.css).
+    expect(row).toContain('<span class="articles-row-sub">3 of 5 passages checked · <span title=');
+    // The row of statements alone has no share to give: its bar is the empty track.
+    const sprocket = html.slice(html.indexOf('data-not-checked="3"'), html.indexOf("</tr>", html.indexOf('data-not-checked="3"')));
+    expect(sprocket).toContain('aria-label="3 statements: none checked yet"');
+    expect(sprocket).not.toContain("articles-pct");
+    expect(sprocket).toContain('<span class="articles-cov-tip" aria-hidden="true">3 not checked yet</span>');
+    expect(sprocket).toContain('<span class="articles-row-sub">3 statements · not searched yet</span></th>');
   });
 
   it("the summary box counts the checked passages and names the statements apart", () => {
