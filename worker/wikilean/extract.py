@@ -33,8 +33,11 @@ Its safety is the locate unit's, and reuses its code (``locate.py``):
   claim found with no progress is carried on with, its paid run included.
 * **A paid run is resumed, never paid twice**: a cut the gate passed is not run again,
   and a cut it refused is retried on the next round. A claim whose run has started is
-  never given up by the unit; anything before that is released as ``gave_up`` after
-  ``GIVE_UP_AFTER`` definite failures in a row.
+  never given up by the unit, with one bound: a run whose gate still refuses some
+  article after ``GIVE_UP_AFTER`` rounds (each one a first call and a retry) releases
+  the claim as ``gave_up``, naming them, so a cut no model gets through cannot spend
+  for ever; anything before the run is released after ``GIVE_UP_AFTER`` definite
+  failures in a row.
 * **Spend is reported**: after the run, the round sums what the run's model calls cost
   (their own envelopes under ``root/usage/``), the API price and the tokens, and says it.
 """
@@ -66,6 +69,9 @@ PROGRESS_JSON = "wikilean-extract.json"
 PROGRESS_SCHEMA = "wikilean.worker.extract/1"
 LOCK_NAME = ".lock"
 INTAKE_WAIT = "60"
+# run_package.py's exit code for a run that ran and whose gate refused some articles'
+# cuts after every attempt (its EXIT_UNFINISHED): the next run pays only for those.
+RP_UNFINISHED = 5
 # The model calls a run makes need the Agent SDK in the python3 run_package.py runs under.
 SDK_CHECK = "import claude_agent_sdk"
 # run_package.py's sealed set (its SET_DIR) and the receipts it keeps (claims.SUBMISSIONS_DIR).
@@ -385,7 +391,13 @@ def _run_extract(config: Config, checkout: str, top: Path, *, log=print):
         failures[step.key] = count = failures.get(step.key, 0) + 1
         if progress is not None:
             save_progress(top, progress)
-        if paid:
+        unfinished = code == RP_UNFINISHED and step.key == "run"
+        if unfinished and count < GIVE_UP_AFTER:
+            return Outcome(EX_FAILED, unit="extract",
+                           summary=f"the gate refused the cut of some article(s) ({count} of "
+                                   f"{GIVE_UP_AFTER} runs); claim {claim['claim_id']} is still "
+                                   "held, and the next round runs only those again")
+        if paid and not unfinished:
             return Outcome(EX_FAILED, unit="extract",
                            summary=f"{step.name} exited {code} ({count} in a row); the cut of "
                                    f"claim {claim['claim_id']} is paid for, so the claim is still "

@@ -360,8 +360,10 @@ it, no shell. One round at a time (`<locate_workdir>/extract/.lock`), a director
 claim (`<locate_workdir>/extract/claims/<UTC time>/`), progress in
 `<locate_workdir>/extract/wikilean-extract.json`, resumption after an interruption
 (articles the gate passed are not paid for again), and a claim whose cut has started
-is never given up by the unit; three failures in a row of a step before it release
-the claim as `gave_up`.
+is never given up by the unit, with one bound: a cut the gate still refuses after three
+runs (each a first call and a retry with the gate's list) releases the claim as
+`gave_up`, so an article no model gets through cannot spend for ever. Three failures in
+a row of a step before the cut release the claim as `gave_up` too.
 
 ## The locate unit
 

@@ -136,9 +136,13 @@ class NotRun(RunProblem):
     """Claims mode: the run stage stopped before any task ran, so nothing was paid for."""
 
 
+class Unfinished(RunProblem):
+    """Claims mode, an extraction package: the run ran, and the gate refused some cuts."""
+
+
 #: Claims mode's exit codes. 0, 2 and 3 mean what they mean in git mode; 4 and 75 are
 #: two kinds of 2 and 3 that a caller must not count as a failure of the work.
-EXIT_DONE, EXIT_REFUSED, EXIT_FAILED, EXIT_NOT_RUN = 0, 2, 3, 4
+EXIT_DONE, EXIT_REFUSED, EXIT_FAILED, EXIT_NOT_RUN, EXIT_UNFINISHED = 0, 2, 3, 4, 5
 #: sysexits.h's EX_TEMPFAIL: "a temporary failure; the user is invited to retry later".
 EXIT_RETRY = 75
 #: The claims API's refusals that say "not now" rather than "no" (wiki/src/claims.ts and
@@ -157,6 +161,9 @@ exit codes:
       input is not what its pins say, or a prompt names a path staging did not put
       there, and no earlier run in this workdir paid for a task: nothing was paid
       for (after a paid run it is 2)
+  5   an extraction package's run ran, and the gate refused the cut of some articles
+      after every attempt: run --stage run --execute again, which runs only those
+      (the ones that passed are not paid for again)
   75  try again later: the network, the site's write brake, a rate limit, claims
       closed, another run_package.py --claims in this workdir, or (release --reason
       done) intake has not decided yet. Nothing is wrong with the work
@@ -581,6 +588,9 @@ def claims_exit(exc: BaseException) -> int:
     if isinstance(exc, NotRun):
         print(str(exc), file=sys.stderr)
         return EXIT_NOT_RUN
+    if isinstance(exc, Unfinished):
+        print(str(exc), file=sys.stderr)
+        return EXIT_UNFINISHED
     if isinstance(exc, REFUSALS):
         print(str(exc), file=sys.stderr)
         return EXIT_REFUSED
@@ -785,7 +795,7 @@ def claims_run(args, *, workdir: Path, base: str, token: str, package: str,
             and done.get("rejected") and (args.execute or args.worker_command):
         # a statement set covers every article of its package, so a cut the gate refused
         # is the run not finished: the next run pays only for those, as a resumed run does
-        raise RunProblem(f"the gate refused the cut of {len(done['rejected'])} article(s) "
+        raise Unfinished(f"the gate refused the cut of {len(done['rejected'])} article(s) "
                          f"after every attempt ({', '.join(done['rejected'][:5])}); run "
                          "--stage run --execute again to try those once more (the "
                          f"{len(done['passed'])} that passed are not paid for again)")

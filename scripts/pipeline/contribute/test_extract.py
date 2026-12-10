@@ -504,7 +504,7 @@ class SealTests(ClaimedCase):
                        "(m['documents'][0]['source_id'] + '.json')\np.write_text('{}')\n",
                        encoding="utf-8")
         code, out, err = self.main("--stage", "run", "--worker-command", f"{sys.executable} {bad}")
-        self.assertEqual(code, 2)
+        self.assertEqual(code, run_package.EXIT_UNFINISHED)
         self.assertIn("refused the cut of 2 article(s)", err)
         code, out, err = self.seal()
         self.assertEqual(code, 2)

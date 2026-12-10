@@ -337,7 +337,9 @@ Exit codes: `0` done; `2` refused, with the reason on stderr, and it is somethin
 to fix; `3` the command failed; `4` `--stage run` stopped before any task ran (an
 input is missing, an input is not what its pins say, or a prompt names a path
 staging did not put there) and no earlier run in the workdir paid for a task, so
-nothing was paid for (after a paid run the same stop is a `2`); `75` try again
+nothing was paid for (after a paid run the same stop is a `2`); `5` an extraction
+package's run ran and the gate refused some articles' cuts after every attempt (run it
+again: only those run, the rest are not paid for again); `75` try again
 later: the site could not be reached or its answer was cut off, it answered `429`
 or a `5xx`, the write brake is on, a rate limit or quota answered, claims are
 closed, another command holds the workdir, or `--reason done` found intake still

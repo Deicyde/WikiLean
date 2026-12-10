@@ -181,6 +181,17 @@ class ExtractRoundTest(ExtractCase):
         self.assertEqual(fake.calls, ["interpreter", "interpreter", "renew", "run", "seal",
                                       "results-preview", "results", "release"])
 
+    def test_a_cut_the_gate_keeps_refusing_is_given_up_after_three_runs(self):
+        for number in range(1, 3):
+            fake = FakeExtractPackage(fail={"run": extract.RP_UNFINISHED})
+            outcome = self.round(fake)
+            self.assertIn(f"{number} of 3 runs", outcome.summary)
+            self.assertNotIn("give-up", fake.calls)
+        fake = FakeExtractPackage(fail={"run": extract.RP_UNFINISHED})
+        outcome = self.round(fake)
+        self.assertIn("give-up", fake.calls)
+        self.assertIn("released as gave_up", outcome.summary)
+
     def test_a_step_before_the_cut_that_keeps_failing_gives_the_claim_up(self):
         for number in range(1, 4):
             fake = FakeExtractPackage(fail="run-preview")
