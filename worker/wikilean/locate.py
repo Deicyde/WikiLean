@@ -102,7 +102,9 @@ INTERPRETER_CHECK = ("import sys; sys.path.insert(0, sys.argv[1]); import build_
                      "print(build_store.interpreter_problem() or '')")
 
 # Unset for every step unless the contributor opts in: see child_environment.
-ANTHROPIC_ENV_KEYS: tuple[str, ...] = ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL")
+# ANTHROPIC_AUTH_TOKEN is the bearer form of the same key, and fails the same way.
+ANTHROPIC_ENV_KEYS: tuple[str, ...] = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
+                                       "ANTHROPIC_BASE_URL")
 
 
 @dataclass(frozen=True)
@@ -227,8 +229,9 @@ def child_environment(token: str | None, *, keep_anthropic_env: bool = False,
     "error result: success", 0 tokens. scripts/pipeline/contribute/bridge.sh
     unsets it before running exactly this pipeline, and model.py keeps it off
     its own child's allowlist, so this CLI unsets it too (and
-    ``ANTHROPIC_BASE_URL`` with it: a base URL pointed at some other endpoint
-    is the same failure wearing a different name). A contributor who really is
+    ``ANTHROPIC_AUTH_TOKEN``, its bearer form, and ``ANTHROPIC_BASE_URL`` with it:
+    a base URL pointed at some other endpoint is the same failure wearing a
+    different name). A contributor who really is
     paying by API key sets ``"locate_keep_anthropic_env": true`` and gets the
     variables passed through untouched.
 

@@ -12,13 +12,16 @@ is, driven stage by stage from the WikiLean checkout the contributor names
         claim → run (the cut, gated, article by article) → seal (a statement set)
         → results (intake) → release
 
-What a round costs, and why it needs no second switch: an extraction package is a few
-articles (six by default, about an hour of a Pro or Max plan), one model call per
-article plus at most one retry, on the contributor's own Claude Code. The locate unit
-needs two opt-ins because it is a long paid run of many calls over a 2 GB index; this is
-the work a new contributor is asked to start with, so configuring the checkout and the
-work directory (what ``wikilean start`` writes) is the consent, ``work --unit review``
-or ``--unit tag`` leaves it alone, and the round says what it spent.
+What a round costs, and the one yes it needs: an extraction package is one to six
+articles, at most 60,000 characters (measured: four articles, 49 KB, took 16 min 50 s and
+$4.60 at API prices, so a full package is usually under half an hour and about $5–6),
+one model call per article plus at most one retry, on the contributor's own Claude Code.
+The locate unit needs two opt-ins because it is a long paid run of many calls over a 2 GB
+index; this is the work a new contributor is asked to start with, so it needs one,
+``extract_consent`` (``consent``). ``wikilean start`` records it for a set-up it makes,
+whose list says so; a config from before this unit is asked once, at a terminal, and a
+round nobody can answer (``--loop``, a pipe) skips extraction and says how to turn it on.
+``work --unit review`` or ``--unit tag`` leaves it alone, and the round says what it spent.
 
 Its safety is the locate unit's, and reuses its code (``locate.py``):
 
@@ -33,11 +36,11 @@ Its safety is the locate unit's, and reuses its code (``locate.py``):
   claim found with no progress is carried on with, its paid run included.
 * **A paid run is resumed, never paid twice**: a cut the gate passed is not run again,
   and a cut it refused is retried on the next round. A claim whose run has started is
-  never given up by the unit, with one bound: a run whose gate still refuses some
-  article after ``GIVE_UP_AFTER`` rounds (each one a first call and a retry) releases
-  the claim as ``gave_up``, naming them, so a cut no model gets through cannot spend
-  for ever; anything before the run is released after ``GIVE_UP_AFTER`` definite
-  failures in a row.
+  never given up by the unit, with one bound: ``GIVE_UP_AFTER`` runs whose gate still
+  refused some article (each one a first call and a retry; counted as ``unfinished``,
+  apart from the run's other failures, which never give a paid claim up) release the
+  claim as ``gave_up``, so a cut no model gets through cannot spend for ever; anything
+  before the run is released after ``GIVE_UP_AFTER`` definite failures in a row.
 * **Spend is reported**: after the run, the round sums what the run's model calls cost
   (their own envelopes under ``root/usage/``), the API price and the tokens, and says it.
 """
@@ -45,6 +48,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -52,10 +56,10 @@ import time
 from pathlib import Path
 
 from . import journal
-from .config import Config
+from .config import Config, config_path
 from .locate import (CLAIM_JSON, GIVE_UP_AFTER, RETRY_WAIT, RP_NOT_RUN, RP_RETRY, Missing,
                      Step, checkout_problem, child_environment, deadline, head_commit,
-                     interpreter_problem, live_claim, new_claim_dir, ours, take_lock)
+                     interpreter_problem, live_claim, new_claim_dir, ours, python_of, take_lock)
 from .secrets import load_token
 
 RUN_PACKAGE = "scripts/pipeline/contribute/run_package.py"
@@ -72,12 +76,56 @@ INTAKE_WAIT = "60"
 # run_package.py's exit code for a run that ran and whose gate refused some articles'
 # cuts after every attempt (its EXIT_UNFINISHED): the next run pays only for those.
 RP_UNFINISHED = 5
-# The model calls a run makes need the Agent SDK in the python3 run_package.py runs under.
+# The progress record's count of such runs, kept apart from failures["run"].
+UNFINISHED_KEY = "unfinished"
+# The model calls a run makes need the Agent SDK in the interpreter run_package.py runs under
+# (locate.python_of: ``locate_python``, or the python3 on PATH).
 SDK_CHECK = "import claude_agent_sdk"
 # run_package.py's sealed set (its SET_DIR) and the receipts it keeps (claims.SUBMISSIONS_DIR).
 SET_DIR = "set"
 SUBMISSIONS_DIR = "submissions"
 CLAIM_KEYS = ("claim-preview", "claim")
+
+
+# What extraction is, said once to a contributor whose config predates this unit.
+NOTICE = ("New: when WikiLean has an extraction package open, `wikilean work` can take it first. "
+          "Your Claude cuts a few Wikipedia articles into their statements, in its own words, "
+          "and the round submits the checked set. A full package usually takes under half an "
+          "hour and about $5–6 of usage at API prices, on your own Claude plan; WikiLean bills "
+          "nothing.")
+
+
+def consent(config: Config, options, *, log=print) -> bool:
+    """Whether this machine has said yes to extraction rounds (``extract_consent``).
+
+    Never asked: with somebody at the terminal (``options.prompt``) this says what
+    extraction is, asks once, and records the answer in config.json and the journal; with
+    nobody there it says, in one line, how to turn it on. A dry run spends nothing, so it
+    needs no yes.
+    """
+    if options.dry_run or config.extract_consent == "yes":
+        return True
+    how = (f'run `wikilean work` in a terminal and answer yes, or set "extract_consent": "yes" '
+           f"in {config_path()}")
+    if config.extract_consent == "no" or options.prompt is None:
+        said = "you said no" if config.extract_consent == "no" else "not turned on yet"
+        log(f"  an extraction package is open, but extraction rounds are off ({said}): {how}")
+        return False
+    from .start import save_fields
+
+    log(f"  {NOTICE}")
+    try:
+        answer = options.prompt("  Take extraction packages from now on? [y/N] ").strip().lower()
+    except EOFError:
+        answer = ""
+    agreed = answer in ("y", "yes")
+    config.extract_consent = "yes" if agreed else "no"
+    save_fields(extract_consent=config.extract_consent)
+    journal.write("extract-consent", answer=config.extract_consent)
+    log("  recorded: extraction rounds are on" if agreed
+        else f"  recorded: extraction rounds stay off; to turn them on later, set "
+             f'"extract_consent": "yes" in {config_path()}')
+    return agreed
 
 
 def top_dir(config: Config) -> Path:
@@ -91,8 +139,9 @@ def checkout_of(config: Config) -> str:
 def preconditions(config: Config, *, sdk: bool = True) -> list[Missing]:
     """Everything that must be true before the unit can run, and is not.
 
-    ``sdk`` also asks ``python3`` whether it can import the Agent SDK, which costs a
-    subprocess; ``work`` asks it only when a package is open.
+    ``sdk`` also asks the pipeline's interpreter (``locate_python``, or ``python3``) whether
+    it can import the Agent SDK, which costs a subprocess; ``work`` asks it only when a
+    package is open.
     """
     missing: list[Missing] = []
     checkout = Path(config.locate_checkout).expanduser() if config.locate_checkout else None
@@ -106,13 +155,19 @@ def preconditions(config: Config, *, sdk: bool = True) -> list[Missing]:
                 missing.append(Missing(f"{script}", f"not in {checkout}; pull a newer main"))
     if not config.locate_workdir:
         missing.append(Missing("a work directory", 'set "locate_workdir" to a scratch directory'))
-    if not shutil.which("python3"):
+    python = python_of(config)
+    if config.locate_python and not os.access(python, os.X_OK):
+        missing.append(Missing("the pipeline's Python", f"{config.locate_python} is not there; "
+                                                        "run `wikilean start` to set it up again"))
+    elif not config.locate_python and not shutil.which("python3"):
         missing.append(Missing("python3", "the pipeline runs under CPython 3.12"))
-    elif sdk and subprocess.run(["python3", "-I", "-c", SDK_CHECK], capture_output=True,
-                                env=child_environment(None)).returncode != 0:
+    elif sdk and subprocess.run([python, "-I", "-c", SDK_CHECK], capture_output=True,
+                                env=child_environment(None, python=python)).returncode != 0:
         missing.append(Missing("the Claude Agent SDK",
-                               "python3 cannot import claude_agent_sdk: pip install claude-agent-sdk "
-                               "(the cut's model calls run through it)"))
+                               f"{python} cannot import claude_agent_sdk: "
+                               + ("run `wikilean start` again" if config.locate_python
+                                  else "pip install claude-agent-sdk")
+                               + " (the cut's model calls run through it)"))
     if not shutil.which("git"):
         missing.append(Missing("git", "the seal records the checkout's commit"))
     if load_token() is None:
@@ -121,7 +176,7 @@ def preconditions(config: Config, *, sdk: bool = True) -> list[Missing]:
 
 
 def _package(config: Config, workdir: str) -> list[str]:
-    return ["python3", f"{checkout_of(config)}/{RUN_PACKAGE}", "--claims", "--workdir", workdir,
+    return [python_of(config), f"{checkout_of(config)}/{RUN_PACKAGE}", "--claims", "--workdir", workdir,
             "--base-url", config.base_url]
 
 
@@ -130,11 +185,13 @@ def renew_step(config: Config, workdir: str, run_id: str) -> Step:
                 [*_package(config, workdir), "--stage", "claim", "--execute", "--package", run_id])
 
 
-def give_up_step(config: Config, workdir: str, failed: Step, count: int) -> Step:
-    return Step("give-up", f"release the claim: {failed.name} failed {count} rounds in a row",
+def give_up_step(config: Config, workdir: str, failed: Step, count: int, *,
+                 unfinished: bool = False) -> Step:
+    why = (f"the gate refused some article's cut in {count} runs" if unfinished
+           else f"{failed.key} failed {count} rounds in a row")
+    return Step("give-up", f"release the claim: {why}",
                 [*_package(config, workdir), "--stage", "release", "--reason", "gave_up",
-                 "--note", f"wikilean CLI: {failed.key} failed {count} rounds in a row",
-                 "--execute"])
+                 "--note", f"wikilean CLI: {why}", "--execute"])
 
 
 def steps(config: Config, workdir: str | None = None, seal: dict | None = None) -> list[Step]:
@@ -347,7 +404,8 @@ def _run_extract(config: Config, checkout: str, top: Path, *, log=print):
 
     stored = load_token()
     environment = child_environment(stored.token if stored else None,
-                                    keep_anthropic_env=config.locate_keep_anthropic_env)
+                                    keep_anthropic_env=config.locate_keep_anthropic_env,
+                                    python=python_of(config))
     current: Path | None = None
 
     def run(step: Step) -> int:
@@ -387,11 +445,14 @@ def _run_extract(config: Config, checkout: str, top: Path, *, log=print):
             progress["done"] = [key for key in progress.get("done", []) if key != "run-preview"]
         paid = progress is not None and ("run" in progress.get("done", [])
                                          or progress.get("started") == "run")
+        # A run the gate refused (it ran, and some article's cut did not pass) is counted
+        # apart from the run's other failures: only those give a paid claim up.
+        unfinished = code == RP_UNFINISHED and step.key == "run"
+        counter = UNFINISHED_KEY if unfinished else step.key
         failures = progress.setdefault("failures", {}) if progress is not None else {}
-        failures[step.key] = count = failures.get(step.key, 0) + 1
+        failures[counter] = count = failures.get(counter, 0) + 1
         if progress is not None:
             save_progress(top, progress)
-        unfinished = code == RP_UNFINISHED and step.key == "run"
         if unfinished and count < GIVE_UP_AFTER:
             return Outcome(EX_FAILED, unit="extract",
                            summary=f"the gate refused the cut of some article(s) ({count} of "
@@ -408,20 +469,21 @@ def _run_extract(config: Config, checkout: str, top: Path, *, log=print):
                            summary=f"{step.name} exited {code} ({count} of {GIVE_UP_AFTER}); claim "
                                    f"{claim['claim_id']} is still held, and the next round starts "
                                    "again here")
-        released = run(give_up_step(config, str(current), step, count))
+        released = run(give_up_step(config, str(current), step, count, unfinished=unfinished))
         journal.write("round", ok=False, unit="extract", stage="give-up", exit=released,
-                      claim=claim["claim_id"], failed=step.key, failures=count)
+                      claim=claim["claim_id"], failed=counter, failures=count)
+        why = (f"the gate refused the cut of some article(s) in {count} runs" if unfinished
+               else f"{step.name} failed {count} rounds in a row")
         return Outcome(EX_FAILED, unit="extract",
-                       summary=f"{step.name} failed {count} rounds in a row, so claim "
-                               f"{claim['claim_id']} was "
+                       summary=f"{why}, so claim {claim['claim_id']} was "
                                + ("released as gave_up" if released == 0
                                   else f"to be released, and that failed too (exit {released})"))
 
-    problem = interpreter_problem(checkout)
+    problem = interpreter_problem(checkout, python_of(config))
     if problem:
         journal.write("round", ok=False, unit="extract", stage="interpreter", error=problem)
         return Outcome(EX_FAILED, unit="extract",
-                       summary=f"python3 cannot send a sealed set, so nothing was claimed: {problem}")
+                       summary=f"{python_of(config)} cannot send a sealed set, so nothing was claimed: {problem}")
 
     progress, current = progress_of(top)
     claim = live_claim(current) if current else None
@@ -501,6 +563,8 @@ def _run_extract(config: Config, checkout: str, top: Path, *, log=print):
         progress["done"].append(step.key)
         progress.pop("started", None)
         progress.get("failures", {}).pop(step.key, None)
+        if step.key == "run":
+            progress.get("failures", {}).pop(UNFINISHED_KEY, None)
         save_progress(top, progress)
     total = progress.get("spend") or report_spend(progress) or {}
     journal.write("round", ok=True, unit="extract", sent=True, result="released",

@@ -23,8 +23,9 @@ The maintainer's word for it (2026-12-10): the first tasks a contributor picks u
 **extraction** — "literally just going through every article and pulling each of the
 statements". Tagging them to Lean libraries comes after.
 
-An **extraction package** is a few Wikipedia articles (six by default), pinned by
-revision and shipped with their fetched bytes. Your Claude reads each one and writes
+An **extraction package** is one to six Wikipedia articles, at most 60,000 characters
+of reading text in all, pinned by revision and shipped with their fetched bytes. Your
+Claude reads each one and writes
 the table of what it states: where each statement starts and ends, what kind it is,
 whether it is mathematics a library could state, and a one-sentence restatement in its
 own words. WikiLean's own gate checks every cut on your machine, the result is sealed as
@@ -32,29 +33,28 @@ a statement set ([STATEMENTS.md](STATEMENTS.md)), checked offline with the same 
 server runs, and submitted. Accepted sets appear in the reader as statements **not
 checked yet** — nothing has searched a library for them — which anyone can then tag.
 
-```sh
-git clone https://github.com/Deicyde/WikiLean ~/WikiLean
-python3.12 -m venv ~/wikilean-venv
-~/wikilean-venv/bin/pip install -r ~/WikiLean/requirements-ci.txt   # claude-agent-sdk among them
-uv tool install "git+https://github.com/Deicyde/WikiLean#subdirectory=worker"
-wikilean login
-```
-
-Set `"locate_checkout": "<home>/WikiLean"` and `"locate_workdir": "<home>/wikilean-work"`
-in `~/.config/wikilean/config.json` (both absolute, the work directory outside the
-checkout), then, with the virtual environment active:
+**Setting up** is the same one line as section 3 ([The one line](#the-one-line)): it
+installs the `wikilean` command, connects your account, sets up the pipeline and, at the
+end, offers your first round, which is `wikilean work`. When an extraction package is
+open, that round takes it before anything else. By hand, follow section 3's
+[By hand](#by-hand) steps, leave out `"locate_enabled"` unless you want locate too, and
+add `"extract_consent": "yes"`; then
 
 ```sh
-source ~/wikilean-venv/bin/activate
 wikilean doctor                           # free: "extract unit" says ready
 wikilean work --unit extract --dry-run    # free: prints every command
 wikilean work                             # takes an extraction package first, when one is open
 ```
 
-**What it costs you.** No index download (a cut searches nothing) and about an hour of a
-Pro or Max plan for a package of six articles: in WikiLean's own batch 2 an article of
-about 16,000 characters took 15 to 20 minutes and about $4.50 at API prices, and the 24
-articles averaged $3.42. The round tells
+If you set up `wikilean` before extraction packages existed, your first round that
+finds one open says what extraction is and asks once, in the terminal, whether to take
+them from now on; a `--loop` or a round with no terminal skips them and says how to turn
+them on.
+
+**What it costs you.** No index download (a cut searches nothing), and usually under half
+an hour of your Claude plan: a four-article package of 49,000 characters took 16 minutes
+50 seconds and $4.60 at API prices, about $1.15 an article or $0.09 per 1,000 characters,
+so a full 60,000-character package is about 20 to 25 minutes and $5–6. The round tells
 you what its calls would have cost at API prices. A round that stops part way resumes
 without paying again for the articles that passed. [worker/README.md](../worker/README.md#the-extract-unit)
 says what each step does; `scripts/pipeline/contribute/run_package.py --claims --mode
@@ -206,8 +206,8 @@ not pay again for the tasks that finished.
 - Claude Code, logged in to your own Pro or Max plan, or an API key.
 - A WikiLean account (sign in with GitHub or Google).
 - git. On a Mac, Apple's command-line tools, which include it (`xcode-select --install`).
-- About 1.2 GB of disk for the set-up, and up to 2 GB more for each package, most of it
-  the declaration index.
+- About 1.2 GB of disk for the set-up. An extraction package adds a few MB; a locate
+  package up to 2 GB more, most of it the declaration index.
 
 You need no Lean or Mathlib checkout and no GitHub account.
 

@@ -27,6 +27,7 @@ from __future__ import annotations
 import time
 import uuid
 from dataclasses import dataclass, field
+from typing import Callable
 
 from . import journal, state
 from .config import MIN_INTERVAL, UNITS, Config
@@ -80,6 +81,9 @@ class Options:
     verbose: bool = True
     # `work --no-web` turns the web tools off for this run whatever the config says.
     web: bool = True
+    # How to put a yes/no question to the person at the terminal; None when nobody is
+    # there to answer (`--loop`, a pipe, a cron job). Only extract.consent asks one.
+    prompt: Callable[[str], str] | None = None
 
 
 @dataclass
@@ -192,8 +196,11 @@ def run_round(site: Site, config: Config, options: Options, *, log=print) -> Out
 
         return run_locate(config, options, log=log)
     if options.unit == "extract":
-        from .extract import run_extract
+        from .extract import consent, run_extract
 
+        if not consent(config, options, log=log):
+            return Outcome(EX_FAILED, unit="extract",
+                           summary="extraction rounds are not turned on on this machine")
         return run_extract(config, options, log=log)
     if "extract" in wanted:
         outcome = _try_extract(site, config, options, log=log)
@@ -334,11 +341,13 @@ def _try_extract(site: Site, config: Config, options: Options, *, log=print) -> 
     the site lists a free extraction package, and the checkout and work directory it
     runs from are configured. A package another contributor took first is no failure.
     """
-    from .extract import in_progress, open_package, preconditions, run_extract
+    from .extract import consent, in_progress, open_package, preconditions, run_extract
 
     if preconditions(config, sdk=False):
         return None
     if not (in_progress(config) or open_package(site)):
+        return None
+    if not consent(config, options, log=log):
         return None
     gaps = preconditions(config)
     if gaps:

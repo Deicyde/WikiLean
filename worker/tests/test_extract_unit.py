@@ -29,7 +29,11 @@ class FakeExtractPackage(FakeRunPackage):
     """
 
     def __call__(self, argv, env=None, cwd=None, capture_output=False, text=False, timeout=None):
-        if argv[0] == "python3" and "--claims" in argv and "--stage" in argv:
+        if not hasattr(self, "argvs"):
+            self.argvs: list[list[str]] = []
+        if argv[0] != "git":
+            self.argvs.append(list(argv))
+        if "--claims" in argv and "--stage" in argv:
             stage = argv[argv.index("--stage") + 1]
             if stage == "claim" and "--package" not in argv:
                 assert argv[argv.index("--mode") + 1] == "extract", argv
@@ -37,7 +41,7 @@ class FakeExtractPackage(FakeRunPackage):
                 raise AssertionError("an extraction round downloads no index")
         answer = super().__call__(argv, env=env, cwd=cwd, capture_output=capture_output,
                                   text=text, timeout=timeout)
-        if argv[0] == "python3" and "--claims" in argv and argv[argv.index("--stage") + 1] == "run" \
+        if "--claims" in argv and argv[argv.index("--stage") + 1] == "run" \
                 and "--execute" in argv:
             usage = self.workdir / "root" / "usage"
             usage.mkdir(parents=True, exist_ok=True)
@@ -56,8 +60,9 @@ class ExtractCase(LocateCase):
         path = checkout / extract.EXTRACT
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("# stand-in\n", encoding="utf-8")
-        # extract needs no opt-in of locate's: the checkout and the work directory are it
-        return Config(locate_checkout=config.locate_checkout, locate_workdir=config.locate_workdir)
+        # extract needs no opt-in of locate's, only its own yes (ConsentTest asks for it)
+        return Config(locate_checkout=config.locate_checkout, locate_workdir=config.locate_workdir,
+                      extract_consent="yes")
 
 
 class StepsTest(ExtractCase):
@@ -192,6 +197,61 @@ class ExtractRoundTest(ExtractCase):
         self.assertIn("give-up", fake.calls)
         self.assertIn("released as gave_up", outcome.summary)
 
+    def test_broken_paid_runs_do_not_count_towards_giving_a_refused_cut_up(self):
+        """Three runs that broke after paying (never given up), then one the gate refused:
+        the refused run is the first of three, not the fourth failure."""
+        for number in range(1, 4):
+            fake = FakeExtractPackage(fail={"run": 3})
+            outcome = self.round(fake)
+            self.assertIn("never given up", outcome.summary)
+        fake = FakeExtractPackage(fail={"run": extract.RP_UNFINISHED})
+        outcome = self.round(fake)
+        self.assertNotIn("give-up", fake.calls)
+        self.assertIn("(1 of 3 runs)", outcome.summary)
+        self.assertNotIn("4 rounds", outcome.summary)
+        self.assertEqual(self.progress()["failures"], {"run": 3, extract.UNFINISHED_KEY: 1})
+        for number in (2, 3):
+            fake = FakeExtractPackage(fail={"run": extract.RP_UNFINISHED})
+            outcome = self.round(fake)
+        self.assertIn("give-up", fake.calls)
+        self.assertIn("the gate refused the cut of some article(s) in 3 runs", outcome.summary)
+        note = fake.argvs[-1][fake.argvs[-1].index("--note") + 1]
+        self.assertIn("the gate refused some article's cut in 3 runs", note)
+
+    def test_a_run_that_passes_clears_both_counts(self):
+        self.round(FakeExtractPackage(fail={"run": extract.RP_UNFINISHED}))
+        self.round(FakeExtractPackage(fail={"run": 3}))
+        self.assertEqual(self.round(FakeExtractPackage()).code, EX_OK)
+        self.assertEqual(self.progress()["failures"], {})
+
+    def test_locate_python_runs_every_step_and_check(self):
+        """`wikilean start` writes locate_python, its venv's interpreter, and puts nothing on
+        PATH: every step, the interpreter check and the SDK check run it, in its venv."""
+        venv = self.directory / "venv"
+        (venv / "bin").mkdir(parents=True)
+        (venv / "pyvenv.cfg").write_text("home = /usr\n")
+        python = venv / "bin" / "python"
+        python.symlink_to(sys.executable)
+        self.config.locate_python = str(python)
+        self.assertTrue(all(step.argv[0] == str(python) for step in extract.steps(self.config)))
+        ran: list[list[str]] = []
+        with mock.patch.object(extract.subprocess, "run",
+                               side_effect=lambda argv, **kw: ran.append(argv) or mock.Mock(returncode=0)):
+            self.assertEqual(extract.preconditions(self.config), [])
+        self.assertEqual(ran[0][:2], [str(python), "-I"])
+        fake = FakeExtractPackage()
+        outcome = self.round(fake)
+        self.assertEqual(outcome.code, EX_OK, outcome.summary)
+        self.assertTrue(fake.argvs, "the fake recorded the steps' argv")
+        self.assertTrue(all(argv[0] == str(python) for argv in fake.argvs))
+        for environment in fake.environments:
+            self.assertEqual(environment["PATH"].split(os.pathsep)[0], str(venv / "bin"))
+            self.assertEqual(environment["VIRTUAL_ENV"], str(venv))
+        # a locate_python that is gone is named, not replaced by the python3 on PATH
+        self.config.locate_python = str(self.directory / "gone" / "python")
+        named = [gap.what for gap in extract.preconditions(self.config, sdk=False)]
+        self.assertIn("the pipeline's Python", named)
+
     def test_a_step_before_the_cut_that_keeps_failing_gives_the_claim_up(self):
         for number in range(1, 4):
             fake = FakeExtractPackage(fail="run-preview")
@@ -318,6 +378,111 @@ class WorkChoosesExtractTest(ExtractCase):
                                      log=lambda *_: None)
         self.assertIsNone(outcome.unit)
         self.assertEqual(outcome.code, EX_NOTHING)
+
+
+class ConsentTest(ExtractCase):
+    """A config from before the extract unit says yes once before its first extraction round."""
+
+    def setUp(self):
+        super().setUp()
+        secrets.store_token(TOKEN, prefer="file")
+        self.site = fakes.FakeWikiLean()
+        self.addCleanup(self.site.close)
+        self.client = Site(self.site.base_url, TOKEN)
+
+    def older_config(self) -> Config:
+        config = self.ready_config()
+        config.extract_consent = ""
+        return config
+
+    def saved(self) -> dict:
+        from wikilean.config import config_path
+        path = config_path()
+        return json.loads(path.read_text()) if path.exists() else {}
+
+    def round_with(self, config: Config, options: Options):
+        printed: list[str] = []
+        called = []
+        with mock.patch.object(extract, "run_extract",
+                               side_effect=lambda cfg, opts, *, log=print: called.append(opts.unit)
+                               or work.Outcome(EX_OK, unit="extract", summary="cut")), \
+                mock.patch.object(extract, "preconditions", return_value=[]), \
+                mock.patch.object(work, "find_candidate", return_value=None):
+            outcome = work.run_round(self.client, config, options, log=printed.append)
+        return outcome, called, printed
+
+    def test_nobody_to_ask_skips_extraction_in_one_line(self):
+        self.site.packages = [{"run_id": "ext-1", "mode": "extract", "available": True}]
+        outcome, called, printed = self.round_with(self.older_config(), Options())
+        self.assertEqual(called, [])
+        self.assertEqual(outcome.code, EX_NOTHING, "the round goes on to review and tag")
+        self.assertEqual(len(printed), 1, printed)
+        self.assertIn('"extract_consent": "yes"', printed[0])
+        self.assertNotIn("extract_consent", self.saved(), "nothing is recorded for a question not asked")
+
+    def test_yes_at_the_terminal_is_recorded_and_the_round_cuts(self):
+        self.site.packages = [{"run_id": "ext-1", "mode": "extract", "available": True}]
+        asked: list[str] = []
+        config = self.older_config()
+        outcome, called, printed = self.round_with(
+            config, Options(prompt=lambda question: asked.append(question) or "y"))
+        self.assertEqual(len(asked), 1)
+        self.assertIn(extract.NOTICE, "\n".join(printed), "it says what extraction is first")
+        self.assertIn("$5", extract.NOTICE)
+        self.assertEqual(called, [None])
+        self.assertEqual(self.saved()["extract_consent"], "yes")
+        journal = [json.loads(line) for line in
+                   (Path(os.environ["XDG_STATE_HOME"]) / "wikilean" / "journal.jsonl")
+                   .read_text().splitlines()]
+        self.assertIn({"answer": "yes"}, [{k: v for k, v in entry.items() if k == "answer"}
+                                          for entry in journal if entry.get("event") == "extract-consent"])
+        # and it is never asked again
+        outcome, called, printed = self.round_with(config, Options(prompt=lambda q: self.fail("asked twice")))
+        self.assertEqual(called, [None])
+
+    def test_no_is_recorded_and_not_asked_again(self):
+        self.site.packages = [{"run_id": "ext-1", "mode": "extract", "available": True}]
+        config = self.older_config()
+        outcome, called, printed = self.round_with(config, Options(prompt=lambda q: "n"))
+        self.assertEqual(called, [])
+        self.assertEqual(self.saved()["extract_consent"], "no")
+        outcome, called, printed = self.round_with(config, Options(prompt=lambda q: self.fail("asked twice")))
+        self.assertEqual(called, [])
+        self.assertTrue(any("you said no" in line for line in printed), printed)
+
+    def test_no_package_open_asks_nothing(self):
+        self.site.packages = []
+        outcome, called, printed = self.round_with(self.older_config(),
+                                                   Options(prompt=lambda q: self.fail("asked")))
+        self.assertEqual(called, [])
+
+    def test_unit_extract_with_nobody_to_ask_refuses(self):
+        outcome, called, printed = self.round_with(self.older_config(), Options(unit="extract"))
+        self.assertEqual(called, [])
+        self.assertEqual(outcome.code, EX_FAILED)
+        self.assertIn("not turned on", outcome.summary)
+
+    def test_a_dry_run_needs_no_yes(self):
+        outcome, called, printed = self.round_with(self.older_config(),
+                                                   Options(unit="extract", dry_run=True))
+        self.assertEqual(called, ["extract"])
+
+    def test_the_cli_asks_only_a_person_at_a_terminal_in_a_single_round(self):
+        from wikilean import cli
+        seen = {}
+
+        def capture(site, config, options, **kwargs):
+            seen["prompt"] = options.prompt
+            return work.Outcome(EX_NOTHING) if "rounds" not in kwargs else 0
+
+        for argv, tty, expected in ((["work"], True, input), (["work", "--loop"], True, None),
+                                    (["work"], False, None)):
+            with mock.patch.object(cli, "run_round", side_effect=capture), \
+                    mock.patch.object(cli, "run_loop", side_effect=capture), \
+                    mock.patch.object(cli.sys.stdin, "isatty", return_value=tty), \
+                    mock.patch.object(cli.sys.stdout, "isatty", return_value=tty):
+                cli.main(["--base-url", self.site.base_url, *argv])
+            self.assertIs(seen["prompt"], expected, argv)
 
 
 if __name__ == "__main__":

@@ -147,7 +147,7 @@ ${exampleBlock(example)}
 // what a round is today, kept apart so the next kind of work changes one sentence; it follows the
 // order `wikilean work` tries its units in (worker/wikilean/config.py UNITS) and says what
 // worker/wikilean/start.py ROUND_TEXT says. Checking a link by hand follows.
-const ROUND_SENTENCE = "Each round, your Claude re-checks a link or, when a work package waits, runs it (about an hour).";
+const ROUND_SENTENCE = "Each round, your Claude cuts a few articles into their statements or, when none wait, re-checks a link.";
 export const INSTALL_LINE = "curl -LsSf https://wikilean.jackmccarthy.org/install.sh | sh";
 const GUIDE = "https://github.com/Deicyde/WikiLean/blob/main/docs/START-CONTRIBUTING.md";
 // A narrow screen may break the line after "https://", never inside the host name.

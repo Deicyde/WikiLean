@@ -297,7 +297,7 @@ model call and usually a write, and your account may make 30 writes a minute.
 `locate_checkout` and `locate_workdir` serve the extract unit too, which keeps
 its claims under `<locate_workdir>/extract/`. `locate_keep_anthropic_env` is
 off, so the locate and extract units unset
-`ANTHROPIC_API_KEY` and `ANTHROPIC_BASE_URL` for the pipeline it runs — with a
+`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_BASE_URL` for the pipeline it runs — with a
 key set, a Claude *subscription* call fails silently, reporting success and
 spending nothing (CLAUDE.md's "Max-auth gotcha";
 `scripts/pipeline/contribute/bridge.sh` guards the same way). Turn it on only
@@ -397,7 +397,7 @@ What it drives, in order, all `run_package.py --claims` from your
 Every step is given your agent token in its environment, never on a command
 line, and `run_package.py` takes it out of its own environment before it starts
 anything, so the pipeline's model calls never see it. Every step runs without
-`ANTHROPIC_API_KEY` or `ANTHROPIC_BASE_URL` unless `locate_keep_anthropic_env`
+`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_BASE_URL` unless `locate_keep_anthropic_env`
 says otherwise.
 
 Each claim gets a directory of its own, `<locate_workdir>/claims/<UTC time>/`,

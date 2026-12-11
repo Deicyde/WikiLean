@@ -82,8 +82,8 @@ describe("public entry pages", () => {
     expect(INSTALL_LINE).toBe("curl -LsSf https://wikilean.jackmccarthy.org/install.sh | sh");
     expect(main).toContain("It installs the <code>wikilean</code> command and walks you through connecting your account and checking your machine.");
     expect(main).toContain("You need macOS or Linux, git (on a Mac, Apple’s command-line tools) and <a href=\"https://claude.com/claude-code\">Claude Code</a> on your own plan.");
-    // What a round is, in the order `wikilean work` tries its units: a link first, a package when one waits.
-    expect(main).toContain("Each round, your Claude re-checks a link or, when a work package waits, runs it (about an hour).");
+    // What a round is, in the order `wikilean work` tries its units: extraction when a package waits, then a link.
+    expect(main).toContain("Each round, your Claude cuts a few articles into their statements or, when none wait, re-checks a link.");
     for (const href of ["https://github.com/Deicyde/WikiLean/blob/main/worker/install.sh",
       "https://github.com/Deicyde/WikiLean/blob/main/docs/START-CONTRIBUTING.md#3-run-the-whole-locate-pipeline-on-your-machine--open"]) {
       expect(main, href).toContain(`href="${href}"`);

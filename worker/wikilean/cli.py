@@ -178,8 +178,10 @@ def _status(args, config: Config) -> int:
 
 
 def _work(args, config: Config) -> int:
+    # A question (extract.consent's) is put only to a person at a terminal, in a single round.
+    interactive = not args.loop and sys.stdin.isatty() and sys.stdout.isatty()
     options = Options(unit=args.unit, dry_run=args.dry_run, enable_locate=args.enable_locate,
-                      web=not args.no_web)
+                      web=not args.no_web, prompt=input if interactive else None)
     problem = config_problem()
     if problem:
         print(f"wikilean: {problem}", file=sys.stderr)

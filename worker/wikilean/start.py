@@ -20,9 +20,11 @@ pipeline is brought up to date.
    CPython 3.12 of its own through uv, a clone of ``main``, a venv with
    ``requirements-ci.txt``, and the config fields the locate unit reads
    (``locate_enabled``, ``locate_checkout``, ``locate_workdir`` and
-   ``locate_python``, the venv's interpreter, so no venv is ever activated).
-4. **The check** — ``doctor`` and the locate unit's dry run, both free. Then
-   "Ready", what a round is, and an offer to start one.
+   ``locate_python``, the venv's interpreter, so no venv is ever activated), and
+   ``extract_consent``, the yes to extraction rounds that a config from before
+   the extract unit is asked for once (extract.py).
+4. **The check** — ``doctor`` and the extract and locate units' dry runs, all
+   free. Then "Ready", what a round is, and an offer to start one.
 
 Nothing here spends model usage or writes to WikiLean, except the token the
 person mints by pressing Connect, and the round they agree to at the end.
@@ -62,20 +64,26 @@ MAX_CALLBACK_BYTES = 4096
 # Measured in a clean Debian container, from the one line to "Ready": the checkout 650 MB,
 # the venv 360 MB, uv's Python 110 MB, and uv's cache 370 MB that is nearly all hard links
 # into the venv (install.sh keeps no copy of the repository it installs this command from):
-# 1.2 GB for the whole home directory. Each
-# package then brings its declaration index (docs/START-CONTRIBUTING.md section 3 says
-# about 2 GB), in a claim directory of its own that nothing deletes.
-DISK_NOTE = "about 1.2 GB, and up to 2 GB more for each package you run"
+# 1.2 GB for the whole home directory. An extraction package (the work a round takes first)
+# is its articles' renderings and the cut, a few MB in a claim directory of its own; a locate
+# package, which runs only once locate is turned on, brings its declaration index
+# (docs/START-CONTRIBUTING.md section 3 says about 2 GB), and nothing deletes either.
+DISK_NOTE = ("about 1.2 GB; each extraction package adds a few MB, and each locate package "
+             "(only if you turn locate on) about 2 GB")
 # What a round may cost once the pipeline is set up, said again where the round is offered.
-PACKAGE_COST = "it may run a whole package: about an hour of your Claude plan and about 2 GB of disk"
+# Measured: a four-article, 49 KB package took 16 min 50 s and $4.60 at API prices, so a
+# full one (60,000 characters) is about 20-25 minutes and $5–6.
+PACKAGE_COST = ("it may cut a whole extraction package: usually under half an hour, and about "
+                "$5–6 of usage at API prices for a full package")
 INSTALL_CLAUDE = "curl -fsSL https://claude.ai/install.sh | bash"
 INSTALL_UV = "curl -LsSf https://astral.sh/uv/install.sh | sh"
 
 # What a round is, in one sentence. Kept here, apart from the code, so the next
 # kind of work only has to change these words.
-ROUND_TEXT = ("A round does one piece of open work with your Claude: it re-checks a link, or, "
-              "when a work package is waiting and the pipeline is set up, runs a whole one "
-              "(about an hour).")
+ROUND_TEXT = ("A round does one piece of open work with your Claude. When an extraction package "
+              "is open, your Claude cuts a few articles into their statements, in its own words; "
+              "WikiLean's gate checks every cut, and the round seals the set and submits it "
+              "(usually under half an hour). Otherwise it re-checks or tags a link.")
 
 
 @dataclass
@@ -381,8 +389,13 @@ def _xcode_tools(world: World) -> bool:
         return False
 
 
-def set_up_pipeline(world: World) -> Config | None:
-    """Do the set-up; the saved config, or None when a step failed (already said)."""
+def set_up_pipeline(world: World, *, new: bool = False) -> Config | None:
+    """Do the set-up; the saved config, or None when a step failed (already said).
+
+    ``new`` is a set-up the person just agreed to, after a list that says extraction rounds
+    come with it, so it records ``extract_consent`` (never over an answer already given);
+    bringing an older set-up up to date leaves that to the extract unit's own question.
+    """
     from .locate import interpreter_problem
 
     checkout, venv, workdir = pipeline_paths()
@@ -438,10 +451,13 @@ def set_up_pipeline(world: World) -> Config | None:
         world.say(f"   the new Python is not one the pipeline accepts: {problem}")
         return None
     workdir.mkdir(parents=True, exist_ok=True)
-    changed = save_fields(locate_enabled=True, locate_checkout=str(checkout),
-                          locate_workdir=str(workdir), locate_python=str(python))
+    fields = dict(locate_enabled=True, locate_checkout=str(checkout), locate_workdir=str(workdir),
+                  locate_python=str(python))
+    if new and not Config.load().extract_consent:
+        fields["extract_consent"] = "yes"
+    changed = save_fields(**fields)
     config = Config.load()
-    world.say(f"   - wrote locate_enabled, locate_checkout, locate_workdir and locate_python to "
+    world.say(f"   - wrote {', '.join(list(fields)[:-1])} and {list(fields)[-1]} to "
               f"{config_path()}" if changed else f"   - {config_path()} already says so")
     journal.write("start", step="pipeline", ok=True, checkout=str(checkout))
     return config
@@ -477,10 +493,12 @@ def step_pipeline(world: World, config: Config) -> tuple[bool, bool]:
     world.say(f"     - a copy of the WikiLean code, from main ({checkout})")
     world.say(f"     - its Python packages, in a virtual environment of its own ({venv})")
     world.say(f"     - a work directory for packages ({workdir})")
+    world.say("     - extraction rounds turned on: when an extraction package is open, `wikilean work` "
+              "cuts it first")
     if not yes(world, "   Set it up now?", default=True):
         world.say("   Skipped. Run `wikilean start` again whenever you want it.")
         return True, False
-    return (True, True) if set_up_pipeline(world) else (False, False)
+    return (True, True) if set_up_pipeline(world, new=True) else (False, False)
 
 
 # ---- 4. The check ------------------------------------------------------------------
@@ -488,6 +506,7 @@ def step_pipeline(world: World, config: Config) -> tuple[bool, bool]:
 
 def step_check(world: World, config: Config, *, pipeline: bool) -> bool:
     from .doctor import report, run_checks
+    from .extract import run_extract
     from .locate import run_locate
     from .work import EX_OK, Options
 
@@ -498,16 +517,23 @@ def step_check(world: World, config: Config, *, pipeline: bool) -> bool:
         world.say("Not ready yet: fix what failed above, then run `wikilean start` again.")
         return False
     if pipeline:
-        lines: list[str] = []
-        outcome = run_locate(config, Options(unit="locate", dry_run=True, enable_locate=True),
-                             log=lines.append)
-        if outcome.code != EX_OK:
-            for line in lines:
-                world.say(f"   {line}")
-            world.say(f"   the pipeline's dry run failed: {outcome.summary}")
-            return False
-        world.say(f"   ok: the pipeline's dry run ({outcome.summary}; "
-                  "`wikilean work --unit locate --enable-locate --dry-run` prints them)")
+        for unit, dry_run, command in (
+                ("extract", lambda lines: run_extract(config, Options(unit="extract", dry_run=True),
+                                                      log=lines.append),
+                 "wikilean work --unit extract --dry-run"),
+                ("locate", lambda lines: run_locate(config, Options(unit="locate", dry_run=True,
+                                                                    enable_locate=True),
+                                                    log=lines.append),
+                 "wikilean work --unit locate --enable-locate --dry-run")):
+            lines: list[str] = []
+            outcome = dry_run(lines)
+            if outcome.code != EX_OK:
+                for line in lines:
+                    world.say(f"   {line}")
+                world.say(f"   the pipeline's dry run of the {unit} unit failed: {outcome.summary}")
+                return False
+            world.say(f"   ok: the pipeline's dry run of the {unit} unit ({outcome.summary}; "
+                      f"`{command}` prints them)")
     return True
 
 
@@ -559,12 +585,15 @@ def run_start(config: Config, *, paste: bool = False, world: World | None = None
     else:
         world.say("Ready.")
     world.say(f"  {ROUND_TEXT}")
-    world.say("  It uses your Claude plan's usage; WikiLean bills nothing. Stop it any time with "
-              "Ctrl-C; the next round carries on.")
+    world.say("  It uses your Claude plan's usage; WikiLean bills nothing, and the round tells you "
+              "what its calls would have cost at API prices. Stop it any time with Ctrl-C; the "
+              "next round carries on.")
     if pipeline:
         world.say(f"  With the pipeline set up, {PACKAGE_COST}.")
     journal.write("start", ok=True, pipeline=pipeline)
-    argv = ["work", "--enable-locate"] if pipeline else ["work"]
+    # Bare `work`: extraction first when a package is open, then link work. Locate, with its
+    # 2 GB index, stays an opt-in of its own (--enable-locate).
+    argv = ["work"]
     if not yes(world, "Start your first round now?", default=False):
         world.say(f"When you are ready: wikilean {' '.join(argv)}"
                   + (f"  ({PACKAGE_COST})" if pipeline else ""))

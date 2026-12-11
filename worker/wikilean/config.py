@@ -117,6 +117,11 @@ class Config:
     # unsets ANTHROPIC_API_KEY and ANTHROPIC_BASE_URL unless this says not to,
     # which is how somebody genuinely paying by API key opts in.
     locate_keep_anthropic_env: bool = False
+    # The contributor's answer to extraction rounds (extract.py): "yes", "no", or "" for
+    # never asked. A config written before the extract unit has none, so its first
+    # extraction round asks once and records the answer; `wikilean start` records "yes"
+    # for a set-up it makes, whose list says extraction comes with it.
+    extract_consent: str = ""
     # Articles the contributor does not want to be given.
     skip_pageids: list[int] = field(default_factory=list)
 
