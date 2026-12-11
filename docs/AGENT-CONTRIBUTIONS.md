@@ -71,7 +71,12 @@ route **Mint token** uses, with its origin check and caps, naming the agent
 `http://127.0.0.1:<port>/callback`. The host is fixed and the token is in no URL.
 Only this page's Content-Security-Policy lets a form leave the site, and only to
 that one port. The CLI keeps the token only if the state is its own, then sends
-the browser to `/agents/connect/done`.
+the browser to `/agents/connect/done`. The page mints at most once per load:
+pressing Connect again sends the same token. If it is still showing about 5
+seconds after sending, it says wikilean did not answer and links to `/agents`,
+where the unused token can be revoked. At the caps it says so in its own words.
+The site's report-only policy reports that form submission; `/api/csp-report`
+logs the page's address without its query, so the state is not logged.
 
 ## Tagging a passage
 

@@ -17,10 +17,13 @@ Sign in at <https://wikilean.jackmccarthy.org>, then paste this into a terminal:
 curl -LsSf https://wikilean.jackmccarthy.org/install.sh | sh
 ```
 
-That runs [`install.sh`](install.sh) (read it first if you like): it installs
+That runs [`install.sh`](install.sh) (read it first if you like): it checks
+for git (on a Mac, Apple's command-line tools), installs
 [uv](https://docs.astral.sh/uv/) if you have none, installs this command with
 it, and runs `wikilean start`, which walks you through the rest and ends at
-"Ready". It never uses sudo. Run `wikilean start` again at any time: it skips
+"Ready". If uv's tool directory (usually `~/.local/bin`) is not on your PATH,
+`uv tool update-shell` adds it to your shell's startup file and names the
+file; open a new terminal before you run `wikilean` there. It never uses sudo. Run `wikilean start` again at any time: it skips
 what is done, and brings the pipeline up to date. See "Setting up with
 `wikilean start`" below.
 
@@ -64,9 +67,13 @@ done:
    arrives within ten minutes, or Ctrl-C, and nothing is stored.
    `wikilean start --paste` uses the hidden prompt instead.
 3. **The pipeline**, on macOS and Linux, if you say yes: a CPython 3.12.13 or
-   later 3.12 through `uv python install`, a clone of `main`, and a virtual
-   environment with `requirements-ci.txt`, all in `~/.local/share/wikilean/`
-   (about 1 GB, and up to 2 GB more for each package you run), and the four
+   later 3.12 through `uv python install --no-bin` (kept in uv's own Python
+   directory, with no `python3.12` added to `~/.local/bin`), a clone of `main`,
+   and a virtual environment with `requirements-ci.txt` in
+   `~/.local/share/wikilean/` (about 1.2 GB in all, and up to 2 GB more for
+   each package you run). It removes and clones again a clone that never
+   finished, and it holds `~/.local/share/wikilean/start.lock` while it works,
+   so a second `wikilean start` at the same time stops and says so. It writes the four
    `locate_*` fields below written to `config.json`. `locate_python` is the
    venv's interpreter, so no virtual environment is ever activated. A later
    run pulls `main` again, unless the clone has changes or is on another
@@ -75,7 +82,9 @@ done:
 
 Then it says what a round is and asks "Start your first round now?", which
 runs `wikilean work` (with `--enable-locate` when the pipeline is set up). It
-names no unit.
+names no unit. With the pipeline set up, it says first, and again beside the
+`wikilean work --enable-locate` hint if you answer no, that a round may run a
+whole package: about an hour of your Claude plan and about 2 GB of disk.
 
 ## Getting a token
 

@@ -158,7 +158,8 @@ not pay again for the tasks that finished.
   ([CONTRIBUTE-MAC-CHECKS.md](CONTRIBUTE-MAC-CHECKS.md)). On Windows, use WSL.
 - Claude Code, logged in to your own Pro or Max plan, or an API key.
 - A WikiLean account (sign in with GitHub or Google).
-- About 1 GB of disk for the set-up, and up to 2 GB more for each package, most of it
+- git. On a Mac, Apple's command-line tools, which include it (`xcode-select --install`).
+- About 1.2 GB of disk for the set-up, and up to 2 GB more for each package, most of it
   the declaration index.
 
 You need no Lean or Mathlib checkout and no GitHub account.
@@ -172,7 +173,9 @@ curl -LsSf https://wikilean.jackmccarthy.org/install.sh | sh
 ```
 
 It runs [`worker/install.sh`](../worker/install.sh), which installs uv if you have
-none, installs the `wikilean` command and runs `wikilean start`. That checks Claude
+none, installs the `wikilean` command, adds uv's tool directory to your shell's startup
+file if it is not on your PATH (open a new terminal before you run `wikilean` there),
+and runs `wikilean start`. That checks Claude
 Code, connects your account through your browser (press **Connect**; no token to
 copy), offers to set up the pipeline (a CPython 3.12.13 or later 3.12, a clone of
 `main` and its packages, in `~/.local/share/wikilean/`), runs `wikilean doctor` and
