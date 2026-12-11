@@ -31,6 +31,8 @@ import build_store as bs  # noqa: E402
 
 RECORDSET = HERE / "fixtures" / "recordset"
 STORE = HERE / "fixtures" / "store"
+# The Worker's own test of an added store (wiki/test/articles-store-added.test.ts) serves these bytes.
+ADDED_STORE = HERE / "fixtures" / "store-added"
 MIXED_STORE = HERE / "fixtures" / "store-mixed"
 STATEMENTSET = ROOT / "scripts" / "pipeline" / "fixtures" / "statementset"
 UNIVERSE = RECORDSET / "universe.json"
@@ -191,6 +193,15 @@ class PropertyTests(AddCase):
                 view = json.loads(added.objects[key])
                 self.assertEqual(view["summary"]["by_status"]["not_formalized"], 0)
                 self.assertEqual(view["summary"]["by_status"]["not_checked"], view["summary"]["passages"])
+
+
+class GoldenTests(AddCase):
+    def test_the_committed_added_store_is_the_add_and_the_full_build(self):
+        base = base_of(tree_of(STORE))
+        added = add_to_store.add(base, [STATEMENTSET])
+        self.assertEqual(bs.check_tree(ADDED_STORE, added.tree(base)), [])
+        want = self.full([STATEMENTSET], campaign=base.current["campaign"], built_at=base.current["built_at"])
+        self.assertEqual(bs.check_tree(ADDED_STORE, want), [])
 
 
 class PolicyTests(AddCase):

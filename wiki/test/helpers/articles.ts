@@ -734,3 +734,22 @@ export function articlesBuiltMixedFiles(): Map<string, string> {
   }
   return files;
 }
+
+// ---- the store an add writes (scripts/articles/add_to_store.py) -------------------------------
+//
+// The golden store above's record set, published alone (scripts/articles/fixtures/store), with
+// the pipeline's synthetic cut ADDED to it as the intake container's publish pass adds an
+// accepted set: no builder inputs, only the store's own objects and the sealed set.
+// scripts/articles/test_add_to_store.py holds these bytes to the add and to a full build:
+//
+//   python3 scripts/articles/add_to_store.py --base scripts/articles/fixtures/store \
+//       --statement-set scripts/pipeline/fixtures/statementset --out scripts/articles/fixtures/store-added
+export const ADDED_STORE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../../scripts/articles/fixtures/store-added");
+
+export function articlesBuiltAddedFiles(): Map<string, string> {
+  const files = new Map<string, string>();
+  for (const path of walk(ADDED_STORE_ROOT)) {
+    files.set(relative(ADDED_STORE_ROOT, path).split("\\").join("/"), readFileSync(path, "utf8"));
+  }
+  return files;
+}
