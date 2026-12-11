@@ -730,7 +730,7 @@ class WaveTests(ExtractCase):
     def test_packing_keeps_the_order_and_defers_what_is_too_long(self):
         import plan_wave  # noqa: PLC0415
 
-        articles = [{"pageid": n, "text_bytes": size} for n, size in
+        articles = [{"pageid": n, "layer_chars": size} for n, size in
                     enumerate([10, 20, 70, 30, 5, 5, 5, 40], 1)]
         packages, deferred, full = plan_wave.pack(articles, packages=3, per_package=3,
                                                   max_package_text=50, max_article_text=60)
@@ -749,25 +749,46 @@ class WaveTests(ExtractCase):
                                 self.row(77, "FA", "Top", is_human=True)])
         exclude = self.tmp / "exclude.txt"
         exclude.write_text("# nothing\n", encoding="utf-8")
+        argv = ["--wave", "t1", "--packages", "2"]
         record = quiet(plan_wave.build, wave="t1", out=self.tmp / "wave", sourceset_dir=self.sourceset,
                        universe=self.universe, bundle_dir=self.bundle, producer_commit=self.commit,
                        created=CREATED, catalog=catalog, exclude=[exclude], packages=2,
-                       per_package=1, checkout=self.checkout)
+                       per_package=1, checkout=self.checkout, argv=argv)
         self.assertEqual([p["run_id"] for p in record["packages"]], ["ext-t1-001", "ext-t1-002"])
         self.assertEqual([p["articles"][0]["pageid"] for p in record["packages"]], [33, 11])
+        # sized as the gate measures: the characters of each article's layer.txt
+        layer = (self.sourceset / "sources" / sid(33, 44) / "layer.txt").read_text(encoding="utf-8")
+        self.assertEqual(record["packages"][0]["layer_chars"], len(layer))
+        # the record says how to build it again
+        self.assertEqual(record["argv"], argv)
+        self.assertEqual(record["inputs"]["catalog"]["sha256"], keys.sha256_file(catalog))
+        self.assertEqual([e["sha256"] for e in record["inputs"]["exclude"]], [keys.sha256_file(exclude)])
+        self.assertEqual(record["inputs"]["universe"]["sha256"], keys.sha256_file(self.universe))
+        self.assertEqual(record["inputs"]["bundle_manifest"]["sha256"],
+                         keys.sha256_file(self.bundle / "MANIFEST.json"))
+        self.assertEqual((record["rules"]["max_article_text"], record["rules"]["max_package_text"]),
+                         (60_000, 60_000))
+        # the kit is what the operator's publish-packages.sh takes: no SQL or script of its own
         kit = self.tmp / "wave" / "publish-kit"
-        sql = (kit / "publish.sql").read_text(encoding="utf-8")
-        self.assertEqual(sql.count("INSERT INTO contrib_packages"), 2)
-        self.assertIn("state='live'", sql)
-        self.assertIn("ON CONFLICT DO NOTHING", sql)
+        self.assertFalse((kit / "publish.sql").exists() or (kit / "publish.sh").exists())
         expected = json.loads((kit / "expected.json").read_text(encoding="utf-8"))
         self.assertEqual(expected["ext-t1-001"]["mode"], "extract")
         self.assertIsNone(expected["ext-t1-001"]["index_sha256"])
         for run, row in expected.items():
-            data = (kit / "envelopes" / f"{run}.json").read_bytes()
+            data = (kit / "packages" / f"{run}.envelope.json").read_bytes()
             self.assertEqual(keys.sha256_bytes(data), row["envelope_sha256"])
-        self.assertEqual(subprocess.run(["bash", "-n", str(kit / "publish.sh")]).returncode, 0)
-        self.assertIn(self.commit, (kit / "README.md").read_text(encoding="utf-8"))
+            body = json.loads((kit / "packages" / f"{run}.register.json").read_text(encoding="utf-8"))
+            self.assertEqual(body, publish_package.registration(data))
+            self.assertEqual({k: body[k] for k in row if k != "state"}, {k: v for k, v in row.items() if k != "state"})
+        self.assertEqual((kit / "envelopes.tsv").read_text(encoding="utf-8").split("\n")[0].split(" ")[0],
+                         "ext-t1-001")
+        for line in (kit / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
+            digest, rel = line.split("  ", 1)
+            self.assertEqual(keys.sha256_file(kit / rel), digest, rel)
+        readme = (kit / "README.md").read_text(encoding="utf-8")
+        self.assertIn(self.commit, readme)
+        self.assertIn("publish-packages.sh $D", readme)
+        self.assertIn("age-encryption.org/v1", readme)
         # the next wave is built the same way and leaves the first one out: here that is
         # every article there is, so there is nothing left to pack
         self.assertEqual(plan_wave.excluded([self.tmp / "wave" / "wave.json"]), {11, 33})

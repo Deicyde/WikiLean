@@ -61,8 +61,10 @@ MODE = "extract"
 #: The rules every extraction package's gate runs under, and that its set is sealed under.
 SPAN_END_RULE = 3
 STATEMENT_CUT_RULE = 4
-#: How many articles one package holds by default: about an hour of a Pro or Max plan
-#: (batch 2's inventory took 15 to 20 minutes an article of 16,000 characters).
+#: How many articles one package holds at most by default; plan_wave.py also caps a
+#: package at 60,000 characters of layer. Measured on ffmain: four articles, 49,000
+#: characters, took 16 min 50 s and $4.60 at API prices ($0.09 per 1,000 characters), so a
+#: full package is usually under half an hour and about $5-6.
 DEFAULT_ARTICLES = 6
 #: The four prompts a planned root carries (``prompts.PROMPT_FILES``).
 PROMPTS = ("worker-system.md", "worker.md", "reviewer-system.md", "reviewer.md")

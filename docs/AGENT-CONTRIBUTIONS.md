@@ -350,8 +350,10 @@ a workdir on a filesystem that cannot lock files.
 
 Operator side: `publish_package.py --extract` plans and writes an extraction package's
 envelope, `--check` runs every offline check over any envelope, and
-`plan_wave.py` builds a wave of them with a kit that publishes it
-(`scripts/pipeline/contribute/`). Upload the package's transport envelope to
+`plan_wave.py` builds a wave of them, packed by size in the catalog's priority order, with
+a kit laid out for the operator's own publishing script (each `<run>.envelope.json` with
+its `<run>.register.json`, the body below; its README gives the exact sequence, and that
+script builds the Worker's own INSERT, write brake included) (`scripts/pipeline/contribute/`). Upload the package's transport envelope to
 `packages/v1/<sha256>.json` in the contributor bucket, then publish it with the
 pipeline bearer: `POST /api/packages` with `run_id`, `envelope_sha256`, `bytes`,
 `bundle_sha256` (a live bundle of the same universe), `universe_sha256`,
@@ -364,7 +366,18 @@ set against the package it was cut from. A package is published once
 and never replaced. `POST /api/packages/<run>/state {"state": "open"|"done"|"retired"}`
 moves it and ends any live claim on it, so re-opening an open package frees it
 from a claimant who stopped, and re-opening a `done` one hands it out again. `GET /api/packages/<run>/claims` lists its claims
-with their linked receipts. Close new claims with
+with their linked receipts, `gave_up` (how many claims were released that way) and
+`attention`, set once two have been: a package no claimant gets through goes back to
+`open` each time, so look at it, and retire it or plan its articles again. The Worker
+also logs `package-given-up` then. Across every package, in D1:
+`SELECT run_id, COUNT(*) AS gave_up FROM contrib_claims WHERE end_reason='gave_up' GROUP BY run_id HAVING COUNT(*) >= 2`.
+
+A receipt counts for a package only when intake accepted it **for that package**: its
+verdict's `submission.campaign` is the package's own campaign (`run:<run>` for an
+extraction package). A link refuses an accepted receipt of another campaign
+(`wrong_package`, 409; one still queued is linked), `done` needs a linked receipt that is
+not accepted for another package, and only an accepted receipt of its own campaign
+closes the package. Close new claims with
 `UPDATE site_settings SET value='closed' WHERE key='claims'`.
 
 ## Proposing a change to a human annotation (annotation plane, retired for agents)

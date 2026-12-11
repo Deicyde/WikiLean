@@ -10,26 +10,39 @@ The coordinator's tool for ``extract.py``'s packages, a wave at a time:
    before Mid before Low, then FA before A, GA, B, C, Start and Stub, then the
    catalog's own order. Biographies, missing articles and pages a flag marks as no
    concept article are left out, and so is every page ``--exclude`` names (a file of
-   page ids or source ids, one a line, or an earlier wave's ``wave.json``). Each
-   article is cut at the revision the sourceset pins for it (``Manifest.preferred``).
+   page ids or source ids, one a line, or an earlier wave's ``wave.json``): the
+   earlier batches, earlier waves, and the reviewed list of WikiProject Mathematics
+   pages that are not mathematics proper (prizes, organisations, contests, journals,
+   software, engineering, culture, the articles on single integers), kept with the
+   wave's inputs as ``exclude-nonmath.txt``. Each article is cut at the revision the
+   sourceset pins for it (``Manifest.preferred``).
 2. **Fetch and render** what the sourceset does not hold yet, through
    ``fetch_sources.py --execute`` — the one command of this pipeline that may fetch,
    with its own pace and retries — in batches, and only with ``--fetch``.
-3. **Pack** in priority order: at most ``--articles`` articles (6) and
-   ``--max-package-text`` characters of reading copy (60,000, about an hour of a Pro or
-   Max plan at batch 2's pace) a package; an article longer than
-   ``--max-article-text`` (45,000) is deferred to a wave planned for it, and listed.
+3. **Pack** by size, in priority order: at most ``--articles`` articles (6) and
+   ``--max-package-text`` characters (60,000) a package, an article measured as the gate
+   measures it, in characters of its ``layer.txt`` (``layer_chars``: every span the gate
+   checks is an offset into it). Measured on ffmain, a package of 49,000 characters
+   took 16 min 50 s and $4.60 at API prices, so a full one is usually under half an
+   hour. An article longer than ``--max-article-text`` (60,000) is deferred to a wave
+   planned for it, and listed.
 4. **Build and check** each package (``publish_package.publish_extract`` and
    ``check_envelope``: every offline check, the contributor's free first step included).
-5. **The kit** (``<out>/publish-kit/``): the envelopes, the bundle's MANIFEST.json, the
-   SQL that publishes them, what the rows must read afterwards and ``publish.sh``, which
-   the operator runs from a WikiLean checkout on their own machine. Nothing here
-   publishes anything.
+5. **The kit** (``<out>/publish-kit/``): what the operator's own publishing script takes
+   as it is, ``packages/<run>.envelope.json`` and ``packages/<run>.register.json`` (the
+   body ``POST /api/packages`` reads, from which that script builds the Worker's own
+   INSERT, write brake included), with ``envelopes.tsv``, ``expected.json`` (what each
+   row must read once published), ``SHA256SUMS``, the bundle's MANIFEST.json and a
+   README giving the exact sequence. Nothing here uploads or publishes anything.
+6. **The record** (``<out>/wave.json``): the packages and their articles, the deferred
+   and the left-out articles in full, and the argv and the sha256 of every input, so the
+   wave can be built again from it.
 
     python3 scripts/pipeline/contribute/plan_wave.py --wave w1 --out <dir> \\
         --sourceset <dir> --universe <file> --bundle-dir <dir> \\
         --producer-commit <40 hex> --created <ISO 8601 Z> [--exclude <file> ...] \\
-        [--packages 20] [--articles 6] [--fetch]
+        [--packages 20] [--articles 6] [--max-package-text 60000] \
+        [--max-article-text 60000] [--fetch]
 
 Exit codes: 0 built (or, without --fetch, nothing left to fetch), 2 refused, 3 failed.
 """
@@ -145,9 +158,10 @@ def candidates(catalog: list[dict], manifest, skip: set[int]) -> tuple[list[dict
     return picked, dropped
 
 
-def text_bytes(sourceset_dir: Path, source_id: str) -> int | None:
-    path = Path(sourceset_dir) / "sources" / source_id / "text.txt"
-    return path.stat().st_size if path.is_file() else None
+def layer_chars(sourceset_dir: Path, source_id: str) -> int | None:
+    """An article's size as the gate sees it: the characters (not bytes) of its layer.txt."""
+    path = Path(sourceset_dir) / "sources" / source_id / "layer.txt"
+    return len(path.read_text(encoding="utf-8")) if path.is_file() else None
 
 
 def _fetch_call(sourceset_dir: Path, source_ids: list[str]) -> subprocess.CompletedProcess:
@@ -186,7 +200,8 @@ def pack(articles: list[dict], *, packages: int, per_package: int, max_package_t
     """``(packages, deferred, full)``: articles packed in priority order, none reordered.
 
     A package closes when the next article would take it past ``per_package`` articles
-    or ``max_package_text`` characters; an article over ``max_article_text`` is deferred.
+    or ``max_package_text`` characters (``layer_chars``); an article over
+    ``max_article_text`` is deferred.
     ``full`` is whether ``packages`` packages were closed with articles still to spare,
     so that more articles would change nothing.
     """
@@ -194,13 +209,13 @@ def pack(articles: list[dict], *, packages: int, per_package: int, max_package_t
     deferred: list[dict] = []
     current: list[dict] = []
     for article in articles:
-        size = article["text_bytes"]
+        size = article["layer_chars"]
         if size > max_article_text:
-            deferred.append({**article, "reason": f"{size} characters of reading copy, over "
+            deferred.append({**article, "reason": f"{size} characters of layer, over "
                                                   f"{max_article_text} for one round"})
             continue
         if current and (len(current) >= per_package
-                        or sum(a["text_bytes"] for a in current) + size > max_package_text):
+                        or sum(a["layer_chars"] for a in current) + size > max_package_text):
             out.append(current)
             current = []
             if len(out) >= packages:
@@ -215,188 +230,118 @@ def run_id(wave: str, number: int) -> str:
     return f"ext-{wave}-{number:03d}"
 
 
-PUBLISH_SH = r"""#!/usr/bin/env bash
-# Publish wave {wave}'s {count} extraction packages. Run it from the top of a WikiLean
-# checkout on the operator's machine, never from the machine that built them:
-#
-#   bash <this kit>/publish.sh --account-id <32 hex> [--credentials-file <0600 file>] \
-#        [--backups wiki/backups] [--execute]
-#
-# Without --execute it checks everything and changes nothing. With it, in order:
-#  1. a D1 backup younger than an hour is required (wiki/scripts/backup-d1.sh writes one);
-#  2. every envelope is checked offline by this checkout (publish_package.py --check:
-#     the bucket's reader, the contributor's, the Worker's registration rules, the gate
-#     code held to its producer commit on origin/main, the contributor's free first step);
-#  3. each envelope is uploaded to wikilean-contrib (upload_contrib.py package, which reads
-#     the object back by size and ETag) and read back once more by a dry run;
-#  4. publish.sql INSERTs the packages, each only while its bundle is live (wrangler d1);
-#  5. the rows are read back and held to expected.json.
-# The claims lever is not touched: new claims start only once it is open.
-set -euo pipefail
-KIT="$(cd "$(dirname "${{BASH_SOURCE[0]}}")" && pwd)"
-ACCOUNT="" CREDS=() BACKUPS="wiki/backups" EXECUTE=0
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --account-id) ACCOUNT="$2"; shift 2 ;;
-    --credentials-file) CREDS=(--credentials-file "$2"); shift 2 ;;
-    --backups) BACKUPS="$2"; shift 2 ;;
-    --execute) EXECUTE=1; shift ;;
-    *) echo "unknown argument $1" >&2; exit 2 ;;
-  esac
-done
-[[ "$ACCOUNT" =~ ^[0-9a-f]{{32}}$ ]] || {{ echo "--account-id <32 hex> is required" >&2; exit 2; }}
-[ -f scripts/pipeline/contribute/publish_package.py ] && [ -d wiki ] || {{
-  echo "run this from the top of a WikiLean checkout" >&2; exit 2; }}
-grep -q -- '--check' scripts/pipeline/contribute/publish_package.py || {{
-  echo "this checkout predates extraction packages: pull main first" >&2; exit 2; }}
-git fetch -q origin main || echo "warning: git fetch failed; checking against the last fetch"
-
-echo "== 1. a D1 backup younger than an hour"
-newest=$(ls -t "$BACKUPS"/wikilean-*.sql.age 2>/dev/null | head -1 || true)
-[ -n "$newest" ] || {{ echo "no backup in $BACKUPS: cd wiki && npm run backup:d1" >&2; exit 2; }}
-age=$(( $(date +%s) - $(python3 -c 'import os,sys; print(int(os.path.getmtime(sys.argv[1])))' "$newest") ))
-[ "$age" -lt 3600 ] || {{ echo "the newest backup, $newest, is ${{age}}s old: back up first" >&2; exit 2; }}
-echo "   $newest (${{age}}s old)"
-
-echo "== 2. every envelope, offline"
-while read -r run sha bytes; do
-  env="$KIT/envelopes/$run.json"
-  got=$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$env")
-  [ "$got" = "$sha" ] || {{ echo "$env is not the envelope the kit names" >&2; exit 2; }}
-  python3 scripts/pipeline/contribute/publish_package.py --check "$env" --bundle-dir "$KIT/bundle" >/dev/null || {{
-    echo "$run: publish_package.py --check refused it (run it by hand to read why)" >&2; exit 2; }}
-  echo "   $run ok"
-done < "$KIT/envelopes.tsv"
-
-if [ "$EXECUTE" != 1 ]; then echo "== checks passed; nothing was uploaded or inserted (add --execute)"; exit 0; fi
-
-echo "== 3. upload, with read-back"
-while read -r run sha bytes; do
-  python3 scripts/articles/upload_contrib.py package "$KIT/envelopes/$run.json" --bucket wikilean-contrib \
-    --account-id "$ACCOUNT" "${{CREDS[@]}}" --execute
-  python3 scripts/articles/upload_contrib.py package "$KIT/envelopes/$run.json" --bucket wikilean-contrib \
-    --account-id "$ACCOUNT" "${{CREDS[@]}}" | grep -q "already holds" || {{
-    echo "$run: the bucket does not read back the bytes just uploaded" >&2; exit 1; }}
-done < "$KIT/envelopes.tsv"
-
-echo "== 4. the rows"
-(cd wiki && npx wrangler d1 execute wikilean --remote --file="$KIT/publish.sql")
-
-echo "== 5. the rows read back"
-(cd wiki && npx wrangler d1 execute wikilean --remote --json --command \
-  "SELECT run_id, envelope_sha256, bytes, bundle_sha256, universe_sha256, index_sha256, campaign, mode, tasks, sources, max_cost, state FROM contrib_packages WHERE run_id LIKE 'ext-{wave}-%' ORDER BY run_id") \
-  > "$KIT/rows.json"
-python3 - "$KIT/rows.json" "$KIT/expected.json" <<'PY'
-import json, sys
-answer = json.load(open(sys.argv[1]))
-rows = answer[0]["results"] if isinstance(answer, list) else answer["results"]
-expected = json.load(open(sys.argv[2]))
-got = {{row["run_id"]: row for row in rows}}
-bad = [run for run, want in expected.items()
-       if {{k: got.get(run, {{}}).get(k) for k in want}} != want]
-if bad:
-    sys.exit("rows that do not read as expected: " + ", ".join(bad))
-print(f"   {{len(expected)}} package(s) published and open")
-PY
-"""
-
-
 def kit(out: Path, wave: str, built: list[dict], bundle_dir: Path) -> Path:
-    """Write ``<out>/publish-kit/``: envelopes, bundle manifest, SQL, expectations, script."""
+    """Write ``<out>/publish-kit/``, laid out for the operator's publish-packages.sh."""
     target = Path(out) / "publish-kit"
     if target.exists():
         shutil.rmtree(target)
-    (target / "envelopes").mkdir(parents=True)
+    (target / "packages").mkdir(parents=True)
     (target / "bundle").mkdir()
     shutil.copyfile(Path(bundle_dir) / "MANIFEST.json", target / "bundle" / "MANIFEST.json")
-    rows, sql, expected = [], [], {}
+    rows, expected = [], {}
     for item in built:
         body = item["registration"]
-        shutil.copyfile(item["envelope"], target / "envelopes" / f"{body['run_id']}.json")
-        rows.append(f"{body['run_id']}\t{body['envelope_sha256']}\t{body['bytes']}\n")
-        expected[body["run_id"]] = {**{key: body[key] for key in (
+        run = body["run_id"]
+        shutil.copyfile(item["envelope"], target / "packages" / f"{run}.envelope.json")
+        (target / "packages" / f"{run}.register.json").write_text(
+            json.dumps(body, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        rows.append(f"{run} {body['envelope_sha256']} {body['bytes']}\n")
+        expected[run] = {**{key: body[key] for key in (
             "envelope_sha256", "bytes", "bundle_sha256", "universe_sha256", "index_sha256",
             "campaign", "mode", "tasks", "sources", "max_cost")}, "state": "open"}
-        cost = "NULL" if body["max_cost"] is None else repr(float(body["max_cost"]))
-        sql.append(
-            "INSERT INTO contrib_packages (run_id,envelope_sha256,bytes,bundle_sha256,universe_sha256,"
-            "index_sha256,campaign,mode,tasks,sources,max_cost,state,published_at,updated_at) "
-            f"SELECT '{body['run_id']}','{body['envelope_sha256']}',{body['bytes']},"
-            f"'{body['bundle_sha256']}','{body['universe_sha256']}',NULL,'{body['campaign']}',"
-            f"'{body['mode']}',{body['tasks']},{body['sources']},{cost},'open',"
-            "CAST(strftime('%s','now') AS INTEGER)*1000,CAST(strftime('%s','now') AS INTEGER)*1000 "
-            "WHERE EXISTS (SELECT 1 FROM index_bundles WHERE "
-            f"manifest_sha256='{body['bundle_sha256']}' AND state='live' AND "
-            f"universe_sha256='{body['universe_sha256']}') ON CONFLICT DO NOTHING;\n")
-    (target / "envelopes.tsv").write_text("".join(rows).replace("\t", " "), encoding="utf-8")
-    (target / "publish.sql").write_text(
-        f"-- wave {wave}: {len(built)} extraction package(s). Published once, never replaced: a\n"
-        "-- run id already published is left as it is (ON CONFLICT DO NOTHING), and a package\n"
-        "-- is inserted only while the index bundle it names is live, as POST /api/packages\n"
-        "-- checks (wiki/src/claims.ts). Run by publish.sh after its uploads.\n" + "".join(sql),
-        encoding="utf-8")
+    (target / "envelopes.tsv").write_text("".join(rows), encoding="utf-8")
     (target / "expected.json").write_text(json.dumps(expected, indent=1, sort_keys=True) + "\n",
                                           encoding="utf-8")
-    script = target / "publish.sh"
-    script.write_text(PUBLISH_SH.format(wave=wave, count=len(built)), encoding="utf-8")
-    script.chmod(0o755)
+    first = built[0]["registration"]
     (target / "README.md").write_text(KIT_README.format(
-        wave=wave, count=len(built), bundle=built[0]["registration"]["bundle_sha256"],
-        universe=built[0]["registration"]["universe_sha256"],
-        runs=", ".join(item["run_id"] for item in built[:3]) + (", …" if len(built) > 3 else ""),
-        commit=built[0]["commit"]), encoding="utf-8")
+        wave=wave, count=len(built), bundle=first["bundle_sha256"],
+        universe=first["universe_sha256"], commit=built[0]["commit"],
+        first=built[0]["run_id"], last=built[-1]["run_id"]), encoding="utf-8")
+    sums = sorted(p for p in target.rglob("*") if p.is_file())
+    (target / "SHA256SUMS").write_text("".join(
+        f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(target).as_posix()}\n"
+        for p in sums), encoding="utf-8")
     return target
 
 
-KIT_README = """# Publish kit: wave {wave}, {count} extraction package(s)
+KIT_README = """# Publish kit: wave {wave}, {count} extraction package(s), {first} to {last}
 
 Built by `scripts/pipeline/contribute/plan_wave.py`. Nothing here has been uploaded or
-published. Run it from the top of a WikiLean checkout **on the operator's machine**:
-
-```sh
-bash <this kit>/publish.sh --account-id <32 hex>             # every check, changes nothing
-bash <this kit>/publish.sh --account-id <32 hex> --execute   # back-up check, upload, rows
-```
-
-Before `--execute`:
-
-- the checkout is on a `main` that has extraction packages (`publish_package.py
-  --check`), and its `origin/main` holds the packages' producer commit `{commit}`;
-- the intake validators all run a pin that has `scripts/articles/verify_statements.py`
-  (docs/INTAKE.md, "Validator operations"): an older one rejects a statement set;
-- a D1 backup younger than an hour is in `wiki/backups/` (`cd wiki && npm run backup:d1`);
-- the contributor bucket's R2 credentials are in `WIKILEAN_CONTRIB_R2_ACCESS_KEY_ID` and
-  `WIKILEAN_CONTRIB_R2_SECRET_ACCESS_KEY` or a 0600 `--credentials-file`, and wrangler is
-  logged in to the account that holds the `wikilean` D1 database.
-
-What `--execute` does, in order: refuses without that backup; checks every envelope
-offline (`publish_package.py --check`, which also holds the gate code to its commit and
-runs a contributor's free first step); uploads each envelope to `wikilean-contrib` at
-`packages/v1/<sha256>.json` (`upload_contrib.py package`, which reads the object back by
-size and ETag) and reads it back once more; runs `publish.sql` (one INSERT a package,
-each only while index bundle `{bundle}` of universe `{universe}` is live, and never over
-a run id already published); and reads the rows back against `expected.json`.
-
-It does not open the `claims` lever. Packages ({runs}) are handed out oldest first, then
-by run id, so the wave goes out in priority order once claims are open.
+published, and nothing in it runs anything. It is laid out for the operator's own
+`publish-packages.sh` (`~/wikilean-operator/contrib-packages-2026-12-09/`), the flow that
+published batch 2: wrangler's OAuth login uploads each envelope to `wikilean-contrib`,
+reads it back by sha256, and inserts the row with `register-sql.mjs`, which builds the
+Worker's own `POST /api/packages` INSERT, **site write brake included**, so no R2 token is
+needed and a locked site inserts nothing.
 
 | file | what |
 |---|---|
-| `envelopes/` | the envelopes, named by run id; `envelopes.tsv` gives each one's sha256 and size |
-| `bundle/MANIFEST.json` | the live bundle the packages name (never downloaded by a contributor) |
-| `publish.sql` | the INSERTs |
-| `expected.json` | what each row must read once published |
-| `publish.sh` | the steps above |
+| `packages/<run>.envelope.json` | each envelope; `envelopes.tsv` gives its sha256 and size |
+| `packages/<run>.register.json` | the body `POST /api/packages` reads for it (`publish_package.py --register` prints the same) |
+| `expected.json` | what each `contrib_packages` row must read once published |
+| `bundle/MANIFEST.json` | the live bundle the packages name, `{bundle}` (never downloaded by a contributor) |
+| `SHA256SUMS` | every file above |
+
+Publish only after the Worker release that carries the extraction-package code (a claim
+naming `"mode":"extract"` is not answered 422) and once every intake validator runs a pin
+that has `scripts/articles/verify_statements.py` (docs/INTAKE.md, "Validator operations").
+The packages' producer commit is `{commit}`.
+
+## The sequence, on the operator's Mac
+
+```sh
+# 0. a checkout of main at (or after) the merged code, and the kit, verified
+cd <WikiLean checkout> && git checkout main && git pull --ff-only
+export PATH="$HOME/wikilean-operator/tools/node-v22.23.4-darwin-arm64/bin:/opt/homebrew/bin:/usr/bin:/bin" WRANGLER_SEND_METRICS=false
+(cd wiki && npm ci && node_modules/.bin/wrangler whoami)
+K=~/wikilean-operator/{wave}-kit
+rsync -a <build host>:<wave dir>/publish-kit/ $K/
+(cd $K && shasum -a 256 -c SHA256SUMS)                         # every line OK
+# 1. preconditions (each must read as the comment says)
+W=wiki/node_modules/.bin/wrangler
+(cd wiki && $W d1 execute wikilean --remote --json --command "SELECT value FROM site_settings WHERE key='site_write_mode'")   # open (or no row)
+(cd wiki && $W d1 execute wikilean --remote --json --command "SELECT state,universe_sha256 FROM index_bundles WHERE manifest_sha256='{bundle}'")   # live, {universe}
+(cd wiki && $W d1 execute wikilean --remote --json --command "SELECT run_id FROM contrib_packages WHERE run_id LIKE 'ext-{wave}-%'")   # none
+# 2. offline checks of every envelope with this checkout
+while read run sha bytes; do python3 scripts/pipeline/contribute/publish_package.py --check $K/packages/$run.envelope.json --bundle-dir $K/bundle || break; done < $K/envelopes.tsv
+# 3. the envelopes as publish-packages.sh reads them: <run>.envelope.json + <run>.register.json
+D=~/wikilean-operator/{wave}-publish; mkdir -p $D && cp $K/packages/*.json $D/
+shasum -a 256 ~/wikilean-operator/contrib-golive-2026-12-08/bundle-u1b/MANIFEST.json $K/bundle/MANIFEST.json   # both {bundle}
+# 4. a fresh D1 backup, checked, then publish
+(cd wiki && bash scripts/backup-d1.sh ~/wikilean-operator/backups)
+B=$(ls -t ~/wikilean-operator/backups/wikilean-*.sql.age | head -1); echo "$B"   # its name's stamp is the last few minutes
+test -s "$B" && [ "$(head -c 21 "$B")" = "age-encryption.org/v1" ] && echo "backup ok"
+bash ~/wikilean-operator/contrib-packages-2026-12-09/publish-packages.sh $D
+# 5. read back all {count}, against expected.json
+(cd wiki && $W d1 execute wikilean --remote --json --command "SELECT run_id,envelope_sha256,bytes,bundle_sha256,universe_sha256,index_sha256,campaign,mode,tasks,sources,max_cost,state FROM contrib_packages WHERE run_id LIKE 'ext-{wave}-%' ORDER BY run_id") > $D/rows.json
+python3 - $D/rows.json $K/expected.json <<'PY'
+import json, sys
+answer = json.load(open(sys.argv[1]))
+rows = {{row["run_id"]: row for row in (answer[0] if isinstance(answer, list) else answer)["results"]}}
+expected = json.load(open(sys.argv[2]))
+bad = [run for run, want in expected.items() if {{k: rows.get(run, {{}}).get(k) for k in want}} != want]
+print("rows that do not read as expected: " + ", ".join(bad) if bad else f"{{len(expected)}} package(s) published and open")
+PY
+```
+
+`publish-packages.sh` refuses without a backup under an hour old, skips a run already
+registered, refuses an R2 key that holds other bytes, and logs to `$D/publish-packages.log`.
+It does not open the `claims` lever. Packages are handed out oldest first, then by run id,
+so the wave goes out in priority order once claims are open.
 """
 
 
 def build(*, wave: str, out: Path, sourceset_dir: Path, universe: Path, bundle_dir: Path,
           producer_commit: str, created: str, catalog: Path = CATALOG,
           exclude: list[Path] | None = None, packages: int = 20, per_package: int = 6,
-          max_package_text: int = 60_000, max_article_text: int = 45_000,
+          max_package_text: int = 60_000, max_article_text: int = 60_000,
           max_cost: float | None = 40.0, do_fetch: bool = False,
-          checkout: Path | None = None, log=print) -> dict:
-    """Plan, fetch (with ``do_fetch``), pack, build, check, and write the kit; ``wave.json``."""
+          checkout: Path | None = None, argv: list[str] | None = None, log=print) -> dict:
+    """Plan, fetch (with ``do_fetch``), pack, build, check, and write the kit; ``wave.json``.
+
+    ``argv`` is the command line the wave was built with, recorded in ``wave.json`` with
+    the sha256 of every input it read.
+    """
     import publish_package  # noqa: PLC0415
 
     if not package_mod.SEGMENT.fullmatch(wave) or "-" in wave:
@@ -414,10 +359,10 @@ def build(*, wave: str, out: Path, sourceset_dir: Path, universe: Path, bundle_d
         ordered = [a for a in ordered if a["source_id"] not in unfetched]
         sized = []
         for article in ordered:
-            size = text_bytes(sourceset_dir, article["source_id"])
+            size = layer_chars(sourceset_dir, article["source_id"])
             if size is None:
                 break
-            sized.append({**article, "text_bytes": size})
+            sized.append({**article, "layer_chars": size})
         chosen, deferred, full = pack(sized, packages=packages, per_package=per_package,
                                       max_package_text=max_package_text,
                                       max_article_text=max_article_text)
@@ -453,13 +398,24 @@ def build(*, wave: str, out: Path, sourceset_dir: Path, universe: Path, bundle_d
         built.append({"run_id": run, "envelope": str(envelope), "commit": producer_commit,
                       "registration": publish_package.registration(data),
                       "articles": group,
-                      "text_bytes": sum(a["text_bytes"] for a in group),
+                      "layer_chars": sum(a["layer_chars"] for a in group),
                       "sourceset": manifest_out["seal"]["statement_set"]["sourceset"]})
-        log(f"  {run}: {len(group)} article(s), {built[-1]['text_bytes']} characters, "
+        log(f"  {run}: {len(group)} article(s), {built[-1]['layer_chars']} characters, "
             f"{len(data)} bytes, sha256 {hashlib.sha256(data).hexdigest()[:12]} — checked")
     kit_dir = kit(out, wave, built, bundle_dir)
+    def sha_of(path: Path) -> str:
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
     record = {"schema": WAVE_SCHEMA, "wave": wave, "created": created,
               "producer_commit": producer_commit, "sourceset": pin,
+              "argv": list(argv) if argv is not None else None,
+              "inputs": {"catalog": {"path": str(catalog), "sha256": sha_of(catalog)},
+                         "exclude": [{"path": str(path), "sha256": sha_of(path)}
+                                     for path in exclude or []],
+                         "universe": {"path": str(universe), "sha256": sha_of(universe)},
+                         "bundle_manifest": {"path": str(Path(bundle_dir) / "MANIFEST.json"),
+                                             "sha256": sha_of(Path(bundle_dir) / "MANIFEST.json")},
+                         "sourceset": pin},
               "bundle_sha256": built[0]["registration"]["bundle_sha256"],
               "universe_sha256": built[0]["registration"]["universe_sha256"],
               "rules": {"articles": per_package, "max_package_text": max_package_text,
@@ -467,20 +423,20 @@ def build(*, wave: str, out: Path, sourceset_dir: Path, universe: Path, bundle_d
               "packages": [{"run_id": item["run_id"], "envelope_sha256":
                             item["registration"]["envelope_sha256"],
                             "bytes": item["registration"]["bytes"],
-                            "text_bytes": item["text_bytes"], "articles": item["articles"]}
+                            "layer_chars": item["layer_chars"], "articles": item["articles"]}
                            for item in built],
               "deferred": deferred,
               "unfetched": [{"source_id": source, "reason": why}
                             for source, why in sorted(unfetched.items())],
-              "left_out": [row for row in dropped if row["reason"] != "excluded"][:200]}
+              "left_out": [row for row in dropped if row["reason"] != "excluded"]}
     (out / "wave.json").write_text(json.dumps(record, indent=1, sort_keys=True) + "\n",
                                    encoding="utf-8")
     with (out / "articles.tsv").open("w", encoding="utf-8") as handle:
-        handle.write("package\tsource_id\ttitle\tclass\timportance\ttier\ttext_bytes\n")
+        handle.write("package\tsource_id\ttitle\tclass\timportance\ttier\tlayer_chars\n")
         for item in built:
             for a in item["articles"]:
                 handle.write(f"{item['run_id']}\t{a['source_id']}\t{a['title']}\t{a['class']}\t"
-                             f"{a['importance']}\t{a['tier']}\t{a['text_bytes']}\n")
+                             f"{a['importance']}\t{a['tier']}\t{a['layer_chars']}\n")
     log(f"wave {wave}: {len(built)} package(s), "
         f"{sum(len(i['articles']) for i in built)} article(s); kit in {kit_dir}")
     return record
@@ -505,8 +461,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--packages", type=int, default=20)
     parser.add_argument("--articles", type=int, default=extract_mod.DEFAULT_ARTICLES,
                         help="at most this many articles a package (K)")
-    parser.add_argument("--max-package-text", type=int, default=60_000)
-    parser.add_argument("--max-article-text", type=int, default=45_000)
+    parser.add_argument("--max-package-text", type=int, default=60_000,
+                        help="at most this many characters of layer a package")
+    parser.add_argument("--max-article-text", type=int, default=60_000,
+                        help="an article with more characters of layer than this is deferred")
     parser.add_argument("--max-cost", type=float, default=40.0)
     parser.add_argument("--fetch", action="store_true",
                         help="fetch and render what the sourceset lacks (fetch_sources.py --execute)")
@@ -517,7 +475,8 @@ def main(argv: list[str] | None = None) -> int:
               created=args.created, catalog=args.catalog, exclude=args.exclude,
               packages=args.packages, per_package=args.articles,
               max_package_text=args.max_package_text, max_article_text=args.max_article_text,
-              max_cost=args.max_cost, do_fetch=args.fetch)
+              max_cost=args.max_cost, do_fetch=args.fetch,
+              argv=sys.argv[1:] if argv is None else list(argv))
     except (WaveProblem, extract_mod.ExtractProblem, package_mod.PackageProblem) as exc:
         print(str(exc), file=sys.stderr)
         return 2

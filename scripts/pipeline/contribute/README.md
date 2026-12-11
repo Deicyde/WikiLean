@@ -13,7 +13,9 @@ tally, the export and the store are unchanged.
 
 Since the maintainer's ruling of 2026-12-10 the first work a contributor gets is the
 **cut** (stage 9b): an **extraction package** (`extract.py`, `mode: "extract"`) is one
-planned inventory run of a few articles (six by default, `plan_wave.py --articles`),
+planned inventory run of one to six articles and at most 60,000 characters of layer
+(`plan_wave.py --articles`, `--max-package-text`; an article over `--max-article-text`,
+60,000, waits for a wave planned for it),
 shipped with each article's fetched bytes, its prompts rendered for a run that stages no
 candidates and no search corpus, and its gate at statement-cut rule 4 (the sentence
 check). It carries no index and no inventory, and its contributor downloads no bundle.
@@ -27,7 +29,9 @@ python3 scripts/pipeline/contribute/publish_package.py --extract --run-id ext-w1
 python3 scripts/pipeline/contribute/publish_package.py --check <envelope> --bundle-dir <dir>
 python3 scripts/pipeline/contribute/plan_wave.py --wave w1 --out <dir> --sourceset <dir> \
     --universe <file> --bundle-dir <dir> --producer-commit <40 hex> --created <ISO Z> \
-    --exclude <file> [--fetch]
+    --exclude <file> --exclude <wave inputs>/exclude-nonmath.txt [--fetch]
+# then the store-build step's input, once packages are done (docs/INTAKE.md):
+python3 scripts/articles/collect_statement_sets.py --base-url <site> --wave <wave.json> --out <dir>
 
 # the contributor (or the `wikilean` CLI's extract unit, which runs exactly this)
 python3 scripts/pipeline/contribute/run_package.py --claims --workdir <dir> \
