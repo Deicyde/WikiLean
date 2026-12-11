@@ -67,10 +67,13 @@ main() {
       *) say "Add $uv_dir to your PATH too, so wikilean can find uv in a new terminal." ;;
     esac
   fi
+  added=no
   if [ "$on_path" = no ]; then
     # With your own PATH, so uv sees the directory is missing and adds it.
     if PATH="$original_path" "$uv" tool update-shell; then
-      say "uv added $bin to your PATH in the startup file(s) named above. Open a new terminal before you run wikilean there."
+      # the new terminal is said once, last, where it is seen
+      say "uv added $bin to your PATH in the startup file(s) named above."
+      added=yes
     else
       say "Add $bin to your PATH (in your shell's startup file), then open a new terminal, to run wikilean there."
     fi
@@ -81,13 +84,13 @@ main() {
   if (: < /dev/tty) 2> /dev/null; then
     status=0
     "$bin/wikilean" start < /dev/tty || status=$?
-    if [ "$on_path" = no ]; then
+    if [ "$added" = yes ]; then
       say ""
       say "Open a new terminal before you run wikilean there: uv has only just put it on your PATH."
     fi
     exit "$status"
   fi
-  if [ "$on_path" = no ]; then
+  if [ "$added" = yes ]; then
     say "Installed. Open a new terminal, run \`wikilean start\` to set it up, then contribute with: wikilean work --loop"
   else
     say "Installed. In a terminal, run \`wikilean start\` to set it up, then contribute with: wikilean work --loop"
