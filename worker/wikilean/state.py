@@ -12,9 +12,10 @@ Three things live here that the journal cannot answer:
   not the agreed JSON). After MAX_MODEL_FAILURES it is set aside like a judged
   passage, for the same reason.
 
-Two small things besides: a kind of work held until a moment (``extract`` after the
-site's daily claim cap), and an answer given once (``pipeline_offer``), so neither is
-tried or asked again every round.
+Three small things besides: a kind of work held until a moment, and why (``extract``
+after the site's daily claim cap, or a cut that failed); the extraction packages this
+machine gave up, so it does not claim one again and pay for its cut again; and an answer
+given once (``pipeline_offer``). None of them is tried or asked again every round.
 
 The index cache is here too: the shards change when a build is published, not
 between rounds, and re-reading them every round would spend the plane's
@@ -35,6 +36,8 @@ MAX_SEEN = 5000
 INDEX_TTL = 60 * 60
 # A passage that got no usable answer this many times is set aside as if judged.
 MAX_MODEL_FAILURES = 2
+# A package this machine gave up is not claimed again for this long: a claim's own most.
+GAVE_UP_TTL = 7 * 24 * 60 * 60
 
 
 def state_path() -> Path:
@@ -125,18 +128,44 @@ def pause_until(value: float | None = None) -> float:
     return float(current) if isinstance(current, (int, float)) else 0.0
 
 
-def held_until(name: str, value: float | None = None) -> float:
+def held_until(name: str, value: float | None = None, *, why: str = "") -> float:
     """Read, or set, the moment one kind of work may be tried again (``extract`` after the
-    site's daily claim cap); 0 when it is not held."""
+    site's daily claim cap, or a cut that failed), with ``why`` (see :func:`held_why`); 0
+    when it is not held."""
     data = load()
     held = data.get("held_until") if isinstance(data.get("held_until"), dict) else {}
     if value is not None:
         held[name] = float(value)
         data["held_until"] = held
+        reasons = data.get("held_why") if isinstance(data.get("held_why"), dict) else {}
+        reasons[name] = why
+        data["held_why"] = reasons
         save(data)
         return float(value)
     current = held.get(name)
     return float(current) if isinstance(current, (int, float)) else 0.0
+
+
+def held_why(name: str) -> str:
+    """Why one kind of work is held, as :func:`held_until` was told ("" when not said)."""
+    reasons = load().get("held_why")
+    current = reasons.get(name) if isinstance(reasons, dict) else None
+    return current if isinstance(current, str) else ""
+
+
+def gave_up(run_id: str | None = None, *, now: float | None = None) -> set[str]:
+    """Record that this machine gave up the package ``run_id``, if given; return the packages
+    it gave up within GAVE_UP_TTL."""
+    now = time.time() if now is None else now
+    data = load()
+    given = data.get("gave_up") if isinstance(data.get("gave_up"), dict) else {}
+    given = {key: when for key, when in given.items()
+             if isinstance(when, (int, float)) and now - when < GAVE_UP_TTL}
+    if run_id is not None:
+        given[run_id] = int(now)
+        data["gave_up"] = given
+        save(data)
+    return set(given)
 
 
 def note(name: str, value: str | None = None) -> str:

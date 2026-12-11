@@ -217,6 +217,25 @@ class CollectTests(fixtures.ClaimedCase):
         self.assertIn("refuses it again: content", summary["refused"][0]["reason"])
         self.assertFalse((self.out / "sets" / "ext-t-1.20261210T000000Z").exists())
 
+    def test_a_set_that_cannot_be_read_is_refused_and_the_rest_is_collected(self):
+        """A bad body (not an envelope, or a SEAL.json that is not JSON) refuses its own
+        package and names why; it no longer aborts the whole collection with exit 3."""
+        files = dict(self.files)
+        files["SEAL.json"] = b"{not json"
+        for run, body in (("ext-t-2", b"not an envelope"), ("ext-t-3", body_of(files))):
+            self.site.package(run, self.path.read_bytes())
+            self.site.claim(run, receipts=[self.site.receipt(body, f"run:{run}")])
+        self.site.claim("ext-t-1", receipts=[self.site.receipt(self.body, "run:ext-t-1")])
+        summary = self.collect(runs=("ext-t-2", "ext-t-3", "ext-t-1"))
+        self.assertEqual([r["run_id"] for r in summary["collected"]], ["ext-t-1"])
+        self.assertEqual([r["run_id"] for r in summary["refused"]], ["ext-t-2", "ext-t-3"])
+        for refused in summary["refused"]:
+            self.assertIn("cannot be read as a sealed set", refused["reason"])
+        with patch.dict("os.environ", {"PIPELINE_TOKEN": "t"}), redirect_stdout(io.StringIO()), \
+                patch("sys.stderr", io.StringIO()):
+            self.assertEqual(collect_mod.main(["--run", "ext-t-2", "--run", "ext-t-1",
+                                               "--out", str(self.tmp / "again")]), 2)
+
     def test_a_set_id_seen_twice_refuses_both(self):
         self.site.claim("ext-t-1", receipts=[self.site.receipt(self.body, "run:ext-t-1")])
         summary = self.collect(runs=("ext-t-1", "ext-t-1"))

@@ -2,7 +2,7 @@
 # Publish wave @WAVE@ (@COUNT@ extraction packages, @FIRST@ to @LAST@) from this kit, on the
 # operator's Mac. Written by scripts/pipeline/contribute/plan_wave.py; README.md says when.
 #
-#   bash publish-wave.sh --check-only <WikiLean checkout> <publish dir>   every check, no write
+#   bash publish-wave.sh --check-only <WikiLean checkout> <publish dir>   every check, nothing published
 #   bash publish-wave.sh <WikiLean checkout> <publish dir>                the checks, then publish
 #
 # It stops at the first step that fails, and says which. <publish dir> must not exist or be
@@ -10,6 +10,9 @@
 # published. The writes (only without --check-only) are a fresh D1 backup and the operator's
 # own publish-packages.sh, which uploads each envelope to R2, reads it back by sha256 and
 # inserts its row through register-sql.mjs (the Worker's INSERT, write brake included).
+# The claim pre-flight (step 6) creates no claim, with or without --check-only; like any
+# claim request it makes the claim route's housekeeping writes (it expires lapsed claims and
+# ends those whose agent lost access) before it answers.
 #
 # Needs: bash, python3, node, shasum, curl, git; age, with BACKUP_AGE_RECIPIENTS exported
 # (wiki/scripts/backup-d1.sh); wrangler logged in (`cd wiki && npm ci && npx wrangler login`);
@@ -67,7 +70,13 @@ recipients=${BACKUP_AGE_RECIPIENTS:-}
 [ -n "${WIKILEAN_AGENT_TOKEN:-}" ] || die "export WIKILEAN_AGENT_TOKEN (an agent token of yours) for the claim pre-flight"
 [ -f "$PUBLISH" ] || die "no $PUBLISH"
 [ -f "$OPS/contrib-golive-2026-12-08/register-sql.mjs" ] || die "no register-sql.mjs beside the reference bundle"
-(cd "$CHECKOUT/wiki" && "$W" whoami >/dev/null) || die "wrangler is not logged in (npx wrangler login)"
+# wrangler's own words, not only its exit: some versions exit 0 when logged out
+who=$(cd "$CHECKOUT/wiki" && "$W" whoami 2>&1) || die "wrangler is not logged in (npx wrangler login)"
+case "$who" in
+  *"not authenticated"*|*"not logged in"*|*"Not logged in"*) die "wrangler is not logged in (npx wrangler login)" ;;
+  *"logged in"*) ;;
+  *) die "wrangler whoami did not say it is logged in (npx wrangler login): $(echo "$who" | head -1)" ;;
+esac
 
 step "1. the kit: every file as SHA256SUMS lists it, and nothing else"
 (cd "$K" && shasum -a 256 -c SHA256SUMS >/dev/null) || die "a kit file is not as SHA256SUMS says: copy the kit again into a fresh directory"
@@ -84,7 +93,7 @@ git -C "$CHECKOUT" merge-base --is-ancestor "$COMMIT" HEAD || die "$CHECKOUT's m
 step "3. every envelope, checked offline by this checkout"
 while read -r run sha bytes; do
   [ "$(shasum -a 256 "$K/packages/$run.envelope.json" | cut -d' ' -f1)" = "$sha" ] || die "$run's envelope is not sha256 $sha"
-  (cd "$CHECKOUT" && "$PY" scripts/pipeline/contribute/publish_package.py --check "$K/packages/$run.envelope.json" --bundle-dir "$K/bundle" >/dev/null) \
+  (cd "$CHECKOUT" && "$PY" -B scripts/pipeline/contribute/publish_package.py --check "$K/packages/$run.envelope.json" --bundle-dir "$K/bundle" >/dev/null) \
     || die "$run does not pass publish_package.py --check"
 done < "$K/envelopes.tsv"
 [ "$(shasum -a 256 "$REFERENCE_MANIFEST" | cut -d' ' -f1)" = "$BUNDLE" ] || die "the reference script's bundle manifest is not $BUNDLE"
@@ -129,9 +138,11 @@ case "$status" in
 esac
 
 step "7. the publish directory: new or empty, then this kit's envelopes"
-if [ -e "$D" ] && [ -n "$(ls -A "$D")" ]; then die "$D is not empty: name a new directory"; fi
+if [ -e "$D" ] && [ -n "$(ls -A "$D")" ]; then
+  die "$D is not empty (it holds $(ls -A "$D" | head -3 | tr '\n' ' ')...): an earlier run copied this kit's envelopes there and then stopped, or another build's files are there; name a new directory, so only this kit's envelopes are published"
+fi
 if [ "$CHECK_ONLY" = 1 ]; then
-  echo "== check only: every check passed, and nothing was written (no backup, no upload, no row)"
+  echo "== check only: every check passed, and nothing was published (no backup, no upload, no package row, no claim; the pre-flight claim request made only the claim route's housekeeping writes)"
   exit 0
 fi
 mkdir -p "$D"

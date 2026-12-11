@@ -73,8 +73,10 @@ class FakeExtractPackage(FakeRunPackage):
             attempts = self.workdir / "root" / "attempts"
             attempts.mkdir(parents=True, exist_ok=True)
             ok = answer.returncode == 0
+            # a call that failed is an attempt marked is_error, as the runner records it
+            tried = {"is_error": True} if not (self.spend or self.limit) else {}
             (attempts / "inv-enwiki-1-2.json").write_text(json.dumps(
-                {"task_id": "inv-enwiki-1-2", "attempts": [{}, {}] if not ok else [{}],
+                {"task_id": "inv-enwiki-1-2", "attempts": [tried, tried] if not ok else [{}],
                  "gate": {"ok": ok}}), encoding="utf-8")
         return answer
 
@@ -290,7 +292,9 @@ class ExtractRoundTest(ExtractCase):
         fake = FakeExtractPackage(fail={"run": 3}, spend=False)
         outcome = self.round(fake)
         self.assertEqual(outcome.code, EX_FAILED)
-        self.assertIn("the cut stopped before any model call cost anything", outcome.summary)
+        # F3: Claude Code's own reason, from the first failed envelope
+        self.assertIn("Claude Code could not make a call (ProcessError: not logged in)",
+                      outcome.summary)
         self.assertIn("so nothing was spent, and loc-7 went back for someone else to take",
                       outcome.summary)
         self.assertNotIn("paid", outcome.summary)
@@ -346,7 +350,10 @@ class ExtractRoundTest(ExtractCase):
         self.assertNotIn("release", [argv[argv.index("--stage") + 1] for argv in fake.argvs
                                      if "--stage" in argv])
         self.assertIn("stopped: Claude says your plan's usage limit is reached", printed[-1])
-        self.assertIn(time.strftime("%H:%M on %a %d %b", time.localtime(epoch)), printed[-1])
+        # S5: the stop line says the claim is kept, and the time is the person's own
+        self.assertIn("is kept, and the cut carries on where it stopped", printed[-1])
+        self.assertIn(extract.resume_time(epoch), printed[-1])
+        self.assertIn("your time", printed[-1])
         self.assertEqual(self.progress().get("failures"), {})
         self.assertEqual(self.progress()["started"], "run")
 
@@ -488,6 +495,237 @@ class ExtractRoundTest(ExtractCase):
         total = extract.spend(self.directory / "claim")
         self.assertEqual((total["calls"], total["unpriced"], total["usd"], total["seconds"],
                           total["input_tokens"]), (2, 1, 1.5, 7.0, 3))
+
+
+class RoundCase(ExtractCase):
+    """A real extract round against FakeExtractPackage, as ExtractRoundTest drives it."""
+
+    def setUp(self):
+        super().setUp()
+        secrets.store_token(TOKEN, prefer="file")
+        extract._SAID.clear()
+        self.config = self.ready_config()
+        self.top = extract.top_dir(self.config)
+
+    def round(self, fake, printed: list[str] | None = None, options: Options = Options()):
+        with mock.patch.object(extract.subprocess, "run", side_effect=fake), \
+                mock.patch.object(locate.subprocess, "run", side_effect=fake):
+            return extract.run_extract(self.config, options,
+                                       log=printed.append if printed is not None else lambda *_: None)
+
+    def progress(self) -> dict:
+        return json.loads((self.top / extract.PROGRESS_JSON).read_text(encoding="utf-8"))
+
+    def give_up(self, printed: list[str] | None = None, **fail):
+        """Three paid rounds failing the same way: the third gives the claim up."""
+        for _ in range(2):
+            self.round(FakeExtractPackage(fail={"run": 3}))
+        fake = FakeExtractPackage(fail={"run": 3, **fail})
+        return self.round(fake, printed), fake
+
+
+def listing(*run_ids: str) -> dict:
+    return {"packages": [{"run_id": run, "mode": "extract", "available": True} for run in run_ids]}
+
+
+class GiveUpTest(RoundCase):
+    """F1: a give-up holds extraction, and the package is not claimed, nor paid for, again."""
+
+    def test_a_give_up_holds_extraction_and_records_the_package(self):
+        outcome, fake = self.give_up()
+        self.assertIn("give-up", fake.calls)
+        self.assertIn("released as gave_up", outcome.summary)
+        self.assertEqual(outcome.details["cap"], "gave_up")
+        self.assertGreater(outcome.details["until"], time.time() + 3000)
+        self.assertIn("Extraction waits until", outcome.summary)
+        self.assertIn("does not claim loc-7 again", outcome.summary)
+        self.assertEqual(work.state.gave_up(), {"loc-7"})
+
+    def test_after_a_give_up_the_next_round_does_other_work(self):
+        """2d/2e: the round that gives up holds extraction, and the next round, inside the
+        hold or after it, claims nothing and goes on to link work."""
+        for _ in range(2):
+            self.round(FakeExtractPackage(fail={"run": 3}))
+        printed: list[str] = []
+        site = mock.Mock()
+        site.packages.return_value = listing("loc-7")
+        fake = FakeExtractPackage(fail={"run": 3})
+        with mock.patch.object(extract.subprocess, "run", side_effect=fake), \
+                mock.patch.object(locate.subprocess, "run", side_effect=fake), \
+                mock.patch.object(extract, "preconditions", return_value=[]):
+            self.assertIsNone(work._try_extract(site, self.config, Options(), log=printed.append))
+        self.assertIn("give-up", fake.calls)
+        self.assertIn("released as gave_up", printed[-2])
+        self.assertIn("until then, rounds do review and tag work", printed[-1])
+        self.assertEqual(work.state.held_why("extract"), "gave_up")
+        with mock.patch.object(extract, "run_extract") as again, \
+                mock.patch.object(extract, "preconditions", return_value=[]):
+            self.assertIsNone(work._try_extract(site, self.config, Options(), log=printed.append))
+            # the hour is over: the package is open, and still not this computer's to claim
+            work.state.held_until("extract", time.time() - 1, why="gave_up")
+            self.assertIsNone(work._try_extract(site, self.config, Options(), log=printed.append))
+            self.assertIsNone(work._try_extract(site, self.config, Options(), log=printed.append))
+        again.assert_not_called()
+        said = [line for line in printed if "gave it up in the last week" in line]
+        self.assertEqual(len(said), 1, printed)
+        self.assertIn("loc-7 is open, but this computer gave it up", said[0])
+
+    def test_the_next_claim_names_another_package_and_skips_the_given_up_one(self):
+        work.state.gave_up("loc-7")
+        printed: list[str] = []
+        fake = FakeExtractPackage()
+        with mock.patch("wikilean.site.Site.packages", return_value=listing("loc-7", "ext-2")):
+            outcome = self.round(fake, printed)
+        self.assertEqual(outcome.code, EX_OK, outcome.summary)
+        claims = [argv for argv in fake.argvs if "--mode" in argv]
+        self.assertEqual(len(claims), 2)
+        for argv in claims:
+            self.assertEqual(argv[argv.index("--package") + 1], "ext-2")
+        self.assertTrue(any("gave it up in the last week" in line for line in printed), printed)
+        # only the given-up one open: nothing is claimed, and nothing is run
+        fake = FakeExtractPackage()
+        with mock.patch("wikilean.site.Site.packages", return_value=listing("loc-7")):
+            outcome = self.round(fake)
+        self.assertEqual(outcome.code, EX_NOTHING)
+        self.assertEqual([call for call in fake.calls if call != "interpreter"], [])
+
+    def test_a_give_up_whose_release_fails_tries_only_the_release_again(self):
+        outcome, _ = self.give_up(**{"give-up": 1})
+        self.assertIn("the next round tries only the release again", outcome.summary)
+        fake = FakeExtractPackage(fail={"run": 3})
+        outcome = self.round(fake)
+        self.assertEqual([call for call in fake.calls if call != "interpreter"], ["renew", "give-up"])
+        self.assertIn("released as gave_up", outcome.summary)
+        self.assertNotIn("run", fake.calls, "the cut is not paid for again")
+
+
+class EndedClaimTest(RoundCase):
+    def test_a_claim_that_ended_with_nothing_else_free_says_so(self):
+        """3a: "claim … has ended; claiming another package", then that none was free,
+        before the round goes on to link work."""
+        self.round(FakeExtractPackage(fail="seal"))
+        printed: list[str] = []
+        outcome = self.round(FakeExtractPackage(ended=True, free=False), printed)
+        self.assertEqual(outcome.code, EX_NOTHING)
+        self.assertIn("has ended; claiming another package", printed[0])
+        self.assertEqual(printed[-1], "  no other extraction package is free to claim")
+
+
+class HeldOnlyExtractTest(RoundCase):
+    """F2: `--only extract` keeps the hold an earlier round set, and sets its own."""
+
+    def test_only_extract_waits_out_the_hold_with_the_loops_stop_line(self):
+        until = time.time() + 3600
+        work.state.held_until("extract", until, why="unspent")
+        printed: list[str] = []
+        with mock.patch.object(extract.subprocess, "run",
+                               side_effect=AssertionError("nothing runs while held")), \
+                mock.patch.object(locate.subprocess, "run",
+                                  side_effect=AssertionError("nothing runs while held")):
+            code = work.run_loop(None, self.config, Options(unit="extract"), log=printed.append,
+                                 sleep=lambda _s: None, rounds=3)
+        self.assertEqual(code, EX_WAIT)
+        self.assertEqual(len(printed), 1, printed)
+        self.assertIn(f"[extract] stopped: extraction waits until {extract.resume_time(until)}, "
+                      "because an earlier cut stopped before any model call cost anything",
+                      printed[0])
+        self.assertIn(f"Run `wikilean work --loop --only extract` again after "
+                      f"{extract.resume_time(until)}.", printed[0])
+
+    def test_only_extract_sets_the_hold_itself(self):
+        fake = FakeExtractPackage(fail={"run": 3}, spend=False)
+        with mock.patch.object(extract.subprocess, "run", side_effect=fake), \
+                mock.patch.object(locate.subprocess, "run", side_effect=fake):
+            outcome = work.run_round(None, self.config, Options(unit="extract"), log=lambda *_: None)
+        self.assertEqual(outcome.details["cap"], "unspent")
+        self.assertGreater(work.state.held_until("extract"), time.time() + 3000)
+        self.assertEqual(work.state.held_why("extract"), "unspent")
+
+    def test_a_claim_in_progress_is_carried_on_with_though_held(self):
+        self.round(FakeExtractPackage(fail="seal"))
+        work.state.held_until("extract", time.time() + 3600, why="unspent")
+        fake = FakeExtractPackage()
+        with mock.patch.object(extract.subprocess, "run", side_effect=fake), \
+                mock.patch.object(locate.subprocess, "run", side_effect=fake):
+            outcome = work.run_round(None, self.config, Options(unit="extract"), log=lambda *_: None)
+        self.assertEqual(outcome.code, EX_OK, outcome.summary)
+
+
+class PlainFailureTest(RoundCase):
+    """F3, X3, X7 and X13: what a failed cut says, and what counts as spent."""
+
+    GATE_WORDS = ("the gate refused the cut of 2 article(s) after every attempt (inv-enwiki-1-2, "
+                  "inv-enwiki-3-4); run --stage run --execute again to try those once more (the 0 "
+                  "that passed are not paid for again)")
+
+    def saying(self, fake, stdout: str = "", stderr: str = ""):
+        """``fake``, with the run step saying ``stdout`` and ``stderr`` as the runner would."""
+        def run(argv, **kwargs):
+            answer = fake(argv, **kwargs)
+            if "--claims" in argv and argv[argv.index("--stage") + 1] == "run" and "--execute" in argv:
+                return mock.Mock(returncode=answer.returncode, stdout=stdout, stderr=stderr)
+            return answer
+        return run
+
+    def test_a_call_claude_code_could_not_make_is_said_with_its_reason(self):
+        """2f: the SDK failed and nothing was spent: Claude Code's reason, and never the
+        runner's words about the gate, --execute, task ids or "0 that passed"."""
+        fake = FakeExtractPackage(fail={"run": extract.RP_UNFINISHED}, spend=False)
+        printed: list[str] = []
+        outcome = self.round(self.saying(fake, stdout=self.GATE_WORDS), printed)
+        self.assertIn("Claude Code could not make a call (ProcessError: not logged in), so nothing "
+                      "was spent", outcome.summary)
+        after = "\n".join(line for line in printed if not line.startswith("  cutting "))
+        self.assertIn("Claude Code could not make a call (2 attempt(s))", after)
+        for raw in ("gate", "--execute", "inv-", "0 that passed", "tries this article again"):
+            self.assertNotIn(raw, outcome.summary)
+            self.assertNotIn(raw, after)
+
+    def test_an_article_whose_calls_all_failed_is_not_said_as_the_gates(self):
+        record = {"task_id": "inv-enwiki-1-2", "gate": {"ok": False},
+                  "attempts": [{"is_error": True}, {"is_error": True}]}
+        line = extract.describe_cut(record, {"enwiki-1-2": "Identity function"})
+        self.assertEqual(line, "Identity function: Claude Code could not make a call (2 attempt(s))")
+        record["attempts"][1] = {"is_error": False}
+        self.assertIn("the gate refused its cut", extract.describe_cut(record, {}))
+
+    def test_tokens_alone_are_spent(self):
+        """X3: a call that recorded tokens and no price was paid for."""
+        self.assertTrue(extract.spent({"usd": 0.0, "input_tokens": 12}))
+        self.assertTrue(extract.spent({"usd": 0.0, "cache_read_tokens": 3}))
+        self.assertFalse(extract.spent({"usd": 0.0, "unpriced": 1, "seconds": 2.0}))
+
+    def test_a_usage_limit_said_only_in_the_steps_output_stops_the_loop(self):
+        """X7: no envelope says it (2b): the step's stderr is read too."""
+        fake = FakeExtractPackage(fail={"run": 3}, spend=False)
+        run = self.saying(fake, stderr="error: You've hit your limit · resets 3pm (UTC)\n")
+        printed: list[str] = []
+        with mock.patch.object(extract.subprocess, "run", side_effect=run), \
+                mock.patch.object(locate.subprocess, "run", side_effect=run):
+            code = work.run_loop(None, self.config, Options(unit="extract", verbose=False),
+                                 log=printed.append, sleep=lambda _s: None, rounds=3)
+        self.assertEqual(code, EX_WAIT)
+        self.assertIn("usage limit is reached", printed[-1])
+        self.assertIn("once it resets, at 3pm (UTC)", printed[-1])
+        self.assertNotIn("release", [argv[argv.index("--stage") + 1] for argv in fake.argvs
+                                     if "--stage" in argv])
+
+    def test_a_steps_own_output_never_reaches_the_person(self):
+        """X13: what a step prints goes to the round's log, not to the screen."""
+        marker = "RUNNER-OWN-LINE 4f1c"
+
+        def run(argv, **kwargs):
+            answer = fake(argv, **kwargs)
+            if argv[0] != "git" and "--claims" in argv:
+                return mock.Mock(returncode=answer.returncode, stdout=marker + "\n", stderr=marker)
+            return answer
+        fake = FakeExtractPackage()
+        printed: list[str] = []
+        outcome = self.round(run, printed)
+        self.assertEqual(outcome.code, EX_OK, outcome.summary)
+        self.assertNotIn(marker, "\n".join(printed) + outcome.summary)
+        log = next((fake.workdir / extract.LOGS_DIR).glob("round-*.log")).read_text(encoding="utf-8")
+        self.assertIn(marker, log)
 
 
 class WorkChoosesExtractTest(ExtractCase):

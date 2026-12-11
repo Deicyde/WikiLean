@@ -105,7 +105,9 @@ def usage_limit(text: str) -> str | None:
         return None
     epoch = _LIMIT_EPOCH.search(text)
     if epoch:
-        return time.strftime("%H:%M on %a %d %b", time.localtime(int(epoch.group(1))))
+        from .extract import resume_time   # "08:21 your time", with the day when not today
+
+        return resume_time(int(epoch.group(1)))
     resets = _LIMIT_RESETS.search(text)
     return resets.group(1).strip() if resets else ""
 

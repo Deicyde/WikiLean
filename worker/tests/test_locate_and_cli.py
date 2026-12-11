@@ -227,8 +227,8 @@ class FakeRunPackage:
         held = bool(claim and claim.get("state") == "live")
         key = stage + ("" if "--execute" in argv else "-preview")
         key = {"index": "index", "seal": "seal", "release": "release"}.get(stage, key)
-        if key == "claim" and "--package" in argv:
-            key = "renew"
+        if key == "claim" and "--package" in argv and "--mode" not in argv:
+            key = "renew"   # a claim naming its package (extract's, past a given-up one) has --mode
         if key == "release" and "gave_up" in argv:
             key = "give-up"
         self.calls.append(key)
@@ -250,7 +250,8 @@ class FakeRunPackage:
                 now = time.time()
                 (self.workdir / locate.CLAIM_JSON).write_text(json.dumps(
                     {"schema": locate.CLAIM_SCHEMA, "claim_id": f"clm-{len(self.calls)}",
-                     "run_id": "loc-7", "state": "live", "claimed_at": now * 1000,
+                     "run_id": argv[argv.index("--package") + 1] if "--package" in argv else "loc-7",
+                     "state": "live", "claimed_at": now * 1000,
                      "lease_until": (now + min(86400, self.expires_in)) * 1000,
                      "expires_at": (now + self.expires_in) * 1000}), encoding="utf-8")
         if key in ("release", "give-up"):
