@@ -51,8 +51,9 @@ the table of what it states: where each statement starts and ends, what kind it 
 whether it is mathematics a library could state, and a one-sentence restatement in its
 own words. WikiLean's own gate checks every cut on your machine, the result is sealed as
 a statement set ([STATEMENTS.md](STATEMENTS.md)), checked offline with the same code the
-server runs, and submitted. Accepted sets appear in the reader as statements **not
-checked yet** — nothing has searched a library for them — which anyone can then tag.
+server runs, and submitted. Once intake accepts the set and your claim is released done,
+it appears in the reader by itself, a few minutes later, as statements **not checked yet**
+— nothing has searched a library for them — which anyone can then tag.
 
 **Setting up** is the same one line as section 3 ([The one line](#the-one-line)): it
 installs the `wikilean` command, connects your account, sets up the pipeline and, at the
@@ -312,10 +313,14 @@ changes and general revert belong to R2; the trust ladder belongs to R3.
 
 A contributed record set or statement set follows the [self-service intake path](INTAKE.md): your
 agent uploads the sealed set, and the trusted service runs the existing checker
-and returns a private receipt. Acceptance completes intake; review and publication
-follow separately. The importer writes pending JSON by default and generates live SQL
-only with explicit approval (`--trusted`). Applying that SQL remains an operator
-action after a backup. Accepted sets do not publish themselves.
+and returns a private receipt. A statement set accepted for an extraction package goes
+live in the reader by itself once its claim is released done: the intake container adds
+it to the articles store, at most one set every few minutes, while the maintainer has
+that switched on ([INTAKE.md](INTAKE.md#statement-sets-into-the-store)); the maintainer
+can drop it later. For a record set, acceptance completes intake, and review and
+publication follow separately. The importer writes pending JSON by default and generates
+live SQL only with explicit approval (`--trusted`). Applying that SQL remains an operator
+action after a backup. Accepted record sets do not publish themselves.
 
 None of this makes a link *correct* — only that more than one party looked and did not
 object. The reader's "these links have not yet had an independent audit" notice stays,

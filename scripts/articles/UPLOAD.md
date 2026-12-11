@@ -5,6 +5,16 @@ as `ARTICLES` (docs/ARTICLES.md, section 6). Publishing is an operator action: r
 machine, never from CI, a shared host or the nightly. The script uses Python's standard library
 only. For TLS it uses certifi's or truststore's CA store when either is installed.
 
+**One exception: accepted statement sets.** While its switch is on, the intake container adds each
+statement set intake accepts for an enrolled package to the live store by itself
+(`auto_publish.py`, below and `site/ops/intake-container/README.md`). It never runs the builder:
+it adds the set's articles to the store that is live, keeps every version under `auto-publish/`
+in the same bucket, and can be rolled back. Everything else on this page is still yours to run.
+
+> **Before a manual publish, read [Statement sets published automatically](#statement-sets-published-automatically).**
+> A full build that leaves out the sets the container added deletes them from the site when
+> `upload_store.py` publishes it.
+
 ## What you need
 
 - The articles reader's Worker and builder (`wiki/src/articles.ts` and `scripts/articles/build_store.py`
@@ -143,6 +153,45 @@ above, then every other object under `articles/v1/` and nothing outside it, then
 again to check that nothing is left. It needs no store and runs no builder. To bring the articles
 back, publish a kept build.
 
+## Statement sets published automatically
+
+The intake container's publish pass (`scripts/articles/auto_publish.py pass`) adds one accepted
+statement set at a time to the live store, with `add_to_store.py`: the set's articles, the index
+shards their titles land in, `current.json` and `manifest.json` (and, the first time, the
+`checked: true` stamp the builder gives every located article of a build that holds a statement
+set). Its order is this script's, `current.json` last, and every write is conditional: a new key
+must not exist and a replaced object must still be the one it read, which R2 checks with the
+write. Before each version it copies every object it replaces to
+`auto-publish/versions/<n>/replaced/`, outside `articles/v1/`, which this script never deletes
+from. A publish that stops half-way is undone or finished by the next pass.
+
+**A manual publish and the automatic sets.** Your full build is built from your inputs. If they
+do not include the sets the container added, publishing it removes those articles from the site:
+this script deletes every object under `articles/v1/` that the new manifest does not list. So,
+before a full build:
+
+1. Turn the switch off (`site/ops/intake-container/README.md`, "The switch"), so no pass runs
+   while you publish.
+2. Write out the sealed sets the live store holds, and the tagging universe their packages name:
+
+   ```bash
+   python3 scripts/articles/auto_publish.py rebuild-inputs --bucket wikilean-articles \
+     --account-id <account-id> --credentials-file <file> --out <dir>
+   ```
+
+   It prints the builder arguments to add (`--statement-set <dir>/sets/<set_id>` for each set and
+   `--tagging-universe <dir>/tagging-universe.json`). Each set is checked against the seal sha256
+   the live `current.json` names.
+3. Build with them, check, and publish with this script as above.
+4. Turn the switch back on. The next pass sees a store the journal did not write and takes it as
+   its new base (`auto_publish.py status` says so); sets added later go on top of your build.
+
+The automatic path has its own tools, each a dry run until `--execute`, with this script's
+credential rules: `status`, `plan`, `rollback --to <version>`, `drop --run <run>`,
+`rebuild-inputs`, `enroll` and `forget` (`site/ops/intake-container/README.md`, "Operator
+tools"). Do not run this script's `--rollback-to` for an automatic version: `auto_publish.py
+rollback` restores any version, the base included, and keeps the journal in step.
+
 ## Exit codes
 
 | Code | Meaning | What to do |
@@ -153,7 +202,9 @@ back, publish a kept build.
 | 3 | A request failed after three attempts, or an internal error | The message says what the bucket holds and what readers see, or that nothing was written. Run again |
 | 130 | Interrupted (Ctrl-C) | The message says what the bucket holds. Run again |
 
-Run one upload at a time.
+Run one upload at a time, and turn the intake container's publish switch off while you do: its
+writes are conditional, so it stops rather than interleave with yours, but your run does not wait
+for it.
 
 ## Tests
 

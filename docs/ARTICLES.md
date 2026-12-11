@@ -1419,7 +1419,9 @@ the plane many times over. A bound bucket with nothing in it shows no data: unti
 optional in the Worker (`env.ts`), so a configuration or a test harness without it keeps
 every route outside the plane as it is.
 
-**Publishing** is an operator action, never the nightly and never the fleet host:
+**Publishing** is an operator action, never the nightly and never the fleet host (with one
+exception, an accepted statement set, below in "Automatic publishing of accepted statement
+sets"):
 
 1. Build and `--check` the store from the sealed set on the operator machine.
 2. Upload every object except `current.json` (`universes/`, `records/`, `reader/` when the
@@ -1459,6 +1461,49 @@ re-publishes a kept build the same way, and `--unpublish` deletes every object u
 takes the R2 token's S3 credentials from `WIKILEAN_ARTICLES_R2_ACCESS_KEY_ID` and
 `WIKILEAN_ARTICLES_R2_SECRET_ACCESS_KEY`, or from a 0600 file, never from the command line. It
 is a remote write, and only the maintainer runs it, from the operator Mac (section 14, item 3).
+
+### Automatic publishing of accepted statement sets
+
+**One path publishes without the operator** (the maintainer's decision of 2026-12-11): while its
+switch is on, the intake container's publish pass (`scripts/articles/auto_publish.py`,
+`site/ops/intake-container/README.md`) adds each statement set intake accepts for an enrolled
+extraction package to the live store, at most one set a pass. It needs no store build, no site
+release and no D1 migration.
+
+**Adding to a store** (`scripts/articles/add_to_store.py`). The builder takes every input at
+once, and the live store's inputs (its record sets and side files) are not where the container
+runs. So an add starts from the store itself: `current.json`, `manifest.json`, the universe, the
+index shards and, the first time, the article views, each held to the manifest by sha256. It
+writes the set's articles, the shards their titles land in, `current.json` and `manifest.json`.
+Adding S to `build(R)` gives byte for byte the store `build(R + S)` gives under the same campaign
+and `built_at` (`scripts/articles/test_add_to_store.py`, on the golden stores and on real sets),
+and adding S1 then S2 equals adding both. The first add to a store with no statement set also
+writes the one change the builder makes to every other article of a build that holds one:
+`checked: true`, and a `not_checked` count of 0 in each by-status map and on each index row.
+`check_add` proves each such article is its old bytes plus that stamp, so no located article's
+content changes. A side file describes the record sets it was built with: an add carries each
+article's `supplements` identity onto the new articles, as the builder would, and an audit
+(which judged locate links) is neither asked to list a statement set nor cited by one. Its
+`literature_links` stays the base's: no record was validated by the add.
+
+**The policy.** An article already in the store, by page id or by title key, is never replaced:
+a set naming one is recorded as a conflict for the maintainer and not published. The tagging
+universe is the store's own: a set whose package names another universe is refused. A store
+built from one set (its campaign a run's) takes no add.
+
+**Publishing a version** follows `upload_store.py`'s order (objects, then shards and
+`manifest.json`, `current.json` last), with every write conditional (`If-None-Match` for a new
+key, `If-Match` for a replaced one, which R2 evaluates with the write). Before it writes
+`current.json` it lists the store again and stops if anything is not as planned, so a concurrent
+writer is refused, never interleaved. Before touching the store it journals the version under
+`auto-publish/versions/<n>/` in the same bucket (outside `articles/v1/`, which `upload_store.py`
+alone deletes from): every object it replaces, every object it writes, the set's sealed files
+and its `skim.md`. An intent (`auto-publish/pending.json`) lets the next pass finish a publish
+whose `current.json` landed or undo one whose did not. The operator's tools, from the Mac and
+each a dry run until `--execute`: `status`, `plan`, `rollback --to <version>` (the base
+included), `drop --run <run>`, `rebuild-inputs` (the sealed sets a later full build must
+include: a manual publish of a build without them deletes them, `scripts/articles/UPLOAD.md`),
+`enroll` and `forget`.
 
 ## 7. Worker routes
 
