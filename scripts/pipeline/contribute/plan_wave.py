@@ -22,7 +22,7 @@ The coordinator's tool for ``extract.py``'s packages, a wave at a time:
 3. **Pack** by size, in priority order: at most ``--articles`` articles (6) and
    ``--max-package-text`` characters (60,000) a package, an article measured as the gate
    measures it, in characters of its ``layer.txt`` (``layer_chars``: every span the gate
-   checks is an offset into it). Measured on ffmain, a package of 49,000 characters
+   checks is an offset into it). Measured on WikiLean's own machine, a package of 49,000 characters
    took 16 min 50 s and $4.60 at API prices, so a full one is usually under half an
    hour. An article longer than ``--max-article-text`` (60,000) is deferred to a wave
    planned for it, and listed.
