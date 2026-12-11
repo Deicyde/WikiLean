@@ -81,7 +81,9 @@ def statement_seal(seal) -> bool:
         return False
     try:
         value = json.loads(seal)
-    except (ValueError, UnicodeError):
+    except (ValueError, UnicodeError, RecursionError):
+        # Not JSON, or nested too deeply to parse: not a statement set, so the record-set
+        # checker refuses it in its own words, as it always has.
         return False
     return isinstance(value, dict) and value.get("schema") == intake.build_store.STATEMENT_SET_SCHEMA
 

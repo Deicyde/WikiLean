@@ -128,6 +128,68 @@ class TransportTests(unittest.TestCase):
                     intake_worker.process_one(base_url=transport.BASE_URL, token="fixture-token")
                 self.assertEqual(request.call_count, 1)
 
+    def deep_seal_body(self, seal_text: str) -> tuple[bytes, str]:
+        data = json.loads(self.body)
+        data["files"]["SEAL.json"] = seal_text
+        return json.dumps(data).encode(), transport.sha(seal_text.encode())
+
+    def test_a_seal_nested_too_deeply_is_a_record_set_refused_as_seal(self):
+        """A SEAL.json of 200,000 '[' once crashed the validator before judge's catch-all
+        (RecursionError); it is refused as it was before statement sets, as a seal."""
+        import verify_statements
+
+        for seal_text in ("[" * 200000, '{"schema":"wikilean.statement-set/1","x":' + "[" * 200000,
+                          '{"a":' * 100000 + "1" + "}" * 100000):
+            with self.subTest(seal=seal_text[:45]):
+                body, seal = self.deep_seal_body(seal_text)
+                self.assertFalse(transport.statement_seal(seal_text))
+                self.assertFalse(transport.statement_body(body))
+                self.assertIsNone(transport.upload_run(body))
+                self.assertFalse(verify_statements.is_statement_seal(seal_text))
+                self.assertIsNone(verify_statements.run_of(seal_text))
+                result = self.verify(body, seal)
+                self.assertIsInstance(result, transport.intake.Refusal)
+                self.assertEqual(result.code, "seal")
+                job = {"agent_id": "fixture-agent", "body_sha256": transport.sha(body),
+                       "seal_sha256": seal}
+                state, verdict = intake_worker.judge(body, job, NOW)
+                self.assertEqual((state, verdict["code"]), ("rejected", "seal"))
+                self.assertEqual(verdict["verifier"], transport.intake.VERIFIER)
+
+    def test_any_surprise_while_classifying_an_upload_is_a_failure_not_a_crash(self):
+        job = {"agent_id": "fixture-agent", "body_sha256": transport.sha(self.body),
+               "seal_sha256": self.seal}
+        with patch.object(transport, "statement_body", side_effect=RecursionError("deep")):
+            state, verdict = intake_worker.judge(self.body, job, NOW)
+        self.assertEqual((state, verdict["code"]), ("failed", "validator_error"))
+        self.assertIn("RecursionError", verdict["error"])
+
+    def test_only_the_network_failing_during_a_package_fetch_escapes_judge(self):
+        files = {path.relative_to(STATEMENTS).as_posix(): path.read_text(encoding="utf-8")
+                 for path in sorted(STATEMENTS.rglob("*")) if path.is_file()}
+        seal = json.loads(files["SEAL.json"])
+        seal["campaign"] = "run:ext-t-001"   # a set that names a package, so judge fetches it
+        files["SEAL.json"] = json.dumps(seal)
+        body = json.dumps({"schema": transport.SCHEMA, "files": files}, ensure_ascii=True,
+                          sort_keys=True, separators=(",", ":")).encode()
+        job = {"agent_id": "fixture-agent", "body_sha256": transport.sha(body),
+               "seal_sha256": transport.sha(files["SEAL.json"].encode())}
+        self.assertIsNotNone(transport.upload_run(body))
+
+        def down(run_id, into):
+            raise transport.TransportError("network down")
+
+        with self.assertRaises(transport.TransportError):
+            intake_worker.judge(body, job, NOW, fetch=down)
+
+        def broken(run_id, into):
+            raise KeyError("a bug, not the network")
+
+        state, verdict = intake_worker.judge(body, job, NOW, fetch=broken)
+        self.assertEqual((state, verdict["code"]), ("failed", "validator_error"))
+        import verify_statements
+        self.assertEqual(verdict["verifier"], verify_statements.VERIFIER)
+
     def test_credentials_never_follow_redirects_or_insecure_origins(self):
         self.assertIsNone(transport.NoRedirect().redirect_request(None, None, 302, "redirect", {}, "https://other.invalid"))
         for value in ("http://example.com", "https://user:secret@example.com", "https://example.com/path", "https://example.com?token=x"):
@@ -195,6 +257,24 @@ class RealHTTPTests(unittest.TestCase):
         verdict = submit.status(receipt["id"], base_url=self.base, token=self.token)["submission"]["verdict"]
         self.assertEqual((verdict["verifier"], verdict["code"]),
                          ("scripts/articles/verify_statements.py/1", "package"))
+
+    def test_a_poisoned_seal_is_rejected_at_once_through_the_real_worker(self):
+        # check/scripts/poison.sh's case: the Worker takes it (SEAL.json is only a string
+        # to it), and the validator's first pass rejects it rather than dying on it.
+        body, _ = transport.prepare(FIXTURE, received_at=NOW)
+        data = json.loads(body)
+        data["files"]["SEAL.json"] = "[" * 200000
+        body = json.dumps(data).encode()
+        code, response = transport.request(self.base, "/api/submissions", self.token, body=body,
+            headers={"Idempotency-Key": transport.sha(data["files"]["SEAL.json"].encode()),
+                     "Content-Digest": transport.sha(body)})
+        self.assertEqual(code, 202, response)
+        receipt = json.loads(response)["submission"]
+        outcome = intake_worker.process_one(base_url=self.base, token="test-pipeline-token")
+        self.assertEqual(outcome["state"], "rejected")
+        verdict = submit.status(receipt["id"], base_url=self.base, token=self.token)["submission"]["verdict"]
+        self.assertEqual(verdict["code"], "seal")
+        self.assertIn("nested too deeply", verdict["error"])
 
     def test_malicious_but_digest_correct_upload_is_rejected_without_operator(self):
         body, _ = transport.prepare(FIXTURE, received_at=NOW)

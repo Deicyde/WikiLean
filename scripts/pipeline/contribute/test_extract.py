@@ -571,6 +571,39 @@ class IntakeTests(ClaimedCase):
             self.write(copy, self.sources[0], rows)
         self.assertIn(self.verify(self.tampered(shift)).code, ("spans", "statement_set"))
 
+    def test_a_span_whose_sha_is_not_the_render_is_refused(self):
+        """The span stays where it was and its sealed span_sha256 (and the passage_key made
+        from it) is another text's: only re-hashing the span off the render catches that."""
+        def resha(copy):
+            rows = self.statements(copy, self.sources[0])
+            row = rows[1]
+            row["span_sha256"] = keys.sha256_bytes(b"some other text")
+            row["passage_key"] = keys.passage_key(11, row["span_sha256"])
+            self.write(copy, self.sources[0], rows)
+        refused = self.verify(self.tampered(resha))
+        self.assertEqual(refused.code, "spans")
+        self.assertIn("the cut and the render disagree", refused.reason)
+
+    def test_a_row_nested_too_deeply_is_refused_not_a_crash(self):
+        def deep(copy):
+            path = copy / "statements" / f"{self.sources[0]}.jsonl"
+            path.write_text("[" * 200000 + "]" * 200000 + "\n", encoding="utf-8")
+        refused = self.verify(self.tampered(deep))
+        self.assertEqual(refused.code, "statement_set")
+        self.assertIn("nested too deeply", refused.reason)
+
+    def test_a_restatement_that_copies_the_article_is_refused_at_intake(self):
+        """The export check on the contributor's side refuses this too; intake holds the
+        sealed bytes to the same cap against the render, whatever the contributor ran."""
+        def copied(copy):
+            rows = self.statements(copy, self.sources[0])
+            rows[1]["statement"] = ("Every sprocket is finite. Every finite gadget with a hub "
+                                    "is a sprocket. So it says.")
+            self.write(copy, self.sources[0], rows)
+        refused = self.verify(self.tampered(copied))
+        self.assertEqual(refused.code, "spans")
+        self.assertIn("verbatim", refused.reason)
+
     def test_a_cut_that_is_not_the_head_rules_is_refused(self):
         def renamed(copy):
             rows = self.statements(copy, self.sources[0])
@@ -629,6 +662,46 @@ class IntakeTests(ClaimedCase):
                                                  body_sha256=transport.sha(mixed),
                                                  seal_sha256=seal, package=self.package_dir).code,
                          "envelope")
+
+
+class FetchPackageTests(ClaimedCase):
+    """intake_worker.fetch_package: the package a statement set names, as the validator gets it."""
+
+    def fetch(self, run_id: str, row: dict | None = None, data: bytes | None = None):
+        import contrib_transport  # noqa: PLC0415
+        import intake_worker  # noqa: PLC0415
+
+        data = self.path.read_bytes() if data is None else data
+        row = {"run_id": run_id, "mode": "extract", "envelope_sha256": keys.sha256_bytes(data),
+               "bytes": len(data), **(row or {})}
+
+        def call(base, path, token, payload=None):
+            self.assertEqual(path, f"/api/packages/{run_id}/claims")
+            return {"ok": True, "package": row, "claims": []}
+
+        def download(base, path, token, dest, *, size, sha256):
+            Path(dest).write_bytes(data)
+
+        into = self.tmp / f"fetched-{len(list(self.tmp.glob('fetched-*')))}"
+        into.mkdir()   # intake_worker's own TemporaryDirectory
+        with patch.object(contrib_transport, "call", call), \
+                patch.object(contrib_transport, "download", download):
+            return intake_worker.fetch_package("https://wikilean.example", "t", run_id, into)
+
+    def test_the_package_the_set_names_is_unpacked(self):
+        target = self.fetch("ext-t-1")
+        self.assertTrue((Path(target) / "package.json").is_file())
+
+    def test_a_set_naming_a_locate_package_is_refused(self):
+        refused = self.fetch("ext-t-1", {"mode": "locate"})
+        self.assertEqual(refused.code, "package")
+        self.assertIn("'locate' package", refused.reason)
+
+    def test_a_row_paired_with_another_runs_envelope_is_refused(self):
+        other = self.envelope("ext-t-2")
+        refused = self.fetch("ext-t-1", data=other.read_bytes())
+        self.assertEqual(refused.code, "package")
+        self.assertIn("ext-t-2", refused.reason)
 
 
 class WaveTests(ExtractCase):

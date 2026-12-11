@@ -78,7 +78,7 @@ def is_statement_seal(text: str | bytes | None) -> bool:
         return False
     try:
         value = json.loads(text)
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError, RecursionError):
         return False
     return isinstance(value, dict) and value.get("schema") == build_store.STATEMENT_SET_SCHEMA
 
@@ -87,7 +87,7 @@ def run_of(seal_text: str | bytes) -> str | None:
     """The package run a statement set names (``run:<run>``), or None."""
     try:
         value = json.loads(seal_text)
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError, RecursionError):
         return None
     campaign = value.get("campaign") if isinstance(value, dict) else None
     if isinstance(campaign, str) and campaign.startswith("run:") and "+" not in campaign:

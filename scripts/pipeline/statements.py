@@ -173,6 +173,9 @@ def _jsonl(text: str, path: str, found: list[str]) -> list[tuple[int, Any]]:
         except ValueError as exc:
             found.append(f"{path}:{number}: not JSON ({exc})")
             continue
+        except RecursionError:
+            found.append(f"{path}:{number}: not JSON (nested too deeply)")
+            continue
         if not isinstance(value, dict):
             found.append(f"{path}:{number}: not an object")
             continue
