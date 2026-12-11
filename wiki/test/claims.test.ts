@@ -94,16 +94,23 @@ function row(h: Harness, id: string) {
   return h.db.prepare("SELECT state, end_reason, note, claimed_at, lease_until FROM contrib_claims WHERE id=?").get(id) as
     { state: string; end_reason: string | null; note: string | null; claimed_at: number; lease_until: number };
 }
-// An intake receipt of this agent's, as intake stores one.
-function submission(h: Harness, agentId: string, owner = "u-human") {
+// An intake receipt of this agent's, as intake stores one: accepted, and judged against the
+// package whose campaign it names (a verdict's submission.campaign), if any.
+// An accepted receipt; one for an extraction package (run:ext-…) is a statement set's, as
+// intake's verify_statements.py writes it, unless `verifier` says otherwise.
+function submission(h: Harness, agentId: string, owner = "u-human", campaign: string | null = null,
+                    verifier = campaign?.startsWith("run:ext-") ? "scripts/articles/verify_statements.py/1" : "test") {
   const id = "sub-" + sha256(`${agentId}/${(counter += 1)}`);
   const now = Date.now();
+  const verdict = campaign === null ? { verifier, code: "ok" } : { verifier, code: "ok", submission: { campaign } };
   h.db.prepare(
     "INSERT INTO pipeline_submissions (id,agent_id,owner_id,seal_sha256,body_sha256,body_bytes,received_at,updated_at,state,verdict) " +
     "VALUES (?,?,?,?,?,?,?,?,'accepted',?)",
-  ).run(id, agentId, owner, sha256(`${id}/seal`), sha256(`${id}/body`), 10, now, now, JSON.stringify({ verifier: "test", code: "ok" }));
+  ).run(id, agentId, owner, sha256(`${id}/seal`), sha256(`${id}/body`), 10, now, now, JSON.stringify(verdict));
   return id;
 }
+// The campaign plan() gives a locate package.
+const campaignOf = (run: string) => `run:${run}+${run}-chl`;
 async function code(res: Response) {
   return (await res.json() as { code?: string }).code;
 }
@@ -248,6 +255,30 @@ describe("claiming", () => {
     }
   });
 
+  it("takes a locate package unless a run or a mode is named, and a named mode only", async () => {
+    const { h, bucket } = world();
+    // the extraction package is the older one, so only the mode filter keeps it from a
+    // client that names no mode, as every client did before there was another mode
+    expect((await publish(h, bucket, "ext-1", { mode: "extract", campaign: "run:ext-1", index_sha256: null })).status).toBe(201);
+    expect((await publish(h, bucket, "loc-1")).status).toBe(201);
+    const a = await agent(h), b = await agent(h, "u-admin"), p = await agent(h, "u-patroller");
+    expect((await claim(h, a.token)).body.claim?.run_id).toBe("loc-1");
+    const none = await claim(h, b.token);
+    expect(none.res.status).toBe(200);
+    expect(none.body.claim).toBeNull();
+    expect((await claim(h, b.token, { mode: "locate" })).body.claim).toBeNull();
+    const named = await claim(h, b.token, { mode: "extract" });
+    expect(named.res.status).toBe(201);
+    expect(named.body.claim).toMatchObject({ run_id: "ext-1", package: { mode: "extract", campaign: "run:ext-1" } });
+    // a run named with another mode is not found; a run named alone is taken whatever its mode
+    expect((await claim(h, p.token, { run_id: "loc-1", mode: "extract" })).res.status).toBe(404);
+    for (const body of [{ mode: "Extract" }, { mode: 7 }, { mode: "" }]) {
+      expect((await claim(h, p.token, body)).res.status, JSON.stringify(body)).toBe(422);
+    }
+    expect((await act(h, b.token, named.body.claim!.id, "release", { reason: "other" })).status).toBe(200);
+    expect((await claim(h, p.token, { run_id: "ext-1" })).body.claim?.run_id).toBe("ext-1");
+  });
+
   it("refuses anyone but an owned agent whose owner accepted CC0", async () => {
     const { h, bucket } = world();
     await publish(h, bucket, "loc-1");
@@ -379,7 +410,7 @@ describe("working on a claim", () => {
     const early = await act(h, a.token, one.id, "release", { reason: "done" });
     expect(early.status).toBe(409);
     expect(await code(early)).toBe("no_submission");
-    const mine = submission(h, a.agent.id), others = submission(h, b.agent.id, "u-admin");
+    const mine = submission(h, a.agent.id, "u-human", campaignOf(one.run_id)), others = submission(h, b.agent.id, "u-admin");
     const linked = await act(h, a.token, one.id, "submissions", { submission_id: mine });
     expect(linked.status).toBe(200);
     expect((await linked.json() as { link: unknown }).link).toMatchObject({ submission_id: mine, claim_id: one.id });
@@ -394,7 +425,8 @@ describe("working on a claim", () => {
     // Repeated, a release answers as it did; a claim that ended takes nothing more.
     expect((await act(h, a.token, one.id, "release", { reason: "done" })).status).toBe(200);
     expect(await code(await act(h, a.token, one.id, "release", { reason: "gave_up" }))).toBe("lease");
-    expect(await code(await act(h, a.token, one.id, "submissions", { submission_id: submission(h, a.agent.id) }))).toBe("lease");
+    expect(await code(await act(h, a.token, one.id, "submissions",
+      { submission_id: submission(h, a.agent.id, "u-human", campaignOf(one.run_id)) }))).toBe("lease");
     const given = await act(h, a.token, two.id, "release", { reason: "sources_mismatch", note: "revision 42 is gone" });
     expect((await given.json() as { claim: Claim }).claim.state).toBe("released");
     expect(row(h, two.id)).toMatchObject({ state: "released", end_reason: "sources_mismatch", note: "revision 42 is gone" });
@@ -411,14 +443,20 @@ describe("working on a claim", () => {
     const second = (await claim(h, a.token)).body.claim!;
     const state = (run: string) =>
       (h.db.prepare("SELECT state FROM contrib_packages WHERE run_id=?").get(run) as { state: string }).state;
-    // A receipt intake rejected can be linked and the claim released done, but the package stays open.
-    const rejected = submission(h, a.agent.id);
-    h.db.prepare("UPDATE pipeline_submissions SET state='rejected' WHERE id=?").run(rejected);
-    expect((await act(h, a.token, second.id, "submissions", { submission_id: rejected })).status).toBe(200);
-    expect((await act(h, a.token, second.id, "release", { reason: "done" })).status).toBe(200);
-    expect(state(second.run_id)).toBe("open");
+    // A receipt intake rejected, or one still queued, can be linked, but it is no result: the
+    // claim is not done and the package stays open. Released as another reason, it is free again.
+    for (const kind of ["rejected", "failed", "queued"]) {
+      const sub = submission(h, a.agent.id, "u-human", campaignOf(second.run_id));
+      h.db.prepare("UPDATE pipeline_submissions SET state=? WHERE id=?").run(kind, sub);
+      expect((await act(h, a.token, second.id, "submissions", { submission_id: sub })).status).toBe(200);
+      expect(await code(await act(h, a.token, second.id, "release", { reason: "done" }))).toBe("no_submission");
+      expect(row(h, second.id).state).toBe("live");
+      expect(state(second.run_id)).toBe("open");
+    }
+    expect((await act(h, a.token, second.id, "release", { reason: "other" })).status).toBe(200);
     // An accepted one closes it, and a later claim is not handed the finished package.
-    expect((await act(h, a.token, first.id, "submissions", { submission_id: submission(h, a.agent.id) })).status).toBe(200);
+    expect((await act(h, a.token, first.id, "submissions",
+      { submission_id: submission(h, a.agent.id, "u-human", campaignOf(first.run_id)) })).status).toBe(200);
     expect((await act(h, a.token, first.id, "release", { reason: "done" })).status).toBe(200);
     expect(state(first.run_id)).toBe("done");
     const listed = await (await get(h.env, "/api/packages", { bearer: a.token })).json() as { packages: { run_id: string }[] };
@@ -428,9 +466,82 @@ describe("working on a claim", () => {
     const b = await agent(h, "u-admin");
     await publish(h, bucket, "loc-3");
     const given = (await claim(h, b.token)).body.claim!;
-    expect((await act(h, b.token, given.id, "submissions", { submission_id: submission(h, b.agent.id, "u-admin") })).status).toBe(200);
+    expect((await act(h, b.token, given.id, "submissions",
+      { submission_id: submission(h, b.agent.id, "u-admin", campaignOf(given.run_id)) })).status).toBe(200);
     expect((await act(h, b.token, given.id, "release", { reason: "gave_up" })).status).toBe(200);
     expect(state(given.run_id)).toBe("open");
+  });
+
+  it("never takes an accepted set cut from another package as this one's result", async () => {
+    const { h, bucket } = world();
+    for (const run of ["ext-1", "ext-2"]) await publish(h, bucket, run, { mode: "extract", campaign: `run:${run}`, index_sha256: null });
+    const a = await agent(h);
+    const held = (await claim(h, a.token, { mode: "extract" })).body.claim!;
+    expect(held.run_id).toBe("ext-1");
+    const state = () => (h.db.prepare("SELECT state FROM contrib_packages WHERE run_id='ext-1'").get() as { state: string }).state;
+    // Accepted for another package: not linked, and no done.
+    const foreign = submission(h, a.agent.id, "u-human", "run:ext-2");
+    const refused = await act(h, a.token, held.id, "submissions", { submission_id: foreign });
+    expect(refused.status).toBe(409);
+    expect(await code(refused)).toBe("wrong_package");
+    expect(await code(await act(h, a.token, held.id, "release", { reason: "done" }))).toBe("no_submission");
+    // Linked while queued, then accepted for another package: still no done, and the package stays claimed.
+    const queued = submission(h, a.agent.id, "u-human", "run:ext-2");
+    h.db.prepare("UPDATE pipeline_submissions SET state='queued', verdict=NULL WHERE id=?").run(queued);
+    expect((await act(h, a.token, held.id, "submissions", { submission_id: queued })).status).toBe(200);
+    h.db.prepare("UPDATE pipeline_submissions SET state='accepted', verdict=? WHERE id=?")
+      .run(JSON.stringify({ verifier: "scripts/articles/verify_statements.py/1", code: "verified", submission: { campaign: "run:ext-2" } }), queued);
+    expect(await code(await act(h, a.token, held.id, "release", { reason: "done" }))).toBe("no_submission");
+    expect(row(h, held.id).state).toBe("live");
+    expect(state()).toBe("open");
+    // Its own package's accepted set closes it.
+    const own = submission(h, a.agent.id, "u-human", "run:ext-1");
+    expect((await act(h, a.token, held.id, "submissions", { submission_id: own })).status).toBe(200);
+    expect((await act(h, a.token, held.id, "release", { reason: "done" })).status).toBe(200);
+    expect(state()).toBe("done");
+  });
+
+  it("lets no junk receipt end a package's claim done, so its honest result is the one collected", async () => {
+    // CHECK2 N3: a claimant who links a rejected set (or a foreign one, linked while queued and
+    // accepted for another package) must not complete the claim, and must not close the package.
+    const { h, bucket } = world();
+    for (const run of ["ext-1", "ext-2"]) await publish(h, bucket, run, { mode: "extract", campaign: `run:${run}`, index_sha256: null });
+    const griefer = await agent(h), honest = await agent(h, "u-admin");
+    const state = () => (h.db.prepare("SELECT state FROM contrib_packages WHERE run_id='ext-1'").get() as { state: string }).state;
+    const held = (await claim(h, griefer.token, { mode: "extract" })).body.claim!;
+    expect(held.run_id).toBe("ext-1");
+    const junk = submission(h, griefer.agent.id, "u-human", "run:ext-1");
+    h.db.prepare("UPDATE pipeline_submissions SET state='rejected' WHERE id=?").run(junk);
+    const foreign = submission(h, griefer.agent.id, "u-human", "run:ext-2");
+    h.db.prepare("UPDATE pipeline_submissions SET state='queued', verdict=NULL WHERE id=?").run(foreign);
+    for (const sub of [junk, foreign]) {
+      expect((await act(h, griefer.token, held.id, "submissions", { submission_id: sub })).status).toBe(200);
+    }
+    h.db.prepare("UPDATE pipeline_submissions SET state='accepted', verdict=? WHERE id=?")
+      .run(JSON.stringify({ verifier: "scripts/articles/verify_statements.py/1", code: "verified", submission: { campaign: "run:ext-2" } }), foreign);
+    expect(await code(await act(h, griefer.token, held.id, "release", { reason: "done" }))).toBe("no_submission");
+    expect(state()).toBe("open");
+    expect((await act(h, griefer.token, held.id, "release", { reason: "other" })).status).toBe(200);
+    // A record set intake accepted under the extraction package's campaign is no statement set:
+    // not a result either.
+    const again = (await claim(h, griefer.token, { mode: "extract" })).body.claim!;
+    const recordSet = submission(h, griefer.agent.id, "u-human", "run:ext-1", "scripts/articles/verify_submission.py/1");
+    expect((await act(h, griefer.token, again.id, "submissions", { submission_id: recordSet })).status).toBe(200);
+    expect(await code(await act(h, griefer.token, again.id, "release", { reason: "done" }))).toBe("no_submission");
+    expect(state()).toBe("open");
+    expect((await act(h, griefer.token, again.id, "release", { reason: "other" })).status).toBe(200);
+    // The honest claimant's accepted set completes its claim and closes the package; the
+    // package's claims hold exactly one done, the honest one.
+    const fair = (await claim(h, honest.token, { mode: "extract" })).body.claim!;
+    expect(fair.run_id).toBe("ext-1");
+    const good = submission(h, honest.agent.id, "u-admin", "run:ext-1");
+    expect((await act(h, honest.token, fair.id, "submissions", { submission_id: good })).status).toBe(200);
+    expect((await act(h, honest.token, fair.id, "release", { reason: "done" })).status).toBe(200);
+    expect(state()).toBe("done");
+    const ends = h.db.prepare("SELECT agent_id, end_reason FROM contrib_claims WHERE run_id='ext-1' ORDER BY claimed_at")
+      .all() as { agent_id: string; end_reason: string }[];
+    expect(ends).toEqual([{ agent_id: griefer.agent.id, end_reason: "other" }, { agent_id: griefer.agent.id, end_reason: "other" },
+      { agent_id: honest.agent.id, end_reason: "done" }]);
   });
 
   it("caps a claim's receipts", async () => {
@@ -440,7 +551,8 @@ describe("working on a claim", () => {
     const held = (await claim(h, a.token)).body.claim!;
     const insert = h.db.prepare("INSERT INTO contrib_claim_submissions (submission_id,claim_id,linked_at) VALUES (?,?,?)");
     for (let i = 0; i < CLAIM_LINKS_MAX; i += 1) insert.run("sub-" + sha256(String(i)), held.id, Date.now());
-    const over = await act(h, a.token, held.id, "submissions", { submission_id: submission(h, a.agent.id) });
+    const over = await act(h, a.token, held.id, "submissions",
+      { submission_id: submission(h, a.agent.id, "u-human", campaignOf(held.run_id)) });
     expect(over.status).toBe(409);
     expect(await code(over)).toBe("link_limit");
   });
@@ -466,7 +578,7 @@ describe("the coordinator", () => {
     await publish(h, bucket, "loc-1");
     const a = await agent(h), b = await agent(h, "u-admin");
     const first = (await claim(h, a.token)).body.claim!;
-    const sub = submission(h, a.agent.id);
+    const sub = submission(h, a.agent.id, "u-human", campaignOf("loc-1"));
     expect((await act(h, a.token, first.id, "submissions", { submission_id: sub })).status).toBe(200);
     const setState = (state: string, bearer = PIPELINE_TOKEN) =>
       post(h.env, "/api/packages/loc-1/state", { state }, { bearer, origin: null });
@@ -488,7 +600,7 @@ describe("the coordinator", () => {
     expect(body.claims.map(k => [k.id, k.state, k.end_reason]))
       .toEqual([[first.id, "revoked", "coordinator"], [second.id, "expired", null]]);
     expect(body.claims[0].submissions).toEqual([expect.objectContaining({ id: sub, state: "accepted",
-      verdict: { verifier: "test", code: "ok" } })]);
+      verdict: { verifier: "test", code: "ok", submission: { campaign: campaignOf("loc-1") } } })]);
     expect(body.claims[1].submissions).toEqual([]);
     // Retired, it is listed and claimed no more.
     expect((await setState("retired")).status).toBe(200);
@@ -496,6 +608,44 @@ describe("the coordinator", () => {
     expect((await claim(h, a.token)).body.claim).toBeNull();
     expect((await setState("gone")).status).toBe(422);
     expect((await post(h.env, "/api/packages/loc-9/state", { state: "open" }, { bearer: PIPELINE_TOKEN, origin: null })).status).toBe(404);
+  });
+
+  it("flags a package given up twice for the coordinator to look at", async () => {
+    const { h, bucket } = world();
+    await publish(h, bucket, "ext-1", { mode: "extract", campaign: "run:ext-1", index_sha256: null });
+    const a = await agent(h);
+    const view = async () => await (await get(h.env, "/api/packages/ext-1/claims", { bearer: PIPELINE_TOKEN })).json() as
+      { gave_up: number; attention: boolean };
+    expect(await view()).toMatchObject({ gave_up: 0, attention: false });
+    for (const n of [1, 2]) {
+      const held = (await claim(h, a.token, { mode: "extract" })).body.claim!;
+      expect(held.run_id).toBe("ext-1");
+      expect((await act(h, a.token, held.id, "release", { reason: "gave_up" })).status).toBe(200);
+      expect(await view()).toMatchObject({ gave_up: n, attention: n >= 2 });
+    }
+  });
+
+  it("hands the intake validator a package's exact bytes, and nobody else", async () => {
+    const { h, bucket } = world();
+    await publish(h, bucket, "ext-1", { mode: "extract", campaign: "run:ext-1", index_sha256: null });
+    const a = await agent(h);
+    const bytes = envelope("ext-1");
+    const read = (bearer: string, run = "ext-1", method = "GET") =>
+      app.request(`/api/packages/${run}/package`, { method, headers: { Authorization: `Bearer ${bearer}` } }, h.env);
+    const res = await read(PIPELINE_TOKEN);
+    expect(res.status).toBe(200);
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(bytes);
+    expect(res.headers.get("ETag")).toBe(`"${sha256(bytes)}"`);
+    expect(res.headers.get("Cache-Control")).toBe("private, no-store");
+    expect((await read(a.token)).status).toBe(403);
+    expect(await code(await read(PIPELINE_TOKEN, "ext-9"))).toBe("not_found");
+    const reads = bucket.gets.length;
+    expect((await read(PIPELINE_TOKEN, "ext-1", "HEAD")).headers.get("Content-Length")).toBe(String(bytes.length));
+    expect(bucket.gets.length).toBe(reads);
+    bucket.objects.set(`packages/v1/${sha256(bytes)}.json`, bytes.slice(1));
+    expect(await code(await read(PIPELINE_TOKEN))).toBe("package_missing");
+    (h.env as unknown as { CONTRIB?: Bucket }).CONTRIB = undefined;
+    expect(await code(await read(PIPELINE_TOKEN))).toBe("not_configured");
   });
 
   it("revoking an agent at /agents ends its live claims", async () => {

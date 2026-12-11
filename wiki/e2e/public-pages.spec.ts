@@ -60,7 +60,7 @@ test("a new visitor can reach an article and find the contribution instructions"
   await page.locator("#articles-list").getByRole("link", { name: "Widget lemma", exact: true }).click();
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Widget lemma");
   await page.locator("header").getByRole("link", { name: "Contribute", exact: true }).click();
-  await expect(page.locator("main pre")).toHaveText("curl -LsSf https://wikilean.jackmccarthy.org/install.sh | sh");
+  await expect(page.locator("main pre").first()).toHaveText("curl -LsSf https://wikilean.jackmccarthy.org/install.sh | sh");
   await expect(page.getByRole("link", { name: "Mint a token", exact: true })).toHaveAttribute("href", "/agents");
   const signIn = page.getByRole("link", { name: "Sign in", exact: true });
   await expect(signIn).toHaveCount(2);
@@ -81,15 +81,18 @@ test("an owner can enable laptop contributions without editing an article", asyn
   await expect(page.getByRole("link", { name: "Submit pipeline results from your laptop" })).toBeVisible();
 });
 
-// One line (the maintainer: "make it really easy for anyone to start contributing"): sign in, paste
-// the installer, and `wikilean start` asks the rest. The page keeps its links and fits a phone.
-test("Contribute leads with sign-in and the one line, keeps its links, and fits a phone", async ({ page }) => {
+// Two commands (the maintainer: "make it really easy for anyone to start contributing", and "2/3 at
+// most"): sign in, paste the installer (`wikilean start` asks the rest), then `wikilean work --loop`;
+// the extras below. The page keeps its links and fits a phone.
+test("Contribute leads with sign-in and the two commands, keeps its links, and fits a phone", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/contribute");
   await expect(page.locator("main h2")).toHaveText(["Contribute with your own Claude", "Check or add a link by hand", "What you are sharing"]);
-  await expect(page.locator("main ol.steps > li")).toHaveCount(2);
+  await expect(page.locator("main ol.steps > li")).toHaveCount(3);
   await expect(page.locator("main ol.steps > li").first().getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/login?returnTo=%2Fcontribute");
-  await expect(page.locator("main pre")).toHaveText(["curl -LsSf https://wikilean.jackmccarthy.org/install.sh | sh"]);
+  await expect(page.locator("main pre")).toHaveText(["curl -LsSf https://wikilean.jackmccarthy.org/install.sh | sh",
+    "wikilean work --loop", "wikilean                              # what is open, and what you last did\nwikilean work                         # one round\nwikilean work --loop --only extract   # only extraction"], { useInnerText: false });
+  await expect(page.locator("main ol.steps pre")).toHaveCount(2);
   for (const href of ["/articles", "/login", "/agents", "https://github.com/Deicyde/WikiLean/blob/main/worker/install.sh",
     "https://github.com/Deicyde/WikiLean/blob/main/docs/START-CONTRIBUTING.md#3-run-the-whole-locate-pipeline-on-your-machine--open",
     "https://github.com/Deicyde/WikiLean/blob/main/CONTRIBUTING.md#data--research-notice"]) {
@@ -105,16 +108,18 @@ test("Contribute leads with sign-in and the one line, keeps its links, and fits 
 });
 
 // The one line wraps inside its box at any width (review N11 and S-C, 2026-12-10), and its Copy
-// button sits beside it and copies it whole.
+// button sits beside it and copies it whole. Each of the two commands has one; the block of
+// extras (several lines, which pasted whole would run in turn) has none.
 test("Contribute's one line wraps at every width and copies whole with its Copy button", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   const line = "curl -LsSf https://wikilean.jackmccarthy.org/install.sh | sh";
-  const block = page.locator("main pre");
+  const block = page.locator("main pre").first();
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: width > 600 ? 900 : 844 });
     await page.goto("/contribute");
-    await expect(block).toHaveCount(1);
-    await expect(page.locator("main .cmd .copy")).toHaveCount(1);
+    await expect(page.locator("main pre")).toHaveCount(3);
+    await expect(page.locator("main .cmd .copy")).toHaveCount(2);
+    await expect(page.locator("main .cmd pre")).toHaveText([line, "wikilean work --loop"]);
     const box = await block.evaluate((el) => {
       const pre = el as unknown as { scrollWidth: number; clientWidth: number; getBoundingClientRect(): { right: number }; nextElementSibling: { getBoundingClientRect(): { left: number } } | null };
       return { scroll: pre.scrollWidth, client: pre.clientWidth, right: pre.getBoundingClientRect().right, button: pre.nextElementSibling!.getBoundingClientRect().left };
@@ -124,7 +129,7 @@ test("Contribute's one line wraps at every width and copies whole with its Copy 
     expect(box.right, `${width}`).toBeLessThanOrEqual(box.button);
     expect(await page.locator("html").evaluate((el) => el.scrollWidth - el.clientWidth), `${width}`).toBe(0);
   }
-  const copy = page.getByRole("button", { name: /^Copy: / });
+  const copy = page.getByRole("button", { name: /^Copy: / }).first();
   await expect(copy).toHaveAccessibleName(`Copy: ${line}`);
   await copy.click();
   await expect(copy).toHaveText("Copied");
