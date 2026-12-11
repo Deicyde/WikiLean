@@ -1130,6 +1130,10 @@ class PublishWaveTests(ExtractCase):
         wrangler = bin_dir / "wrangler"
         wrangler.write_text(FAKE_WRANGLER.replace("#!/usr/bin/env python3", f"#!{sys.executable}"))
         wrangler.chmod(0o755)
+        # age only has to be installed: backup-d1.sh is a stand-in here, and a CI runner has no age
+        age = bin_dir / "age"
+        age.write_text("#!/bin/sh\nexit 0\n")
+        age.chmod(0o755)
         # python3 as the script calls it: publish_package.py --check answers FAKE_CHECK, the
         # rest is this interpreter
         python = bin_dir / "python3"
