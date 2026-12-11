@@ -5,6 +5,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { PUBLISH_MAX_REPLACED } from "../src/pass.js";
 
 const HERE = resolve(import.meta.dirname, "..");
 const ROOT = resolve(HERE, "../../..");
@@ -80,7 +81,12 @@ describe("the Worker's configuration", () => {
       WIKILEAN_ARTICLES_ACCOUNT_ID: "02e868c47ebe2b175a0609df94e857e6",
       WIKILEAN_ARTICLES_BUCKET: "wikilean-articles",
       WIKILEAN_AUTO_PUBLISH_MINUTES: "5",
+      WIKILEAN_PUBLISH_MAX_REPLACED: "12",
     });
+    // the replace limit's default is the same in the var, the Worker and the publisher
+    expect(PUBLISH_MAX_REPLACED).toBe(config.vars.WIKILEAN_PUBLISH_MAX_REPLACED);
+    expect(readRoot("scripts/articles/auto_publish.py")).toContain(
+      `DEFAULT_MAX_REPLACED = ${config.vars.WIKILEAN_PUBLISH_MAX_REPLACED}\n`);
     // A var named like a secret would replace that secret on the next deploy (Cloudflare,
     // "Move a value between a variable and a secret"): the switch above all, which must
     // survive every Workers Builds redeploy from main.

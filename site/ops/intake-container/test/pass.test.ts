@@ -259,7 +259,16 @@ describe("the publish pass", () => {
       WIKILEAN_BASE_URL: CONFIG.WIKILEAN_BASE_URL, WIKILEAN_ARTICLES_R2_ACCESS_KEY_ID: R2_ID,
       WIKILEAN_ARTICLES_R2_SECRET_ACCESS_KEY: R2_SECRET, WIKILEAN_ARTICLES_ACCOUNT_ID: "0".repeat(32),
       WIKILEAN_ARTICLES_BUCKET: "wikilean-articles", WIKILEAN_PUBLISH_SECONDS: "100",
+      WIKILEAN_PUBLISH_MAX_REPLACED: "12",
     }]);
+  });
+
+  it("passes its replace limit from the plain var, else the default 12", async () => {
+    for (const [raw, want] of [["5", "5"], ["30", "30"], [undefined, "12"], ["", "12"], ["x", "12"], ["0", "12"], ["123", "12"]] as const) {
+      const { r, c } = control({ publish: true });
+      expect(await c.tick({ ...PUBLISH_CONFIG, WIKILEAN_PUBLISH_MAX_REPLACED: raw }, EVERY)).toBe("started");
+      expect(r.starts[0].WIKILEAN_PUBLISH_MAX_REPLACED).toBe(want);
+    }
   });
 
   it("runs at most once every interval, counted from its last start", async () => {
@@ -291,6 +300,9 @@ describe("the publish pass", () => {
     expect(await publish.c.holdsLock()).toBe(false);
     // and the validation pass reads exit 78 as it always did
     expect(validation.c.outcomeOf(78)).toBe("exit_78");
+    // exit 4: the first publish runs from the Mac; the validation pass has no such exit
+    expect(publish.c.outcomeOf(4)).toBe("first_publish_from_mac");
+    expect(validation.c.outcomeOf(4)).toBe("exit_4");
   });
 
   it("starts nothing without its R2 token, account or bucket, and records misconfigured", async () => {

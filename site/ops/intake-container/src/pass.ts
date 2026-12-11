@@ -17,8 +17,11 @@ export type Tick = "started" | "busy" | "misconfigured" | "start_failed" | "off"
 // Outcomes a finished pass is recorded with: `ok` (exit 0), `exit_<n>` (the pass's own
 // non-zero exit), `timeout` (killed at the deadline), `start_failed`, `misconfigured`
 // (no PIPELINE_TOKEN or base URL), or `lost` (the pass ended and nobody saw how: no
-// stop event by the deadline, or a stop found only after the object restarted).
-export type Outcome = "ok" | `exit_${number}` | "timeout" | "start_failed" | "misconfigured" | "lost";
+// stop event by the deadline, or a stop found only after the object restarted). The publish
+// pass also has `first_publish_from_mac` (exit 4): the set waiting is the first onto a store
+// with none, which replaces more objects than the container may, so it runs from the Mac.
+export type Outcome = "ok" | `exit_${number}` | "timeout" | "start_failed" | "misconfigured" | "lost"
+  | "first_publish_from_mac";
 
 export interface Store {
   get<T>(key: string): Promise<T | undefined>;
@@ -42,6 +45,8 @@ export interface Config {
   WIKILEAN_ARTICLES_R2_SECRET_ACCESS_KEY?: string;
   WIKILEAN_ARTICLES_ACCOUNT_ID?: string;
   WIKILEAN_ARTICLES_BUCKET?: string;
+  // A plain var: the most existing store objects one publish in the container may replace.
+  WIKILEAN_PUBLISH_MAX_REPLACED?: string;
 }
 
 // What a pass is: where its lock and record live, what it logs as, the container's
@@ -77,6 +82,11 @@ export const VALIDATE: PassKind = {
 // The entrypoint's and auto_publish.py's exit for a missing setting (and for an image whose
 // pinned files have no auto_publish.py yet): recorded as misconfigured, not exit_78.
 export const EXIT_MISCONFIGURED = 78;
+// auto_publish.py's exit for a publish that replaces more than WIKILEAN_PUBLISH_MAX_REPLACED
+// objects (the first, stamping one): nothing written, and the operator runs it from the Mac.
+export const EXIT_FIRST_PUBLISH = 4;
+// The default of that limit when the plain var is unset (auto_publish.py's own default too).
+export const PUBLISH_MAX_REPLACED = "12";
 // auto_publish.py's own bound on a pass, inside PASS_KILL_SECONDS.
 export const PUBLISH_SECONDS = "100";
 
@@ -99,9 +109,12 @@ export const PUBLISH: PassKind = {
       WIKILEAN_ARTICLES_ACCOUNT_ID: config.WIKILEAN_ARTICLES_ACCOUNT_ID!,
       WIKILEAN_ARTICLES_BUCKET: config.WIKILEAN_ARTICLES_BUCKET!,
       WIKILEAN_PUBLISH_SECONDS: PUBLISH_SECONDS,
+      WIKILEAN_PUBLISH_MAX_REPLACED: /^[1-9][0-9]?$/.test(config.WIKILEAN_PUBLISH_MAX_REPLACED ?? "")
+        ? config.WIKILEAN_PUBLISH_MAX_REPLACED! : PUBLISH_MAX_REPLACED,
     };
   },
-  outcome: code => (code === EXIT_MISCONFIGURED ? "misconfigured" : outcomeOf(code)),
+  outcome: code => (code === EXIT_MISCONFIGURED ? "misconfigured"
+    : code === EXIT_FIRST_PUBLISH ? "first_publish_from_mac" : outcomeOf(code)),
   missing: "a setting of the publish pass is not set (PIPELINE_TOKEN, the R2 token, the account id or the bucket); no pass started",
 };
 

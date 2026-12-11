@@ -187,6 +187,7 @@ describe("the publish pass", () => {
       WIKILEAN_PASS: "publish", WIKILEAN_AUTO_PUBLISH: "on", PIPELINE_TOKEN: TOKEN, WIKILEAN_BASE_URL: BASE,
       WIKILEAN_ARTICLES_R2_ACCESS_KEY_ID: R2_KEY_ID, WIKILEAN_ARTICLES_R2_SECRET_ACCESS_KEY: R2_SECRET,
       WIKILEAN_ARTICLES_ACCOUNT_ID: ACCOUNT, WIKILEAN_ARTICLES_BUCKET: BUCKET, WIKILEAN_PUBLISH_SECONDS: "100",
+      WIKILEAN_PUBLISH_MAX_REPLACED: "12",
     });
     expect(lines).toContain("intake: tick: started");
     expect(lines).toContain("intake: publish tick: started");
@@ -210,6 +211,16 @@ describe("the publish pass", () => {
     expect(Object.keys(body).sort()).toEqual(["last_ok_at", "last_outcome", "last_run_at", "publish_last_ok_at",
       "publish_last_outcome", "publish_last_run_at", "publish_switch"]);
     for (const secret of [TOKEN, R2_KEY_ID, R2_SECRET, ACCOUNT]) expect(text).not.toContain(secret);
+  });
+
+  it("records exit 4 as first_publish_from_mac: the first, stamping publish runs from the Mac", async () => {
+    const h = harness({ publish: "on" });
+    await cron(h);
+    await publishExit(h, 4);
+    await exit(h, 0);
+    const { body } = await health(h);
+    expect(body).toMatchObject({ last_outcome: "ok", publish_last_outcome: "first_publish_from_mac", publish_last_ok_at: null });
+    expect(lines).toContain("intake: publish: pass finished: first_publish_from_mac");
   });
 
   it("starts nothing without the R2 token, and the validation pass runs regardless", async () => {
