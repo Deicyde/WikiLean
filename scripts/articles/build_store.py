@@ -3277,12 +3277,18 @@ def audit_view(doc: dict, sets: list[BuiltSet], problems: Problems) -> dict | No
     for its shape and against the seals, which an audit must post-date: it judges the sets as exported."""
     where = "--audit-summary"
     found = [f"unknown key {key!r}" for key in sorted(set(doc) - set(AUDIT_SUMMARY_KEYS))]
-    want = sorted(built.seal_sha for built in sets)
+    # An audit judges a locate run's links. A statement set has none, so it is neither among the
+    # sets an audit read nor cited by it, and a build adding one keeps its audit (docs/ARTICLES.md 9a).
+    record_sets = [built for built in sets if not built.statements]
+    if not record_sets:
+        problems.add(where, "an audit summary describes record sets, and this build has none")
+        return None
+    want = sorted(built.seal_sha for built in record_sets)
     shas = doc.get("record_sets")
     if not (isinstance(shas, list) and all(isinstance(sha, str) for sha in shas) and sorted(shas) == want):
         found.append(f"record_sets must list the seal sha256 of each record set of this build, each once "
                      f"({', '.join(want)}): an audit's figures describe the sets it read")
-    exported = [utc_time(built.seal.get("created")) for built in sets]
+    exported = [utc_time(built.seal.get("created")) for built in record_sets]
     run = doc.get("audit")
     models: list[dict] = []
     if not isinstance(run, dict) or set(run) != set(AUDIT_RUN_KEYS):
@@ -4341,8 +4347,9 @@ def apply_supplements(sets: list[BuiltSet], universe: dict, supplements: Supplem
     for built in sets:
         for view, _ in built.articles:
             view["supplements"] = {kind: dict(value) for kind, value in identity.items()}
-            if audit is not None:
-                # Each article page cites the audit from its own view, as it cites its runs.
+            if audit is not None and not built.statements:
+                # Each article page cites the audit from its own view, as it cites its runs; an
+                # unchecked article has no link the audit could have judged.
                 view["audit"] = audit
     if audit is not None:
         extra["audit"] = audit

@@ -23,7 +23,7 @@ count and contributor for each, and every package refused with why), and ``skim.
 every statement of every set by article, which the maintainer reads before the store is
 built: an accepted set goes live as ``not_checked`` text, and intake cannot judge
 whether a statement is true, or lazy. Then the store build takes each set as
-``--statement-set sets/<set_id> --producer <set_id>=<contributor>``.
+``--statement-set sets/<set_id>``.
 
     PIPELINE_TOKEN=... python3 scripts/articles/collect_statement_sets.py \\
         --base-url https://wikilean.jackmccarthy.org --wave <wave dir>/wave.json --out <dir>
@@ -124,8 +124,11 @@ def download_body(base: str, token: str, receipt: dict) -> bytes:
 
 
 def collect_one(base: str, token: str, run: str, out: Path, take: str | None,
-                seen: dict[str, str]) -> dict | None:
-    """The record of one package's set, written under ``out``; None if it is not done yet."""
+                seen: dict[str, str], *, on_package=None) -> dict | None:
+    """The record of one package's set, written under ``out``; None if it is not done yet.
+
+    ``on_package(package_dir)``, when given, is called with the unpacked package the set was
+    verified against, before it is removed (auto_publish.py reads its universe there)."""
     view = contrib_transport.call(base, f"/api/packages/{run}/claims", token)
     package = view.get("package") if isinstance(view.get("package"), dict) else {}
     if package.get("mode") != "extract":
@@ -181,6 +184,8 @@ def collect_one(base: str, token: str, run: str, out: Path, take: str | None,
             shutil.rmtree(target)
         shutil.copytree(unpacked, target)
         skim = skim_lines(run, target, package_dir)
+        if on_package is not None:
+            on_package(Path(package_dir))
     seen[set_id] = run
     return {"run_id": run, "claim_id": claim.get("id"), "agent_id": claim.get("agent_id"),
             "owner_id": claim.get("owner_id"), "submission_id": receipt["id"],
@@ -209,6 +214,16 @@ def skim_lines(run: str, set_dir: Path, package_dir: Path) -> list[str]:
                 lines.append(f"  - {conjunct.get('id')}: {conjunct.get('text')}")
         lines.append("")
     return lines
+
+
+def skim_document(skims: list[list[str]]) -> str:
+    """skim.md: each collected set's skim_lines under one heading."""
+    lines = ["# Statements to skim before the store build", "",
+             "Every statement of every collected set. Look for spam, markup that slipped through, "
+             "statements that are not the article's, and sets far thinner than their articles.", ""]
+    for skim in skims:
+        lines.extend(skim)
+    return "\n".join(lines) + "\n"
 
 
 def collect(*, base: str, token: str, runs: list[str], out: Path,
@@ -242,17 +257,13 @@ def collect(*, base: str, token: str, runs: list[str], out: Path,
             shutil.rmtree(out / first["set_dir"], ignore_errors=True)
             refused.append({"run_id": first["run_id"], "reason": f"set_id {first['set_id']} is "
                             f"also package {twice['run_id']}'s"})
-    skim = ["# Statements to skim before the store build", "",
-            "Every statement of every collected set. Look for spam, markup that slipped through, "
-            "statements that are not the article's, and sets far thinner than their articles.", ""]
-    for record in collected:
-        skim.extend(record.pop("skim"))
-    (out / "skim.md").write_text("\n".join(skim) + "\n", encoding="utf-8")
+    (out / "skim.md").write_text(skim_document([record.pop("skim") for record in collected]),
+                                 encoding="utf-8")
     summary = {"schema": SCHEMA, "base_url": base, "collected": collected, "refused": refused,
                "not_done": waiting,
-               "build_store_args": [arg for r in collected for arg in
-                                    ("--statement-set", r["set_dir"], "--producer",
-                                     f"{r['set_id']}={r['owner_id']}")]}
+               # No --producer: the builder names record sets' producers only, and refuses a name
+               # for a statement set (its seal names its producer_commit).
+               "build_store_args": [arg for r in collected for arg in ("--statement-set", r["set_dir"])]}
     (out / "collected.json").write_text(json.dumps(summary, indent=1, sort_keys=True) + "\n",
                                         encoding="utf-8")
     return summary
