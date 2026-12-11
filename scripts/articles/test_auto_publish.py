@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """auto_publish.py: accepted statement sets published to the live store, one a pass, and undone.
 
-Offline. The bucket is test_upload_store.FakeS3 (SigV4 checked on every request), here also
-honouring If-Match and If-None-Match on PUT as R2 does; the site is
+Offline. The bucket is test_upload_store.FakeS3 (SigV4 checked on every request, and If-Match
+and If-None-Match on PUT honoured as R2 does); the site is
 test_collect_statement_sets.FakeSite (the claims API, the package route, the accepted body). The
 set is the one test_extract.py's stub worker cuts and seals from its extraction package ext-t-1;
 the live store is a build of the pipeline's synthetic cut, split into two sets, under that
@@ -44,7 +44,8 @@ STATEMENTSET = test_add_to_store.STATEMENTSET
 
 
 class ConditionalS3(s3_tests.FakeS3):
-    """FakeS3 that evaluates If-Match and If-None-Match on PUT with the write, as R2 does."""
+    """FakeS3 (which evaluates If-Match and If-None-Match on PUT with the write, as R2 does), with
+    an injected crash after a number of writes and a hook just before a PUT is judged."""
 
     def __init__(self):
         super().__init__(bucket=s3_tests.BUCKET)
@@ -68,13 +69,6 @@ class ConditionalS3(s3_tests.FakeS3):
         callback = self.before_put.pop(key, None)
         if callback is not None:
             callback()
-        with self.lock:
-            exists = key in self.objects
-            etag = self.etags.get(key)
-        none_match = request.headers.get("If-None-Match")
-        match = request.headers.get("If-Match")
-        if (none_match == "*" and exists) or (match is not None and (not exists or match.strip('"') != etag)):
-            return self.reply(request, 412, s3_tests.error_xml("PreconditionFailed", "precondition failed"))
         return super().put(request, key, body)
 
     def writes(self) -> list[tuple[str, str]]:

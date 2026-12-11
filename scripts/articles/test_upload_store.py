@@ -153,7 +153,8 @@ def error_xml(code: str, message: str, extra: str = "") -> bytes:
 
 
 class FakeS3:
-    """One bucket's S3 path-style API (ListObjectsV2, PUT, GET, DELETE) in memory, on 127.0.0.1."""
+    """One bucket's S3 path-style API (ListObjectsV2, PUT with If-Match and If-None-Match, GET,
+    DELETE) in memory, on 127.0.0.1."""
 
     def __init__(self, bucket: str = BUCKET, page_size: int = 1000) -> None:
         self.bucket, self.page_size = bucket, page_size
@@ -275,6 +276,13 @@ class FakeS3:
             with self.lock:
                 self.refusals.append(f"PUT {key}: BadDigest")
             return self.reply(request, 400, error_xml("BadDigest", "The Content-MD5 you specified did not match."))
+        # If-Match and If-None-Match, evaluated with the write as R2 evaluates them.
+        none_match, match = request.headers.get("If-None-Match"), request.headers.get("If-Match")
+        with self.lock:
+            exists, current = key in self.objects, self.etags.get(key)
+        if (none_match == "*" and exists) or (match is not None and (not exists or match.strip('"') != current)):
+            return self.reply(request, 412, error_xml("PreconditionFailed", "At least one of the pre-conditions you "
+                                                      "specified did not hold."))
         etag = hashlib.md5(body).hexdigest()
         with self.lock:
             if not key.startswith(PREFIX):
@@ -1163,6 +1171,51 @@ class ListingTrustTests(UploadTestCase):
                 self.assertIn("(the answer has no EncodingType, so keys are read as listed;", out)
                 self.assertIn(("DELETE", PREFIX + stale), self.writes())
                 self.assertEqual(self.s3.under_prefix(), store_tree(store))
+
+
+class AutoPublishTests(UploadTestCase):
+    """Beside auto_publish.py: no write while its publish is unfinished, and current.json written
+    only over the one this run listed."""
+
+    PENDING = "auto-publish/pending.json"
+
+    def test_publish_rollback_and_unpublish_refuse_while_an_automatic_publish_is_unfinished(self) -> None:
+        store_a, store_b = self.store("a", BUILD_A), self.store("b", BUILD_B)
+        self.seed(store_a)
+        self.s3.put_object(self.PENDING, b'{"schema":"wikilean.auto-publish.pending/1"}\n')
+        before = dict(self.s3.objects)
+        for name, run in (("publish", lambda: self.run_upload(store_b, "--execute")),
+                          ("rollback", lambda: self.run_upload(store_a, "--execute", rollback=True)),
+                          ("unpublish", lambda: self.run_unpublish("--execute")),
+                          ("dry run", lambda: self.run_upload(store_b))):
+            with self.subTest(name):
+                self.s3.log.clear()
+                code, out, err = run()
+                self.assertEqual(code, 2, out + err)
+                self.assertIn("auto-publish/pending.json exists", err)
+                self.assertIn("auto_publish.py recover", err)
+                self.assertEqual(self.writes(), [])
+                self.assertEqual(self.s3.objects, before)
+        del self.s3.objects[self.PENDING]
+        self.publish(store_b)
+
+    def test_current_json_changed_after_the_listing_is_never_overwritten(self) -> None:
+        self.seed(self.store("a", BUILD_A))
+        theirs = self.s3.objects[CURRENT].replace(b'"a"', b'"theirs"')
+        self.s3.on_put[MANIFEST] = lambda: self.s3.put_object(CURRENT, theirs)
+        code, _out, err = self.run_upload(self.store("b", BUILD_B), "--execute")
+        self.assertEqual(code, 1, err)
+        self.assertIn("current.json changed after this run listed it", err)
+        self.assertIn("was NOT written", err)
+        self.assertEqual(self.s3.objects[CURRENT], theirs)
+        self.assertNotIn("DELETE", [method for method, _ in self.writes()])
+
+    def test_a_first_publish_never_lands_over_a_current_json_written_meanwhile(self) -> None:
+        theirs = b'{"theirs":true}\n'
+        self.s3.on_put[MANIFEST] = lambda: self.s3.put_object(CURRENT, theirs)
+        code, _out, err = self.run_upload(self.store("b", BUILD_B), "--execute")
+        self.assertEqual(code, 1, err)
+        self.assertEqual(self.s3.objects[CURRENT], theirs)
 
 
 class UnpublishTests(UploadTestCase):

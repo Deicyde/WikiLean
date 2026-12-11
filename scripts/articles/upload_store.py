@@ -19,14 +19,17 @@ What a run does, in order:
   1. Verify every file of the store against manifest.json, then run the builder's --check on
      the store directory with the builder arguments given after "--", and refuse unless it
      reports this store as matching. The store is verified again after the check.
-  2. List the objects under the store's prefix (articles/v1/) in the bucket and print the plan:
+  2. List the objects under the store's prefix (articles/v1/) in the bucket, refuse while
+     auto-publish/pending.json exists (an automatic publish is unfinished: auto_publish.py
+     recover), and print the plan:
      every object it will upload, in order, and every object it will delete. A dry run (the
      default) stops here, having only read the bucket.
   3. With --execute: upload every object except current.json, things referred to before what
      refers to them (universes, records and reader pages, then articles, index shards and
      manifest.json), each checked by its ETag, which for a single-part upload is the MD5 of
      the bytes (Content-MD5 and the signed payload hash make R2 check them on arrival too).
-  4. Upload current.json, which publishes the build.
+  4. Upload current.json, which publishes the build: If-Match the ETag step 2 listed (or
+     If-None-Match when there was none), so it never lands over another writer's current.json.
   5. Delete the objects under articles/v1/ that the new manifest does not list. Nothing outside
      that prefix is ever deleted, and nothing is deleted before current.json is in place.
   6. List articles/v1/ again and check every object against manifest.json: nothing missing,
@@ -44,7 +47,8 @@ holds; with it, every route reads its objects by key. Each Worker isolate keeps 
 current.json, its absence included, for a minute, so deleting current.json takes every articles route
 to 503 within about a minute, and a first publish shows nothing until current.json lands. --unpublish removes everything: it deletes
 every object under articles/v1/, current.json first, then lists the prefix again and checks that
-nothing is left. It needs no store and runs no builder.
+nothing is left. It needs no store and runs no builder, and it too refuses while
+auto-publish/pending.json exists.
 
 Every listing is held to the same rules, whether it plans the run or feeds its deletes: one that
 returns a key outside articles/v1/ is not acted on, and a key the script cannot read for certain
@@ -93,6 +97,9 @@ MANIFEST_KEY = PREFIX + "manifest.json"
 CURRENT_KEY = PREFIX + "current.json"
 MANIFEST_SCHEMA = "wikilean.articles.manifest/1"
 CURRENT_SCHEMA = "wikilean.articles.current/1"
+# auto_publish.py's intent: while it exists an automatic publish is unfinished, and this script
+# writes nothing (UPLOAD.md, "Automatic publishing").
+AUTO_PUBLISH_PENDING_KEY = "auto-publish/pending.json"
 
 ACCESS_KEY_VAR = "WIKILEAN_ARTICLES_R2_ACCESS_KEY_ID"
 SECRET_KEY_VAR = "WIKILEAN_ARTICLES_R2_SECRET_ACCESS_KEY"
@@ -924,6 +931,7 @@ class Plan:
     uploads: list[tuple[str, Entry, str]]  # (key, entry, "new" | "replaces" | "unchanged"); current.json last
     deletes: list[tuple[str, int]]         # (key, size in the bucket)
     live: bool = False                     # whether current.json was in the bucket: a build was published
+    live_etag: str | None = None           # its ETag as listed: current.json is written If-Match it
 
 
 def object_state(key: str, entry: Entry, remote: Mapping[str, RemoteObject]) -> str:
@@ -939,7 +947,19 @@ def make_plan(store: Store, remote: Mapping[str, RemoteObject]) -> Plan:
     uploads = [(key, store.objects[key], object_state(key, store.objects[key], remote)) for key in order]
     stale = sorted(set(remote) - set(store.objects), key=delete_rank)
     refuse_undeletable(stale)
-    return Plan(uploads, [(key, remote[key].size) for key in stale], live=CURRENT_KEY in remote)
+    live = remote.get(CURRENT_KEY)
+    if live is not None and not live.etag:
+        raise Refused(f"the bucket's listing gives no ETag for {CURRENT_KEY}, so its write cannot be made conditional")
+    return Plan(uploads, [(key, remote[key].size) for key in stale], live=live is not None,
+                live_etag=live.etag if live is not None else None)
+
+
+def refuse_pending(bucket: Bucket) -> None:
+    """No write while an automatic publish is unfinished: its pass, or recover, finishes or undoes it first."""
+    if bucket.get(AUTO_PUBLISH_PENDING_KEY) is not None:
+        raise Refused(f"an automatic publish is unfinished ({AUTO_PUBLISH_PENDING_KEY} exists). Let a pass finish or "
+                      "undo it, or run `auto_publish.py recover` from the Mac (a dry run until --execute), then run "
+                      "this again (UPLOAD.md, \"Statement sets published automatically\")")
 
 
 def print_plan(plan: Plan, console: Console) -> None:
@@ -1056,7 +1076,18 @@ def publish(store: Store, plan: Plan, bucket: Bucket, console: Console) -> tuple
             if key == CURRENT_KEY:
                 phase = "current"
             failed = key
-            etag = bucket.put(key, data)
+            if key == CURRENT_KEY:
+                # Only over the current.json this run listed (or none): never over another writer's.
+                try:
+                    etag = (bucket.put(key, data, if_match=plan.live_etag) if plan.live_etag is not None
+                            else bucket.put(key, data, if_none_match=True))
+                except PreconditionFailed:
+                    raise Mismatch(f"{CURRENT_KEY} changed after this run listed it (another writer: an automatic "
+                                   f"publish?), so this run's {CURRENT_KEY} was NOT written; {len(written)} of its "
+                                   "other objects were. Read the bucket with a dry run and `auto_publish.py status` "
+                                   "before anything else.") from None
+            else:
+                etag = bucket.put(key, data)
             if etag != entry.md5:
                 raise Mismatch(f"PUT {key}: the bucket answered ETag {shown(etag, 80) or '(none)'}, not the MD5 "
                                f"{entry.md5} of the bytes sent")
@@ -1160,6 +1191,7 @@ def unpublish(bucket: Bucket, deletes: Sequence[tuple[str, int]], console: Conso
 
 def run_unpublish(bucket: Bucket, execute: bool, console: Console, progress: Progress) -> int:
     remote = list_prefix(bucket, console)
+    refuse_pending(bucket)
     live = describe_live(bucket, remote, console)
     deletes = unpublish_plan(remote)
     print_unpublish_plan(deletes, console)
@@ -1260,6 +1292,7 @@ def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None
 
         bucket = open_bucket(endpoint, args.bucket, credentials, sleep, console)
         remote = list_prefix(bucket, console)
+        refuse_pending(bucket)
         live_current = describe_live(bucket, remote, console, store.objects[CURRENT_KEY].sha256)
         if rollback:
             console.say(f"rollback  the build in {root} replaces the live one")
