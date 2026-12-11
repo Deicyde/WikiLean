@@ -325,7 +325,7 @@ input[type=text]{font:var(--t-s) var(--sans);padding:7px 10px;border:1px solid v
 .wl-revoke{font:var(--t-xs)/1.5 var(--sans);padding:3px 10px;border:1px solid var(--c-not_formalized);border-radius:3px;background:transparent;color:var(--c-not_formalized-ink);cursor:pointer}
 .wl-token{display:none;margin:var(--s4) 0;padding:var(--s3) var(--s4);border:1px solid var(--c-formalized);border-radius:4px;background:var(--c-formalized-bg)}
 .wl-status{margin-left:var(--s3);font-size:var(--t-s);color:var(--muted)}
-.wl-status.err{color:var(--c-not_formalized-ink)}
+.wl-status.err,.wl-alert{color:var(--c-not_formalized-ink)}
 </style>
 </head>
 `;
@@ -490,6 +490,8 @@ ${agreementTerms(outdated, siteKey)}
 <input type="hidden" name="token" id="handoff-token" value="" autocomplete="off">
 <p>If your terminal has not moved on, <button class="wl-btn" type="submit">send it to wikilean</button></p>
 </form>
+<p id="no-answer" class="wl-alert" role="alert" hidden>wikilean did not answer. Is <code>wikilean start</code> still running? Run it again; then revoke the unused token on <a href="/agents">your agents</a>.</p>
+<p id="at-cap" class="wl-alert" role="alert" hidden>You have reached the token limit: at most ${AGENT_CAP} live tokens, and ${AGENT_MINT_CAP} ever, per person. If you have ${AGENT_CAP}, revoke one you no longer use on <a href="/agents">your agents</a>, then press Connect again.</p>
 <p class="muted">It appears in <a href="/agents">your agents</a>, where you can revoke it at any time.</p>
 </main>
 <script nonce="${nonce}">
@@ -497,28 +499,46 @@ ${agreementTerms(outdated, siteKey)}
 "use strict";
 var button = document.getElementById("connect"), status = document.getElementById("status");
 var form = document.getElementById("handoff"), field = document.getElementById("handoff-token");
+var noAnswer = document.getElementById("no-answer"), atCap = document.getElementById("at-cap");
+// Minted at most once per page load: a second press sends the same token again, so a failed
+// hand-off does not use up another of the person's tokens.
+var minted = null, waiting = 0;
 function say(msg, isErr){ status.textContent = msg || ""; status.className = "wl-status" + (isErr ? " err" : ""); }
 function post(url, body){
   return fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) })
-    .then(function(r){ return r.json(); })
-    .then(function(j){ if (!j.ok) throw new Error(j.error || "request failed"); return j; });
+    .then(function(r){ return r.json().then(function(j){
+      if (!j.ok) { var e = new Error(j.error || "request failed"); e.status = r.status; throw e; } return j; }); });
+}
+function deliver(){
+  field.value = minted;
+  form.hidden = false;
+  noAnswer.hidden = true;
+  say("Sending it to wikilean…");
+  form.submit();
+  // Still here a few seconds later: nothing on the loopback took it.
+  clearTimeout(waiting);
+  waiting = setTimeout(function(){ say(""); noAnswer.hidden = false; button.disabled = false; }, 5000);
 }
 window.addEventListener("pagehide", function(){ field.value = ""; });
 button.addEventListener("click", function(){
+  if (minted) { button.disabled = true; deliver(); return; }
   var box = document.getElementById("cc0-agreement");
   if (box && !box.checked) { say("Read and check the agreement first.", true); return; }
   button.disabled = true;
+  atCap.hidden = true;
   say("Connecting…");
   var agree = box ? post("/api/agents/agreement", { cc0: true, turnstile_token: (function(){
     var t = document.querySelector('[name="cf-turnstile-response"]'); return t ? t.value : null; })() }) : Promise.resolve();
   agree.then(function(){
     return post("/api/agents", { name: "wikilean on " + new Date().toISOString().slice(0, 10) });
   }).then(function(j){
-    field.value = j.token;
-    form.hidden = false;
-    say("Sending it to wikilean…");
-    form.submit();
-  }).catch(function(e){ say(String(e && e.message || e), true); button.disabled = false; });
+    minted = j.token;
+    deliver();
+  }).catch(function(e){
+    if (e && e.status === 422) { say(""); atCap.hidden = false; }
+    else say(String(e && e.message || e), true);
+    button.disabled = false;
+  });
 });
 })();
 </script>

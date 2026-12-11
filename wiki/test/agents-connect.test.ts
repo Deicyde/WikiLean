@@ -7,7 +7,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { setup, get, post, blockNetwork } from "./helpers/harness.js";
 import { CC0_AGREEMENT_VERSION } from "../src/articles-overlay.js";
-import { AGENT_CAP, connectQuery } from "../src/agents.js";
+import { AGENT_CAP, AGENT_MINT_CAP, connectQuery } from "../src/agents.js";
 
 blockNetwork();
 
@@ -41,6 +41,7 @@ describe("the query", () => {
     ["port 1023", `port=1023&state=${STATE}`],
     ["a port above 65535", `port=65536&state=${STATE}`],
     ["a padded port", `port=051234&state=${STATE}`],
+    ["a leading zero on a four-digit port", `port=01024&state=${STATE}`],
     ["a signed port", `port=%2B51234&state=${STATE}`],
     ["a fractional port", `port=5123.4&state=${STATE}`],
     ["two ports", `port=51234&port=51235&state=${STATE}`],
@@ -111,6 +112,16 @@ describe("the page", () => {
     expect(html).toContain('post("/api/agents", { name: "wikilean on " + new Date().toISOString().slice(0, 10) })');
     expect(html).toContain("form.submit()");
     expect(html).toContain('window.addEventListener("pagehide", function(){ field.value = ""; });');
+  });
+
+  it("has its own words for a hand-off nobody took and for the token cap", async () => {
+    const h = setup();
+    agree(h);
+    const html = await (await get(h.env, PAGE, { user: "u-human" })).text();
+    expect(html).toContain('<p id="no-answer" class="wl-alert" role="alert" hidden>wikilean did not answer. Is <code>wikilean start</code> still running? Run it again; then revoke the unused token on <a href="/agents">your agents</a>.</p>');
+    expect(html).toContain(`<p id="at-cap" class="wl-alert" role="alert" hidden>You have reached the token limit: at most ${AGENT_CAP} live tokens, and ${AGENT_MINT_CAP} ever, per person.`);
+    // Minted once per page load; a retry sends the same token (wiki/e2e/connect.spec.ts presses it).
+    expect(html).toContain("if (minted) { button.disabled = true; deliver(); return; }");
   });
 
   it("widens form-action by that one loopback port, on that page only", async () => {

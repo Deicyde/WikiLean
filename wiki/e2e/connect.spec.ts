@@ -80,6 +80,58 @@ for (const width of [1440, 390]) {
   });
 }
 
+// When nothing on the loopback answers, the page says so after a few seconds, and pressing
+// Connect again sends the token it already has rather than minting another. The mint and the
+// loopback are stood in for here, so no real token is made and the person's caps are untouched.
+test("a hand-off nobody takes is said after 5 s, and a retry reuses the one token", async ({ page }) => {
+  const port = 61999;
+  const state = "e2e-retry-" + "r".repeat(30);
+  const mints: string[] = [];
+  const held: string[] = [];
+  await page.route("**/api/agents", async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    mints.push(route.request().postData() ?? "");
+    await route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify({ ok: true, token: "wla_" + "R".repeat(43) }) });
+  });
+  await page.route(`http://127.0.0.1:${port}/**`, async (route) => {
+    // 204 No Content: the browser stays on the page, as when nothing takes the hand-off.
+    held.push(new URLSearchParams(route.request().postData() ?? "").get("token") ?? "");
+    await route.fulfill({ status: 204 });
+  });
+  await page.goto(`/agents/connect?port=${port}&state=${state}`);
+  const terms = page.locator("#cc0-agreement");
+  if (await terms.count()) await terms.check();
+  const connect = page.getByRole("button", { name: "Connect" });
+  await connect.click();
+  await expect.poll(() => held.length).toBe(1);
+  const noAnswer = page.getByText("wikilean did not answer. Is wikilean start still running?");
+  await expect(noAnswer).toBeHidden();
+  await expect(noAnswer).toBeVisible({ timeout: 8000 });
+  await expect(page.locator("#no-answer a")).toHaveAttribute("href", "/agents");
+  await expect(connect).toBeEnabled();
+
+  await connect.click();
+  await expect.poll(() => held.length).toBe(2);
+  expect(mints).toHaveLength(1);
+  expect(held).toEqual(["wla_" + "R".repeat(43), "wla_" + "R".repeat(43)]);
+});
+
+test("the token cap is said in this page's own words", async ({ page }) => {
+  await page.route("**/api/agents", async (route) => {
+    if (route.request().method() !== "POST") return route.continue();
+    await route.fulfill({ status: 422, contentType: "application/json",
+      body: JSON.stringify({ ok: false, error: "agent cap reached (at most 5 live agents and 25 ever per person; revoke one first)" }) });
+  });
+  await page.goto(`/agents/connect?port=61998&state=e2e-cap-${"c".repeat(30)}`);
+  const terms = page.locator("#cc0-agreement");
+  if (await terms.count()) await terms.check();
+  await page.getByRole("button", { name: "Connect" }).click();
+  await expect(page.getByText("You have reached the token limit: at most 5 live tokens, and 25 ever, per person.")).toBeVisible();
+  await expect(page.getByText("agent cap reached")).toHaveCount(0);
+  await expect(page.locator("#at-cap a")).toHaveAttribute("href", "/agents");
+  await expect(page.getByRole("button", { name: "Connect" })).toBeEnabled();
+});
+
 test("a bad port or state is refused before sign-in", async ({ page }) => {
   for (const query of ["port=127.0.0.1:5000&state=" + "s".repeat(32), "port=80&state=" + "s".repeat(32), "port=5000&state=%3Cscript%3E"]) {
     const res = await page.goto(`/agents/connect?${query}`);
