@@ -261,6 +261,9 @@ def kit(out: Path, wave: str, built: list[dict], bundle_dir: Path) -> Path:
             "envelope_sha256", "bytes", "bundle_sha256", "universe_sha256", "index_sha256",
             "campaign", "mode", "tasks", "sources", "max_cost")}, "state": "open"}
     (target / "envelopes.tsv").write_text("".join(rows), encoding="utf-8")
+    # The wave's runs for the intake container's publish pass, which publishes each accepted set
+    # of them (scripts/articles/auto_publish.py); publish-wave.sh puts it in the articles bucket.
+    (target / "enrollment.json").write_bytes(enrollment(wave, [item["registration"]["run_id"] for item in built]))
     (target / "expected.json").write_text(json.dumps(expected, indent=1, sort_keys=True) + "\n",
                                           encoding="utf-8")
     first = built[0]["registration"]
@@ -282,6 +285,18 @@ def kit(out: Path, wave: str, built: list[dict], bundle_dir: Path) -> Path:
         f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(target).as_posix()}\n"
         for p in sums), encoding="utf-8")
     return target
+
+
+def enrollment(wave: str, runs: list[str]) -> bytes:
+    """auto-publish/runs/<wave>.json, as auto_publish.enrollment writes it."""
+    import sys  # noqa: PLC0415
+
+    articles = str(HERE.parents[1] / "articles")
+    if articles not in sys.path:
+        sys.path.insert(0, articles)
+    import auto_publish  # noqa: PLC0415
+
+    return auto_publish.enrollment(wave, runs)
 
 
 #: The kit's README (``str.format``) and publish-wave.sh (``@NAME@`` tokens), beside this file.

@@ -982,6 +982,8 @@ class WaveTests(ExtractCase):
             self.assertEqual({k: body[k] for k in row if k != "state"}, {k: v for k, v in row.items() if k != "state"})
         self.assertEqual((kit / "envelopes.tsv").read_text(encoding="utf-8").split("\n")[0].split(" ")[0],
                          "ext-t1-001")
+        self.assertEqual(json.loads((kit / "enrollment.json").read_text(encoding="utf-8")),
+                         {"schema": "wikilean.auto-publish.runs/1", "wave": "t1", "runs": ["ext-t1-001", "ext-t1-002"]})
         for line in (kit / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
             digest, rel = line.split("  ", 1)
             self.assertEqual(keys.sha256_file(kit / rel), digest, rel)
@@ -1104,6 +1106,15 @@ open(os.environ["FAKE_LOG"], "a").write(" ".join(argv) + "\\n")
 if argv[:1] == ["whoami"]:
     print(os.environ.get("FAKE_WHO", "You are logged in with an OAuth Token, associated with the email x."))
     sys.exit(0)
+if argv[:2] == ["r2", "object"]:
+    import shutil
+    store = os.path.join(os.environ["FAKE_R2"], argv[3].replace("/", "__"))
+    source = argv[argv.index("--file") + 1]
+    if argv[2] == "put":
+        shutil.copyfile(source, store)
+    else:
+        shutil.copyfile(store, source)
+    sys.exit(0)
 if argv[:2] != ["d1", "execute"]:
     sys.exit("fake wrangler: unexpected " + " ".join(argv))
 state = json.load(open(os.environ["FAKE_D1"]))
@@ -1190,7 +1201,7 @@ class PublishWaveTests(ExtractCase):
         self.env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "FAKE_LOG": str(self.log),
                     "FAKE_D1": str(self.d1), "WRANGLER": str(wrangler), "PYTHON": str(python),
                     "WIKILEAN_OPERATOR_DIR": str(ops), "BACKUP_AGE_RECIPIENTS": "age1example",
-                    "WIKILEAN_AGENT_TOKEN": TOKEN,
+                    "WIKILEAN_AGENT_TOKEN": TOKEN, "FAKE_R2": str(self.tmp),
                     "WIKILEAN_BASE_URL": f"http://127.0.0.1:{self.server.server_address[1]}"}
         self.out = self.tmp / "publish"
 
@@ -1255,6 +1266,11 @@ class PublishWaveTests(ExtractCase):
         done = self.publish()
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn("2 package(s) published and open", done.stdout)
+        # and enrolled for the publish pass, read back byte for byte
+        self.assertIn("r2 object put wikilean-articles/auto-publish/runs/t1.json", self.calls())
+        enrolled = json.loads((self.tmp / "wikilean-articles__auto-publish__runs__t1.json").read_text())
+        self.assertEqual((enrolled["wave"], enrolled["runs"]), ("t1", ["ext-t1-001", "ext-t1-002"]))
+        self.assertIn("2 run(s) enrolled", done.stdout)
         self.assertIn(f"publish-packages {self.out}", self.calls())
         self.assertEqual(sorted(p.name for p in self.out.glob("*.envelope.json")),
                          ["ext-t1-001.envelope.json", "ext-t1-002.envelope.json"])

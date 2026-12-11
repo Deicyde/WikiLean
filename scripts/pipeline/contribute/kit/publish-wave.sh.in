@@ -9,7 +9,8 @@
 # empty: the envelopes are copied there from this kit, so nothing from another build is
 # published. The writes (only without --check-only) are a fresh D1 backup and the operator's
 # own publish-packages.sh, which uploads each envelope to R2, reads it back by sha256 and
-# inserts its row through register-sql.mjs (the Worker's INSERT, write brake included).
+# inserts its row through register-sql.mjs (the Worker's INSERT, write brake included), and
+# the wave's enrollment for automatic publishing (step 11, wrangler r2 object put).
 # The claim pre-flight (step 6) creates no claim, with or without --check-only; like any
 # claim request it makes the claim route's housekeeping writes (it expires lapsed claims and
 # ends those whose agent lost access) before it answers.
@@ -177,4 +178,16 @@ if len(rows) != count or len(expected) != count or bad or extra:
              f"not in the kit: {', '.join(extra) or 'none'}")
 print(f"{count} package(s) published and open")
 PY
-echo "== wave $WAVE published. The claims lever is unchanged."
+step "11. enroll the wave's runs for automatic publishing (wikilean-articles: auto-publish/runs/$WAVE.json)"
+# The intake container's publish pass then publishes each set intake accepts for these packages,
+# while its switch is on (site/ops/intake-container/README.md). wrangler's own login writes it,
+# so no R2 token is needed here either; it is read back and compared byte for byte.
+ENROLL="wikilean-articles/auto-publish/runs/$WAVE.json"
+by_hand="enroll the wave by hand: cd $CHECKOUT/wiki && npx wrangler r2 object put $ENROLL --file $K/enrollment.json --content-type application/json --remote"
+(cd "$CHECKOUT/wiki" && "$W" r2 object put "$ENROLL" --file "$K/enrollment.json" --content-type application/json --remote) >/dev/null \
+  || die "the packages are published, but the enrollment was not written; $by_hand"
+(cd "$CHECKOUT/wiki" && "$W" r2 object get "$ENROLL" --file "$D/enrollment.readback.json" --remote) >/dev/null \
+  || die "the packages are published, but the enrollment could not be read back; $by_hand"
+cmp -s "$K/enrollment.json" "$D/enrollment.readback.json" || die "the enrollment does not read back as the kit's; $by_hand"
+echo "   $COUNT run(s) enrolled"
+echo "== wave $WAVE published and enrolled. The claims lever is unchanged."

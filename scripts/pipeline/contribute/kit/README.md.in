@@ -16,6 +16,7 @@ brake included**, so no R2 token is needed and a locked site inserts nothing.
 | `packages/<run>.register.json` | the body `POST /api/packages` reads for it (`publish_package.py --register` prints the same) |
 | `expected.json` | what each `contrib_packages` row must read once published |
 | `bundle/MANIFEST.json` | the live bundle the packages name, `{bundle}` (never downloaded by a contributor) |
+| `enrollment.json` | the wave's runs, which step 11 puts at `auto-publish/runs/{wave}.json` in `wikilean-articles` for the intake container's publish pass |
 | `SHA256SUMS` | every file above |
 
 The packages' producer commit is `{commit}`.
@@ -72,7 +73,12 @@ bash "$K/publish-wave.sh" . "$D"                 # the checks again, then backup
 Without `--check-only` it goes on: it copies the kit's envelopes into the publish
 directory, takes a D1 backup with `wiki/scripts/backup-d1.sh` and checks it (non-empty, an
 age file, from the last ten minutes), runs `publish-packages.sh` on the directory, and
-reads the rows back: **exactly {count}**, each as `expected.json` says, or it stops.
+reads the rows back: **exactly {count}**, each as `expected.json` says, or it stops. Then it
+enrolls the wave for automatic publishing: it puts `enrollment.json` at
+`auto-publish/runs/{wave}.json` in `wikilean-articles` with wrangler's login, reads it back and
+compares it. While the intake container's publish switch is on, each set intake accepts for
+these packages then goes live by itself (`site/ops/intake-container/README.md`); with the switch
+off, the enrollment waits and nothing is published.
 
 What `publish-packages.sh` itself does: it refuses without a backup under an hour old;
 it counts a run that already has a row as published **without comparing its sha256**
