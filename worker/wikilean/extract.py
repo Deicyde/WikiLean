@@ -390,6 +390,14 @@ def say_once(log, line: str) -> None:
 _SAID: set[str] = set()
 
 
+def cannot_cut(why: str = "") -> str:
+    """The one line `start`, `work` and the loop say when an extraction package is open and
+    this computer cannot cut it (``why``: the plain reason, if there is one)."""
+    return ("  an extraction package is open, but this computer cannot cut it yet"
+            + (f" ({why})" if why and why != "not set up yet" else "")
+            + ": `wikilean start` sets it up. Other work goes on meanwhile.")
+
+
 def spent(total: dict | None) -> bool:
     """Whether the run's envelopes record anything spent: a price or a token."""
     total = total or {}

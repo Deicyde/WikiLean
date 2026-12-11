@@ -159,6 +159,13 @@ class StartCase(unittest.TestCase):
         sdk = mock.patch.object(extract, "SDK_CHECK", "import sys")
         sdk.start()
         self.addCleanup(sdk.stop)
+        # The loop never runs here: a test that means it to patches it itself. Without this a
+        # question that defaulted to yes would start a real `work --loop` and the test would
+        # hang instead of failing.
+        loop = mock.patch("wikilean.cli.run_loop", side_effect=AssertionError(
+            "`wikilean work --loop` was started: a question this test left unanswered defaulted to yes"))
+        loop.start()
+        self.addCleanup(loop.stop)
         self.said: list[str] = []
         self.answers: list[str] = []
         self.tools = Tools(self)

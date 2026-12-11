@@ -737,7 +737,7 @@ def before_work(config: Config, *, interactive: bool, unit: str | None,
     package is open and nothing is set up to cut it. A "no" to that is recorded and not
     asked again; `wikilean start` still offers it.
     """
-    from .extract import consent, in_progress, open_package
+    from .extract import _SAID, cannot_cut, consent, in_progress, open_package, say_once
     from .work import EX_USAGE, Options
 
     world = world or World()
@@ -760,9 +760,7 @@ def before_work(config: Config, *, interactive: bool, unit: str | None,
             return None, config
         declined = state.note("pipeline_offer") == "no"
         if not interactive or declined or world.platform not in ("darwin", "linux"):
-            why = "" if problem.plain == "not set up yet" else f" ({problem.plain})"
-            world.say(f"  an extraction package is open, but this computer cannot cut it yet{why}: "
-                      "`wikilean start` sets it up. Other work goes on meanwhile.")
+            say_once(world.say, cannot_cut(problem.plain))
             return None, config
         world.say("An extraction package is open, and this computer cannot cut it yet.")
         lock = pipeline_lock()
@@ -777,6 +775,8 @@ def before_work(config: Config, *, interactive: bool, unit: str | None,
                 state.note("pipeline_offer", "no")
                 journal.write("pipeline-offer", answer="no")
             world.say("  Other work goes on meanwhile.")
+            # said just now, in other words: the rounds do not say it again
+            _SAID.add(cannot_cut(problem.plain))
             return None, config
         journal.write("pipeline-offer", answer="yes")
         base_url, config = config.base_url, Config.load()

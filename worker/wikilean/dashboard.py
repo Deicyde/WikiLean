@@ -161,7 +161,7 @@ MENU: tuple[tuple[str, str, list[str]], ...] = (
     ("2", "one round", ["work"]),
     ("3", "keep going, extraction only", ["work", "--loop", "--only", "extract"]),
     ("4", "one round, printing what it would send", ["work", "--dry-run"]),
-    ("5", "check this machine", ["doctor"]),
+    ("5", "check this computer", ["doctor"]),
     ("6", "set up, or bring the set-up up to date", ["start"]),
 )
 

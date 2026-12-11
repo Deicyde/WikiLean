@@ -185,7 +185,16 @@ def report(checks: list[Check], *, log=print, verbose: bool = False) -> int:
         if not check.ok and check.fatal:
             bad += 1
     log("")
-    log("all checks passed" if bad == 0 else f"{bad} check(s) failed")
+    soft = [check.name for check in checks if not check.ok and not check.fatal]
+    if bad:
+        log(f"{bad} check(s) failed")
+    elif soft:
+        # never "all checks passed" over a [--]: an extract unit that cannot run leaves the
+        # first work there is to others, which is what `start` and `work` say too
+        log(f"every required check passed; not ready: {', '.join(soft)} (`wikilean start` sets "
+            "them up)")
+    else:
+        log("all checks passed")
     return 0 if bad == 0 else 1
 
 

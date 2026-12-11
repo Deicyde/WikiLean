@@ -162,6 +162,35 @@ class StepsTest(ExtractCase):
         self.assertFalse(unit.fatal)
 
 
+class SaidAlikeTest(ExtractCase):
+    """S-e: doctor, start and the loop say one thing about a computer that cannot cut."""
+
+    def test_doctor_never_says_all_passed_over_a_unit_that_is_not_ready(self):
+        printed: list[str] = []
+        checks = [doctor.Check("site reachable", True, "ok"),
+                  doctor.Check("extract unit", False, "its Python is 3.13.5", fatal=False)]
+        self.assertEqual(doctor.report(checks, log=printed.append), 0)
+        self.assertNotIn("all checks passed", printed[-1])
+        self.assertIn("not ready: extract unit (`wikilean start` sets them up)", printed[-1])
+        printed.clear()
+        doctor.report(checks[:1], log=printed.append)
+        self.assertEqual(printed[-1], "all checks passed")
+
+    def test_start_and_the_loop_say_the_same_line_once(self):
+        line = extract.cannot_cut("its Python is 3.13.5")
+        self.assertIn("this computer cannot cut it yet (its Python is 3.13.5): `wikilean start` sets it up",
+                      line)
+        self.assertNotIn("machine", line)
+        printed: list[str] = []
+        extract._SAID.discard(line)
+        extract.say_once(printed.append, line)
+        extract.say_once(printed.append, extract.cannot_cut("its Python is 3.13.5"))
+        self.assertEqual(printed, [line])
+        self.assertEqual(extract.cannot_cut("not set up yet"),
+                         "  an extraction package is open, but this computer cannot cut it yet: "
+                         "`wikilean start` sets it up. Other work goes on meanwhile.")
+
+
 class ExtractRoundTest(ExtractCase):
     ALL = ["interpreter", "interpreter", "claim-preview", "claim", "run-preview", "run", "seal",
            "results-preview", "results", "release"]

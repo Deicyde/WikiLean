@@ -171,6 +171,7 @@ class WorkWithNoPipelineTest(TwoCommandsCase):
         self.assertEqual(state.note("pipeline_offer"), "no")
         self.assertEqual(self.tools.calls, [])
         self.said.clear()
+        extract._SAID.clear()   # the next `wikilean work` is a new process
         code, rounds, out, err = self.work(["work"], terminal=True, world=self.world())
         self.assertNotIn("Set it up now", self.text())
         self.assertIn("`wikilean start` sets it up", self.text())

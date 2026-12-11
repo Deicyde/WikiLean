@@ -41,7 +41,7 @@ WEB_NOTICE = ("web: your Claude may search the web and fetch pages. On an office
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="wikilean",
-        description="Contribute to WikiLean from your own machine, with your own Claude.",
+        description="Contribute to WikiLean from your own computer, with your own Claude.",
         epilog="Run `wikilean` with no command for the dashboard.",
     )
     parser.add_argument("--version", action="version", version=f"wikilean {VERSION}")
@@ -58,7 +58,7 @@ def build_parser() -> argparse.ArgumentParser:
                        help="where to keep it (default: the macOS Keychain, else a 0600 file)")
     sub.add_parser("logout", help="remove the stored token")
 
-    doctor = sub.add_parser("doctor", help="check this machine; spends nothing")
+    doctor = sub.add_parser("doctor", help="check this computer; spends nothing")
     doctor.add_argument("--json", action="store_true")
     doctor.add_argument("--verbose", action="store_true",
                         help="with each check that is not ready, its precise reason")

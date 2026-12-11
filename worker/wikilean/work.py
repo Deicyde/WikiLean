@@ -208,7 +208,7 @@ def run_round(site: Site, config: Config, options: Options, *, log=print) -> Out
 
         if not consent(config, options, log=log):
             return Outcome(EX_FAILED, unit="extract", details={"setup": True},
-                           summary="extraction rounds are not turned on on this machine")
+                           summary="extraction rounds are not turned on on this computer")
         return run_extract(config, options, log=log)
     if "extract" in wanted:
         outcome = _try_extract(site, config, options, log=log)
@@ -357,7 +357,8 @@ def _try_extract(site: Site, config: Config, options: Options, *, log=print) -> 
     the site lists a free extraction package, and the checkout and work directory it
     runs from are configured. A package another contributor took first is no failure.
     """
-    from .extract import consent, in_progress, open_package, preconditions, run_extract, say_once
+    from .extract import (cannot_cut, consent, in_progress, open_package, preconditions,
+                          run_extract, say_once)
     from .start import pipeline_problem
 
     if preconditions(config, sdk=False):
@@ -371,8 +372,7 @@ def _try_extract(site: Site, config: Config, options: Options, *, log=print) -> 
     if problem is not None:
         # the pipeline the config names cannot run (start's own test): said once, and no
         # question about taking packages this machine cannot cut
-        say_once(log, f"  an extraction package is open, but this machine cannot cut it: {problem.plain} "
-                      "(`wikilean start` sets up one that can)")
+        say_once(log, cannot_cut(problem.plain))
         return None
     if not consent(config, options, log=log):
         return None
@@ -380,8 +380,7 @@ def _try_extract(site: Site, config: Config, options: Options, *, log=print) -> 
     if gaps:
         # a package is open and this machine cannot cut it yet: say so once, and leave
         # the round to review and tag (`--only extract` refuses loudly)
-        say_once(log, "  an extraction package is open, but this machine cannot cut it: "
-                 + "; ".join(f"{gap.what} ({gap.detail})" for gap in gaps))
+        say_once(log, cannot_cut("; ".join(f"{gap.what}: {gap.detail}" for gap in gaps)))
         return None
     outcome = run_extract(config, options, log=log)
     if outcome.details.get("cap"):
@@ -467,7 +466,7 @@ def run_loop(site: Site, config: Config, options: Options, *, log=print,
             return EX_WAIT
         if options.unit and outcome.details.get("setup") and outcome.code != EX_OK:
             log(f"[{outcome.unit}] {outcome.summary}")
-            log(f"  stopped: `--only {options.unit}` cannot run on this machine as it is set up; "
+            log(f"  stopped: `--only {options.unit}` cannot run on this computer as it is set up; "
                 "`wikilean doctor` says why, and `wikilean start` sets it up.")
             return EX_FAILED
         if outcome.code == EX_NOTHING:
