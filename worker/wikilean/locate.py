@@ -102,7 +102,9 @@ INTERPRETER_CHECK = ("import sys; sys.path.insert(0, sys.argv[1]); import build_
                      "print(build_store.interpreter_problem() or '')")
 
 # Unset for every step unless the contributor opts in: see child_environment.
-ANTHROPIC_ENV_KEYS: tuple[str, ...] = ("ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL")
+# ANTHROPIC_AUTH_TOKEN is the bearer form of the same key, and fails the same way.
+ANTHROPIC_ENV_KEYS: tuple[str, ...] = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN",
+                                       "ANTHROPIC_BASE_URL")
 
 
 @dataclass(frozen=True)
@@ -227,8 +229,9 @@ def child_environment(token: str | None, *, keep_anthropic_env: bool = False,
     "error result: success", 0 tokens. scripts/pipeline/contribute/bridge.sh
     unsets it before running exactly this pipeline, and model.py keeps it off
     its own child's allowlist, so this CLI unsets it too (and
-    ``ANTHROPIC_BASE_URL`` with it: a base URL pointed at some other endpoint
-    is the same failure wearing a different name). A contributor who really is
+    ``ANTHROPIC_AUTH_TOKEN``, its bearer form, and ``ANTHROPIC_BASE_URL`` with it:
+    a base URL pointed at some other endpoint is the same failure wearing a
+    different name). A contributor who really is
     paying by API key sets ``"locate_keep_anthropic_env": true`` and gets the
     variables passed through untouched.
 
@@ -401,7 +404,8 @@ def adopted_progress(directory: Path, claim: dict, producer_commit: str) -> dict
 def interpreter_problem(checkout: str, python: str = "python3") -> str | None:
     """Why ``python`` cannot send a sealed set (--stage results refuses it), or None."""
     try:
-        done = subprocess.run([python, "-I", "-c", INTERPRETER_CHECK,
+        # -B: importing the checkout's build_store must not leave a __pycache__ in it
+        done = subprocess.run([python, "-I", "-B", "-c", INTERPRETER_CHECK,
                                str(Path(checkout) / "scripts" / "articles")],
                               capture_output=True, text=True, env=child_environment(None, python=python))
     except OSError as exc:
@@ -409,6 +413,19 @@ def interpreter_problem(checkout: str, python: str = "python3") -> str | None:
     if done.returncode != 0:
         return f"{python} could not run the checkout's interpreter check: {done.stderr.strip()[-300:]}"
     return done.stdout.strip() or None
+
+
+def plain_interpreter_problem(problem: str, python: str) -> str:
+    """:func:`interpreter_problem`'s reason in the words a person reads. The precise one,
+    which names the checkout's own rule, is for `doctor --json`, `--verbose` and the journal."""
+    found = re.search(r"\(this is (\w+) ([0-9][0-9.]*)\)", problem)
+    if found:
+        name = "" if found.group(1) == "cpython" else f"{found.group(1)} "
+        return (f"its Python is {name}{found.group(2)}, and the pipeline needs Python 3.12 "
+                "(3.12.13 or a later 3.12)")
+    if "could not be run" in problem:
+        return f"its Python ({python}) could not be run"
+    return f"its Python ({python}) cannot run the pipeline"
 
 
 def _git(checkout: str, *argv: str, timeout: float = 60) -> subprocess.CompletedProcess:
@@ -483,7 +500,7 @@ def run_locate(config: Config, options, *, log=print):
     from .work import EX_FAILED, EX_NOTHING, EX_OK, EX_WAIT, Outcome
 
     if not (config.locate_enabled and options.enable_locate):
-        return Outcome(EX_NOTHING, unit="locate",
+        return Outcome(EX_NOTHING, unit="locate", details={"setup": True},
                        summary="locate is off: it needs --enable-locate and \"locate_enabled\": true "
                                "(docs/START-CONTRIBUTING.md section 3)")
     gaps = preconditions(config)
@@ -492,7 +509,8 @@ def run_locate(config: Config, options, *, log=print):
             log(f"  missing {gap.what}: {gap.detail}")
         journal.write("round", ok=False, unit="locate", stage="preconditions",
                       missing=[gap.what for gap in gaps])
-        return Outcome(EX_FAILED, unit="locate", summary=f"{len(gaps)} prerequisite(s) missing")
+        return Outcome(EX_FAILED, unit="locate", summary=f"{len(gaps)} prerequisite(s) missing",
+                       details={"setup": True})
 
     checkout, top = _paths(config)
     if options.dry_run:
@@ -604,8 +622,10 @@ def _run_locate(config: Config, checkout: str, top: Path, *, log=print):
     problem = interpreter_problem(checkout, python_of(config))
     if problem:
         journal.write("round", ok=False, unit="locate", stage="interpreter", error=problem)
-        return Outcome(EX_FAILED, unit="locate",
-                       summary=f"{python_of(config)} cannot send a sealed set, so nothing was claimed: {problem}")
+        return Outcome(EX_FAILED, unit="locate", details={"setup": True, "detail": problem},
+                       summary="nothing was claimed: the pipeline cannot run here, because "
+                               + plain_interpreter_problem(problem, python_of(config))
+                               + " (`wikilean start` sets up a Python that can)")
 
     progress, current = progress_of(top)
     claim = live_claim(current) if current else None

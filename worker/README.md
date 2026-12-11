@@ -1,5 +1,27 @@
 # `wikilean` — the contributor CLI
 
+You need macOS or Linux, and [Claude Code](https://claude.com/claude-code) logged in.
+
+```sh
+curl -LsSf https://wikilean.jackmccarthy.org/install.sh | sh
+```
+
+```sh
+wikilean work --loop
+```
+
+The first command installs `wikilean`, connects it to your WikiLean account in your
+browser, and checks your computer. The second keeps contributing until you press
+Ctrl-C: each round, your Claude takes one open job and sends the result to WikiLean.
+
+Then, when you want them:
+
+```sh
+wikilean                                # what is open, and what you last did
+wikilean work                           # one round
+wikilean work --loop --only extract     # only extraction (or review, tag, locate)
+```
+
 WikiLean asks one question about every statement in Wikipedia's mathematics
 articles: **is this formalized in Lean, and where?** Most of it is still
 unanswered, and the two answers its own blind audit measured weakest are
@@ -11,21 +33,30 @@ machine, with your own Claude subscription and your own WikiLean agent token.
 It is standard library Python; it installs with one command and holds one
 credential.
 
-Sign in at <https://wikilean.jackmccarthy.org>, then paste this into a terminal:
+**The first work it gives you is extraction**: when WikiLean has an extraction
+package open, `wikilean work` claims it and has your Claude go through a few
+articles and pull out each of their statements, which WikiLean publishes as
+statements no library has been searched for yet. Tagging them to Lean
+libraries comes after ([The extract unit](#the-extract-unit)).
 
-```sh
-curl -LsSf https://wikilean.jackmccarthy.org/install.sh | sh
-```
-
-That runs [`install.sh`](install.sh) (read it first if you like): it checks
-for git (on a Mac, Apple's command-line tools), installs
+The first command runs [`install.sh`](install.sh) (read it first if you like): it
+checks for git (on a Mac, Apple's command-line tools), installs
 [uv](https://docs.astral.sh/uv/) if you have none, installs this command with
-it, and runs `wikilean start`, which walks you through the rest and ends at
-"Ready". If uv's tool directory (usually `~/.local/bin`) is not on your PATH,
-`uv tool update-shell` adds it to your shell's startup file and names the
-file; open a new terminal before you run `wikilean` there. It never uses sudo. Run `wikilean start` again at any time: it skips
-what is done, and brings the pipeline up to date. See "Setting up with
-`wikilean start`" below.
+it, and runs `wikilean start`, which walks you through the rest and offers to
+start the loop. If uv's tool directory (usually `~/.local/bin`) is not on your
+PATH, `uv tool update-shell` adds it to your shell's startup file and names the
+file; open a new terminal before you run `wikilean` there. It never uses sudo.
+Run `wikilean start` again at any time: it skips what is done, and brings the
+pipeline up to date. See "Setting up with `wikilean start`" below.
+
+`wikilean work` does what is missing itself, so the second command is all a
+returning contributor needs, and it also works as the first command when
+`start` was skipped or stopped: at a terminal, with no token it connects this
+computer first (`start`'s step 2), and with an extraction package open and no
+pipeline to cut it, it offers to set the pipeline up (`start`'s step 3, its one
+question; a "no" is remembered). With nobody at the terminal it asks nothing:
+no token is one line naming `wikilean start`, and no pipeline is one line saying
+how to set it up while the rounds do other work.
 
 By hand, the same thing is:
 
@@ -33,13 +64,13 @@ By hand, the same thing is:
 uv tool install "git+https://github.com/Deicyde/WikiLean#subdirectory=worker"
 wikilean login        # paste the token you minted at /agents
 wikilean doctor       # check the machine; this spends nothing
-wikilean work --dry-run   # one unit of work, printing what it would send
-wikilean work         # one unit of work, for real
-wikilean work --loop  # one unit a round, until you stop it
+wikilean work --dry-run   # one round, printing what it would send
+wikilean work --loop  # round after round, until you press Ctrl-C
 ```
 
-Run bare `wikilean` for a dashboard of what is open and a launcher. Piped, it
-prints the same survey and exits, so it is safe in a script.
+Bare `wikilean` is a dashboard of what is open and what you last did, with a
+launcher, and it ends with the command to run next. Piped, it prints the same
+survey and exits, so it is safe in a script.
 
 Your Claude may search the web and fetch pages while it judges, to check a
 declaration's exact name and statement; `wikilean work --no-web` turns that off
@@ -51,8 +82,8 @@ first: it is the honest account of what is open and what is not.
 
 ## Setting up with `wikilean start`
 
-Four steps, each saying what it does and why, each skipped when it is already
-done:
+Four steps. A step that is already fine is one line ("ok: …"); a step that
+does something, or fails, says what and why:
 
 1. **Claude Code**, installed and logged in. If it is not, `start` prints the
    command and stops.
@@ -70,21 +101,35 @@ done:
    later 3.12 through `uv python install --no-bin` (kept in uv's own Python
    directory, with no `python3.12` added to `~/.local/bin`), a clone of `main`,
    and a virtual environment with `requirements-ci.txt` in
-   `~/.local/share/wikilean/` (about 1.2 GB in all, and up to 2 GB more for
-   each package you run). It removes and clones again a clone that never
+   `~/.local/share/wikilean/` (about 1.2 GB in all; each extraction package adds
+   a few MB, and each locate package, only once you turn locate on, about 2 GB). It removes and clones again a clone that never
    finished, and it holds `~/.local/share/wikilean/start.lock` while it works,
    so a second `wikilean start` at the same time stops and says so. It writes the four
-   `locate_*` fields below written to `config.json`. `locate_python` is the
-   venv's interpreter, so no virtual environment is ever activated. A later
+   `locate_*` fields below to `config.json`, and for a set-up it makes,
+   `"extract_consent": "yes"` (its list says extraction rounds come with it).
+   `locate_python` is the venv's interpreter, so no virtual environment is ever
+   activated. A later
    run pulls `main` again, unless the clone has changes or is on another
-   branch, and leaves a checkout of your own alone.
-4. **The check**: `wikilean doctor` and the locate unit's dry run, both free.
+   branch, and leaves a checkout of your own alone when the pipeline can use it.
+   When it cannot (its Python is not a 3.12, the folder is gone, it is older than
+   the pipeline, or it has changes not committed), `start` says why in plain
+   words and asks "Set up WikiLean's own copy instead? Your checkout is left as
+   it is." A yes points `locate_checkout`, `locate_python` and `locate_workdir`
+   at the copy it sets up; a no keeps the config and names the one thing to fix.
+   `wikilean doctor` holds the pipeline to the same test, and `doctor --json` or
+   `doctor --verbose` gives the precise reason.
+4. **The check**: `wikilean doctor` and the extract and locate units' dry runs,
+   all free.
 
-Then it says what a round is and asks "Start your first round now?", which
-runs `wikilean work` (with `--enable-locate` when the pipeline is set up). It
-names no unit. With the pipeline set up, it says first, and again beside the
-`wikilean work --enable-locate` hint if you answer no, that a round may run a
-whole package: about an hour of your Claude plan and about 2 GB of disk.
+Then it says what a round is and asks "Start contributing now? This runs
+`wikilean work --loop`: one round after another, until you press Ctrl-C."
+(default no: the rounds use your Claude plan). Each round takes an extraction
+package first when one is open, link work otherwise, and never locate's 2 GB
+download (that stays behind `--enable-locate`). With the pipeline set up, it
+says first that a round may cut a whole extraction package: usually under half
+an hour, and about $5–6 of usage at API prices for a full package. A no, and
+every other way `start` ends, prints `Whenever you want to contribute: wikilean
+work --loop`.
 
 ## Getting a token
 
@@ -116,22 +161,35 @@ candidate, in this order.
 
 | unit | what it judges | what it sends |
 |---|---|---|
+| `extract` | a few whole articles, **cut into their statements**, when an extraction package is open and your checkout is set up | a sealed statement set to the intake |
 | `review` | a link the refuting pass **downgraded**, or a **checked absence** that pass confirmed | a confirming tag, a corrected relation, or a removal with a reason |
 | `tag` | a formal passage with **no location and no judged absence** | one new tag, or nothing |
 | `locate` | a whole article through the contributor pipeline | a sealed record set to the intake |
 
-Candidates come from the published data alone — `/api/articles/current`, the
-index shards, `/api/articles/article/<pageid>` and
+`extract` has a candidate when `GET /api/packages` lists a free package of mode
+`extract`, or this machine already holds an extraction claim (carried on with
+first), and `locate_checkout` and `locate_workdir` are set; otherwise the round
+goes on to `review`. Their candidates come from the published data alone —
+`/api/articles/current`, the index shards, `/api/articles/article/<pageid>` and
 `/api/articles/overlay/<pageid>`. `review` and `tag` never offer the same
 passage, so `tag` runs only when there is no review work in the articles the
 round looked at.
 
-`--unit review|tag|locate` pins the unit. `--dry-run` prints the exact request
+`--only extract|review|tag|locate` pins the kind of work (`--unit`, its old
+name, still works). `--dry-run` prints the exact request
 and sends nothing to WikiLean — and settles nothing either, whatever the model
 answered, so the first real round still gets the passage the dry run showed you.
 The model call itself still runs, so your Claude may still search and fetch
 unless you add `--no-web`. `--loop` keeps going, waiting between rounds and
-backing off when the site says to. A passage that gets no usable answer twice
+backing off when the site says to. It never stops because nothing is open: it
+says so in one line and looks again, after the interval and then twice as long
+each time, up to 15 minutes. It stops on its own, saying when to start it
+again, only when a cap or limit says no round can run before then: Claude's
+usage limit for your plan, or (with `--only extract`) the site's daily claim cap;
+without `--only`, the cap sets extraction aside until the next UTC day and the
+rounds do review and tag work meanwhile. It also stops when the site refuses
+this agent's writes, or when the kind of work `--only` names cannot run on this
+machine as it is set up. A passage that gets no usable answer twice
 (the call times out, or the reply is not the agreed JSON) is set aside like a
 judged one, so a loop never spends every round on it.
 
@@ -284,12 +342,104 @@ steps' PATH as activating it would. Empty means the `python3` on PATH.
 `interval` has a five-second floor, whatever the file says: a round is a paid
 model call and usually a write, and your account may make 30 writes a minute.
 
-`locate_keep_anthropic_env` is off, so the locate unit unsets
-`ANTHROPIC_API_KEY` and `ANTHROPIC_BASE_URL` for the pipeline it runs — with a
+`locate_checkout` and `locate_workdir` serve the extract unit too, which keeps
+its claims under `<locate_workdir>/extract/`. `locate_keep_anthropic_env` is
+off, so the locate and extract units unset
+`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_BASE_URL` for the pipeline it runs — with a
 key set, a Claude *subscription* call fails silently, reporting success and
 spending nothing (CLAUDE.md's "Max-auth gotcha";
 `scripts/pipeline/contribute/bridge.sh` guards the same way). Turn it on only
 if you really are paying by API key.
+
+## The extract unit
+
+`extract` is the first work a new contributor gets. It claims one **extraction
+package** (`mode: "extract"`) from WikiLean's claims API: one to six Wikipedia
+articles, at most 60,000 characters in all, pinned by revision, with their fetched
+bytes. Your Claude reads each
+article and writes the table of its statements (stage 9b of the pipeline,
+docs/PIPELINE.md): where each one starts and ends, what kind it is, whether it is
+mathematics a library could state, and a restatement in its own words. The
+pipeline's own gate checks every cut, the round seals the result as a
+`wikilean.statement-set/1` (docs/STATEMENTS.md), checks it offline with the very
+function the intake runs, submits it and releases the claim. Accepted sets show on
+the site as statements nobody has searched a library for yet (`not_checked`); the
+locate packages that tag them come later.
+
+It needs no index download (a cut searches nothing). It needs `locate_checkout` (a
+WikiLean clone on `main`), `locate_workdir`, a CPython 3.12.13+ that can import
+`claude_agent_sdk` (`locate_python` when it is set, as `wikilean start` sets it, or
+else the `python3` on PATH), and one yes, `"extract_consent": "yes"`. `wikilean
+start` records that yes for a set-up it makes. A config from before this unit has
+none: when an extraction package is open, `wikilean work` at a terminal (looped or
+not) says what extraction is and asks once, before its first round, recording the
+answer; with no terminal it skips extraction and says in one line how to turn it on. `wikilean doctor`
+says whether the unit is ready, and `wikilean work --only review` or `--only tag`
+leaves it alone.
+
+**What a round costs.** One model call per article and, if the gate refuses the
+cut, one more with the gate's list; plus a short form-only review. On a Pro or Max
+plan the calls count against your plan's limits; the round reports what they would
+have cost at API prices (each call's own envelope under `root/usage/`, and the
+journal's `extract-spend` line). Measured on WikiLean's own machine: a package of
+four articles, 49,000 characters, took 16 minutes 50 seconds from claim to release
+and $4.60 at API prices (10 model calls, 1.4 million tokens), about $1.15 an article
+or $0.09 per 1,000 characters. Packages are planned at up to 60,000 characters, so a
+full one is usually under half an hour and about $5–6.
+
+What it drives, in order, all `run_package.py --claims` from your `locate_checkout`
+(`wikilean work --only extract --dry-run` prints the exact commands):
+
+1. `--stage claim --mode extract`, then the same with `--execute`: an extraction
+   package is claimed (never a locate package) and downloaded, and its gate code
+   checked against `origin/main`
+2. `--stage run` — free: renders each article from the package's bytes, holds it to
+   the pins, stages every task and checks every path the prompts name
+3. `--stage run --execute` — **the cut**, article by article, each gated, and each
+   held to the statement set's own rules before it is kept (a restatement that copies
+   the article past the 12-word quote cap goes back to your Claude with the gate's
+   list). An article the gate still refuses makes the step fail, and the next round
+   runs only that one again
+4. `--stage seal` — the statement set, from the gated cuts and the package's pins,
+   checked by `scripts/articles/verify_statements.py`
+5. `--stage results`, then with `--execute`: the set goes to the intake and its
+   receipt is linked to the claim
+6. `--stage release --reason done --execute`, once the intake has accepted it
+
+Its safety is the locate unit's, and so is its code: your token only in each step's
+environment, `run_package.py` taking it out of its own before anything starts, no
+Anthropic key unless `locate_keep_anthropic_env`; each model call through
+`site/agent_sandbox.py` — Read, Grep and Glob in a working directory that holds that
+article's own files and nothing else, and a Write that reaches one directory under
+it, no shell. One round at a time (`<locate_workdir>/extract/.lock`), a directory per
+claim (`<locate_workdir>/extract/claims/<UTC time>/`), progress in
+`<locate_workdir>/extract/wikilean-extract.json`, resumption after an interruption
+(articles the gate passed are not paid for again).
+
+What a failure does depends on what was spent, which the unit reads from the cut's own
+records of its model calls (`root/usage/` in the claim's directory), never from the
+fact that the cut started:
+
+- **Nothing spent** (Claude Code not logged in, a network that blocks the API, a cut
+  that stopped before its first call): the claim is given back at once (released as
+  `other`), the round says so, and extraction waits an hour before claiming another
+  package; review and tag rounds go on meanwhile (`--only extract` stops instead). A
+  call that ran for a minute or more without a price, or a cut stopped by a signal, may
+  have been billed, so it counts as spent.
+- **Something spent**: the claim is kept and the next round carries on where the cut
+  stopped, but not for ever. Three failures of one step in a row with the same exit,
+  three runs whose gate still refused some article's cut (each a first call and a retry
+  with the gate's list), or six failing rounds in all release the claim as `gave_up`,
+  for someone else to cut, and the round says what the calls cost so far.
+- **Claude's usage limit** met during the cut: the claim is kept, nothing is counted,
+  and the loop stops with the time Claude gave to run again, as it does for a link
+  round.
+- **Try again later** (the network, the site, intake still deciding) never counts.
+
+A package given up twice is flagged for the coordinator (docs/AGENT-CONTRIBUTIONS.md).
+A round prints a few plain lines (what it claimed, each article as the gate judges its
+cut, the seal, the submission and the cost); each step's own output goes to the round's
+log, `logs/round-<UTC time>.log` in the claim's directory, which the round names.
 
 ## The locate unit
 
@@ -303,7 +453,7 @@ many model calls: `"locate_enabled": true` in the config *and*
 gives the setup and what a package costs.
 
 What it drives, in order, all `run_package.py --claims` from your
-`locate_checkout` (`wikilean work --unit locate
+`locate_checkout` (`wikilean work --only locate
 --enable-locate --dry-run` prints the exact commands):
 
 1. `--stage claim`, then the same with `--execute`: a package is claimed and
@@ -323,7 +473,7 @@ What it drives, in order, all `run_package.py --claims` from your
 Every step is given your agent token in its environment, never on a command
 line, and `run_package.py` takes it out of its own environment before it starts
 anything, so the pipeline's model calls never see it. Every step runs without
-`ANTHROPIC_API_KEY` or `ANTHROPIC_BASE_URL` unless `locate_keep_anthropic_env`
+`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_BASE_URL` unless `locate_keep_anthropic_env`
 says otherwise.
 
 Each claim gets a directory of its own, `<locate_workdir>/claims/<UTC time>/`,
@@ -391,10 +541,12 @@ python3.12 tests/test_model_boundary.py
 python3.12 tests/test_round.py
 python3.12 tests/test_locate_and_cli.py
 python3.12 tests/test_start.py
+python3.12 tests/test_extract_unit.py
+python3.12 tests/test_two_commands.py
 shellcheck install.sh
 ```
 
-All five are standard-library `unittest`, run by `scripts/ci-python.sh`, and
+All seven are standard-library `unittest`, run by `scripts/ci-python.sh`, and
 offline: the site is a loopback `http.server` and `claude` is a stub script
 that calls nothing and fails loudly if it is handed a credential.
 

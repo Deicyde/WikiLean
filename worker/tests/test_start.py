@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import fakes
-from wikilean import locate, model, secrets, start
+from wikilean import extract, locate, model, secrets, start
 from wikilean.cli import main
 from wikilean.config import Config, config_path
 
@@ -104,7 +104,7 @@ class Tools:
             return subprocess.CompletedProcess(argv, 1, "", "simulated")
         if name == "git":  # git clone
             target = Path(argv[-1])
-            for script in (locate.RUN_PACKAGE, locate.CLAIMS):
+            for script in (locate.RUN_PACKAGE, locate.CLAIMS, extract.EXTRACT):
                 (target / script).parent.mkdir(parents=True, exist_ok=True)
                 (target / script).write_text("# stand-in\n", encoding="utf-8")
             (target / "scripts" / "articles").mkdir(parents=True, exist_ok=True)
@@ -154,6 +154,18 @@ class StartCase(unittest.TestCase):
         keychain = mock.patch.object(secrets, "_security", return_value=None)
         keychain.start()
         self.addCleanup(keychain.stop)
+        # The fake venv's python is this interpreter behind a pyvenv.cfg that names no real
+        # home, so it sees no site-packages; the SDK check itself is test_extract_unit's.
+        sdk = mock.patch.object(extract, "SDK_CHECK", "import sys")
+        sdk.start()
+        self.addCleanup(sdk.stop)
+        # The loop never runs here: a test that means it to patches it itself. Without this a
+        # question that defaulted to yes would start a real `work --loop` and the test would
+        # hang instead of failing.
+        loop = mock.patch("wikilean.cli.run_loop", side_effect=AssertionError(
+            "`wikilean work --loop` was started: a question this test left unanswered defaulted to yes"))
+        loop.start()
+        self.addCleanup(loop.stop)
         self.said: list[str] = []
         self.answers: list[str] = []
         self.tools = Tools(self)
@@ -352,7 +364,10 @@ class PipelineStepTest(StartCase):
         saved = json.loads(config_path().read_text())
         self.assertEqual(saved, {"locate_enabled": True, "locate_checkout": str(checkout),
                                  "locate_workdir": str(workdir),
-                                 "locate_python": str(venv_dir / "bin" / "python")})
+                                 "locate_python": str(venv_dir / "bin" / "python"),
+                                 "extract_consent": "yes"})
+        self.assertIn("extraction rounds turned on", self.text(),
+                      "the list the person says yes to names extraction")
         self.assertTrue(workdir.is_dir())
         self.assertIsNone(start.pipeline_problem(Config.load()))
 
@@ -465,32 +480,53 @@ class WholeRunTest(StartCase):
         self.assertEqual(code, 0, self.text())
         cli_main.assert_not_called()
         text = self.text()
-        for words in ("1. Claude Code", "2. Your WikiLean account", "3. The pipeline", "4. Checking everything",
-                      "all checks passed", "the pipeline's dry run", "Ready.", start.ROUND_TEXT,
-                      "Start your first round now? [y/N]",
-                      f"When you are ready: wikilean work --enable-locate  ({start.PACKAGE_COST})"):
+        for words in ("1. ok: Claude Code", "2. Your WikiLean account", "3. The pipeline", "4. ok: everything",
+                      "free dry runs of the extract and locate units", "Ready.", start.ROUND_TEXT,
+                      "Start contributing now? This runs `wikilean work --loop`: one round after "
+                      "another, until you press Ctrl-C. [y/N]"):
             self.assertIn(words, text)
-        self.assertLess(text.index("Ready."), text.index("Start your first round now?"))
-        self.assertLess(text.index(start.PACKAGE_COST), text.index("Start your first round now?"),
-                        "the cost is said before the question, and again beside the hint")
+        self.assertEqual(self.said[-1], "Whenever you want to contribute: wikilean work --loop")
+        self.assertLess(text.index("Ready."), text.index("Start contributing now?"))
+        self.assertLess(text.index(start.PACKAGE_COST), text.index("Start contributing now?"),
+                        "the cost is said before the question")
         self.assertEqual(self.site_server.writes, [], "nothing was sent to WikiLean")
         self.assertNotIn(TOKEN, text)
 
-    def test_yes_starts_plain_work_naming_no_unit(self):
+    def test_yes_runs_the_loop_naming_no_unit(self):
         self.answers = ["", "y"]
         with mock.patch("wikilean.cli.main", return_value=0) as cli_main:
             code = start.run_start(self.config(), world=self.world(browser=Browser(deliver())))
         self.assertEqual(code, 0)
         argv = cli_main.call_args.args[0]
-        self.assertEqual(argv[:3], ["--base-url", self.site_server.base_url, "work"],
-                         "the round goes to the site start was given")
-        self.assertNotIn("--unit", argv)
+        self.assertEqual(argv, ["--base-url", self.site_server.base_url, "work", "--loop"],
+                         "the loop goes to the site start was given, as bare `work --loop`: "
+                         "extraction first when a package is open, and no 2 GB locate download")
+        self.assertNotIn("Whenever you want to contribute", self.text(), "the loop is running")
+
+    def test_an_answer_already_given_is_never_changed(self):
+        config_path().parent.mkdir(parents=True, exist_ok=True)
+        config_path().write_text(json.dumps({"extract_consent": "no"}))
+        self.answers = ["", "n"]
+        self.assertEqual(start.run_start(self.config(), world=self.world(browser=Browser(deliver()))), 0,
+                         self.text())
+        self.assertEqual(json.loads(config_path().read_text())["extract_consent"], "no")
+
+    def test_bringing_an_older_set_up_up_to_date_records_no_answer(self):
+        self.answers = ["", "n"]
+        start.run_start(self.config(), world=self.world(browser=Browser(deliver())))
+        raw = json.loads(config_path().read_text())
+        del raw["extract_consent"]   # as a set-up from before the extract unit wrote it
+        config_path().write_text(json.dumps(raw))
+        self.answers = ["n"]
+        self.assertEqual(start.run_start(self.config(), world=self.world()), 0, self.text())
+        self.assertNotIn("extract_consent", json.loads(config_path().read_text()),
+                         "the extract unit asks that person itself")
 
     def test_without_the_pipeline_the_offer_is_plain_work(self):
         self.answers = ["n", "y"]
         with mock.patch("wikilean.cli.main", return_value=0) as cli_main:
             start.run_start(self.config(), world=self.world(browser=Browser(deliver())))
-        cli_main.assert_called_once_with(["--base-url", self.site_server.base_url, "work"])
+        cli_main.assert_called_once_with(["--base-url", self.site_server.base_url, "work", "--loop"])
 
     def test_a_second_run_skips_what_is_done_and_changes_nothing(self):
         self.answers = ["", "n"]
@@ -508,8 +544,12 @@ class WholeRunTest(StartCase):
         self.assertNotIn("git clone", self.tools.names(), "no second clone")
         self.assertIn("git pull", self.tools.names(), "the clone is brought up to date instead")
         self.assertEqual(config_path().read_text(), before)
-        self.assertIn("already says so", self.text())
+        self.assertIn("3. ok: the pipeline", self.text())
         self.assertNotIn("Set it up now?", self.text())
+        # One line a step: nothing that is already fine is explained.
+        self.assertEqual([line[:5] for line in self.said if line[:1].isdigit()],
+                         ["1. ok", "2. ok", "3. ok", "4. ok"])
+        self.assertNotIn("   - ", self.text(), "the update says nothing when it goes well")
 
     def test_a_clone_with_changes_is_not_pulled(self):
         self.answers = ["", "n"]

@@ -28,7 +28,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
@@ -173,6 +175,9 @@ def _jsonl(text: str, path: str, found: list[str]) -> list[tuple[int, Any]]:
         except ValueError as exc:
             found.append(f"{path}:{number}: not JSON ({exc})")
             continue
+        except RecursionError:
+            found.append(f"{path}:{number}: not JSON (nested too deeply)")
+            continue
         if not isinstance(value, dict):
             found.append(f"{path}:{number}: not an object")
             continue
@@ -213,6 +218,56 @@ def _source_rows(text: str, found: list[str]) -> dict[str, dict]:
             found.append(f"{at}: renderer {row.get('renderer')!r} is no renderer id")
         rows[source_id] = {key: row[key] for key in vocab.SOURCE_KEYS}
     return rows
+
+
+#: Free text that is not plain text. A URL needs its ``://`` (or is ``javascript:`` or a
+#: ``www.`` host), so "Given data: a sample …" is prose. Markup is a real tag: one with
+#: attributes, a closing or self-closing tag, a comment, a CDATA block, an entity, or a bare
+#: opening tag of an HTML element whose name is more than one letter (``<script>``,
+#: ``<br>``), so the cyclic group ``<a>``, the ideal ``<p>``, the subgroup ``<h1>`` and
+#: ``<u, v>`` are mathematics.
+URL_RE = re.compile(r"(?i)\b(?:https?|ftp|file|data)://|\bjavascript:|\bwww\.[a-z0-9-]+\.")
+HTML_ELEMENTS = ("abbr|audio|base|big|blockquote|body|br|button|center|code|div|em|embed|font|form|"
+                 "frame|frameset|head|hr|html|iframe|img|input|li|link|math|meta|noscript|object|ol|"
+                 "option|pre|script|select|small|source|span|strong|style|sub|sup|svg|table|td|"
+                 "template|textarea|th|tr|ul|video")
+MARKUP_RE = re.compile(r"(?i)<!--|<!\[CDATA\[|</[a-z][a-z0-9-]*\s*>|<[a-z][a-z0-9-]*\s*/>"
+                       r"|<(?:" + HTML_ELEMENTS + r")\s*>"
+                       r"|<[a-z][a-z0-9-]*(?:\s+[a-z_:][-a-z0-9_:.]*\s*=\s*"
+                       r"(?:\"[^\"]*\"|'[^']*'|[^\s>]+))+\s*/?>"
+                       r"|&(?:[a-z][a-z0-9]{1,31}|#[0-9]{1,7}|#x[0-9a-f]{1,6});")
+#: Unicode categories no statement holds: controls, format characters (the bidi overrides
+#: and isolates, zero-width spaces and joiners), private use, and line/paragraph separators.
+BAD_CATEGORIES = frozenset({"Cc", "Cf", "Co", "Cn", "Zl", "Zp"})
+#: The format characters Wikipedia's MathML text carries (WORD JOINER, FUNCTION
+#: APPLICATION, INVISIBLE TIMES, INVISIBLE SEPARATOR, INVISIBLE PLUS) and the soft hyphen:
+#: invisible, harmless, and taken out at export by :func:`plain_text` rather than refused.
+INVISIBLE_MATH = frozenset("⁠⁡⁢⁣⁤­")
+_FUNCTION_APPLICATION = re.compile("⁡(?=\\w)")
+
+
+def plain_text(text: str) -> str:
+    """``text`` with :data:`INVISIBLE_MATH` taken out: ``sin⁡x`` reads ``sin x``."""
+    text = _FUNCTION_APPLICATION.sub(" ", text)
+    return "".join(char for char in text if char not in INVISIBLE_MATH)
+
+
+def text_problem(text: str) -> str | None:
+    """Why ``text`` is not plain text a statement may be, or None.
+
+    The one rule, run by the export (and so by the runner's export check, which hands a
+    refusal back to the worker as it does the gate's) and by intake's ``content`` check.
+    """
+    for char in text:
+        if char not in INVISIBLE_MATH and unicodedata.category(char) in BAD_CATEGORIES:
+            return f"holds U+{ord(char):04X} ({unicodedata.name(char, 'unnamed')}), a " \
+                   f"{unicodedata.category(char)} character"
+    if URL_RE.search(text):
+        return "holds a URL"
+    markup = MARKUP_RE.search(text)
+    if markup:
+        return f"holds markup ({markup.group(0)[:40]!r})"
+    return None
 
 
 def _free_text(at: str, what: str, text: str, layer: str) -> list[str]:

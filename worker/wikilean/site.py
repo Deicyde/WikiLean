@@ -243,6 +243,10 @@ class Site:
     def current(self) -> dict:
         return _object(self.get("/api/articles/current").data, "current.json")
 
+    def packages(self) -> dict:
+        """GET /api/packages — the open work packages, each with its mode and availability."""
+        return _object(self.get("/api/packages", authenticated=True, attempts=1).data, "the packages")
+
     def index_shard(self, shard: str) -> list[dict]:
         raw = _object(self.get(f"/api/articles/index/{shard}").data, f"index shard {shard}")
         fields = raw.get("fields")

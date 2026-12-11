@@ -639,8 +639,13 @@ def run_middle(*, package_dir: Path, workdir: Path, run_id: str, worker_command:
             log(f"  kept     : {workdir}/{CORPUS_DIR}/{run_id}/RECEIPT.json is left as "
                 "it was — this invocation harvested nothing and will not write over a "
                 "harvest it did not make")
-    if rejected:
+    if rejected and (execute or worker_command):
         log(f"  rejected : {', '.join(rejected)} — their documents are not harvested")
+    elif rejected:
+        # A preview calls no model, so no task has a cut for the gate to pass: nothing is
+        # wrong, and saying "rejected" here only alarms a contributor at a free step.
+        log(f"  preview  : {len(rejected)} task(s) staged and checked; a preview calls no "
+            "model, so nothing is gated or harvested yet")
     return {"root": root, "tasks": tasks, "staged": staged, "prompts": prompts,
             "records": records, "passed": passed, "rejected": rejected,
             "receipt": receipt, "missing_inputs": missing, "refused": refused,

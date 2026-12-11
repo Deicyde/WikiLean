@@ -1,0 +1,80 @@
+# Publish kit: wave {wave}, {count} extraction package(s), {first} to {last}
+
+Built by `scripts/pipeline/contribute/plan_wave.py`. Nothing here has been uploaded or
+published. `publish-wave.sh` runs the whole sequence on the operator's Mac and stops at
+the first step that fails: every check first, then a fresh D1 backup and the operator's
+own `publish-packages.sh` (`~/wikilean-operator/contrib-packages-2026-12-09/`), the flow
+that published batch 2. That script uploads each envelope to `wikilean-contrib` with
+wrangler's OAuth login, reads it back by sha256, and inserts its row with
+`register-sql.mjs`, which builds the Worker's own `POST /api/packages` INSERT, **site write
+brake included**, so no R2 token is needed and a locked site inserts nothing.
+
+| file | what |
+|---|---|
+| `publish-wave.sh` | the sequence below, with `--check-only` to run every check and write nothing |
+| `packages/<run>.envelope.json` | each envelope; `envelopes.tsv` gives its sha256 and size |
+| `packages/<run>.register.json` | the body `POST /api/packages` reads for it (`publish_package.py --register` prints the same) |
+| `expected.json` | what each `contrib_packages` row must read once published |
+| `bundle/MANIFEST.json` | the live bundle the packages name, `{bundle}` (never downloaded by a contributor) |
+| `SHA256SUMS` | every file above |
+
+The packages' producer commit is `{commit}`.
+
+## Before: on the operator's Mac
+
+- A checkout of main at (or after) the merged extraction code, with `cd wiki && npm ci`
+  done and wrangler logged in (`npx wrangler whoami`).
+- `age` installed (`brew install age`) and `BACKUP_AGE_RECIPIENTS` exported, as
+  `wiki/scripts/backup-d1.sh` needs (docs/BACKUP.md).
+- `WIKILEAN_AGENT_TOKEN` exported: an agent token of yours, for the claim pre-flight
+  (sent in a header from stdin, never on a command line).
+- The kit copied into a **new** directory, so no file from another build is in it.
+
+## The sequence
+
+```sh
+cd <WikiLean checkout> && git checkout main && git pull --ff-only
+export PATH="$HOME/wikilean-operator/tools/node-v22.23.4-darwin-arm64/bin:/opt/homebrew/bin:/usr/bin:/bin"
+K=~/wikilean-operator/{wave}-kit
+rm -rf "$K" && mkdir -p "$K" && rsync -a --delete <where the wave was built>/publish-kit/ "$K"/
+D=~/wikilean-operator/{wave}-publish-$(date -u +%Y%m%dT%H%M%SZ)     # a new directory
+bash "$K/publish-wave.sh" --check-only . "$D"    # every check; nothing is written
+bash "$K/publish-wave.sh" . "$D"                 # the checks again, then backup, publish, read back
+```
+
+`publish-wave.sh` stops, saying why, unless each of these holds, in this order:
+
+0. the tools are there: python3, node, shasum, git, an HTTP client, `age`, a non-empty
+   `BACKUP_AGE_RECIPIENTS`, wrangler logged in, `WIKILEAN_AGENT_TOKEN`, and the
+   reference `publish-packages.sh` and `register-sql.mjs`;
+1. every kit file is as `SHA256SUMS` lists it, and the kit holds no other file;
+2. the checkout is on main, at or after `{commit}`, with `verify_statements.py`;
+3. every envelope has the sha256 `envelopes.tsv` gives and passes
+   `publish_package.py --check`, and the reference script's bundle manifest is
+   `{bundle}`;
+4. the two validator pins (`site/ops/intake-container/VALIDATOR_COMMIT` and the Actions
+   workflow's) are equal, on main, and check statement sets with this code's rules
+   (PR B, docs/INTAKE.md "Validator operations"; a cron checkout of the validator, if one still
+   runs, is checked by hand);
+5. the site write brake is open, the bundle is live with universe `{universe}`, and no
+   `ext-{wave}-` row is registered yet;
+6. the live Worker takes a claim naming `"mode":"extract"`: the pre-flight names this
+   wave's first run, which is not registered yet, so it can never take a package, and must
+   be answered 404 (a Worker from before extraction packages answers 422; with claims
+   closed it answers 503, which stops the script unless `--claims-closed` is given, and
+   then the Worker release is checked by hand);
+7. the publish directory is new or empty; then `--check-only` stops, having written
+   nothing.
+
+Without `--check-only` it goes on: it copies the kit's envelopes into the publish
+directory, takes a D1 backup with `wiki/scripts/backup-d1.sh` and checks it (non-empty, an
+age file, from the last ten minutes), runs `publish-packages.sh` on the directory, and
+reads the rows back: **exactly {count}**, each as `expected.json` says, or it stops.
+
+What `publish-packages.sh` itself does: it refuses without a backup under an hour old;
+it counts a run that already has a row as published **without comparing its sha256**
+(which is why step 5 requires no row of this wave); it uploads an envelope whose R2 key
+is missing or holds other bytes, **overwriting** them, then reads the key back and
+compares the sha256; and it logs to `<publish dir>/publish-packages.log`. Neither script
+opens the `claims` lever. Packages are handed out oldest first, then by run id, so the
+wave goes out in priority order once claims are open.

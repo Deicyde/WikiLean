@@ -177,11 +177,13 @@ def package_dir(workdir: Path, record: dict) -> Path:
 
 
 def claim(*, base: str, token: str, workdir: Path, package: str | None = None,
-          execute: bool = False, log=print) -> str:
+          execute: bool = False, mode: str | None = None, log=print) -> str:
     """Claim a package, or carry on with the one this working directory holds; its run id.
 
     A dry run asks only for the package list and claims nothing. NothingFree means no
-    package is free to claim.
+    package is free to claim. ``mode`` asks for a package of that mode only (the claims
+    API's ``mode``); without it, and without ``package``, the API hands out a ``locate``
+    package, as it did before there was any other.
     """
     workdir = Path(workdir)
     mine = held(workdir)
@@ -208,7 +210,9 @@ def claim(*, base: str, token: str, workdir: Path, package: str | None = None,
                            f"claim with --package {other}, or use another --workdir")
     if not execute:
         listed = _call(base, "/api/packages", token).get("packages") or []
-        free = [p for p in listed if p.get("available") and package in (None, p.get("run_id"))]
+        wanted = mode or (None if package else "locate")
+        free = [p for p in listed if p.get("available") and package in (None, p.get("run_id"))
+                and wanted in (None, p.get("mode"))]
         if not free:
             raise NothingFree(f"no package is free to claim"
                               + (f" under the name {package}" if package else "")
@@ -222,7 +226,8 @@ def claim(*, base: str, token: str, workdir: Path, package: str | None = None,
     for _attempt in range(2):
         key = request_key(workdir, package)
         answer = _call(base, "/api/claims", token,
-                       {"request_key": key, **({"run_id": package} if package else {})})
+                       {"request_key": key, **({"run_id": package} if package else {}),
+                        **({"mode": mode} if mode else {})})
         if not answer.get("claim"):
             raise NothingFree("no package is free to claim"
                               + (f" under the name {package}" if package else ""))

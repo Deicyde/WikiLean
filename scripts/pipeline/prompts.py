@@ -152,6 +152,33 @@ def slots(*, run_id: str, mode: str, sources_dir: str, findings_dir: str,
         "run_id": run_id,
         "mode": mode,
         "schema": vocab.DOCUMENT_SCHEMA,
+        # what a worker may read beside its source: said only of what the run stages, so
+        # a cut that searches nothing is not sent looking for a candidates file or a
+        # search corpus (a run that stages both reads the words it always read)
+        "candidates_reading": (
+            f"- the retrieval's candidates, read-only: `{candidates_dir}/<source-id>.json`. "
+            "Its `curated` hits are a deterministic join — a library's `@[wikidata]` tag on "
+            "this article's own Wikidata item — and your task **owes an answer on each of "
+            "them**. Its `lexical` hits are a search result and owe nothing: a hint, not an "
+            "obligation." if candidates_dir else
+            "- no candidates: this run hands out none, so there is no candidates file to read "
+            "and no curated hit to answer."),
+        "search_reading": (
+            "- the declaration search corpus, read-only: every declaration of this universe at "
+            "the commits it pins, in four tab-separated tables you search with **Grep** — "
+            f"`{index_dir}/declarations.tsv` (library, declaration, kind, proof status, module, "
+            f"path:line), `{index_dir}/signatures.tsv`, `{index_dir}/docstrings.tsv` and "
+            f"`{index_dir}/wikidata.tsv`. `{index_dir}/README.md` says how, and **every Grep "
+            "over them passes a head limit and an anchored pattern**: they hold hundreds of "
+            "thousands of lines, and an unlimited search returns more than you can read and "
+            "buys nothing. A declaration that is not in those tables is not in the universe, "
+            "and naming one is refused." if index_dir else
+            "- no declaration search: this run stages none, because its task searches no "
+            "library."),
+        "curated_rule": (
+            f". While the candidates file `{candidates_dir}/<source-id>.json` holds a `curated` "
+            "hit, keep at least one `formal_math` passage, the subject on the one that states "
+            "it, and never scope it out;" if candidates_dir else ";"),
         "sources_dir": sources_dir,
         "findings_dir": findings_dir,
         "candidates_dir": candidates_dir or "(this run hands out no candidates)",

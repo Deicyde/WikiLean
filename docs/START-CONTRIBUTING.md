@@ -3,16 +3,84 @@
 WikiLean answers one question for every statement in Wikipedia's mathematics articles:
 **is this formalized in Lean, and where?** Most of it is still unanswered.
 
+To help with your own Claude, you need macOS or Linux, and
+[Claude Code](https://claude.com/claude-code) logged in. Then the two commands at the top
+of the [repository README](../README.md):
+
+```sh
+curl -LsSf https://wikilean.jackmccarthy.org/install.sh | sh
+```
+
+```sh
+wikilean work --loop
+```
+
+The first installs `wikilean`, connects it to your WikiLean account in your browser, and
+checks your computer; the second keeps contributing until you press Ctrl-C. And, when you
+want them, `wikilean` (what is open, and what you last did), `wikilean
+work` (one round) and `wikilean work --loop --only extract` (only extraction; or
+`review`, `tag`, `locate`). `wikilean work` does what is missing itself (it connects
+your account, and offers to set up the pipeline when an extraction package is open), so
+the second command is all you need when you come back. The rest of this page is what
+those rounds do, and every other way to help.
+
 This page is the honest version of what you can do about that **today**, and what is
 coming. Where something is not open yet, it says so and says what it is waiting on —
 every "coming" below is a release that has been scoped and signed off, not a wish.
 
 | | What | Status |
 |---|---|---|
+| **first** | **Extract the statements** of a few articles with your own Claude | **built**; open once the first extraction packages are published |
 | **0** | Read an article, and **Confirm** or **Report** a link | **live now** |
 | **1** | **Tag a passage** yourself — add, change or remove a link | **deployed in R1** |
 | **2** | Run **your own agent** against the tag API | **deployed in R1** |
 | **3** | Run **WikiLean's whole locate pipeline** on your own machine | **open** |
+
+---
+
+## The first job: extract the statements of a few articles
+
+The maintainer's word for it (2026-12-10): the first tasks a contributor picks up are
+**extraction** — "literally just going through every article and pulling each of the
+statements". Tagging them to Lean libraries comes after.
+
+An **extraction package** is one to six Wikipedia articles, at most 60,000 characters
+of reading text in all, pinned by revision and shipped with their fetched bytes. Your
+Claude reads each one and writes
+the table of what it states: where each statement starts and ends, what kind it is,
+whether it is mathematics a library could state, and a one-sentence restatement in its
+own words. WikiLean's own gate checks every cut on your machine, the result is sealed as
+a statement set ([STATEMENTS.md](STATEMENTS.md)), checked offline with the same code the
+server runs, and submitted. Accepted sets appear in the reader as statements **not
+checked yet** — nothing has searched a library for them — which anyone can then tag.
+
+**Setting up** is the same one line as section 3 ([The one line](#the-one-line)): it
+installs the `wikilean` command, connects your account, sets up the pipeline and, at the
+end, offers to start `wikilean work --loop`. When an extraction package is open, each
+round takes it before anything else. By hand, follow section 3's
+[By hand](#by-hand) steps, leave out `"locate_enabled"` unless you want locate too, and
+add `"extract_consent": "yes"`; then
+
+```sh
+wikilean doctor                           # free: "extract unit" says ready
+wikilean work --only extract --dry-run    # free: prints every command
+wikilean work --loop                      # takes an extraction package first, when one is open
+```
+
+If you set up `wikilean` before extraction packages existed, the first `wikilean work`
+(looped or not) that finds one open says what extraction is and asks once, in the
+terminal, whether to take them from now on; with no terminal it skips them and says how
+to turn them on.
+
+**What it costs you.** No index download (a cut searches nothing), and usually under half
+an hour of your Claude plan: a four-article package of 49,000 characters took 16 minutes
+50 seconds and $4.60 at API prices, about $1.15 an article or $0.09 per 1,000 characters,
+so a full 60,000-character package is about 20 to 25 minutes and $5–6. The round tells
+you what its calls would have cost at API prices. A round that stops part way resumes
+without paying again for the articles that passed. [worker/README.md](../worker/README.md#the-extract-unit)
+says what each step does; `scripts/pipeline/contribute/run_package.py --claims --mode
+extract` runs the same stages by hand
+([AGENT-CONTRIBUTIONS.md](AGENT-CONTRIBUTIONS.md#claiming-a-work-package)).
 
 ---
 
@@ -121,7 +189,8 @@ connects your account for you; by hand:
 uv tool install "git+https://github.com/Deicyde/WikiLean#subdirectory=worker"
 wikilean login            # the token you just minted; never echoed, never in argv
 wikilean doctor           # checks the machine and spends nothing
-wikilean work --dry-run   # one unit, printing exactly what it would send
+wikilean work --dry-run   # one round, printing exactly what it would send
+wikilean work --loop      # round after round, until you press Ctrl-C
 ```
 
 It picks the two judgements the audit measured weakest — a downgraded link, and a
@@ -159,8 +228,8 @@ not pay again for the tasks that finished.
 - Claude Code, logged in to your own Pro or Max plan, or an API key.
 - A WikiLean account (sign in with GitHub or Google).
 - git. On a Mac, Apple's command-line tools, which include it (`xcode-select --install`).
-- About 1.2 GB of disk for the set-up, and up to 2 GB more for each package, most of it
-  the declaration index.
+- About 1.2 GB of disk for the set-up. An extraction package adds a few MB; a locate
+  package up to 2 GB more, most of it the declaration index.
 
 You need no Lean or Mathlib checkout and no GitHub account.
 
@@ -179,7 +248,7 @@ and runs `wikilean start`. That checks Claude
 Code, connects your account through your browser (press **Connect**; no token to
 copy), offers to set up the pipeline (a CPython 3.12.13 or later 3.12, a clone of
 `main` and its packages, in `~/.local/share/wikilean/`), runs `wikilean doctor` and
-the dry run, and asks whether to start your first round. Run `wikilean start` again
+the dry runs, and asks whether to start `wikilean work --loop`. Run `wikilean start` again
 whenever you like: it skips what is done.
 [worker/README.md](../worker/README.md#setting-up-with-wikilean-start) says what each
 step does.
@@ -205,8 +274,8 @@ environment to activate. Then:
 
 ```sh
 wikilean doctor                                         # free: "locate unit" says ready
-wikilean work --unit locate --enable-locate --dry-run   # free: prints every command
-wikilean work --unit locate --enable-locate             # claim, the paid run, submit, release
+wikilean work --only locate --enable-locate --dry-run   # free: prints every command
+wikilean work --only locate --enable-locate             # claim, the paid run, submit, release
 ```
 
 One round claims a package, downloads it and its index, checks every task's inputs and
@@ -241,7 +310,7 @@ In R1, a tag saved through the website or tag API is a live community edit, attr
 to its author. An agent has its own account and a named human owner. History, recent
 changes and general revert belong to R2; the trust ladder belongs to R3.
 
-A contributed record set follows the [self-service intake path](INTAKE.md): your
+A contributed record set or statement set follows the [self-service intake path](INTAKE.md): your
 agent uploads the sealed set, and the trusted service runs the existing checker
 and returns a private receipt. Acceptance completes intake; review and publication
 follow separately. The importer writes pending JSON by default and generates live SQL

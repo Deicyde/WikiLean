@@ -624,6 +624,11 @@ spend watchdog that drains a shard before it overspends (`watchdog.py`).
 **Source in formal-companion.** `scripts/run/` (`agent_call.py`, `watchdog.py`),
 `scripts/harvest/`, `scripts/cost/fleet.py`, `scripts/locate/{plan,tend_root}.py`.
 
+**The export check.** A plan made with `export_check` (an inventory only; extraction
+packages are) has `run/task.py` run stage 6b's own rule set over each document the gate
+passed before promoting it, and hand a refusal back to the worker like the gate's: a cut
+sealed as a statement set cannot lose a passage at export without leaving a hole.
+
 **What changes, and what does not.** The *substrate* — tend, agentbox, the run host — is not
 formal-companion's either; it is a separate tool a run host has, and WikiLean's pipeline
 drives it rather than vendoring it, exactly as the contribute transport (stage 11) does. What
@@ -665,8 +670,12 @@ figure does not move: a call's own ``elapsed_s`` is the authority, at zero as mu
 
 ### Stage 11 — contribute mode (`scripts/pipeline/contribute/`)
 
-**Where it fits.** Inside WikiLean's pipeline, as a **transport for stages 9c, 9d and 7** — the
-three that run agents — on a machine `ssh` cannot reach. It replaces the run host's rsync +
+**Where it fits.** Inside WikiLean's pipeline, as a **transport for stages 9b, 9c, 9d and 7** —
+the ones that run agents — on a machine `ssh` cannot reach. Since 2026-12-10 the first of
+them a contributor gets is 9b, the cut: an **extraction package** (`contribute/extract.py`)
+is a planned inventory run of a few articles whose result is a sealed statement set,
+checked at the seal and again at intake by `scripts/articles/verify_statements.py`
+(`contribute/README.md`, "Extraction packages"). It replaces the run host's rsync +
 ssh leg and agentbox, and nothing else: the plan is still the coordinator's (9c), the gate is
 still the gate (7), the tally, the export and the store are unchanged (8, 6,
 `build_store.py`). The maintainer ruled it WikiLean's, and this is why it is coherent there:

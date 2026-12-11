@@ -11,12 +11,13 @@ import { setup, post, get, blockNetwork, PIPELINE_TOKEN, type Harness } from "./
 blockNetwork();
 const digest = (bytes: string | Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const fixture = resolve(import.meta.dirname, "../../scripts/pipeline/fixtures/recordset");
-function upload(n = 0) {
+const statementFixture = resolve(import.meta.dirname, "../../scripts/pipeline/fixtures/statementset");
+function upload(n = 0, from = fixture) {
   const files: Record<string, string> = {};
-  for (const item of readdirSync(fixture, { recursive: true, withFileTypes: true })) {
+  for (const item of readdirSync(from, { recursive: true, withFileTypes: true })) {
     if (item.isFile()) {
-      const path = resolve(item.parentPath, item.name).slice(fixture.length + 1);
-      files[path] = readFileSync(resolve(fixture, path), "utf8");
+      const path = resolve(item.parentPath, item.name).slice(from.length + 1);
+      files[path] = readFileSync(resolve(from, path), "utf8");
     }
   }
   if (n) files["SEAL.json"] += " ".repeat(n); // distinct seal bytes, same valid JSON
@@ -145,6 +146,40 @@ describe("self-service submission transport", () => {
     data.body = JSON.stringify({ schema: "wikilean.submission-upload/1", files: data.files });
     expect((await send(h, a.token, data)).status).toBe(422);
     expect(count(h)).toBe(0);
+  });
+
+  it("takes a sealed statement set as it takes a record set, and refuses one mixed with the other", async () => {
+    const h = setup(), a = await agent(h), data = upload(0, statementFixture);
+    expect(Object.keys(data.files).some(path => path.startsWith("statements/"))).toBe(true);
+    const res = await send(h, a.token, data);
+    expect(res.status).toBe(202);
+    const receipt = (await res.json() as { submission: { state: string; seal_sha256: string; published: boolean } }).submission;
+    expect(receipt).toMatchObject({ state: "queued", seal_sha256: data.seal, published: false });
+    // the validator downloads the very bytes, as for a record set
+    const job = (await claim(h))!;
+    const body = await app.request(`/api/submissions/${job.id}/body`, { headers: {
+      "Authorization": "Bearer " + PIPELINE_TOKEN, "X-Intake-Lease": String(job.lease_id) } }, h.env);
+    expect(await body.text()).toBe(data.body);
+    // one upload is one kind of set: a statement set with a record-set file, or the other
+    // way about, is neither
+    for (const [base, stray] of [[upload(1, statementFixture), "universe.json"],
+                                 [upload(2), "statements/enwiki-1001-2002.jsonl"]] as const) {
+      base.files[stray] = "{}\n";
+      base.body = JSON.stringify({ schema: "wikilean.submission-upload/1", files: base.files });
+      const refused = await send(h, a.token, base);
+      expect(refused.status).toBe(422);
+      expect(await refused.json()).toMatchObject({ code: "envelope" });
+    }
+    expect(count(h)).toBe(1);
+  });
+
+  it("refuses a record set's stray file in the words it always used", async () => {
+    const h = setup(), a = await agent(h), data = upload();
+    data.files["article.html"] = "no";
+    data.body = JSON.stringify({ schema: "wikilean.submission-upload/1", files: data.files });
+    const res = await send(h, a.token, data);
+    expect(res.status).toBe(422);
+    expect(await res.json()).toMatchObject({ code: "envelope", error: "expected only sealed record-set files (at most 512)" });
   });
 
   it("caps bodies with no length header and verifies original UTF-8 bytes", async () => {

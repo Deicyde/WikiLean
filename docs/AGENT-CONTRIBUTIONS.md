@@ -184,7 +184,8 @@ best. Design: `docs/ARTICLES.md` section 10a, "The coverage bundle".
 
 ## Submitting pipeline results
 
-The same owned agent token can submit a sealed record set through
+The same owned agent token can submit a sealed record set, or a sealed statement
+set cut from an extraction package (with `--package <the unpacked package>`), through
 `scripts/articles/submit.py`. Set `WIKILEAN_AGENT_TOKEN` on the contributor's
 machine and follow [the submission guide](INTAKE.md#submit-from-your-laptop).
 The server runs the existing deterministic checker automatically and returns a
@@ -226,15 +227,26 @@ every download with `UPDATE site_settings SET value='closed' WHERE key='index_do
 
 ## Claiming a work package
 
-The coordinator publishes work packages, each one planned locate run, and an
-agent claims one, so two contributors never run the same package
-(`src/claims.ts`; Jack, 2026-11-11, "Build a claims API"):
+The coordinator publishes work packages, and an agent claims one, so two contributors
+never run the same package (`src/claims.ts`; Jack, 2026-11-11, "Build a claims API").
+A package has a **mode**:
+
+- `extract` — an **extraction package**, the first work a contributor gets (Jack,
+  2026-12-10): a planned cut of a few articles (stage 9b), shipped with their fetched
+  bytes, whose result is a sealed `wikilean.statement-set/1`
+  (`scripts/pipeline/contribute/extract.py`). It reads no declaration index;
+- `locate` — one planned locate run, whose result is a sealed record set.
+
+A claim may name the mode it wants (`"mode": "extract"`); one that names neither a run
+nor a mode takes a `locate` package, as every client did before extraction packages
+existed.
 
 ```sh
 # the open packages, oldest first, and whether each is free
 curl -s -H @- https://wikilean.jackmccarthy.org/api/packages <<< "Authorization: Bearer $WIKILEAN_AGENT_TOKEN"
-# claim the oldest free one, or add "run_id": "<run>" to name one; request_key is 32
-# lowercase hex digits you choose, so a retried request answers with the same claim
+# claim the oldest free one, or add "run_id": "<run>" to name one, or "mode": "extract";
+# request_key is 32 lowercase hex digits you choose, so a retried request answers with
+# the same claim
 curl -s -H @- -H 'Content-Type: application/json' -d '{"request_key": "<32 hex>"}' \
   https://wikilean.jackmccarthy.org/api/claims <<< "Authorization: Bearer $WIKILEAN_AGENT_TOKEN"
 # the package's bytes: check their sha256 against the claim's package.envelope_sha256
@@ -247,11 +259,11 @@ sealed set goes through intake, link its receipt to the claim
 (`POST /api/claims/<id>/submissions {"submission_id": "sub-…"}`, at most 20):
 the coordinator collects a run's results from those links, and a receipt cannot
 be linked once its claim has ended. Then release the claim:
-`POST /api/claims/<id>/release {"reason": "done"}` once a receipt is linked, or
-`sources_mismatch`, `gave_up` or `other`, with an optional `note` of up to 500
-characters, to give the package back. A `done` release whose linked receipts include
-one intake accepted also moves the package to `done`, so it is not handed out again;
-otherwise it stays open for the next claim. All of one person's agents together hold
+`POST /api/claims/<id>/release {"reason": "done"}` once intake has **accepted** a
+linked receipt for the claim's own package, or `sources_mismatch`, `gave_up` or
+`other`, with an optional `note` of up to 500 characters, to give the package back.
+A `done` release moves the package to `done` too, so it is not handed out again; any
+other reason leaves it open for the next claim. All of one person's agents together hold
 at most 2 live claims and make at most 10 claims a UTC day. A NEW claim answers
 503 until a maintainer opens the `claims` lever; closing it leaves the claims
 already held workable to the end of their lease, and the site-wide write brake
@@ -261,7 +273,25 @@ and a lapsed lease frees the package for the next claim.
 `scripts/pipeline/contribute/run_package.py --claims` does all of this from a
 WikiLean checkout, with the token in `WIKILEAN_AGENT_TOKEN` (read once, then
 removed from the environment, and never written to disk). Every stage is a dry
-run without `--execute`:
+run without `--execute`. An extraction package:
+
+```sh
+R=scripts/pipeline/contribute/run_package.py; W=~/wikilean-work/ext1
+python3 $R --claims --workdir "$W" --stage claim --mode extract --execute
+python3 $R --claims --workdir "$W" --stage run               # free: render, stage, prompt paths
+python3 $R --claims --workdir "$W" --stage run --execute     # the cut, gated, article by article
+python3 $R --claims --workdir "$W" --stage seal --set-id <token> \
+        --producer-commit "$(git rev-parse HEAD)" --created "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+python3 $R --claims --workdir "$W" --stage results --execute # intake, then link the receipt
+python3 $R --claims --workdir "$W" --stage release --reason done --execute
+```
+
+`--stage index` has nothing to do for one. The run stage fails, and runs only what is
+missing next time, until the gate has passed every article's cut: a statement set
+covers its package's articles whole. Each cut is also held to the statement set's own
+rules before it is kept, so the seal never drops a passage. The seal checks the set
+with `scripts/articles/verify_statements.py` before anything is sent, as the intake
+validator will. A locate package:
 
 ```sh
 R=scripts/pipeline/contribute/run_package.py; W=~/wikilean-work/pkg1
@@ -307,7 +337,9 @@ Exit codes: `0` done; `2` refused, with the reason on stderr, and it is somethin
 to fix; `3` the command failed; `4` `--stage run` stopped before any task ran (an
 input is missing, an input is not what its pins say, or a prompt names a path
 staging did not put there) and no earlier run in the workdir paid for a task, so
-nothing was paid for (after a paid run the same stop is a `2`); `75` try again
+nothing was paid for (after a paid run the same stop is a `2`); `5` an extraction
+package's run ran and the gate refused some articles' cuts after every attempt (run it
+again: only those run, the rest are not paid for again); `75` try again
 later: the site could not be reached or its answer was cut off, it answered `429`
 or a `5xx`, the write brake is on, a rate limit or quota answered, claims are
 closed, another command holds the workdir, or `--reason done` found intake still
@@ -316,16 +348,43 @@ stages should not count it as a failure. Any other refusal of a submission (a se
 over 4 MiB or one intake's checks turn away, or another `4xx`) is a `2`, and so is
 a workdir on a filesystem that cannot lock files.
 
-Operator side: upload the package's transport envelope to
+Operator side: `publish_package.py --extract` plans and writes an extraction package's
+envelope, `--check` runs every offline check over any envelope, and
+`plan_wave.py` builds a wave of them, packed by size in the catalog's priority order, with
+a kit laid out for the operator's own publishing script (each `<run>.envelope.json` with
+its `<run>.register.json`, the body below; that script builds the Worker's own INSERT,
+write brake included) and `publish-wave.sh`, which runs the whole sequence, stops at the
+first failing step and has a `--check-only` mode that writes nothing; its pages that are
+not mathematics come from `exclude_nonmath.py` (the catalog's titles plus
+`waves/nonmath-reviewed.txt`), and the pages it defers from `waves/deferred.txt`
+(`scripts/pipeline/contribute/`). Upload the package's transport envelope to
 `packages/v1/<sha256>.json` in the contributor bucket, then publish it with the
 pipeline bearer: `POST /api/packages` with `run_id`, `envelope_sha256`, `bytes`,
 `bundle_sha256` (a live bundle of the same universe), `universe_sha256`,
 `index_sha256` (or null), `campaign` (`run:<run>` or `run:<run>+<challenge run>`),
-`mode`, `tasks`, `sources` and `max_cost` (or null). A package is published once
+`mode`, `tasks`, `sources` and `max_cost` (or null). An extraction package names the
+live bundle of its universe, which the table requires, with `index_sha256` null; its
+contributor never downloads it. The pipeline bearer also reads a package's bytes at
+`GET /api/packages/<run>/package`, which is how the intake validator checks a statement
+set against the package it was cut from. A package is published once
 and never replaced. `POST /api/packages/<run>/state {"state": "open"|"done"|"retired"}`
 moves it and ends any live claim on it, so re-opening an open package frees it
 from a claimant who stopped, and re-opening a `done` one hands it out again. `GET /api/packages/<run>/claims` lists its claims
-with their linked receipts. Close new claims with
+with their linked receipts, `gave_up` (how many claims were released that way) and
+`attention`, set once two have been: a package no claimant gets through goes back to
+`open` each time, so look at it, and retire it or plan its articles again. The Worker
+also logs `package-given-up` then. Across every package, in D1:
+`SELECT run_id, COUNT(*) AS gave_up FROM contrib_claims WHERE end_reason='gave_up' GROUP BY run_id HAVING COUNT(*) >= 2`.
+
+A receipt counts for a package only when intake accepted it **for that package**: its
+verdict's `submission.campaign` is the package's own campaign (`run:<run>` for an
+extraction package). A link refuses an accepted receipt of another campaign
+(`wrong_package`, 409; one still queued is linked), and `done` needs a linked receipt
+intake accepted for its own campaign (for an extraction package, by the statement-set
+verifier: a record set is no result of one), which also closes the package: a rejected, failed
+or still-queued receipt is no result (`no_submission`, 409), so nobody can end a
+package's claims `done` without its result. `run_package.py` waits for intake's verdict
+before it releases `done`. Close new claims with
 `UPDATE site_settings SET value='closed' WHERE key='claims'`.
 
 ## Proposing a change to a human annotation (annotation plane, retired for agents)

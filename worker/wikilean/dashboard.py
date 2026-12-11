@@ -43,6 +43,9 @@ class Survey:
     paused_for: float = 0.0
     rounds: list[dict] = field(default_factory=list)
     locate_ready: bool = False
+    # Extraction packages free to claim (GET /api/packages, which needs the token); None
+    # when it could not be asked.
+    extraction_open: int | None = None
 
 
 def recent_writes(now: float | None = None) -> int:
@@ -67,7 +70,8 @@ def survey(config: Config, *, site_factory=Site) -> Survey:
     stored = load_token()
     out = Survey(config.base_url, token=(f"{stored.source} ({fingerprint(stored.token)})" if stored else ""))
     out.paused_for = max(0.0, state.pause_until() - time.time())
-    out.rounds = journal.read(5, event="round")
+    # rounds that ran: a dry run (`wikilean start` makes two) is no round of work
+    out.rounds = [entry for entry in journal.read(200, event="round") if not entry.get("dry_run")][-5:]
     out.writes_last_minute = recent_writes()
     out.locate_ready = config.locate_enabled and not preconditions(config)
     try:
@@ -87,9 +91,23 @@ def survey(config: Config, *, site_factory=Site) -> Survey:
             out.account = str(user.get("name") or "")
             out.role = str(user.get("role") or "")
             out.owner = str(user.get("ownerId") or "")
+            try:
+                listed = site.packages().get("packages") or []
+                out.extraction_open = sum(1 for row in listed if isinstance(row, dict)
+                                          and row.get("mode") == "extract" and row.get("available"))
+            except SiteError:
+                pass
     except SiteError as exc:
         out.error = str(exc)
     return out
+
+
+def next_command(found: Survey) -> tuple[list[str], str]:
+    """The command to run next, and what it does: `start` until this computer is connected,
+    then the loop."""
+    if not found.token:
+        return ["start"], "connect this computer and set everything up"
+    return ["work", "--loop"], "contribute until you press Ctrl-C"
 
 
 def render(found: Survey, *, log=print) -> None:
@@ -104,13 +122,15 @@ def render(found: Survey, *, log=print) -> None:
     elif found.token:
         log(f"  account  not confirmed{': ' + found.error if found.error else ''}")
     else:
-        log("  account  no token stored — run `wikilean login`")
+        log("  account  not connected yet — `wikilean start` connects this computer")
     if found.token:
         log(f"  token    {found.token}")
     log("")
+    if found.extraction_open is not None:
+        log(f"  extract  {plural(found.extraction_open, 'extraction package')} open to claim")
     if found.work:
-        log(f"  open     {found.work.get('not_formalized', 0)} passages marked not formalized, "
-            f"{found.work.get('partial', 0)} partial, across {found.work.get('articles', 0)} articles")
+        log(f"  open     {plural(found.work.get('not_formalized', 0), 'passage')} marked not formalized, "
+            f"{found.work.get('partial', 0)} partial, across {plural(found.work.get('articles', 0), 'article')}")
     log(f"  budget   {found.writes_last_minute} write(s) sent in the last minute "
         f"of {found.writes_per_minute} your account may make")
     if found.paused_for > 0:
@@ -127,10 +147,25 @@ def render(found: Survey, *, log=print) -> None:
         log("  last rounds")
         for entry in found.rounds:
             unit = entry.get("unit") or "-"
-            result = entry.get("result") or entry.get("rejected") or entry.get("error") or ""
+            result = (entry.get("result") or entry.get("rejected") or entry.get("error")
+                      or STAGES.get(str(entry.get("stage")), "")
+                      + (f" (exit {entry['exit']})" if entry.get("exit") not in (None, 0) else ""))
             sent = "sent" if entry.get("sent") else ("dry run" if entry.get("dry_run") else "no write")
             log(f"    {entry.get('t')}  {str(unit).ljust(7)} {sent:9} {str(result)[:70]}")
         log("")
+
+
+#: What a round that ended at a stage did, as the dashboard says it (journal "stage").
+STAGES = {"run": "the cut stopped", "seal": "sealing stopped", "results": "sending stopped",
+          "release": "releasing stopped", "release-unspent": "gave the package back, nothing spent",
+          "give-up": "gave the package up", "claim": "claiming stopped",
+          "claim-preview": "looking for a package stopped", "renew": "renewing stopped",
+          "run-preview": "preparing the articles stopped", "preconditions": "not set up",
+          "interpreter": "not set up", "checkout": "the checkout is not ready"}
+
+
+def plural(count: int, noun: str) -> str:
+    return f"{count} {noun}" + ("" if count == 1 else "s")
 
 
 def as_dict(found: Survey) -> dict:
@@ -138,12 +173,12 @@ def as_dict(found: Survey) -> dict:
 
 
 MENU: tuple[tuple[str, str, list[str]], ...] = (
-    ("1", "one round, review first", ["work"]),
-    ("2", "one round, review only", ["work", "--unit", "review"]),
-    ("3", "one round, tag only", ["work", "--unit", "tag"]),
+    ("1", "contribute until you press Ctrl-C", ["work", "--loop"]),
+    ("2", "one round", ["work"]),
+    ("3", "keep going, extraction only", ["work", "--loop", "--only", "extract"]),
     ("4", "one round, printing what it would send", ["work", "--dry-run"]),
-    ("5", "keep working, one unit a round", ["work", "--loop"]),
-    ("6", "check this machine", ["doctor"]),
+    ("5", "check this computer", ["doctor"]),
+    ("6", "set up, or bring the set-up up to date", ["start"]),
 )
 
 

@@ -96,6 +96,7 @@ for _candidate in (HERE, PIPELINE, PIPELINE / "gate", PIPELINE / "run"):
         sys.path.insert(0, str(_candidate))
 
 import claims as claims_mod  # noqa: E402
+import extract as extract_mod  # noqa: E402
 import package as package_mod  # noqa: E402
 import results as results_mod  # noqa: E402
 import seal as seal_mod  # noqa: E402
@@ -135,9 +136,13 @@ class NotRun(RunProblem):
     """Claims mode: the run stage stopped before any task ran, so nothing was paid for."""
 
 
+class Unfinished(RunProblem):
+    """Claims mode, an extraction package: the run ran, and the gate refused some cuts."""
+
+
 #: Claims mode's exit codes. 0, 2 and 3 mean what they mean in git mode; 4 and 75 are
 #: two kinds of 2 and 3 that a caller must not count as a failure of the work.
-EXIT_DONE, EXIT_REFUSED, EXIT_FAILED, EXIT_NOT_RUN = 0, 2, 3, 4
+EXIT_DONE, EXIT_REFUSED, EXIT_FAILED, EXIT_NOT_RUN, EXIT_UNFINISHED = 0, 2, 3, 4, 5
 #: sysexits.h's EX_TEMPFAIL: "a temporary failure; the user is invited to retry later".
 EXIT_RETRY = 75
 #: The claims API's refusals that say "not now" rather than "no" (wiki/src/claims.ts and
@@ -156,6 +161,9 @@ exit codes:
       input is not what its pins say, or a prompt names a path staging did not put
       there, and no earlier run in this workdir paid for a task: nothing was paid
       for (after a paid run it is 2)
+  5   an extraction package's run ran, and the gate refused the cut of some articles
+      after every attempt: run --stage run --execute again, which runs only those
+      (the ones that passed are not paid for again)
   75  try again later: the network, the site's write brake, a rate limit, claims
       closed, another run_package.py --claims in this workdir, or (release --reason
       done) intake has not decided yet. Nothing is wrong with the work
@@ -172,6 +180,7 @@ LOCK_NAME = ".run_package.lock"
 #: "the run failed" with exit 3, which is for a command that broke and not for a
 #: contributor who has something to go and fix.
 REFUSALS = (RunProblem, package_mod.PackageProblem, results_mod.ResultProblem,
+            extract_mod.ExtractProblem,
             seal_mod.SealProblem, work_mod.WorkProblem, workrepo.WorkRepoProblem,
             workdir_mod.WorkdirProblem, task_mod.TaskProblem,
             seal_mod.tally_mod.TallyProblem, seal_mod.corpus_mod.CorpusProblem,
@@ -447,6 +456,22 @@ def seal_stage(*, repo: Path, workdir: Path, package: str, set_id: str, campaign
     return {**done, "submission": submission}
 
 
+def package_mode(workdir: Path, run_id: str | None) -> str | None:
+    """The mode of the package a claims workdir holds, unpacked; None when it is not there."""
+    if not run_id:
+        return None
+    try:
+        return package_mod.read(package_mod.package_dir(Path(workdir), run_id)).get("mode")
+    except (package_mod.PackageProblem, OSError, ValueError):
+        return None
+
+
+def extract_notice(log=print) -> None:
+    log("# an extraction package: no index to download. Next, `--stage run` WITHOUT")
+    log("# --execute renders the package's articles, stages every task and checks every")
+    log("# path the prompts name; then --execute runs the cut, gated, article by article.")
+
+
 def claims_notice(log=print) -> None:
     log("# next: `--stage index` downloads the declaration index and search corpus the")
     log("# package names and links them into the root; then `--stage run`, WITHOUT")
@@ -490,11 +515,13 @@ def accepted_receipt(*, workdir: Path, base: str, token: str, log=print) -> str:
 
 
 def submit_and_link(*, workdir: Path, record_set: Path, base: str, token: str,
-                    execute: bool, wait: float = 0, log=print) -> dict:
+                    execute: bool, wait: float = 0, package: Path | None = None,
+                    log=print) -> dict:
     """Claims mode's ``--stage results``: the sealed set through intake, its receipt linked.
 
     The receipt is kept as ``submissions/<id>.json`` and ``SUBMISSION.json``; a set intake
-    turned away is linked to nothing.
+    turned away is linked to nothing. ``package`` is the extraction package a statement
+    set was cut from, which the set is checked against before it is sent.
     """
     from submit import submit as submit_set  # noqa: PLC0415
     import submission_transport  # noqa: PLC0415
@@ -504,7 +531,8 @@ def submit_and_link(*, workdir: Path, record_set: Path, base: str, token: str,
         raise RunProblem(problem)
     try:
         receipt = submit_set(record_set, base_url=base, execute=execute, token=token,
-                             wait_seconds=wait if execute else 0)
+                             wait_seconds=wait if execute else 0,
+                             **({"package": package} if package is not None else {}))
     except submission_transport.TransportError as exc:
         # by cause: the preflight's refusal (over 4 MiB, or a set intake's checks turn
         # away) and a 4xx are the same answer every time, so a 2; only the network, a
@@ -560,6 +588,9 @@ def claims_exit(exc: BaseException) -> int:
     if isinstance(exc, NotRun):
         print(str(exc), file=sys.stderr)
         return EXIT_NOT_RUN
+    if isinstance(exc, Unfinished):
+        print(str(exc), file=sys.stderr)
+        return EXIT_UNFINISHED
     if isinstance(exc, REFUSALS):
         print(str(exc), file=sys.stderr)
         return EXIT_REFUSED
@@ -623,7 +654,8 @@ def _run_claims(args, stages: tuple[str, ...], machine: str, workdir: Path,
         if stage == "claim":
             try:
                 package = claims_mod.claim(base=base, token=token, workdir=workdir,
-                                           package=args.package, execute=args.execute)
+                                           package=args.package, execute=args.execute,
+                                           mode=args.mode)
             except claims_mod.NothingFree as exc:
                 print(str(exc))
                 return 0
@@ -632,7 +664,22 @@ def _run_claims(args, stages: tuple[str, ...], machine: str, workdir: Path,
                     print("# dry run: the stages after the claim need the claimed package; "
                           "claim it with --execute")
                 return 0
-            claims_notice()
+            held_mode = package_mode(workdir, package)
+            if args.mode and held_mode != args.mode:
+                raise RunProblem(f"{workdir} holds a claim on {package}, a {held_mode!r} package, "
+                                 f"and this command asked for {args.mode!r}: release it "
+                                 "(--stage release --reason other) or use another --workdir")
+            if held_mode == extract_mod.MODE:
+                found = extract_mod.problems(package_mod.package_dir(workdir, package),
+                                             package_mod.read(
+                                                 package_mod.package_dir(workdir, package)))
+                if found:
+                    raise RunProblem("the claimed package is no extraction package this "
+                                     "checkout runs: " + "; ".join(found) + ". Release it "
+                                     "with --stage release --reason other")
+                extract_notice()
+            else:
+                claims_notice()
             continue
         mine = claims_mod.held(workdir)
         if stage == "release":
@@ -651,12 +698,35 @@ def _run_claims(args, stages: tuple[str, ...], machine: str, workdir: Path,
         if stage == "index":
             if not claims_mod.live(mine):
                 raise RunProblem(f"the claim on {package} has ended ({mine.get('state')})")
+            if package_mode(workdir, package) == extract_mod.MODE:
+                print(f"package {package}: an extraction package reads no declaration index "
+                      "and no search corpus, so there is nothing to download")
+                continue
             claims_mod.install_index(base=base, token=token, workdir=workdir, record=mine,
                                      cache=Path(args.index_cache).expanduser(),
                                      execute=args.execute)
         elif stage == "run":
             claims_run(args, workdir=workdir, base=base, token=token, package=package,
                        mine=mine)
+        elif stage == "seal" and package_mode(workdir, package) == extract_mod.MODE:
+            missing = [name for name, value in
+                       (("--set-id", args.set_id), ("--producer-commit", args.producer_commit),
+                        ("--created", args.created)) if not value]
+            if missing:
+                raise RunProblem(f"--stage seal needs {', '.join(missing)}: the package pins "
+                                 "the campaign, the sourceset and the cut rules, and the set's "
+                                 "id, the commit of the code that produced it and when it was "
+                                 "made are yours to give")
+            if args.campaign and args.campaign != f"run:{package}":
+                raise RunProblem(f"an extraction package's set is sealed under run:{package}, "
+                                 f"not {args.campaign}")
+            package_dir = package_mod.package_dir(workdir, package)
+            extract_mod.seal(workdir=workdir, package_dir=package_dir,
+                             manifest=package_mod.read(package_dir),
+                             out=Path(args.set_out) if args.set_out else workdir / SET_DIR,
+                             set_id=args.set_id, producer_commit=args.producer_commit,
+                             created=args.created)
+            print(f"# next: --stage results --execute sends {args.set_out or workdir / SET_DIR}")
         elif stage == "seal":
             pins = package_mod.read(package_mod.package_dir(workdir, package)).get("seal") or {}
             campaign = args.campaign or pins.get("campaign")
@@ -687,8 +757,11 @@ def _run_claims(args, stages: tuple[str, ...], machine: str, workdir: Path,
             if args.execute:
                 # the service's word on the claim, before a set is sent for it
                 claims_mod.renew(base=base, token=token, workdir=workdir)
+            extracting = package_mode(workdir, package) == extract_mod.MODE
             submit_and_link(workdir=workdir, record_set=Path(record_set), base=base,
-                            token=token, execute=args.execute, wait=args.wait)
+                            token=token, execute=args.execute, wait=args.wait,
+                            package=(package_mod.package_dir(workdir, package)
+                                     if extracting else None))
     return 0
 
 
@@ -718,6 +791,14 @@ def claims_run(args, *, workdir: Path, base: str, token: str, package: str,
     # nothing driving these stages takes it for a run and goes on to seal it
     unready = [task for task, got in (done.get("prompts") or {}).items()
                if not got.get("ok")]
+    if manifest.get("mode") == extract_mod.MODE and done.get("harvested") \
+            and done.get("rejected") and (args.execute or args.worker_command):
+        # a statement set covers every article of its package, so a cut the gate refused
+        # is the run not finished: the next run pays only for those, as a resumed run does
+        raise Unfinished(f"the gate refused the cut of {len(done['rejected'])} article(s) "
+                         f"after every attempt ({', '.join(done['rejected'][:5])}); run "
+                         "--stage run --execute again to try those once more (the "
+                         f"{len(done['passed'])} that passed are not paid for again)")
     if done.get("missing_inputs") or done.get("refused") or unready:
         paid = paid_attempts(Path(done["root"]))
         if paid:
@@ -767,6 +848,10 @@ def main(argv: list[str] | None = None) -> int:
                              "work repo")
     parser.add_argument("--base-url", default=claims_mod.transport().BASE_URL,
                         help="the WikiLean site claims mode and --submit talk to")
+    parser.add_argument("--mode", choices=("locate", extract_mod.MODE), default=None,
+                        help="with --claims --stage claim: claim a package of this mode only "
+                             "(without it and without --package the claims API hands out a "
+                             "locate package)")
     parser.add_argument("--index-cache", type=Path, default=INDEX_CACHE,
                         help="with --claims --stage index: where index bundles are kept "
                              "(default: ~/.cache/wikilean/index)")

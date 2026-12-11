@@ -14,7 +14,31 @@ live: [PIPELINE.md](PIPELINE.md) stage 2 (`scripts/pipeline/keys.py`).
 | the reader | `scripts/pipeline/statements.py` (stage 4b) |
 | the synthetic set | `scripts/pipeline/fixtures/statementset/`, written by `fixtures/make_statement_fixture.py` |
 | the tests | `scripts/pipeline/test_statement_sets.py` |
+| a contributor's cut, sealed | `scripts/pipeline/contribute/extract.py` (an extraction package, `seal`) |
+| the intake's check of one | `scripts/articles/verify_statements.py` |
 | the vocabulary | `scripts/pipeline/vocab.py`: `STATEMENT_SET_SCHEMA`, `STATEMENT_SEAL_KEYS`, `STATEMENT_CUT_RULE_KEYS`, `STATEMENT_KEYS`, `STATEMENT_OPTIONAL` |
+
+## Who cuts
+
+**A contributor does, as their first job** (the maintainer, 2026-12-10: "I especially
+want the first tasks they pick up to be extractions tasks … The tagging to Lean libraries
+can come after."). The coordinator publishes **extraction packages** through the claims
+API (`mode: "extract"`, `scripts/pipeline/contribute/extract.py`): a planned inventory run
+of a few articles with their fetched bytes, its gate at statement-cut rule 4. The
+contributor's machine renders the bytes against the pins, runs the cut article by
+article through the gate, and holds every gated cut to this format's own rule set
+before keeping it (`run/task.py`'s export check, so the seal drops nothing); then it
+seals the set (`extract.seal`, through `export_statements.build_set` with the
+package's pins) and checks it with `scripts/articles/verify_statements.py` — the
+function the intake validator runs again on the upload, against the same package, which
+it fetches by the sha the claims API recorded ([INTAKE.md](INTAKE.md), "Statement
+sets"). That check re-renders the package's bytes and recomputes, besides everything
+section 4 lists, the head rule's ids and rule 10 on the render; what it cannot recheck
+is rule 8's coverage, because `skips` are not sealed.
+
+Before that the coordinator cut on its own run host and paid for it (batch 2: 24
+articles, $76.04 of inventory and $5.92 more for three retries), and
+`export_statements.py` still seals such a cut.
 
 ## 1. Why a new schema and not a record-set profile
 

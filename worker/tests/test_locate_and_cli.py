@@ -131,9 +131,12 @@ class LocateGateTest(LocateCase):
         tokens). scripts/pipeline/contribute/bridge.sh unsets it before running
         exactly this pipeline; so does model.py's allowlist; so does this."""
         ambient = {"ANTHROPIC_API_KEY": "sk-should-not-travel",
+                   "ANTHROPIC_AUTH_TOKEN": "sk-bearer-should-not-travel",
                    "ANTHROPIC_BASE_URL": "https://elsewhere.invalid"}
         with mock.patch.dict(os.environ, ambient):
             environment = locate.child_environment(TOKEN)
+        self.assertEqual(set(ambient) - set(locate.ANTHROPIC_ENV_KEYS), set(),
+                         "the bearer form of the key is unset too")
         for variable in locate.ANTHROPIC_ENV_KEYS:
             self.assertNotIn(variable, environment)
 

@@ -31,6 +31,21 @@ interface Row {
 function object(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
+// A sealed record set's files, and a sealed statement set's (docs/STATEMENTS.md section 2;
+// its validator is scripts/articles/verify_statements.py). An upload is one or the other.
+const RECORD_SET_PATH = /^(SEAL\.json|universe\.json|sources\.jsonl|records\/enwiki-[1-9][0-9]*-[1-9][0-9]*\.jsonl|receipts\/[0-9a-f]{64}\.json)$/;
+const STATEMENT_SET_PATH = /^(SEAL\.json|sources\.jsonl|statements\/enwiki-[1-9][0-9]*-[1-9][0-9]*\.jsonl)$/;
+function onlyPaths(files: Record<string, unknown>, pattern: RegExp): boolean {
+  return Object.entries(files).every(([path, value]) => typeof value === "string" && pattern.test(path));
+}
+// Whether SEAL.json's text names the statement set's schema; it only picks the refusal's words.
+function statementSeal(text: unknown): boolean {
+  if (typeof text !== "string") return false;
+  try {
+    const seal: unknown = JSON.parse(text);
+    return object(seal) && seal.schema === "wikilean.statement-set/1";
+  } catch { return false; }
+}
 async function hash(bytes: Uint8Array): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
@@ -106,9 +121,10 @@ export function registerSubmissionRoutes(app: Hono<{ Bindings: Env }>): void {
     if (!object(envelope) || envelope.schema !== "wikilean.submission-upload/1" ||
         Object.keys(envelope).sort().join(",") !== "files,schema" || !object(envelope.files) ||
         Object.keys(envelope.files).length > 512 || typeof envelope.files["SEAL.json"] !== "string" ||
-        !Object.entries(envelope.files).every(([path, value]) => typeof value === "string" &&
-          /^(SEAL\.json|universe\.json|sources\.jsonl|records\/enwiki-[1-9][0-9]*-[1-9][0-9]*\.jsonl|receipts\/[0-9a-f]{64}\.json)$/.test(path))) {
-      return refuse(c, "envelope", "expected only sealed record-set files (at most 512)", 422);
+        !(onlyPaths(envelope.files, RECORD_SET_PATH) || onlyPaths(envelope.files, STATEMENT_SET_PATH))) {
+      return refuse(c, "envelope", statementSeal(object(envelope) && object(envelope.files) ? envelope.files["SEAL.json"] : null)
+        ? "expected only sealed statement-set files (at most 512)"
+        : "expected only sealed record-set files (at most 512)", 422);
     }
     if (await hash(encoder.encode(envelope.files["SEAL.json"])) !== key) return refuse(c, "idempotency_key", "Idempotency-Key does not match SEAL.json", 422);
     const id = "sub-" + await hash(encoder.encode(`${user.id}\n${key}`));

@@ -38,10 +38,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass
 
 # bot/triage.py CLAUDE_ENV_KEYS, verbatim. Every name a `claude` call may need
@@ -76,11 +78,36 @@ class ModelError(Exception):
     ``passage`` is set when the call ran and the passage may be why it failed:
     no answer before the timeout, or a reply that is not the agreed JSON. A
     missing, logged-out or erroring `claude` is not the passage's doing.
+
+    ``limit`` is set when Claude said the plan's usage limit is reached: what it said about
+    when the limit resets, or "" when it named no time. No round can run until then.
     """
 
-    def __init__(self, message: str, *, passage: bool = False):
+    def __init__(self, message: str, *, passage: bool = False, limit: str | None = None):
         super().__init__(message)
         self.passage = passage
+        self.limit = limit
+
+
+# How Claude Code says a plan's usage limit is reached, in the builds seen so far: an older
+# "Claude AI usage limit reached|<epoch seconds>", and "You've hit your limit · resets 3pm
+# (Europe/London)" or "5-hour limit reached ∙ resets 3pm" since. Read only from a failed call.
+_LIMIT = re.compile(r"usage limit reached|hit your (?:usage |session |weekly )?limit|"
+                    r"(?:5-hour|session|weekly|usage) limit reached", re.IGNORECASE)
+_LIMIT_EPOCH = re.compile(r"limit reached\|([0-9]{9,11})")
+_LIMIT_RESETS = re.compile(r"resets? (?:at )?([^\n|·∙.]{1,60})", re.IGNORECASE)
+
+
+def usage_limit(text: str) -> str | None:
+    """When a failed call's output says the usage limit is reached: when it resets, in the
+    words given ("" for none); None when it says no such thing."""
+    if not _LIMIT.search(text or ""):
+        return None
+    epoch = _LIMIT_EPOCH.search(text)
+    if epoch:
+        return time.strftime("%H:%M on %a %d %b", time.localtime(int(epoch.group(1))))
+    resets = _LIMIT_RESETS.search(text)
+    return resets.group(1).strip() if resets else ""
 
 
 @dataclass(frozen=True)
@@ -157,8 +184,6 @@ def extract_json(text: str) -> dict:
 def ask(prompt: str, *, model: str = "", timeout: float = 300.0,
         runner=subprocess.run, web: bool = False) -> Answer:
     """Ask once and parse the answer. Raises ModelError; never raises data."""
-    import time
-
     argv = claude_argv(model, web=web)
     environment = claude_environment()
     # Resolved where `wikilean` was started, as `doctor` resolves it: the child
@@ -179,8 +204,11 @@ def ask(prompt: str, *, model: str = "", timeout: float = 300.0,
         raise ModelError(f"could not run `claude`: {type(exc).__name__}") from None
     elapsed = int((time.monotonic() - started) * 1000)
     if done.returncode != 0:
-        detail = (done.stderr or done.stdout or "").strip().splitlines()
-        raise ModelError(f"`claude` exited {done.returncode}: {detail[-1][:200] if detail else 'no output'}")
+        said = (done.stderr or done.stdout or "").strip()
+        detail = said.splitlines()
+        limit = usage_limit(f"{done.stdout or ''}\n{done.stderr or ''}")
+        raise ModelError(f"`claude` exited {done.returncode}: {detail[-1][:200] if detail else 'no output'}",
+                         limit=limit)
     body = (done.stdout or "").strip()
     if not body:
         raise ModelError("`claude` printed nothing (is it logged in? run `wikilean doctor`)")
@@ -190,7 +218,10 @@ def ask(prompt: str, *, model: str = "", timeout: float = 300.0,
     try:
         envelope = json.loads(body)
         if isinstance(envelope, dict) and envelope.get("is_error"):
-            raise ModelError("the model reported an error result")
+            said = str(envelope.get("result") or "")
+            limit = usage_limit(said)
+            raise ModelError("the model reported an error result"
+                             + (f": {said[:200]}" if limit is not None else ""), limit=limit)
         text = envelope.get("result", body) if isinstance(envelope, dict) else body
         # The envelope names the model that actually answered; that is what the
         # research export wants, and it beats guessing. Empty when the build
