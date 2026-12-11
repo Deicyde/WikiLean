@@ -11,7 +11,7 @@ brake included**, so no R2 token is needed and a locked site inserts nothing.
 
 | file | what |
 |---|---|
-| `publish-wave.sh` | the sequence below, with `--check-only` to run every check and write nothing |
+| `publish-wave.sh` | the sequence below, with `--check-only` to run every check and publish nothing |
 | `packages/<run>.envelope.json` | each envelope; `envelopes.tsv` gives its sha256 and size |
 | `packages/<run>.register.json` | the body `POST /api/packages` reads for it (`publish_package.py --register` prints the same) |
 | `expected.json` | what each `contrib_packages` row must read once published |
@@ -35,10 +35,11 @@ The packages' producer commit is `{commit}`.
 ```sh
 cd <WikiLean checkout> && git checkout main && git pull --ff-only
 export PATH="$HOME/wikilean-operator/tools/node-v22.23.4-darwin-arm64/bin:/opt/homebrew/bin:/usr/bin:/bin"
+IN=~/wikilean-operator/incoming/{wave}-publish-kit   # this kit, where you copied it from the build
 K=~/wikilean-operator/{wave}-kit
-rm -rf "$K" && mkdir -p "$K" && rsync -a --delete <where the wave was built>/publish-kit/ "$K"/
+rm -rf "$K" && mkdir -p "$K" && rsync -a --delete "$IN"/ "$K"/
 D=~/wikilean-operator/{wave}-publish-$(date -u +%Y%m%dT%H%M%SZ)     # a new directory
-bash "$K/publish-wave.sh" --check-only . "$D"    # every check; nothing is written
+bash "$K/publish-wave.sh" --check-only . "$D"    # every check; nothing is published
 bash "$K/publish-wave.sh" . "$D"                 # the checks again, then backup, publish, read back
 ```
 
@@ -62,9 +63,11 @@ bash "$K/publish-wave.sh" . "$D"                 # the checks again, then backup
    wave's first run, which is not registered yet, so it can never take a package, and must
    be answered 404 (a Worker from before extraction packages answers 422; with claims
    closed it answers 503, which stops the script unless `--claims-closed` is given, and
-   then the Worker release is checked by hand);
-7. the publish directory is new or empty; then `--check-only` stops, having written
-   nothing.
+   then the Worker release is checked by hand). It creates no claim; like any claim
+   request, it makes the claim route's housekeeping writes first (lapsed claims are
+   expired, and claims whose agent lost access are ended);
+7. the publish directory is new or empty; then `--check-only` stops, having published
+   nothing: no backup, no upload, no package row.
 
 Without `--check-only` it goes on: it copies the kit's envelopes into the publish
 directory, takes a D1 backup with `wiki/scripts/backup-d1.sh` and checks it (non-empty, an

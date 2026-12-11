@@ -27,6 +27,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -392,6 +393,32 @@ class ExportCheckTests(ExtractCase):
         self.assertEqual(refused, [])
         self.assertIn("Each sprocket <a> of data: order p has sin x and AB, Lambert W, softly.",
                       [row["statement"] for row in kept])
+
+    def test_a_conjunct_that_is_not_plain_text_goes_back_to_the_worker_too(self):
+        """X24: the export holds each conjunct to the plain-text rule, as intake does, so a
+        conjunct with a URL is handed back during the cut and never first refused after it."""
+        import export_statements  # noqa: PLC0415
+
+        root = self.root()
+        record = task_mod.run_task(root=root, task_id=f"inv-{self.sources[0]}",
+                                   sources=self.sourceset / "sources",
+                                   worker_command=self.stub(), reviewer=False)
+        self.assertTrue(record["gate"]["ok"], record["gate"]["output"])
+        document = json.loads((root / "findings" / f"inv-{self.sources[0]}"
+                               / f"{self.sources[0]}.json").read_text(encoding="utf-8"))
+        layer = (self.sourceset / "sources" / self.sources[0] / "layer.txt").read_text(
+            encoding="utf-8")
+        row = next(r for r in document["passages"] if r.get("scope") == "formal_math"
+                   and r.get("prominence") != "subject")
+        row["shape"] = "conclusions"
+        row["conjuncts"] = [{"id": "a", "text": "Each sprocket has finitely many parts."},
+                            {"id": "b", "text": "See https://spam.example/x for the rest."}]
+        kept, refused = export_statements.source_statements(
+            {"source_id": self.sources[0], "pageid": 11}, document["passages"], layer)
+        said = json.dumps(refused)
+        self.assertIn("its conjunct b holds a URL", said)
+        self.assertIn("write it as plain text", said)
+        self.assertNotIn(row["item"], [statement["item"] for statement in kept])
 
     def test_without_the_check_a_plan_promotes_what_the_gate_passed(self):
         root = self.root()
@@ -1066,12 +1093,14 @@ class WaveTests(ExtractCase):
 
 
 #: wrangler, as publish-wave.sh calls it: ``d1 execute`` answers from FAKE_D1 (a JSON file
-#: {"brake", "bundle", "rows"}), ``whoami`` passes, and every call is logged to FAKE_LOG.
+#: {"brake", "bundle", "rows"}), ``whoami`` says FAKE_WHO (logged in, by default) and exits
+#: 0, and every call is logged to FAKE_LOG.
 FAKE_WRANGLER = """#!/usr/bin/env python3
 import json, os, sys
 argv = sys.argv[1:]
 open(os.environ["FAKE_LOG"], "a").write(" ".join(argv) + "\\n")
 if argv[:1] == ["whoami"]:
+    print(os.environ.get("FAKE_WHO", "You are logged in with an OAuth Token, associated with the email x."))
     sys.exit(0)
 if argv[:2] != ["d1", "execute"]:
     sys.exit("fake wrangler: unexpected " + " ".join(argv))
@@ -1137,8 +1166,10 @@ class PublishWaveTests(ExtractCase):
         # python3 as the script calls it: publish_package.py --check answers FAKE_CHECK, the
         # rest is this interpreter
         python = bin_dir / "python3"
-        python.write_text('#!/bin/sh\nif [ "$1" = scripts/pipeline/contribute/publish_package.py ]; then '
-                          'echo "check $3" >> "$FAKE_LOG"; exit "${FAKE_CHECK:-0}"; fi\n'
+        python.write_text('#!/bin/sh\nif [ "$1" = -B ] && [ "$2" = scripts/pipeline/contribute/publish_package.py ]; '
+                          'then echo "check $4" >> "$FAKE_LOG"; exit "${FAKE_CHECK:-0}"; fi\n'
+                          'if [ "$1" = scripts/pipeline/contribute/publish_package.py ]; then '
+                          'echo "check without -B" >> "$FAKE_LOG"; exit 9; fi\n'
                           f'exec {sys.executable} "$@"\n')
         python.chmod(0o755)
         ops = self.tmp / "ops"
@@ -1196,10 +1227,15 @@ class PublishWaveTests(ExtractCase):
     def calls(self) -> str:
         return self.log.read_text(encoding="utf-8") if self.log.exists() else ""
 
-    def test_check_only_runs_every_check_and_writes_nothing(self):
+    def test_check_only_runs_every_check_and_publishes_nothing(self):
         done = self.publish("--check-only")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn("every check passed, and nothing was written", done.stdout)
+        # S1: the pre-flight's claim request makes the route's housekeeping writes, so it says
+        # what was not written, and creates no claim
+        self.assertIn("every check passed, and nothing was published", done.stdout)
+        self.assertIn("no claim", done.stdout)
+        self.assertIn("housekeeping writes", done.stdout)
+        self.assertNotIn("without -B", self.calls(), "python runs with -B: no __pycache__")
         self.assertEqual(self.calls().count("check "), 2)
         self.assertNotIn("publish-packages", self.calls())
         self.assertNotIn("r2 ", self.calls())
@@ -1233,7 +1269,12 @@ class PublishWaveTests(ExtractCase):
         def nonempty():
             self.out.mkdir()
             (self.out / "old.envelope.json").write_text("{}")
-        cases.append(("not empty", nonempty, "is not empty"))
+        cases.append(("not empty", nonempty, "is not empty (it holds old.envelope.json"))
+        cases.append(("wrangler logged out, exit 0",
+                      lambda: self.env.update(FAKE_WHO="You are not authenticated. Please run `wrangler login`."),
+                      "wrangler is not logged in"))
+        cases.append(("wrangler says nothing", lambda: self.env.update(FAKE_WHO=""),
+                      "did not say it is logged in"))
 
         def stale():
             (self.kit / "packages" / "ext-t1-009.envelope.json").write_text("{}")
@@ -1261,6 +1302,33 @@ class PublishWaveTests(ExtractCase):
             path = self.checkout / "site" / "ops" / "intake-container" / "VALIDATOR_COMMIT"
             path.write_text(self.commit + "\n")
         cases.append(("pins that differ", other_pin, "is not the workflow's"))
+
+        def backup_not_age():
+            (self.checkout / "wiki" / "scripts" / "backup-d1.sh").write_text(
+                'mkdir -p "$1"; printf "plain sql" > "$1/wikilean-20261211T000000Z.sql.age"\n')
+        cases.append(("a backup that is not an age file", backup_not_age, "is not an age file"))
+
+        def backup_stale():
+            backups = Path(self.env["WIKILEAN_OPERATOR_DIR"]) / "backups"
+            backups.mkdir(parents=True, exist_ok=True)
+            old = backups / "wikilean-20261201T000000Z.sql.age"
+            old.write_text("age-encryption.org/v1\nx")
+            os.utime(old, (time.time() - 3600, time.time() - 3600))
+            (self.checkout / "wiki" / "scripts" / "backup-d1.sh").write_text("exit 0\n")
+        cases.append(("a backup from an hour ago", backup_stale, "is not from the last ten minutes"))
+
+        def pin_without_statement_sets():
+            co = self.checkout
+            (co / "scripts" / "articles" / "verify_statements.py").write_text("# record sets only\n")
+            for argv in (["add", "scripts/articles/verify_statements.py"], ["commit", "-q", "-m", "old pin"]):
+                subprocess.run(["git", "-C", str(co), *argv], check=True, capture_output=True)
+            old = subprocess.run(["git", "-C", str(co), "rev-parse", "HEAD"], check=True,
+                                 capture_output=True, text=True).stdout.strip()
+            (co / "site" / "ops" / "intake-container" / "VALIDATOR_COMMIT").write_text(old + "\n")
+            (co / ".github" / "workflows" / "intake-validator.yml").write_text(
+                f"env:\n  VALIDATOR_COMMIT: {old}\n")
+        cases.append(("a pin that does not check statement sets", pin_without_statement_sets,
+                      "does not check statement sets"))
         for name, breaks, said in cases:
             with self.subTest(name=name):
                 saved = (dict(self.env), self.status, self.d1.read_text(), self.kit)
@@ -1269,6 +1337,10 @@ class PublishWaveTests(ExtractCase):
                 self.kit = fresh
                 pin_file = self.checkout / "site" / "ops" / "intake-container" / "VALIDATOR_COMMIT"
                 pin = pin_file.read_text()
+                flow_file = self.checkout / ".github" / "workflows" / "intake-validator.yml"
+                flow = flow_file.read_text()
+                backup_file = self.checkout / "wiki" / "scripts" / "backup-d1.sh"
+                backup = backup_file.read_text()
                 self.log.unlink(missing_ok=True)
                 try:
                     breaks()
@@ -1280,6 +1352,9 @@ class PublishWaveTests(ExtractCase):
                     self.env, self.status, _d1, self.kit = saved
                     self.d1.write_text(_d1)
                     pin_file.write_text(pin)
+                    flow_file.write_text(flow)
+                    backup_file.write_text(backup)
+                    shutil.rmtree(Path(self.env["WIKILEAN_OPERATOR_DIR"]) / "backups", ignore_errors=True)
                     shutil.rmtree(self.out, ignore_errors=True)
 
 

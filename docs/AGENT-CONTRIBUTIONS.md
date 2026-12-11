@@ -354,7 +354,9 @@ envelope, `--check` runs every offline check over any envelope, and
 a kit laid out for the operator's own publishing script (each `<run>.envelope.json` with
 its `<run>.register.json`, the body below; that script builds the Worker's own INSERT,
 write brake included) and `publish-wave.sh`, which runs the whole sequence, stops at the
-first failing step and has a `--check-only` mode that writes nothing; its pages that are
+first failing step and has a `--check-only` mode that publishes nothing (no backup, upload
+or row; its claim pre-flight creates no claim, but like any claim request makes the claim
+route's housekeeping writes, expiring lapsed claims); its pages that are
 not mathematics come from `exclude_nonmath.py` (the catalog's titles plus
 `waves/nonmath-reviewed.txt`), and the pages it defers from `waves/deferred.txt`
 (`scripts/pipeline/contribute/`). Upload the package's transport envelope to
