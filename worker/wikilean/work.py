@@ -475,7 +475,7 @@ def run_loop(site: Site, config: Config, options: Options, *, log=print,
             delay = min(max(config.interval, NOTHING_WAIT_MIN) * 2 ** (idle - 1), NOTHING_WAIT_MAX)
             if rounds is not None and completed >= rounds:
                 break
-            log(f"[{outcome.unit or 'round'}] nothing is open right now; looking again in "
+            log(f"[{outcome.unit or options.unit or 'round'}] nothing is open right now; looking again in "
                 f"{_duration(delay)} (Ctrl-C to stop)")
             try:
                 sleep(delay)

@@ -70,7 +70,8 @@ def survey(config: Config, *, site_factory=Site) -> Survey:
     stored = load_token()
     out = Survey(config.base_url, token=(f"{stored.source} ({fingerprint(stored.token)})" if stored else ""))
     out.paused_for = max(0.0, state.pause_until() - time.time())
-    out.rounds = journal.read(5, event="round")
+    # rounds that ran: a dry run (`wikilean start` makes two) is no round of work
+    out.rounds = [entry for entry in journal.read(200, event="round") if not entry.get("dry_run")][-5:]
     out.writes_last_minute = recent_writes()
     out.locate_ready = config.locate_enabled and not preconditions(config)
     try:
@@ -126,10 +127,10 @@ def render(found: Survey, *, log=print) -> None:
         log(f"  token    {found.token}")
     log("")
     if found.extraction_open is not None:
-        log(f"  extract  {found.extraction_open} extraction package(s) open to claim")
+        log(f"  extract  {plural(found.extraction_open, 'extraction package')} open to claim")
     if found.work:
-        log(f"  open     {found.work.get('not_formalized', 0)} passages marked not formalized, "
-            f"{found.work.get('partial', 0)} partial, across {found.work.get('articles', 0)} articles")
+        log(f"  open     {plural(found.work.get('not_formalized', 0), 'passage')} marked not formalized, "
+            f"{found.work.get('partial', 0)} partial, across {plural(found.work.get('articles', 0), 'article')}")
     log(f"  budget   {found.writes_last_minute} write(s) sent in the last minute "
         f"of {found.writes_per_minute} your account may make")
     if found.paused_for > 0:
@@ -150,6 +151,10 @@ def render(found: Survey, *, log=print) -> None:
             sent = "sent" if entry.get("sent") else ("dry run" if entry.get("dry_run") else "no write")
             log(f"    {entry.get('t')}  {str(unit).ljust(7)} {sent:9} {str(result)[:70]}")
         log("")
+
+
+def plural(count: int, noun: str) -> str:
+    return f"{count} {noun}" + ("" if count == 1 else "s")
 
 
 def as_dict(found: Survey) -> dict:

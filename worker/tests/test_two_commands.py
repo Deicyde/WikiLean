@@ -273,6 +273,42 @@ class LoopTest(unittest.TestCase):
         self.assertEqual((code, len(slept)), (EX_OK, 1))
 
 
+    def test_only_review_with_nothing_open_is_labelled_review(self):
+        code, slept, printed = self.loop([Outcome(EX_NOTHING)], Options(unit="review", verbose=False))
+        self.assertEqual(printed, [])  # one round, nothing to wait for
+        code, slept, printed = self.loop([Outcome(EX_NOTHING)] * 2, Options(unit="review", verbose=False))
+        self.assertTrue(printed[0].startswith("[review] nothing is open right now"), printed)
+
+
+class DashboardTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = __import__("tempfile").TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        env = mock.patch.dict(os.environ, fakes.private_home(Path(self.tmp.name)), clear=False)
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_the_last_rounds_leave_out_dry_runs_and_counts_read_as_english(self):
+        from wikilean import dashboard, journal  # noqa: PLC0415
+
+        journal.write("round", ok=True, unit="extract", dry_run=True, sent=False)
+        journal.write("round", ok=True, unit="review", sent=True, result="agree")
+        def offline(*_a, **_k):
+            raise dashboard.SiteError("offline")
+        found = dashboard.survey(Config(base_url="http://127.0.0.1:9"), site_factory=offline)
+        self.assertEqual([entry.get("unit") for entry in found.rounds], ["review"])
+        found.work = {"not_formalized": 1, "partial": 0, "articles": 2}
+        found.extraction_open = 1
+        printed: list[str] = []
+        dashboard.render(found, log=printed.append)
+        text = "\n".join(printed)
+        self.assertIn("1 passage marked not formalized", text)
+        self.assertIn("across 2 articles", text)
+        self.assertIn("1 extraction package open to claim", text)
+        self.assertNotIn("dry run", text)
+        self.assertIn("agree", text)
+
+
 class UsageLimitTest(unittest.TestCase):
     def test_the_ways_claude_says_it(self):
         self.assertEqual(model.usage_limit("You've hit your limit · resets 3pm (Europe/London)"),

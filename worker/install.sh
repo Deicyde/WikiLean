@@ -83,7 +83,7 @@ main() {
     "$bin/wikilean" start < /dev/tty || status=$?
     if [ "$on_path" = no ]; then
       say ""
-      say "Open a new terminal first, then contribute with: wikilean work --loop"
+      say "Open a new terminal before you run wikilean there: uv has only just put it on your PATH."
     fi
     exit "$status"
   fi

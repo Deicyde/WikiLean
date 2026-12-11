@@ -490,7 +490,7 @@ def set_up_pipeline(world: World, *, new: bool = False, quiet: bool = False) -> 
         return None
     ensure_dir(data_dir())
     if not _do(world, "getting a Python 3.12 for the pipeline (uv python install)",
-               [uv, "python", "install", "--no-bin", PYTHON_REQUEST], announce=not quiet):
+               [uv, "python", "install", "--quiet", "--no-bin", PYTHON_REQUEST], announce=not quiet):
         return None
     # The clone is made beside the checkout and renamed into place once it is whole, so one
     # stopped part-way (kill -9, power loss, a closed lid) is only ever this directory.
@@ -545,7 +545,7 @@ def set_up_pipeline(world: World, *, new: bool = False, quiet: bool = False) -> 
 
 def _the_list(world: World, *, own: bool = False) -> None:
     checkout, venv, workdir = pipeline_paths()
-    world.say(f"   {'WikiLean’s own copy' if own else 'It'} goes in {data_dir()} ({DISK_NOTE}); "
+    world.say(f"   {"WikiLean's own copy" if own else 'It'} goes in {data_dir()} ({DISK_NOTE}); "
               "outside it, only config.json changes, and uv keeps its Python and its download "
               "cache in its own directories:")
     world.say("     - a Python 3.12 just for the pipeline (uv python install)")
