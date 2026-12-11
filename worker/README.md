@@ -76,21 +76,26 @@ done:
    later 3.12 through `uv python install --no-bin` (kept in uv's own Python
    directory, with no `python3.12` added to `~/.local/bin`), a clone of `main`,
    and a virtual environment with `requirements-ci.txt` in
-   `~/.local/share/wikilean/` (about 1.2 GB in all, and up to 2 GB more for
-   each package you run). It removes and clones again a clone that never
+   `~/.local/share/wikilean/` (about 1.2 GB in all; each extraction package adds
+   a few MB, and each locate package, only once you turn locate on, about 2 GB). It removes and clones again a clone that never
    finished, and it holds `~/.local/share/wikilean/start.lock` while it works,
    so a second `wikilean start` at the same time stops and says so. It writes the four
-   `locate_*` fields below written to `config.json`. `locate_python` is the
-   venv's interpreter, so no virtual environment is ever activated. A later
+   `locate_*` fields below to `config.json`, and for a set-up it makes,
+   `"extract_consent": "yes"` (its list says extraction rounds come with it).
+   `locate_python` is the venv's interpreter, so no virtual environment is ever
+   activated. A later
    run pulls `main` again, unless the clone has changes or is on another
    branch, and leaves a checkout of your own alone.
-4. **The check**: `wikilean doctor` and the locate unit's dry run, both free.
+4. **The check**: `wikilean doctor` and the extract and locate units' dry runs,
+   all free.
 
 Then it says what a round is and asks "Start your first round now?", which
-runs `wikilean work` (with `--enable-locate` when the pipeline is set up). It
-names no unit. With the pipeline set up, it says first, and again beside the
-`wikilean work --enable-locate` hint if you answer no, that a round may run a
-whole package: about an hour of your Claude plan and about 2 GB of disk.
+runs bare `wikilean work`: an extraction package first when one is open, link
+work otherwise, and never locate's 2 GB download (that stays behind
+`--enable-locate`). With the pipeline set up, it says first, and again beside
+the `wikilean work` hint if you answer no, that a round may cut a whole
+extraction package: usually under half an hour, and about $5–6 of usage at API
+prices for a full package.
 
 ## Getting a token
 
@@ -306,8 +311,9 @@ if you really are paying by API key.
 ## The extract unit
 
 `extract` is the first work a new contributor gets. It claims one **extraction
-package** (`mode: "extract"`) from WikiLean's claims API: a few Wikipedia articles,
-six by default, pinned by revision, with their fetched bytes. Your Claude reads each
+package** (`mode: "extract"`) from WikiLean's claims API: one to six Wikipedia
+articles, at most 60,000 characters in all, pinned by revision, with their fetched
+bytes. Your Claude reads each
 article and writes the table of its statements (stage 9b of the pipeline,
 docs/PIPELINE.md): where each one starts and ends, what kind it is, whether it is
 mathematics a library could state, and a restatement in its own words. The
@@ -317,20 +323,26 @@ function the intake runs, submits it and releases the claim. Accepted sets show 
 the site as statements nobody has searched a library for yet (`not_checked`); the
 locate packages that tag them come later.
 
-It needs no index download (a cut searches nothing) and no second switch: setting
-`locate_checkout` (a WikiLean clone on `main`, with a CPython 3.12.13+ `python3`
-that can import `claude_agent_sdk`) and `locate_workdir` is the consent, and
-`wikilean doctor` says whether the unit is ready. `wikilean work --unit review` or
-`--unit tag` leaves it alone.
+It needs no index download (a cut searches nothing). It needs `locate_checkout` (a
+WikiLean clone on `main`), `locate_workdir`, a CPython 3.12.13+ that can import
+`claude_agent_sdk` (`locate_python` when it is set, as `wikilean start` sets it, or
+else the `python3` on PATH), and one yes, `"extract_consent": "yes"`. `wikilean
+start` records that yes for a set-up it makes. A config from before this unit has
+none: the first round that finds an extraction package open says what extraction is
+and asks once, at the terminal, recording the answer; a `--loop`, or a round with no
+terminal, skips extraction and says in one line how to turn it on. `wikilean doctor`
+says whether the unit is ready, and `wikilean work --unit review` or `--unit tag`
+leaves it alone.
 
 **What a round costs.** One model call per article and, if the gate refuses the
 cut, one more with the gate's list; plus a short form-only review. On a Pro or Max
 plan the calls count against your plan's limits; the round reports what they would
 have cost at API prices (each call's own envelope under `root/usage/`, and the
-journal's `extract-spend` line). In WikiLean's own batch 2 an article of about
-16,000 characters took 15 to 20 minutes and about $4.50 at API prices, and the 24
-articles averaged $3.42; packages are planned at up to 60,000 characters, about an
-hour.
+journal's `extract-spend` line). Measured on WikiLean's own machine: a package of
+four articles, 49,000 characters, took 16 minutes 50 seconds from claim to release
+and $4.60 at API prices (10 model calls, 1.4 million tokens), about $1.15 an article
+or $0.09 per 1,000 characters. Packages are planned at up to 60,000 characters, so a
+full one is usually under half an hour and about $5–6.
 
 What it drives, in order, all `run_package.py --claims` from your `locate_checkout`
 (`wikilean work --unit extract --dry-run` prints the exact commands):
@@ -360,10 +372,12 @@ it, no shell. One round at a time (`<locate_workdir>/extract/.lock`), a director
 claim (`<locate_workdir>/extract/claims/<UTC time>/`), progress in
 `<locate_workdir>/extract/wikilean-extract.json`, resumption after an interruption
 (articles the gate passed are not paid for again), and a claim whose cut has started
-is never given up by the unit, with one bound: a cut the gate still refuses after three
-runs (each a first call and a retry with the gate's list) releases the claim as
+is never given up by the unit, with one bound: three runs whose gate still refused some
+article's cut (each a first call and a retry with the gate's list; counted apart from
+the run's other failures, which never give a paid claim up) release the claim as
 `gave_up`, so an article no model gets through cannot spend for ever. Three failures in
-a row of a step before the cut release the claim as `gave_up` too.
+a row of a step before the cut release the claim as `gave_up` too. A package given up
+twice is flagged for the coordinator (docs/AGENT-CONTRIBUTIONS.md).
 
 ## The locate unit
 

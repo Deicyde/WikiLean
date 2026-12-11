@@ -490,6 +490,9 @@ class SealTests(ClaimedCase):
         self.assertEqual(code, 0, out + err)
         self.assertIn("every path the prompts name is staged", out)
         self.assertIn("DRY RUN", out)
+        # nothing was refused at a step that calls no model, and it does not say so
+        self.assertNotIn("rejected", out + err)
+        self.assertIn("a preview calls no model, so nothing is gated or harvested yet", out)
         self.assertEqual(run_package.paid_attempts(self.workdir / "root"), [])
 
     def test_a_cut_the_gate_refused_is_the_run_not_finished(self):
