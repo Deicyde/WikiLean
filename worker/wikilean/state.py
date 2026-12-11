@@ -12,6 +12,10 @@ Three things live here that the journal cannot answer:
   not the agreed JSON). After MAX_MODEL_FAILURES it is set aside like a judged
   passage, for the same reason.
 
+Two small things besides: a kind of work held until a moment (``extract`` after the
+site's daily claim cap), and an answer given once (``pipeline_offer``), so neither is
+tried or asked again every round.
+
 The index cache is here too: the shards change when a build is published, not
 between rounds, and re-reading them every round would spend the plane's
 anonymous ``articles-meta`` budget for nothing.
@@ -119,6 +123,34 @@ def pause_until(value: float | None = None) -> float:
         return float(value)
     current = data.get("pause_until")
     return float(current) if isinstance(current, (int, float)) else 0.0
+
+
+def held_until(name: str, value: float | None = None) -> float:
+    """Read, or set, the moment one kind of work may be tried again (``extract`` after the
+    site's daily claim cap); 0 when it is not held."""
+    data = load()
+    held = data.get("held_until") if isinstance(data.get("held_until"), dict) else {}
+    if value is not None:
+        held[name] = float(value)
+        data["held_until"] = held
+        save(data)
+        return float(value)
+    current = held.get(name)
+    return float(current) if isinstance(current, (int, float)) else 0.0
+
+
+def note(name: str, value: str | None = None) -> str:
+    """Read, or set, a short answer this machine gave once (``pipeline_offer``: "no" when the
+    person declined `wikilean work`'s offer to set up the pipeline); "" when never given."""
+    data = load()
+    notes = data.get("notes") if isinstance(data.get("notes"), dict) else {}
+    if value is not None:
+        notes[name] = value
+        data["notes"] = notes
+        save(data)
+        return value
+    current = notes.get(name)
+    return current if isinstance(current, str) else ""
 
 
 def cached_index(now: float | None = None) -> list[dict] | None:

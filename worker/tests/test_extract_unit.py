@@ -119,7 +119,8 @@ class StepsTest(ExtractCase):
         secrets.store_token(TOKEN, prefer="file")
         with mock.patch.object(doctor, "run_checks", wraps=doctor.run_checks):
             with mock.patch.object(extract.subprocess, "run",
-                                   side_effect=lambda argv, **_: mock.Mock(returncode=0)):
+                                   side_effect=lambda argv, **_: mock.Mock(returncode=0, stdout="",
+                                                                           stderr="")):
                 checks = doctor.run_checks(self.ready_config(),
                                            site_factory=lambda *a, **k: (_ for _ in ()).throw(
                                                doctor.SiteError("offline")))

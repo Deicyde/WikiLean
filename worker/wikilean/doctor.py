@@ -36,6 +36,8 @@ class Check:
     ok: bool
     note: str = ""
     fatal: bool = True
+    # The precise reason behind a plain note, for --json and --verbose.
+    detail: str = ""
 
 
 def claude_config_dir() -> Path:
@@ -116,7 +118,7 @@ def run_checks(config: Config, *, site_factory=Site) -> list[Check]:
 
     stored = load_token()
     if stored is None:
-        checks.append(Check("agent token stored", False, "run `wikilean login`"))
+        checks.append(Check("agent token stored", False, "run `wikilean start`, which connects this computer"))
     else:
         where = {"environment": f"${ENV_TOKEN}", "keychain": "macOS Keychain", "file": "config file, 0600"}
         checks.append(Check("agent token stored", True, f"{where.get(stored.source, stored.source)} "
@@ -151,25 +153,35 @@ def run_checks(config: Config, *, site_factory=Site) -> list[Check]:
         checks.append(Check("config.json", False, problem, fatal=False))
 
     from .extract import preconditions as extract_preconditions
+    from .start import pipeline_problem
 
-    missing = extract_preconditions(config)
-    checks.append(Check("extract unit", not missing,
+    # The pipeline is held to the test `wikilean start`'s step 3 uses (pipeline_problem: the
+    # checkout, and the interpreter python_of names, asked the checkout's own rule), so the
+    # two never disagree; the units' own preconditions come first.
+    missing = extract_preconditions(config, sdk=False)
+    problem = None if missing else pipeline_problem(config, flag=False)
+    checks.append(Check("extract unit", not missing and problem is None,
                         "ready: `work` cuts an extraction package first whenever one is open"
-                        if not missing else "; ".join(f"{gap.what}" for gap in missing[:4]),
-                        fatal=False))
+                        if not (missing or problem) else
+                        problem.plain if problem else "; ".join(f"{gap.what}" for gap in missing[:4]),
+                        fatal=False, detail=problem.detail if problem else ""))
     gaps = preconditions(config)
-    checks.append(Check("locate unit", not gaps,
-                        "ready" if not gaps else "; ".join(f"{gap.what}" for gap in gaps[:4]),
-                        fatal=False))
+    problem = None if gaps else pipeline_problem(config)
+    checks.append(Check("locate unit", not gaps and problem is None,
+                        "ready" if not (gaps or problem) else
+                        problem.plain if problem else "; ".join(f"{gap.what}" for gap in gaps[:4]),
+                        fatal=False, detail=problem.detail if problem else ""))
     return checks
 
 
-def report(checks: list[Check], *, log=print) -> int:
+def report(checks: list[Check], *, log=print, verbose: bool = False) -> int:
     width = max((len(check.name) for check in checks), default=0)
     bad = 0
     for check in checks:
         mark = "ok  " if check.ok else ("FAIL" if check.fatal else "--  ")
         log(f"[{mark}] {check.name.ljust(width)}  {check.note}")
+        if verbose and check.detail:
+            log(f"       {' ' * width}  ({check.detail})")
         if not check.ok and check.fatal:
             bad += 1
     log("")
@@ -178,4 +190,5 @@ def report(checks: list[Check], *, log=print) -> int:
 
 
 def as_json(checks: list[Check]) -> str:
-    return json.dumps([{"name": c.name, "ok": c.ok, "note": c.note, "fatal": c.fatal} for c in checks], indent=2)
+    return json.dumps([{"name": c.name, "ok": c.ok, "note": c.note, "fatal": c.fatal, "detail": c.detail}
+                       for c in checks], indent=2)

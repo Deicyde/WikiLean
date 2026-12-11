@@ -473,27 +473,28 @@ class WholeRunTest(StartCase):
         self.assertEqual(code, 0, self.text())
         cli_main.assert_not_called()
         text = self.text()
-        for words in ("1. Claude Code", "2. Your WikiLean account", "3. The pipeline", "4. Checking everything",
-                      "all checks passed", "ok: the pipeline's dry run of the extract unit",
-                      "ok: the pipeline's dry run of the locate unit", "Ready.", start.ROUND_TEXT,
-                      "Start your first round now? [y/N]",
-                      f"When you are ready: wikilean work  ({start.PACKAGE_COST})"):
+        for words in ("1. ok: Claude Code", "2. Your WikiLean account", "3. The pipeline", "4. ok: everything",
+                      "free dry runs of the extract and locate units", "Ready.", start.ROUND_TEXT,
+                      "Start contributing now? This runs `wikilean work --loop`: one round after "
+                      "another, until you press Ctrl-C. [y/N]"):
             self.assertIn(words, text)
-        self.assertLess(text.index("Ready."), text.index("Start your first round now?"))
-        self.assertLess(text.index(start.PACKAGE_COST), text.index("Start your first round now?"),
-                        "the cost is said before the question, and again beside the hint")
+        self.assertEqual(self.said[-1], "Whenever you want to contribute: wikilean work --loop")
+        self.assertLess(text.index("Ready."), text.index("Start contributing now?"))
+        self.assertLess(text.index(start.PACKAGE_COST), text.index("Start contributing now?"),
+                        "the cost is said before the question")
         self.assertEqual(self.site_server.writes, [], "nothing was sent to WikiLean")
         self.assertNotIn(TOKEN, text)
 
-    def test_yes_starts_plain_work_naming_no_unit(self):
+    def test_yes_runs_the_loop_naming_no_unit(self):
         self.answers = ["", "y"]
         with mock.patch("wikilean.cli.main", return_value=0) as cli_main:
             code = start.run_start(self.config(), world=self.world(browser=Browser(deliver())))
         self.assertEqual(code, 0)
         argv = cli_main.call_args.args[0]
-        self.assertEqual(argv, ["--base-url", self.site_server.base_url, "work"],
-                         "the round goes to the site start was given, as bare `work`: extraction "
-                         "first when a package is open, and no 2 GB locate download")
+        self.assertEqual(argv, ["--base-url", self.site_server.base_url, "work", "--loop"],
+                         "the loop goes to the site start was given, as bare `work --loop`: "
+                         "extraction first when a package is open, and no 2 GB locate download")
+        self.assertNotIn("Whenever you want to contribute", self.text(), "the loop is running")
 
     def test_an_answer_already_given_is_never_changed(self):
         config_path().parent.mkdir(parents=True, exist_ok=True)
@@ -518,7 +519,7 @@ class WholeRunTest(StartCase):
         self.answers = ["n", "y"]
         with mock.patch("wikilean.cli.main", return_value=0) as cli_main:
             start.run_start(self.config(), world=self.world(browser=Browser(deliver())))
-        cli_main.assert_called_once_with(["--base-url", self.site_server.base_url, "work"])
+        cli_main.assert_called_once_with(["--base-url", self.site_server.base_url, "work", "--loop"])
 
     def test_a_second_run_skips_what_is_done_and_changes_nothing(self):
         self.answers = ["", "n"]
@@ -536,8 +537,12 @@ class WholeRunTest(StartCase):
         self.assertNotIn("git clone", self.tools.names(), "no second clone")
         self.assertIn("git pull", self.tools.names(), "the clone is brought up to date instead")
         self.assertEqual(config_path().read_text(), before)
-        self.assertIn("already says so", self.text())
+        self.assertIn("3. ok: the pipeline", self.text())
         self.assertNotIn("Set it up now?", self.text())
+        # One line a step: nothing that is already fine is explained.
+        self.assertEqual([line[:5] for line in self.said if line[:1].isdigit()],
+                         ["1. ok", "2. ok", "3. ok", "4. ok"])
+        self.assertNotIn("   - ", self.text(), "the update says nothing when it goes well")
 
     def test_a_clone_with_changes_is_not_pulled(self):
         self.answers = ["", "n"]

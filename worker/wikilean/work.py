@@ -5,7 +5,8 @@ The shape, and the three promises it keeps:
 * **Exactly one unit per round.** The units are tried in the order
   ``extract`` → ``review`` → ``tag`` → ``locate``; the first that has a
   candidate is the round, and the round ends when its write is sent or
-  refused. Nothing loops inside a round. ``extract`` (extract.py) has a
+  refused. Nothing loops inside a round, and ``--only`` pins the unit.
+  ``extract`` (extract.py) has a
   candidate when the site has an extraction package open, or this machine
   holds one claimed, and the checkout it runs from is configured.
 * **Nothing is sent that was not validated here.** The model's answer passes
@@ -21,12 +22,14 @@ The shape, and the three promises it keeps:
 Back-off: a 429 or a 503 from the site sets a pause in state.py, which
 ``--loop`` honours and the next round refuses to start inside. One write per
 round means a refused write is never retried behind the contributor's back.
+``--loop`` waits while nothing is open, and stops only on a cap or a limit
+(run_loop says which).
 """
 from __future__ import annotations
 
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable
 
 from . import journal, state
@@ -71,6 +74,11 @@ EX_FAILED = 1
 EX_USAGE = 2
 EX_NOTHING = 75       # no eligible work anywhere we looked
 EX_WAIT = 76          # the site asked us to wait (429, or the write brake)
+
+# `work --loop` with nothing open: it looks again after the interval (at least this long),
+# then twice as long each time, up to about a quarter of an hour.
+NOTHING_WAIT_MIN = 60.0
+NOTHING_WAIT_MAX = 900.0
 
 
 @dataclass
@@ -199,7 +207,7 @@ def run_round(site: Site, config: Config, options: Options, *, log=print) -> Out
         from .extract import consent, run_extract
 
         if not consent(config, options, log=log):
-            return Outcome(EX_FAILED, unit="extract",
+            return Outcome(EX_FAILED, unit="extract", details={"setup": True},
                            summary="extraction rounds are not turned on on this machine")
         return run_extract(config, options, log=log)
     if "extract" in wanted:
@@ -238,7 +246,15 @@ def run_round(site: Site, config: Config, options: Options, *, log=print) -> Out
     try:
         answer = ask(prompt, model=config.model, timeout=config.model_timeout, web=web)
     except ModelError as exc:
-        journal.write("round", ok=False, unit=candidate.unit, stage="model", error=str(exc), run_id=run_id)
+        journal.write("round", ok=False, unit=candidate.unit, stage="model", error=str(exc), run_id=run_id,
+                      usage_limit=exc.limit)
+        if exc.limit is not None:
+            # The plan's limit, not the passage's: no round runs until it resets.
+            resume = "once it resets" + (f", at {exc.limit}" if exc.limit else "")
+            return Outcome(EX_WAIT, unit=candidate.unit, candidate=candidate,
+                           summary=f"Claude says your plan's usage limit is reached; run again {resume}",
+                           details={"stop": "Claude says your plan's usage limit is reached",
+                                    "resume": resume})
         log(f"  the model call failed: {exc}")
         # A passage that never gets a usable answer (a planted instruction that
         # keeps the model searching until the timeout, say) must not take every
@@ -341,22 +357,32 @@ def _try_extract(site: Site, config: Config, options: Options, *, log=print) -> 
     the site lists a free extraction package, and the checkout and work directory it
     runs from are configured. A package another contributor took first is no failure.
     """
-    from .extract import consent, in_progress, open_package, preconditions, run_extract
+    from .extract import (consent, in_progress, open_package, preconditions, resume_time,
+                          run_extract, say_once)
 
     if preconditions(config, sdk=False):
         return None
+    held = state.held_until("extract")
+    if held > time.time() and not in_progress(config):
+        return None   # the site's daily claim cap, said when it was met
     if not (in_progress(config) or open_package(site)):
         return None
     if not consent(config, options, log=log):
         return None
     gaps = preconditions(config)
     if gaps:
-        # a package is open and this machine cannot cut it yet: say so once a round,
-        # and leave the round to review and tag (`--unit extract` refuses loudly)
-        log("  an extraction package is open, but this machine cannot cut it: "
-            + "; ".join(f"{gap.what} ({gap.detail})" for gap in gaps))
+        # a package is open and this machine cannot cut it yet: say so once, and leave
+        # the round to review and tag (`--only extract` refuses loudly)
+        say_once(log, "  an extraction package is open, but this machine cannot cut it: "
+                 + "; ".join(f"{gap.what} ({gap.detail})" for gap in gaps))
         return None
     outcome = run_extract(config, options, log=log)
+    if outcome.details.get("cap"):
+        # No extraction claim until the cap's day is over; link work goes on meanwhile.
+        state.held_until("extract", outcome.details["until"])
+        log(f"  {outcome.summary}; until then, rounds do review and tag work")
+        journal.write("extract-held", until=outcome.details["until"], why=outcome.details["cap"])
+        return None
     return None if outcome.code == EX_NOTHING else outcome
 
 
@@ -402,24 +428,60 @@ def _limited(limited: Limited, what: str) -> Outcome:
 
 def run_loop(site: Site, config: Config, options: Options, *, log=print,
              sleep=time.sleep, rounds: int | None = None) -> int:
-    """Round after round, settling between them. Ctrl-C stops after the round."""
+    """Round after round, settling between them, until Ctrl-C.
+
+    It never ends because nothing is open: it says so in one line and looks again, backing
+    off to NOTHING_WAIT_MAX. It ends on its own only when going round again cannot help:
+    the site refuses this agent's writes, a cap or limit says no round can run before a
+    given time (said, with how to start again), or a unit pinned with ``--only`` cannot
+    run on this machine as it is set up.
+    """
     completed = 0
     failures = 0
+    idle = 0
     while rounds is None or completed < rounds:
         try:
-            outcome = run_round(site, config, options, log=log)
+            # After a round that found nothing, the walk is not narrated again: one line a round.
+            outcome = run_round(site, config, replace(options, verbose=options.verbose and not idle),
+                                log=log)
         except KeyboardInterrupt:
             log("\nstopped.")
             return 130
         completed += 1
+        again = "wikilean work --loop" + (f" --only {options.unit}" if options.unit else "")
+        stop = outcome.details.get("stop")
+        if stop is None and options.unit and outcome.details.get("cap"):
+            stop = outcome.summary
+            outcome.details["resume"] = _resume(outcome.details.get("until"))
+        if stop is not None:
+            log(f"[{outcome.unit or 'round'}] stopped: {stop}. Run `{again}` again "
+                f"{outcome.details.get('resume') or 'later'}.")
+            journal.write("loop-stopped", why=stop, rounds=completed)
+            return EX_WAIT
+        if options.unit and outcome.details.get("setup") and outcome.code != EX_OK:
+            log(f"[{outcome.unit}] {outcome.summary}")
+            log(f"  stopped: `--only {options.unit}` cannot run on this machine as it is set up; "
+                "`wikilean doctor` says why, and `wikilean start` sets it up.")
+            return EX_FAILED
+        if outcome.code == EX_NOTHING:
+            # Nothing to do is not a failure: wait, longer each time, and look again.
+            idle += 1
+            delay = min(max(config.interval, NOTHING_WAIT_MIN) * 2 ** (idle - 1), NOTHING_WAIT_MAX)
+            if rounds is not None and completed >= rounds:
+                break
+            log(f"[{outcome.unit or 'round'}] nothing is open right now; looking again in "
+                f"{_duration(delay)} (Ctrl-C to stop)")
+            try:
+                sleep(delay)
+            except KeyboardInterrupt:
+                log("\nstopped.")
+                return 130
+            continue
+        idle = 0
         if outcome.summary:
             log(f"[{outcome.unit or 'round'}] {outcome.summary}")
         if outcome.code == EX_WAIT:
             delay = max(outcome.wait, 1.0)
-        elif outcome.code == EX_NOTHING:
-            # Nothing to do is not a failure; come back when the index cache
-            # has expired rather than spinning through the same articles.
-            delay = max(config.interval * 4, 300.0)
         elif outcome.code == EX_FAILED:
             if _is_account_refusal(outcome):
                 # Backing off from this would be four paid model calls an hour
@@ -445,6 +507,16 @@ def run_loop(site: Site, config: Config, options: Options, *, log=print,
             log("\nstopped.")
             return 130
     return EX_OK
+
+
+def _duration(seconds: float) -> str:
+    return f"{seconds:.0f}s" if seconds < 90 else f"{seconds / 60:.0f} min"
+
+
+def _resume(moment) -> str:
+    from .extract import resume_time
+
+    return "after " + resume_time(float(moment)) if isinstance(moment, (int, float)) else ""
 
 
 def available_units(config: Config, options: Options) -> list[str]:

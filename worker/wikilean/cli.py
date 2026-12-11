@@ -12,7 +12,8 @@ Exit codes, because ``work --loop`` and any wrapper around it read them:
     1   something failed
     2   the command was used wrongly
     75  no eligible work in the articles it looked at
-    76  the site asked us to wait (rate limit, or the site-wide write brake)
+    76  the site asked us to wait (rate limit, or the site-wide write brake), or
+        `work --loop` stopped on a cap or limit (it says when to start it again)
     130 interrupted
 """
 from __future__ import annotations
@@ -59,13 +60,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     doctor = sub.add_parser("doctor", help="check this machine; spends nothing")
     doctor.add_argument("--json", action="store_true")
+    doctor.add_argument("--verbose", action="store_true",
+                        help="with each check that is not ready, its precise reason")
 
     status = sub.add_parser("status", help="what is open, what your budget is, what you last did")
     status.add_argument("--json", action="store_true")
 
-    work = sub.add_parser("work", help="do exactly one unit of work, or keep doing them")
-    work.add_argument("--loop", action="store_true", help="round after round until you stop it")
-    work.add_argument("--unit", choices=UNITS, help="only this unit")
+    work = sub.add_parser("work", help="do one round of work, or keep going (--loop) until Ctrl-C")
+    work.add_argument("--loop", action="store_true",
+                      help="round after round, the most useful open work each time, until Ctrl-C")
+    work.add_argument("--only", choices=UNITS, dest="unit",
+                      help="only this kind of work (extract, review, tag or locate)")
+    # The flag's first name, kept so that whatever still uses it goes on working.
+    work.add_argument("--unit", choices=UNITS, dest="unit", help=argparse.SUPPRESS)
     work.add_argument("--dry-run", action="store_true",
                       help="print exactly what would be sent, send nothing to WikiLean "
                            "(your Claude may still search and fetch, unless --no-web)")
@@ -163,7 +170,7 @@ def _doctor(args, config: Config) -> int:
     if args.json:
         print(as_json(checks))
         return 0 if all(check.ok or not check.fatal for check in checks) else 1
-    return report(checks)
+    return report(checks, verbose=args.verbose)
 
 
 def _status(args, config: Config) -> int:
@@ -178,19 +185,29 @@ def _status(args, config: Config) -> int:
 
 
 def _work(args, config: Config) -> int:
-    # A question (extract.consent's) is put only to a person at a terminal, in a single round.
-    interactive = not args.loop and sys.stdin.isatty() and sys.stdout.isatty()
-    options = Options(unit=args.unit, dry_run=args.dry_run, enable_locate=args.enable_locate,
-                      web=not args.no_web, prompt=input if interactive else None)
+    terminal = sys.stdin.isatty() and sys.stdout.isatty()
     problem = config_problem()
     if problem:
         print(f"wikilean: {problem}", file=sys.stderr)
+    if not args.dry_run:
+        # What is missing (the account; the pipeline, when an extraction package is open) is
+        # done here first, as `wikilean start` does it, so `work --loop` is a first command too.
+        from .start import World, before_work
+
+        world = World(say=lambda line: print(line, flush=True)) if terminal else \
+            World(say=lambda line: print(line, file=sys.stderr, flush=True))
+        stop, config = before_work(config, interactive=terminal, unit=args.unit, world=world)
+        if stop is not None:
+            return stop
+        if args.base_url:
+            config.base_url = args.base_url.rstrip("/")
+    # Inside a round, a question (extract.consent's) is put only to a person at a terminal,
+    # in a single round; before_work has asked the loop's.
+    options = Options(unit=args.unit, dry_run=args.dry_run, enable_locate=args.enable_locate,
+                      web=not args.no_web, prompt=input if terminal and not args.loop else None)
     if options.web and config.web:
         print(WEB_NOTICE, file=sys.stderr)
     stored = load_token()
-    if stored is None and not options.dry_run:
-        print("wikilean: no agent token. Run `wikilean login` (mint one at /agents).", file=sys.stderr)
-        return EX_USAGE
     site = Site(config.base_url, stored.token if stored else None)
     if args.loop:
         return run_loop(site, config, options, rounds=args.rounds)
@@ -201,14 +218,17 @@ def _work(args, config: Config) -> int:
 
 
 def _dashboard(config: Config) -> int:
-    from .dashboard import MENU, menu, render, survey
+    from .dashboard import MENU, menu, next_command, render, survey
 
     found = survey(config)
     render(found)
+    argv, what = next_command(found)
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         print("  (not a terminal — snapshot only; `wikilean status --json` in scripts)\n")
+        print(f"  next: wikilean {' '.join(argv)}   ({what})")
         return EX_OK if found.reachable else EX_FAILED
     menu(found)
+    print(f"  next: wikilean {' '.join(argv)}   ({what})")
     try:
         choice = input("  > ").strip().lower()
     except EOFError:

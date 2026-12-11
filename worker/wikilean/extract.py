@@ -21,7 +21,7 @@ index; this is the work a new contributor is asked to start with, so it needs on
 ``extract_consent`` (``consent``). ``wikilean start`` records it for a set-up it makes,
 whose list says so; a config from before this unit is asked once, at a terminal, and a
 round nobody can answer (``--loop``, a pipe) skips extraction and says how to turn it on.
-``work --unit review`` or ``--unit tag`` leaves it alone, and the round says what it spent.
+``work --only review`` or ``--only tag`` leaves it alone, and the round says what it spent.
 
 Its safety is the locate unit's, and reuses its code (``locate.py``):
 
@@ -52,6 +52,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -59,7 +60,8 @@ from . import journal
 from .config import Config, config_path
 from .locate import (CLAIM_JSON, GIVE_UP_AFTER, RETRY_WAIT, RP_NOT_RUN, RP_RETRY, Missing,
                      Step, checkout_problem, child_environment, deadline, head_commit,
-                     interpreter_problem, live_claim, new_claim_dir, ours, python_of, take_lock)
+                     interpreter_problem, live_claim, new_claim_dir, ours, plain_interpreter_problem,
+                     python_of, take_lock)
 from .secrets import load_token
 
 RUN_PACKAGE = "scripts/pipeline/contribute/run_package.py"
@@ -109,7 +111,7 @@ def consent(config: Config, options, *, log=print) -> bool:
            f"in {config_path()}")
     if config.extract_consent == "no" or options.prompt is None:
         said = "you said no" if config.extract_consent == "no" else "not turned on yet"
-        log(f"  an extraction package is open, but extraction rounds are off ({said}): {how}")
+        say_once(log, f"  an extraction package is open, but extraction rounds are off ({said}): {how}")
         return False
     from .start import save_fields
 
@@ -337,6 +339,36 @@ def describe_spend(total: dict) -> str:
             + (f" ({total['unpriced']} call(s) left no price)" if total["unpriced"] else ""))
 
 
+def daily_cap(said: str) -> bool:
+    """Whether a claim step's output is the site's daily claim cap (claims.ts ``claim_quota``),
+    which no wait shorter than the rest of the UTC day lifts."""
+    return "claim_quota" in said or "claims today" in said
+
+
+def next_utc_midnight(now: float | None = None) -> float:
+    """The moment claims.ts counts a new UTC day from."""
+    now = time.time() if now is None else now
+    return (int(now) // 86400 + 1) * 86400.0
+
+
+def resume_time(moment: float) -> str:
+    """A moment as a person reads it: their own clock, and the day when it is not today."""
+    local = time.localtime(moment)
+    if time.strftime("%Y-%m-%d", local) == time.strftime("%Y-%m-%d"):
+        return time.strftime("%H:%M", local) + " your time"
+    return time.strftime("%H:%M on %a %d %b", local) + " your time"
+
+
+def say_once(log, line: str) -> None:
+    """Say a line once in this process: a loop does not repeat it every round."""
+    if line not in _SAID:
+        _SAID.add(line)
+        log(line)
+
+
+_SAID: set[str] = set()
+
+
 def open_package(site) -> dict | None:
     """The first free extraction package the site lists, or None (any error is None)."""
     try:
@@ -370,7 +402,8 @@ def run_extract(config: Config, options, *, log=print):
             log(f"  missing {gap.what}: {gap.detail}")
         journal.write("round", ok=False, unit="extract", stage="preconditions",
                       missing=[gap.what for gap in gaps])
-        return Outcome(EX_FAILED, unit="extract", summary=f"{len(gaps)} prerequisite(s) missing")
+        return Outcome(EX_FAILED, unit="extract", summary=f"{len(gaps)} prerequisite(s) missing",
+                       details={"setup": True})
     top = top_dir(config)
     if options.dry_run:
         plan = steps(config)
@@ -408,10 +441,22 @@ def _run_extract(config: Config, checkout: str, top: Path, *, log=print):
                                     python=python_of(config))
     current: Path | None = None
 
+    said: dict[str, str] = {}
+
     def run(step: Step) -> int:
         log(f"  {step.name}")
         journal.write("extract-step", step=step.key, argv=step.argv)
-        return subprocess.run(step.argv, env=environment, cwd=checkout).returncode
+        if step.key not in CLAIM_KEYS:
+            return subprocess.run(step.argv, env=environment, cwd=checkout).returncode
+        # A claim step is short, and what it says is how the site's daily cap is told
+        # from any other "try again later": kept, and passed on as it was printed.
+        done = subprocess.run(step.argv, env=environment, cwd=checkout, capture_output=True,
+                              text=True)
+        out, err = (text if isinstance(text, str) else "" for text in (done.stdout, done.stderr))
+        sys.stdout.write(out)
+        sys.stderr.write(err)
+        said[step.key] = f"{out}\n{err}"
+        return done.returncode
 
     def report_spend(progress: dict | None) -> dict | None:
         if current is None:
@@ -426,6 +471,13 @@ def _run_extract(config: Config, checkout: str, top: Path, *, log=print):
         journal.write("round", ok=False, unit="extract", stage=step.key, exit=code,
                       claim=(claim or {}).get("claim_id"))
         if not claim:
+            if code == RP_RETRY and step.key in CLAIM_KEYS and daily_cap(said.get(step.key, "")):
+                until = next_utc_midnight()
+                return Outcome(EX_WAIT, unit="extract", wait=max(60.0, until - time.time()),
+                               summary="this account has made today's extraction claims (the "
+                                       "site's daily cap); it can claim again after "
+                                       + resume_time(until),
+                               details={"cap": "claims", "until": until})
             if code == RP_RETRY:
                 return Outcome(EX_WAIT, unit="extract", wait=RETRY_WAIT,
                                summary=f"{step.name}: the site said try again later")
@@ -482,8 +534,10 @@ def _run_extract(config: Config, checkout: str, top: Path, *, log=print):
     problem = interpreter_problem(checkout, python_of(config))
     if problem:
         journal.write("round", ok=False, unit="extract", stage="interpreter", error=problem)
-        return Outcome(EX_FAILED, unit="extract",
-                       summary=f"{python_of(config)} cannot send a sealed set, so nothing was claimed: {problem}")
+        return Outcome(EX_FAILED, unit="extract", details={"setup": True, "detail": problem},
+                       summary="nothing was claimed: the pipeline cannot run here, because "
+                               + plain_interpreter_problem(problem, python_of(config))
+                               + " (`wikilean start` sets up a Python that can)")
 
     progress, current = progress_of(top)
     claim = live_claim(current) if current else None

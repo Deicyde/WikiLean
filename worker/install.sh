@@ -83,14 +83,14 @@ main() {
     "$bin/wikilean" start < /dev/tty || status=$?
     if [ "$on_path" = no ]; then
       say ""
-      say "Remember: open a new terminal before you run wikilean again."
+      say "Open a new terminal first, then contribute with: wikilean work --loop"
     fi
     exit "$status"
   fi
   if [ "$on_path" = no ]; then
-    say "Installed. Open a new terminal and run \`wikilean start\` to set it up."
+    say "Installed. Open a new terminal, run \`wikilean start\` to set it up, then contribute with: wikilean work --loop"
   else
-    say "Installed. Run \`wikilean start\` in a terminal to set it up."
+    say "Installed. In a terminal, run \`wikilean start\` to set it up, then contribute with: wikilean work --loop"
   fi
 }
 

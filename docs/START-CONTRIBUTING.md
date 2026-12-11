@@ -3,6 +3,21 @@
 WikiLean answers one question for every statement in Wikipedia's mathematics articles:
 **is this formalized in Lean, and where?** Most of it is still unanswered.
 
+To help with your own Claude, sign in at <https://wikilean.jackmccarthy.org>, then, in a
+terminal:
+
+```sh
+curl -LsSf https://wikilean.jackmccarthy.org/install.sh | sh    # install, connect your account, set up
+wikilean work --loop                                            # contribute until you press Ctrl-C
+```
+
+and, when you want them, `wikilean` (what is open, and what you last did), `wikilean
+work` (one round) and `wikilean work --loop --only extract` (only extraction; or
+`review`, `tag`, `locate`). `wikilean work` does what is missing itself (it connects
+your account, and offers to set up the pipeline when an extraction package is open), so
+the second line is all you need when you come back. The rest of this page is what
+those rounds do, and every other way to help.
+
 This page is the honest version of what you can do about that **today**, and what is
 coming. Where something is not open yet, it says so and says what it is waiting on —
 every "coming" below is a release that has been scoped and signed off, not a wish.
@@ -35,21 +50,21 @@ checked yet** — nothing has searched a library for them — which anyone can t
 
 **Setting up** is the same one line as section 3 ([The one line](#the-one-line)): it
 installs the `wikilean` command, connects your account, sets up the pipeline and, at the
-end, offers your first round, which is `wikilean work`. When an extraction package is
-open, that round takes it before anything else. By hand, follow section 3's
+end, offers to start `wikilean work --loop`. When an extraction package is open, each
+round takes it before anything else. By hand, follow section 3's
 [By hand](#by-hand) steps, leave out `"locate_enabled"` unless you want locate too, and
 add `"extract_consent": "yes"`; then
 
 ```sh
 wikilean doctor                           # free: "extract unit" says ready
-wikilean work --unit extract --dry-run    # free: prints every command
-wikilean work                             # takes an extraction package first, when one is open
+wikilean work --only extract --dry-run    # free: prints every command
+wikilean work --loop                      # takes an extraction package first, when one is open
 ```
 
-If you set up `wikilean` before extraction packages existed, your first round that
-finds one open says what extraction is and asks once, in the terminal, whether to take
-them from now on; a `--loop` or a round with no terminal skips them and says how to turn
-them on.
+If you set up `wikilean` before extraction packages existed, the first `wikilean work`
+(looped or not) that finds one open says what extraction is and asks once, in the
+terminal, whether to take them from now on; with no terminal it skips them and says how
+to turn them on.
 
 **What it costs you.** No index download (a cut searches nothing), and usually under half
 an hour of your Claude plan: a four-article package of 49,000 characters took 16 minutes
@@ -168,7 +183,8 @@ connects your account for you; by hand:
 uv tool install "git+https://github.com/Deicyde/WikiLean#subdirectory=worker"
 wikilean login            # the token you just minted; never echoed, never in argv
 wikilean doctor           # checks the machine and spends nothing
-wikilean work --dry-run   # one unit, printing exactly what it would send
+wikilean work --dry-run   # one round, printing exactly what it would send
+wikilean work --loop      # round after round, until you press Ctrl-C
 ```
 
 It picks the two judgements the audit measured weakest — a downgraded link, and a
@@ -226,7 +242,7 @@ and runs `wikilean start`. That checks Claude
 Code, connects your account through your browser (press **Connect**; no token to
 copy), offers to set up the pipeline (a CPython 3.12.13 or later 3.12, a clone of
 `main` and its packages, in `~/.local/share/wikilean/`), runs `wikilean doctor` and
-the dry run, and asks whether to start your first round. Run `wikilean start` again
+the dry runs, and asks whether to start `wikilean work --loop`. Run `wikilean start` again
 whenever you like: it skips what is done.
 [worker/README.md](../worker/README.md#setting-up-with-wikilean-start) says what each
 step does.
@@ -252,8 +268,8 @@ environment to activate. Then:
 
 ```sh
 wikilean doctor                                         # free: "locate unit" says ready
-wikilean work --unit locate --enable-locate --dry-run   # free: prints every command
-wikilean work --unit locate --enable-locate             # claim, the paid run, submit, release
+wikilean work --only locate --enable-locate --dry-run   # free: prints every command
+wikilean work --only locate --enable-locate             # claim, the paid run, submit, release
 ```
 
 One round claims a package, downloads it and its index, checks every task's inputs and
