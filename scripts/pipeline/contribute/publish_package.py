@@ -27,6 +27,12 @@ renders to the plan's pins, its candidates were made from that rendering and the
 gate's index, and the inventory is a complete, gated harvest of the plan's inventory
 run over the same renderings. Without them the contributor refetches and regenerates.
 
+**A plan whose prompts name a directory it never staged is refused**, in both forms
+(:func:`check_prompts`): ``prompts.slots`` fills ``{{index_dir}}`` and
+``{{candidates_dir}}`` with a placeholder when the plan was made without ``--search`` or
+``--candidates``, every mode's prompts name both, and a worker told to search a
+placeholder spends the claim on nothing.
+
 **The claims API's packages** are envelopes (``envelope.py``). ``--envelope`` builds one
 in a scratch directory and writes it; it names the index bundle the contributor
 downloads (``--bundle-dir``, checked against the plan's universe and index) and the
@@ -73,14 +79,16 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+PIPELINE = HERE.parent
 ARTICLES = HERE.parents[1] / "articles"
-for _path in (str(HERE), str(ARTICLES)):
+for _path in (str(HERE), str(PIPELINE), str(ARTICLES)):
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
 import envelope as envelope_mod  # noqa: E402
 import extract as extract_mod  # noqa: E402
 import package as package_mod  # noqa: E402
+import prompts as prompts_mod  # noqa: E402 — scripts/pipeline/prompts.py
 import workrepo  # noqa: E402
 
 TOKEN_ENV = "PIPELINE_TOKEN"
@@ -93,6 +101,15 @@ SHA_RE = re.compile(r"[0-9a-f]{64}")
 #: A bearer token is visible ASCII: http.client sends headers as Latin-1, and its
 #: encoding error would carry the whole token in its repr.
 TOKEN_RE = re.compile(r"[!-~]+")
+#: The directory slots a prompt names in every mode, what ``prompts.slots`` writes there
+#: when the plan staged nothing, and the planner's flag that stages it with what it
+#: takes. A rendered prompt
+#: still holding one sends every worker to a directory that does not exist, and nothing
+#: downstream notices: ``run_package``'s free preview checks the paths a prompt names, and
+#: a placeholder is not a path (loc-tierA-b2p1, planned without ``--search``, 2026-12-09).
+UNSTAGED_SLOTS = (("index_dir", prompts_mod.NO_SEARCH, "--search", "<search corpus>"),
+                  ("candidates_dir", prompts_mod.NO_CANDIDATES, "--candidates",
+                   "<candidates dir>"))
 
 
 def read_jsonl(path: Path) -> list[dict]:
@@ -108,6 +125,7 @@ def publish(*, run_id: str, plan: Path, sources: Path, universe: Path, repo: Pat
             sources_dir: Path | None = None, candidates_dir: Path | None = None,
             inventory_dir: Path | None = None) -> dict:
     """Write and (by default) commit the package; returns its manifest."""
+    check_prompts(Path(plan))
     clone = workrepo.check_clone(repo)
     manifest = package_mod.build(
         Path(plan), run_id=run_id, repo=clone,
@@ -125,6 +143,33 @@ def publish(*, run_id: str, plan: Path, sources: Path, universe: Path, repo: Pat
             f"{len(manifest['tasks'])} task(s))")
         manifest = {**manifest, "commit": head}
     return manifest
+
+
+def check_prompts(plan: Path) -> None:
+    """Refuse a plan whose rendered prompts send a worker to a directory never staged.
+
+    ``prompts.slots`` fills ``{{index_dir}}`` and ``{{candidates_dir}}`` with a
+    placeholder when the plan was made without ``--search`` or ``--candidates``, and
+    every mode's prompts name both, so such a plan is one whose workers are told to
+    read what is not there. Each prompt file and each missing flag is named.
+    """
+    problems: list[str] = []
+    unfilled: set[str] = set()
+    for path in sorted((Path(plan) / "prompts").glob("*.md")):
+        data = path.read_bytes()
+        for slot, placeholder, _flag, _takes in UNSTAGED_SLOTS:
+            if placeholder.encode("utf-8") in data:
+                problems.append(f"prompts/{path.name} fills {{{{{slot}}}}} with "
+                                f"{placeholder!r}")
+                unfilled.add(slot)
+    if problems:
+        missing = [(flag, takes) for slot, _placeholder, flag, takes in UNSTAGED_SLOTS
+                   if slot in unfilled]
+        raise package_mod.PackageProblem(
+            f"the plan at {plan} sends every worker to a directory it never staged: "
+            + "; ".join(problems) + ". It was planned without "
+            + " and ".join(flag for flag, _takes in missing) + "; plan it again with "
+            "run/plan.py " + " ".join(f"{flag} {takes}" for flag, takes in missing))
 
 
 def read_bundle(bundle_dir: Path, universe: dict, plan: Path) -> tuple[str, dict]:
@@ -214,6 +259,7 @@ def publish_envelope(*, run_id: str, plan: Path, sources: Path, universe: Path, 
     elif planned is not None and planned != mode:
         raise package_mod.PackageProblem(f"the plan is a {planned!r} run and --mode says "
                                          f"{mode!r}")
+    check_prompts(plan)
     universe_doc = json.loads(Path(universe).read_text(encoding="utf-8"))
     bundle_sha, bundle = read_bundle(bundle_dir, universe_doc, plan)
     if not tasks:
