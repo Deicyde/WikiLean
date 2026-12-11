@@ -386,7 +386,8 @@ def _try_extract(site: Site, config: Config, options: Options, *, log=print) -> 
     if outcome.details.get("cap"):
         # No extraction claim until the cap's day is over; link work goes on meanwhile.
         state.held_until("extract", outcome.details["until"])
-        log(f"  {outcome.summary}; until then, rounds do review and tag work")
+        log(f"  {outcome.summary}")
+        log("  until then, rounds do review and tag work")
         journal.write("extract-held", until=outcome.details["until"], why=outcome.details["cap"])
         return None
     return None if outcome.code == EX_NOTHING else outcome
