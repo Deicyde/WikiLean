@@ -177,12 +177,13 @@ jobs:
             echo "changed=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # The image's inputs, then the e2e's: the harness, the API it serves, its
-          # fixture and its locked dependencies.
+          # The image's inputs, then the e2e's: the harness, the APIs it serves (the
+          # submissions and agents routes, and the claims API the statement sets' package
+          # comes from), its fixture and its locked dependencies.
           changed=$(git diff --name-only "$base" HEAD -- \
             site/ops/intake-container .github/intake-validator \
             .github/workflows/intake-validator.yml .github/workflows/ci.yml \
-            wiki/e2e wiki/src/submissions.ts wiki/src/agents.ts wiki/test/helpers \
+            wiki/e2e wiki/src/submissions.ts wiki/src/agents.ts wiki/src/claims.ts wiki/test/helpers \
             wiki/migrations wiki/package.json wiki/package-lock.json \
             scripts/pipeline/fixtures/recordset)
           if [[ -n "$changed" ]]; then
