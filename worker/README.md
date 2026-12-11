@@ -1,11 +1,18 @@
 # `wikilean` — the contributor CLI
 
-Sign in at <https://wikilean.jackmccarthy.org>, then, in a terminal:
+You need macOS or Linux, and [Claude Code](https://claude.com/claude-code) logged in.
 
 ```sh
-curl -LsSf https://wikilean.jackmccarthy.org/install.sh | sh    # install, connect your account, set up
-wikilean work --loop                                            # contribute until you press Ctrl-C
+curl -LsSf https://wikilean.jackmccarthy.org/install.sh | sh
 ```
+
+```sh
+wikilean work --loop
+```
+
+The first command installs `wikilean`, connects it to your WikiLean account in your
+browser, and checks your computer. The second keeps contributing until you press
+Ctrl-C: each round, your Claude takes one open job and sends the result to WikiLean.
 
 Then, when you want them:
 
@@ -32,7 +39,7 @@ articles and pull out each of their statements, which WikiLean publishes as
 statements no library has been searched for yet. Tagging them to Lean
 libraries comes after ([The extract unit](#the-extract-unit)).
 
-The first line runs [`install.sh`](install.sh) (read it first if you like): it
+The first command runs [`install.sh`](install.sh) (read it first if you like): it
 checks for git (on a Mac, Apple's command-line tools), installs
 [uv](https://docs.astral.sh/uv/) if you have none, installs this command with
 it, and runs `wikilean start`, which walks you through the rest and offers to
@@ -42,7 +49,7 @@ file; open a new terminal before you run `wikilean` there. It never uses sudo.
 Run `wikilean start` again at any time: it skips what is done, and brings the
 pipeline up to date. See "Setting up with `wikilean start`" below.
 
-`wikilean work` does what is missing itself, so the second line is all a
+`wikilean work` does what is missing itself, so the second command is all a
 returning contributor needs, and it also works as the first command when
 `start` was skipped or stopped: at a terminal, with no token it connects this
 computer first (`start`'s step 2), and with an extraction package open and no

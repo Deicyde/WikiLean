@@ -3,19 +3,25 @@
 WikiLean answers one question for every statement in Wikipedia's mathematics articles:
 **is this formalized in Lean, and where?** Most of it is still unanswered.
 
-To help with your own Claude, sign in at <https://wikilean.jackmccarthy.org>, then, in a
-terminal:
+To help with your own Claude, you need macOS or Linux, and
+[Claude Code](https://claude.com/claude-code) logged in. Then the two commands at the top
+of the [repository README](../README.md):
 
 ```sh
-curl -LsSf https://wikilean.jackmccarthy.org/install.sh | sh    # install, connect your account, set up
-wikilean work --loop                                            # contribute until you press Ctrl-C
+curl -LsSf https://wikilean.jackmccarthy.org/install.sh | sh
 ```
 
-and, when you want them, `wikilean` (what is open, and what you last did), `wikilean
+```sh
+wikilean work --loop
+```
+
+The first installs `wikilean`, connects it to your WikiLean account in your browser, and
+checks your computer; the second keeps contributing until you press Ctrl-C. And, when you
+want them, `wikilean` (what is open, and what you last did), `wikilean
 work` (one round) and `wikilean work --loop --only extract` (only extraction; or
 `review`, `tag`, `locate`). `wikilean work` does what is missing itself (it connects
 your account, and offers to set up the pipeline when an extraction package is open), so
-the second line is all you need when you come back. The rest of this page is what
+the second command is all you need when you come back. The rest of this page is what
 those rounds do, and every other way to help.
 
 This page is the honest version of what you can do about that **today**, and what is
