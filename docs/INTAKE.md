@@ -191,22 +191,39 @@ released `done`, its bytes held to the receipt's sha256, `verify_statements.veri
 accepting it again against the package), checks that the package names the live store's
 universe, and adds the set's articles to the live store (`add_to_store.py`): no store
 build, no site release, no D1 migration. An article already in the store is never
-replaced: such a set is recorded as a **conflict** for the maintainer. A set refused
-again is recorded as **refused**. Every version is journaled with the set's sealed files
+replaced: such a set is recorded as a **conflict** for the maintainer. (The one change to
+existing articles: the first add to a store with no statement set rewrites every existing
+article and shard with the builder's `checked: true` stamp, and `check_add` proves nothing
+else changes. That first publish replaces too many objects for the container, so the
+operator runs it from the Mac, `auto_publish.py publish`.) A set refused again is recorded as
+**refused**. A run whose fetch fails is counted and the pass goes on to the next run. Every version is journaled with the set's sealed files
 and its `skim.md`, and can be rolled back; a set can be dropped later and its package
 re-opened. `auto_publish.py status` lists what is published, pending, refused and in
 conflict; `plan` shows what a pass would publish and writes nothing. Nobody skims a set
-before it goes live on this path; skim the journal's `skim.md` after, and drop a set
-that should not be there.
-
-**By hand**, the operator's store build, as before. Turn the publish switch off first,
-and include the sets the container already published (`auto_publish.py rebuild-inputs`,
-`scripts/articles/UPLOAD.md`), or the full build's publish deletes them. First collect
-them, as the pipeline bearer, reading only:
+before it goes live on this path. Skim the journal's `skim.md` after, and drop a set
+that should not be there:
 
 ```sh
-PIPELINE_TOKEN=... python3 scripts/articles/collect_statement_sets.py \
-    --base-url https://wikilean.jackmccarthy.org --wave <wave dir>/wave.json --out <dir>
+cd wiki && npx wrangler r2 object get wikilean-articles/auto-publish/versions/<n>/skim.md \
+    --file /tmp/skim-<n>.md --remote
+```
+
+(`<n>` is the version `auto_publish.py status` lists beside the run.)
+
+**By hand**, the operator's store build, as before. Turn the publish switch off first
+(`scripts/articles/UPLOAD.md`, "Statement sets published automatically", has the whole
+checklist). Take the sets the container already published **only** from `auto_publish.py
+rebuild-inputs`, or the full build's publish deletes them. Collect **only** the runs that
+`auto_publish.py status` shows as neither `published` nor `dropped`: `--wave` collects every
+done run, the auto-published ones included, so the same `set_id` would be given twice and the
+builder refuses, and it would also bring back a dropped set. So name those runs with `--run`.
+Collect them as the pipeline bearer, reading only, with the token read at a prompt:
+
+```sh
+read -rs PIPELINE_TOKEN; export PIPELINE_TOKEN
+"$WIKILEAN_PYTHON" scripts/articles/collect_statement_sets.py \
+    --base-url https://wikilean.jackmccarthy.org --run <run> [--run <run> ...] --out <dir>
+unset PIPELINE_TOKEN
 ```
 
 For each `done` extraction package it takes **only a set intake accepted for that
@@ -228,13 +245,18 @@ not the article's, and sets far thinner than their articles (intake cannot check
 so a lazy set passes it). Leave a set out by dropping its arguments, and re-open its
 package (`POST /api/packages/<run>/state {"state": "open"}`) to have it cut again.
 
-Then build, with the tagging universe byte-identical to the record sets' universe.json:
+Then build, with the tagging universe byte-identical to the record sets' universe.json, and
+with exactly one `--tagging-universe`: `rebuild-inputs` prints one too, so pass it once
+(they are the same bytes; drop the other):
 
 ```sh
-python3 scripts/articles/build_store.py --record-set <batch 1 sets> --record-set <batch 2 sets> \
-    <collected.json's build_store_args> --tagging-universe <u1 universe.json> \
-    --campaign <id> --out <store>
+"$WIKILEAN_PYTHON" scripts/articles/build_store.py --record-set <batch 1 sets> --record-set <batch 2 sets> \
+    <collected.json's build_store_args> <rebuild-inputs' --statement-set arguments> \
+    --tagging-universe <u1 universe.json> --campaign <id> --out <store>
 ```
+
+(`$WIKILEAN_PYTHON` is the operator's CPython 3.12.13 or a later 3.12, as in
+`site/ops/intake-container/README.md`, "Operator tools".)
 
 and upload the store with `upload_store.py` as before.
 

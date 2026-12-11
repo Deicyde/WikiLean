@@ -41,7 +41,7 @@ every other path is 404, and no route starts a pass.
 
 | File | What |
 |---|---|
-| `wrangler.jsonc` | the Worker: cron `* * * * *`, container `basic` × 2 (the validation pass's and the publish pass's), Durable Object and its migration, observability, and the plain vars `WIKILEAN_BASE_URL`, `WIKILEAN_ARTICLES_ACCOUNT_ID`, `WIKILEAN_ARTICLES_BUCKET`, `WIKILEAN_AUTO_PUBLISH_MINUTES` |
+| `wrangler.jsonc` | the Worker: cron `* * * * *`, container `basic` × 2 (the validation pass's and the publish pass's), Durable Object and its migration, observability, and the plain vars `WIKILEAN_BASE_URL`, `WIKILEAN_ARTICLES_ACCOUNT_ID`, `WIKILEAN_ARTICLES_BUCKET`, `WIKILEAN_AUTO_PUBLISH_MINUTES`, `WIKILEAN_PUBLISH_MAX_REPLACED` |
 | `src/index.ts`, `src/pass.ts` | the cron, the Durable Object, the two passes' locks and health records, the switch |
 | `Dockerfile`, `entrypoint.sh`, `VALIDATOR_COMMIT`, `requirements.txt` | the image; `entrypoint.sh` runs the publish pass when `WIKILEAN_PASS=publish` |
 | `test/` | unit tests (`npm test`): the locks, the health records, the switch and the publish pass's interval, no secret in `/health` or a log, and the pins |
@@ -147,8 +147,7 @@ in a reviewed PR together with this README's mentions of it). The Actions secret
 The pin is in two files, and `test/pin.test.ts` fails CI unless they agree:
 `.github/workflows/intake-validator.yml` (`env.VALIDATOR_COMMIT`) and
 `site/ops/intake-container/VALIDATOR_COMMIT`. Change both in one reviewed PR, with the
-full 40-hex commit; while the ffmain cron still runs, move its checkout to the same
-commit. If the checker's dependencies move, regenerate
+full 40-hex commit. If the checker's dependencies move, regenerate
 `.github/intake-validator/requirements.txt` (its header says how) and copy it here
 byte for byte (the same test checks). Merging the PR redeploys `wikilean-intake`, whose
 next build fetches and verifies the new commit. A merge that touches neither file does
@@ -202,23 +201,43 @@ the live articles store (`docs/INTAKE.md`, "Statement sets into the store";
 reads the bucket, finishes or undoes an unfinished publish if there is one, asks the claims
 API about each enrolled run it has not yet published, refused or found in conflict, and
 publishes **at most one set**, journaled under `auto-publish/` in `wikilean-articles`. It is
-bounded at 100 s (`WIKILEAN_PUBLISH_SECONDS`) and writes nothing unless at least 40 s of
-that are left; the container's 150 s kill is the hard bound.
+bounded at 100 s (`WIKILEAN_PUBLISH_SECONDS`) and starts writing only with at least 40 s of
+that left; once writing, it stops before `current.json` if less than 10 s are left (the next
+pass undoes what it wrote). The container's 150 s kill is the hard bound. Its log line says
+how many writes the publish made and how long they took (`written   <n> writes in <s> s`).
+
+**A run that fails.** When fetching one run fails (the claims API or the accepted body
+answering otherwise than it should), the pass counts it in `state.json` (`status` shows
+`FAILING, <n> pass(es) in a row`) and goes on to the next enrolled run, so one bad run never
+holds up the others. A pass in which a run failed and nothing was published exits 3, naming
+each failing run and its count; `forget` resets a count.
+
+**The first publish runs from the Mac.** In the container a publish may replace at most
+`WIKILEAN_PUBLISH_MAX_REPLACED` existing store objects (a plain var, default **12**). A
+steady-state add replaces `current.json`, `manifest.json` and the index shards its titles land
+in: 5 for the real `ext-w1-017` added after `ext-r1-001`. The first set onto a store with no
+statement set also stamps every located article and shard (`docs/ARTICLES.md` section 6): 65
+objects of the live `tierA-b1` store. The pass refuses such a publish before it writes
+anything, settles nothing, and exits 4, which the Worker records as
+`first_publish_from_mac`; the operator runs that one publish from the Mac (runbook step 5b).
 
 **Separate from validation.** The publish pass runs in its own Durable Object instance,
 `publish`, with its own lock (`publish_lock`), its own health record and its own container
 (`max_instances` 2): it never runs inside a validation pass and never makes one wait. The
 cron wakes it at most every `WIKILEAN_AUTO_PUBLISH_MINUTES` (5) minutes, counted from its
-last start, and only while the switch is on. With the switch off or missing, the Worker
-does not touch the `publish` instance's container, and the validation pass is the pass it
-always was. The container gets the switch, `PIPELINE_TOKEN`, the base URL, the R2 token,
-the account id, the bucket and the budget as environment variables, never on a command
-line. Outcomes: `ok` (exit 0: published one set, recorded one as refused or in conflict, or
-had nothing to do; the log line `{"ok": true, "outcome": …}` says which), `misconfigured`
-(a setting missing; exit 78, which is also what an image whose pinned files have no
-`auto_publish.py` gives), `exit_2` (it refused to write: the live store is not as expected,
-or another writer moved it), `exit_1`, `exit_3`, `timeout`, `start_failed` and `lost`, as
-for the validation pass.
+last start, and only while the switch is on. With the switch off or missing, the cron does
+not wake the `publish` instance and nothing starts its container; `GET /health` reads that
+instance's record, which wakes its Durable Object but not its container. The validation pass
+is the pass it always was. The container gets the switch, `PIPELINE_TOKEN`, the base URL, the
+R2 token, the account id, the bucket, the budget and the replace limit as environment
+variables, never on a command line. Outcomes: `ok` (exit 0: published one set, recorded one
+as refused or in conflict, or had nothing to do; the log line `{"ok": true, "outcome": …}`
+says which), `first_publish_from_mac` (exit 4, above), `misconfigured` (a setting missing;
+exit 78, which is also what an image whose pinned files have no `auto_publish.py` gives),
+`exit_2` (it refused to write: the live store is not as expected, or another writer moved
+it), `exit_1` (the bucket did not match after writing began), `exit_3` (a request failed, a
+run's fetch failed, or the time ran short), `timeout`, `start_failed` and `lost`, as for the
+validation pass.
 
 ### The switch
 
@@ -236,9 +255,12 @@ npx wrangler secret delete WIKILEAN_AUTO_PUBLISH --name wikilean-intake   # off
 ```
 
 Each deploys a new version of `wikilean-intake` only, within a minute. Turning it off stops
-the next tick from waking the publish pass; one already running finishes (at most 150 s)
-and leaves the store consistent. Off does not undo anything: roll back or drop with the
-tools below.
+the next tick from waking the publish pass; one already running finishes (at most 150 s; its
+lock lasts 180 s). Off undoes nothing. If `status` still shows a `pending` line once the
+running pass has ended, a publish was cut short, and `rollback` and `drop` refuse until it is
+cleared. There are two ways out: turn the switch on until `status` shows no `pending` line (the
+next pass finishes or undoes it), or run `recover` from the Mac (below). Then roll back or drop
+with the tools below.
 
 ### /health
 
@@ -248,22 +270,59 @@ the three validation fields alone. No secret, no account id and nothing else is 
 
 ### Operator tools
 
-From the Mac, with `upload_store.py`'s credential rules (`scripts/articles/UPLOAD.md`), each
-a dry run until `--execute`; `--bucket wikilean-articles --account-id <id>
---credentials-file <file>` on each:
+They run from the Mac, from a checkout of `main` after PR A, with `upload_store.py`'s
+credential rules (`scripts/articles/UPLOAD.md`: the R2 pair in a 0600 `--credentials-file`, or
+in the environment, never on a command line). Each is a dry run until `--execute`. They need
+**CPython 3.12.13 or a later 3.12** with the repository's `requirements-ci.txt` (`interpreter_problem`
+refuses any other interpreter, exit 78), every subcommand included. The repository's convention
+for the operator's interpreter is `WIKILEAN_PYTHON` (`docs/BRAIN-RELEASE-RUNBOOK.md`), so, once:
+
+```sh
+python3.12 -m venv ~/wikilean-venv          # a CPython 3.12.13 or later 3.12
+~/wikilean-venv/bin/pip install -r requirements-ci.txt
+export WIKILEAN_PYTHON=~/wikilean-venv/bin/python
+"$WIKILEAN_PYTHON" -c 'import sys; print(sys.version)'
+```
+
+Every command below is run from the checkout's root. `enrollment` writes a local file and
+takes no bucket arguments; every other subcommand takes `--bucket wikilean-articles
+--account-id <account-id> --credentials-file <file>`, written out in full each time.
 
 | Command | What |
 |---|---|
-| `auto_publish.py status` | the live version, every journaled version, each run published (and whether still live), pending, refused or in conflict |
-| `auto_publish.py plan` | a whole pass against the live bucket and site (`PIPELINE_TOKEN` read at a prompt) that judges every done run and writes nothing; use it before switching on |
-| `auto_publish.py rollback --to <n>` | restore version `n` exactly, the base (version 0, `tierA-b1`) included: its objects from the bucket or the journal, `current.json` last, then delete only the `articles/v1/` objects its manifest does not list; the journal is kept |
-| `auto_publish.py drop --run <run>` | a new version without that run's set (the other sets added since the base kept), then prints, without running it, the bearer command that re-opens the package |
-| `auto_publish.py rebuild-inputs --out <dir>` | the sealed sets the live store holds and their tagging universe, with the builder arguments a later full build must add |
-| `auto_publish.py enroll --wave-id <w> --envelopes <kit>/envelopes.tsv` | enroll a wave's runs; `enrollment` writes the same object locally, for `wrangler r2 object put` (what the publish kit does) |
-| `auto_publish.py forget --run <run>` | let the next pass look again at a run recorded as refused or in conflict |
+| `status` | the live version, every journaled version, each run published (and whether still live), pending, failing, refused, in conflict or dropped, and any unfinished publish |
+| `plan` | a whole pass against the live bucket and site (`PIPELINE_TOKEN` from the environment) that judges every done run, names each run not done yet, says when a publish must run from the Mac, and writes nothing; use it before switching on |
+| `publish` | one pass from the Mac with no container clock and no replace limit: the first, stamping publish (step 5b). `PIPELINE_TOKEN` is read at a hidden prompt. A dry run until `--execute` |
+| `recover` | an unfinished publish (`pending.json`): finished when its `current.json` is live, undone when the old one is, exactly as a pass would. With `--abandon`, when another writer published over it, it prints what deleting `pending.json` leaves behind, then (with `--execute`) deletes it and takes the live store as a new base |
+| `rollback --to <n>` | restore journaled version `n` exactly, the base (version 0, `tierA-b1`) included: its objects from the bucket or the journal, `current.json` last, then delete only the `articles/v1/` objects its manifest does not list; the journal is kept |
+| `drop --run <run>` | a new version without that run's set (the other sets added since the base and still live kept), then prints, without running it, the bearer command that re-opens the package |
+| `rebuild-inputs --out <dir>` | the sealed sets the live store holds and their tagging universe, with the builder arguments a later full build must add |
+| `enroll --wave-id <w> --envelopes <kit>/envelopes.tsv` | enroll a wave's runs (an enrollment only grows) |
+| `enrollment --wave-id <w> --run <run> ... [--existing <file>] --out <file>` | write a wave's enrollment object locally, for `wrangler r2 object put` (what the publish kit does); with `--existing` (the bucket's copy), refused if it leaves out a run of it |
+| `forget --run <run>` | let the next pass look again at a run recorded as refused or in conflict, a failing run, or a published run that is no longer live (rolled back). A dropped run needs `--republish-dropped` as well: the next pass then publishes its accepted set again, the same set unless the package was cut again. A run whose set is live is dropped, never forgotten |
 
-A run recorded as refused or in conflict stays so until `forget`; a dropped run is never
-published again by the pass (publish a re-cut set of it by hand, `docs/INTAKE.md`).
+For example:
+
+```sh
+"$WIKILEAN_PYTHON" scripts/articles/auto_publish.py status --bucket wikilean-articles \
+  --account-id <account-id> --credentials-file <file>
+"$WIKILEAN_PYTHON" scripts/articles/auto_publish.py recover --bucket wikilean-articles \
+  --account-id <account-id> --credentials-file <file>            # then again with --execute
+"$WIKILEAN_PYTHON" scripts/articles/auto_publish.py drop --run <run> --bucket wikilean-articles \
+  --account-id <account-id> --credentials-file <file>            # then again with --execute
+"$WIKILEAN_PYTHON" scripts/articles/auto_publish.py rollback --to 0 --bucket wikilean-articles \
+  --account-id <account-id> --credentials-file <file>            # then again with --execute
+```
+
+**What the pass does with each run.** A run recorded as refused or in conflict stays so until
+`forget`. A dropped run is never published again by the pass, unless `forget
+--republish-dropped` re-arms it (publish a re-cut set by hand otherwise, `docs/INTAKE.md`). A
+rollback leaves the runs it took out recorded as `published`: `status` marks each `published,
+NOT LIVE`, and the pass does not publish it again. To bring one back, roll forward to a
+version that holds it (`rollback --to <n>`), or `forget` it so that the next pass publishes its
+set as a new version. A rollback or drop is visible within a minute: each Worker isolate keeps
+`current.json` and the index shards it read for up to 60 s, so for that long an isolate may
+still list an article that is gone, and its page answers 404.
 
 ### Cost
 
@@ -273,15 +332,17 @@ taken as 3 s and 0.5 CPU-s, every 5 minutes: 8,640 passes in a 30-day month, 25,
 memory, 103,680 GB-s of disk and 4,320 vCPU-s. Beside the validation pass's month above
 (37,584 GiB-s, 150,336 GB-s, 8,035 vCPU-s) that is 63,504 GiB-s of the included 90,000,
 254,016 GB-s of 720,000 and 12,355 vCPU-s of 22,500: **$0** beyond the plan. A pass that
-publishes reads the whole store back (about 40 MB for `tierA-b1`) and writes a few hundred
-objects the first time (every article is stamped once), and a handful after; there are at
+publishes reads the whole store back (about 40 MB for `tierA-b1`) and writes a handful of store
+objects and their journal copies (the first, stamping publish runs from the Mac); there are at
 most a few a day. R2 operations: an idle pass is about 4 Class B reads and 1 Class A list,
 about 43,000 Class B and 8,640 Class A a month, inside R2's free 10 million and 1 million.
 Read the account's Containers and R2 usage after the first days.
 
 ## Rollout runbook
 
-In this order. Nothing before step 6 publishes anything.
+In this order. Nothing before step 5b publishes anything. `<account-id>` is the
+`WIKILEAN_ARTICLES_ACCOUNT_ID` of `wrangler.jsonc`, `<file>` the Mac's 0600 credentials file,
+and `$WIKILEAN_PYTHON` the interpreter of "Operator tools".
 
 1. **Merge PR A** (the code). Workers Builds redeploys `wikilean-intake`: its image is still
    built from the old `VALIDATOR_COMMIT`, which has no `auto_publish.py`, and the switch is
@@ -290,8 +351,7 @@ In this order. Nothing before step 6 publishes anything.
 2. **Re-pin with PR B**: both pins (`.github/workflows/intake-validator.yml` and
    `VALIDATOR_COMMIT`) to PR A's squash commit, in one reviewed PR. After it merges, the
    image build fetches that commit and its `verify_statements.py --check-imports` imports the
-   publisher too. Check `/health` and the next Actions run; move the ffmain cron checkout to
-   the same commit if it still runs.
+   publisher too. Check `/health` and the next Actions run.
 3. **The R2 token** (the maintainer, in the dashboard): R2 → Manage API tokens → Create,
    permission **Object Read & Write**, applied to **`wikilean-articles` only**, with an expiry
    (90 days). Enter its two values at prompts, never on a command line:
@@ -305,43 +365,86 @@ In this order. Nothing before step 6 publishes anything.
    For the Mac's tools, put a token's pair in a 0600 file as `scripts/articles/UPLOAD.md`
    says: a second token of the same scope (so each can be revoked alone), or the same one.
    Record each expiry in `docs/SECRETS.md`'s register.
-4. **Enroll wave 1** (`ext-w1-001` … `ext-w1-020`), from a checkout of main after PR A, with
-   wrangler's login:
+4. **Enroll wave 1** (`ext-w1-001` … `ext-w1-020`) with wrangler's login, never shrinking an
+   enrollment already in the bucket (the publish kit makes the same check):
 
    ```sh
-   python3 scripts/articles/auto_publish.py enrollment --wave-id w1 \
-     $(for n in $(seq -w 1 20); do printf -- '--run ext-w1-0%s ' "$n"; done) --out /tmp/w1-enrollment.json
+   rm -f /tmp/w1-existing.json
+   (cd wiki && npx wrangler r2 object get wikilean-articles/auto-publish/runs/w1.json \
+     --file /tmp/w1-existing.json --remote) || echo "no enrollment of w1 yet, if wrangler said the key does not exist"
+   "$WIKILEAN_PYTHON" scripts/articles/auto_publish.py enrollment --wave-id w1 \
+     $(for n in $(seq -w 1 20); do printf -- '--run ext-w1-0%s ' "$n"; done) \
+     --existing /tmp/w1-existing.json --out /tmp/w1-enrollment.json
    (cd wiki && npx wrangler r2 object put wikilean-articles/auto-publish/runs/w1.json \
      --file /tmp/w1-enrollment.json --content-type application/json --remote)
    ```
 
    (or `auto_publish.py enroll --wave-id w1 --run … --bucket wikilean-articles --account-id
-   <id> --credentials-file <file> --execute`). Later waves' publish kits enroll themselves.
+   <account-id> --credentials-file <file> --execute`, which reads the bucket's copy itself).
+   Later waves' publish kits enroll themselves.
 5. **Plan**, from the Mac, with the pipeline bearer read at a prompt:
 
    ```sh
    read -rs PIPELINE_TOKEN; export PIPELINE_TOKEN
-   python3 scripts/articles/auto_publish.py plan --bucket wikilean-articles \
-     --account-id <id> --credentials-file <file>
+   "$WIKILEAN_PYTHON" scripts/articles/auto_publish.py plan --bucket wikilean-articles \
+     --account-id <account-id> --credentials-file <file>
+   ```
+
+   It must say `would_publish` for `ext-w1-001` (E, the mathematical constant) with a `first`
+   line (it replaces 65 objects, so it runs from the Mac), print `not done <run>` for each run
+   not done yet and a line for each refused, print `0 writes`, and say how long the reading
+   took. Read the set's statements before it goes live: collect it, reading only, and read
+   its `skim.md`:
+
+   ```sh
+   "$WIKILEAN_PYTHON" scripts/articles/collect_statement_sets.py \
+     --base-url https://wikilean.jackmccarthy.org --run ext-w1-001 --out /tmp/w1-001-collected
    unset PIPELINE_TOKEN
    ```
 
-   It must say `would_publish` for `ext-w1-001` (E, the mathematical constant), name the
-   other runs not done yet or why each is refused, print `0 writes`, and say how long the
-   reading took (a pass has 100 s). Read the set's statements before switching on: they go
-   live as they are.
+   5b. **The first publish, from the Mac**, with the switch still off. It is one pass with no
+   container clock and no replace limit, and it shares every guard of the pass: the intent,
+   the conditional writes, the check before `current.json`, the journal. It asks for the
+   pipeline bearer at a hidden prompt each time. First as a dry run, then with `--execute`:
+
+   ```sh
+   "$WIKILEAN_PYTHON" scripts/articles/auto_publish.py publish --bucket wikilean-articles \
+     --account-id <account-id> --credentials-file <file>
+   "$WIKILEAN_PYTHON" scripts/articles/auto_publish.py publish --bucket wikilean-articles \
+     --account-id <account-id> --credentials-file <file> --execute
+   ```
+
+   The dry run says `would_publish` for `ext-w1-001` and writes nothing. The real run ends with
+   `"outcome": "published"`, a `written` line (writes and seconds), and exit 0. If it stops
+   (exit 1 or 3), run `recover` (a dry run, then `--execute`), or run `publish --execute`
+   again: it first finishes or undoes the cut-short publish, and the next run publishes. Then
+   check, after a minute for the Worker's caches: `status` shows version 0 (base, `tierA-b1`)
+   and version 1 (add, `ext-w1-001`) and no `pending` line; `GET /api/articles/current` lists
+   49 entries and the set among `record_sets`, with `not_checked` counted apart from
+   `not_formalized`; and E's article (`/articles/<pageid>`) says its statements are **not
+   checked yet**, with no "not formalized" among them.
 6. **Switch on**: `npx wrangler secret put WIKILEAN_AUTO_PUBLISH --name wikilean-intake`, type
    `on`.
-7. **Check**, within about five minutes and then one more for the Worker's cache:
-   `/health` shows `publish_last_outcome` `ok`; `auto_publish.py status` shows version 0
-   (base, `tierA-b1`) and version 1 (add, `ext-w1-001`); `GET /api/articles/current` lists 49
-   entries and the set among `record_sets`, with `not_checked` counted apart from
-   `not_formalized`; and E's article (`/articles/<pageid>`) says its statements are
-   **not checked yet**, with no "not formalized" among them.
+7. **Check**, within about five minutes: `/health` shows `publish_last_outcome` `ok` (the Logs
+   tab shows `{"ok": true, "outcome": "idle"}`, or `published` for the next done run), and
+   `status` shows each later set as it is published.
 
 **To turn it off:** `npx wrangler secret delete WIKILEAN_AUTO_PUBLISH --name wikilean-intake`.
-To take a set down: `auto_publish.py drop --run <run> --execute`. To go back to the store
-before any automatic set: `auto_publish.py rollback --to 0 --execute`.
+To take a set down:
+
+```sh
+"$WIKILEAN_PYTHON" scripts/articles/auto_publish.py drop --run <run> --bucket wikilean-articles \
+  --account-id <account-id> --credentials-file <file> --execute
+```
+
+To go back to the store before any automatic set:
+
+```sh
+"$WIKILEAN_PYTHON" scripts/articles/auto_publish.py rollback --to 0 --bucket wikilean-articles \
+  --account-id <account-id> --credentials-file <file> --execute
+```
+
+(each a dry run without `--execute`; read the dry run first).
 
 ## Known limits
 
@@ -358,6 +461,11 @@ before any automatic set: `auto_publish.py rollback --to 0 --execute`.
 - **The publish pass on Cloudflare is untested.** Its unit tests drive the Worker over a
   stand-in runtime, and `scripts/articles/test_auto_publish.py` drives the publisher against a
   loopback S3 server that checks SigV4 and evaluates conditional writes. Neither measures R2's
-  latency from a container: if the first publish (every article stamped) does not fit in its
-  100 s, the pass stops before writing and tries again, so it would never publish; `plan`'s
-  reading time is the warning.
+  latency from a container. The first, stamping publish runs from the Mac for that reason. A
+  steady-state publish writes a handful of store objects. If even that does not fit, the pass
+  stops before `current.json`, the next pass undoes it, and the `written` log line shows the
+  time it took.
+- **Rollback across a manual publish.** The journal holds every object an automatic version
+  replaced or wrote, and only `current.json` and `manifest.json` of a base. A rollback to a
+  version from before a manual publish that deleted some of its objects refuses, naming the
+  object, and writes nothing (`scripts/articles/UPLOAD.md`).

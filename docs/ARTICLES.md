@@ -1494,16 +1494,33 @@ built from one set (its campaign a run's) takes no add.
 **Publishing a version** follows `upload_store.py`'s order (objects, then shards and
 `manifest.json`, `current.json` last), with every write conditional (`If-None-Match` for a new
 key, `If-Match` for a replaced one, which R2 evaluates with the write). Before it writes
-`current.json` it lists the store again and stops if anything is not as planned, so a concurrent
-writer is refused, never interleaved. Before touching the store it journals the version under
-`auto-publish/versions/<n>/` in the same bucket (outside `articles/v1/`, which `upload_store.py`
-alone deletes from): every object it replaces, every object it writes, the set's sealed files
-and its `skim.md`. An intent (`auto-publish/pending.json`) lets the next pass finish a publish
-whose `current.json` landed or undo one whose did not. The operator's tools, from the Mac and
-each a dry run until `--execute`: `status`, `plan`, `rollback --to <version>` (the base
-included), `drop --run <run>`, `rebuild-inputs` (the sealed sets a later full build must
-include: a manual publish of a build without them deletes them, `scripts/articles/UPLOAD.md`),
-`enroll` and `forget`.
+`current.json` it lists the store again and stops if anything is not as planned. A second pass
+is held off by the intent (`auto-publish/pending.json`, written `If-None-Match`).
+`upload_store.py` refuses to start while that intent exists and writes its own `current.json`
+`If-Match` the one it listed, so neither writer's `current.json` lands over the other's. What
+stays possible is an `upload_store.py` run already uploading when a pass starts: its objects can
+land between the pass's check and the pass's `current.json`. So the operator switches off and waits
+for the running pass to end before a manual publish (`scripts/articles/UPLOAD.md`), and `auto_publish.py
+recover --abandon` clears an intent such a run leaves behind. Before touching the store a
+publish journals the version under `auto-publish/versions/<n>/` in the same bucket (outside
+`articles/v1/`, where only `upload_store.py` and `auto_publish.py`'s publishes, rollbacks and drops
+delete): every object it replaces, every object it writes, the set's sealed files and its
+`skim.md`. The intent lets the next pass, or `auto_publish.py recover` from the Mac, finish a
+publish whose `current.json` landed or undo one whose did not; an undone attempt's journal files
+are deleted and its version number is the next publish's. In the container a publish may
+replace at most `WIKILEAN_PUBLISH_MAX_REPLACED` (12) existing objects. A steady-state add
+replaces `current.json`, `manifest.json` and a few shards. The first set onto a store with none
+replaces every article and shard (the stamp), so the pass refuses it before writing and the
+operator runs it from the Mac (`auto_publish.py publish`). The operator's tools, from the Mac and
+each a dry run until `--execute`: `status`, `plan`, `publish`, `recover`, `rollback --to
+<version>` (the base included), `drop --run <run>`, `rebuild-inputs` (the sealed sets a later
+full build must include: a manual publish of a build without them deletes them,
+`scripts/articles/UPLOAD.md`), `enroll` and `forget`.
+
+**After a rollback or a drop**, each Worker isolate keeps what it read of `current.json` and the
+index shards for up to 60 seconds. So for up to a minute an isolate can still list an article the
+rollback or drop deleted, and its page then answers 404. This is the same as after an
+`upload_store.py` publish that deletes an article.
 
 ## 7. Worker routes
 
