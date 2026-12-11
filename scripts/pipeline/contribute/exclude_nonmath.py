@@ -44,7 +44,7 @@ KINDS = (
     ("a prize or a lecture", re.compile(r"\b(Prize|Prizes|prize|Award|Awards|Medal|Medals|medalists|"
                                         r"Lecture|Lectures|Lectureship|Fellowship|Fellows|fellows)\b")),
     ("a contest", re.compile(r"(?i)\b(Olympiad|Olympiads|Competition|Competitions|Contest|Contests|"
-                             r"Mathcounts|Kangaroo)\b")),
+                             r"Mathcounts|Mathematical Kangaroo)\b")),
     ("an organisation", re.compile(
         r"\((mathematical )?association\)|\b(Society|Societies|Association|Institute|Institut|Academy|"
         r"Council|Federation|Foundation|Committee|Congress|Union of|Union$)\b|"
