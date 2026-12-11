@@ -137,10 +137,17 @@ package has, or a package that is not an extraction package, rejects the set
 (`package`); a network failure while fetching it leaves the job leased and retried,
 never judged. Then, in order:
 
-- `seal` — the seal and its file inventory, by the store builder's own reader;
+- `seal` — the seal and its file inventory, by the store builder's own reader (a
+  `SEAL.json` nested too deeply to parse is no statement set, and is refused as a
+  record set's seal, in the old words);
 - `campaign`, `pins` — the package's campaign, sourceset version and cut rules;
+- `provenance` — the `set_id` is `<run>.<created stamp>`
+  (`ext-w1-001.20261211T002935Z`), so no two sets share one in the store;
 - `statement_set` — every statement by the producer's reader (`statements.read_set`):
   keys recomputed, vocabulary, the quote cap, the family's licence;
+- `content` — every `statement` and conjunct is plain text, as the site will show it:
+  no URL, no HTML tag, comment or entity, and no control, format (bidi, zero-width),
+  private-use or line-separator character;
 - `coverage` — exactly the package's articles, each row the package's own;
 - `spans` — every span, quote and key against the package's own bytes, rendered by the
   frozen renderer, and the restatements held to the quote cap against that layer;
@@ -150,9 +157,54 @@ never judged. Then, in order:
 
 The contributor's seal runs the same function before anything is sent. Gate rule 8,
 that every mathematical paragraph is covered, cannot be checked here: a statement set
-does not seal the cut's `skips`, and the contributor's gate ran it. An accepted
-statement set's verdict names `scripts/articles/verify_statements.py/1` and counts its
-`statements`; a record set's still names `verify_submission.py/1` and counts `records`.
+does not seal the cut's `skips`, and the contributor's gate ran it. Nor can a checker
+say whether a statement is true or a set thorough: that is the maintainer's skim below.
+An accepted statement set's verdict names `scripts/articles/verify_statements.py/1` and
+counts its `statements`; a record set's still names `verify_submission.py/1` and counts
+`records`. Whatever the validator meets in an upload, it never crashes on it: anything
+unexpected while it decides which checker an upload goes to, or while checking it, is
+`failed` / `validator_error`.
+
+A receipt counts for a work package only when it was accepted **for that package** (its
+verdict's campaign is the package's own): only such a receipt links to an accepted state,
+lets a claim be released `done`, or closes the package (docs/AGENT-CONTRIBUTIONS.md).
+
+### Statement sets into the store
+
+Accepted statement sets reach the reader as `not_checked` passages only through the
+store build, which the operator runs; nothing here publishes them. First collect them,
+as the pipeline bearer, reading only:
+
+```sh
+PIPELINE_TOKEN=... python3 scripts/articles/collect_statement_sets.py \
+    --base-url https://wikilean.jackmccarthy.org --wave <wave dir>/wave.json --out <dir>
+```
+
+For each `done` extraction package it takes **only the accepted set linked to the one
+claim released `done`**, whose verdict's campaign is `run:<package>`, downloads its bytes
+(held to the receipt's sha256) and the package's envelope (held to the claims row's sha
+and size), and runs `verify_statements.verify` on them again, which must accept it for
+that package. A package with several claims released `done`, or several accepted sets on
+that claim, is refused until `--take <run>=<submission id>` names one; two sets with one
+`set_id` are both refused. It writes `<dir>/sets/<set_id>/`, `<dir>/collected.json`
+(what was collected and refused, and the store builder's arguments) and
+`<dir>/skim.md`, every statement by article.
+
+**Then the maintainer skims `skim.md` before the store is built.** An accepted set goes
+live as text no library has been checked against; look for spam, statements that are
+not the article's, and sets far thinner than their articles (intake cannot check rule 8,
+so a lazy set passes it). Leave a set out by dropping its arguments, and re-open its
+package (`POST /api/packages/<run>/state {"state": "open"}`) to have it cut again.
+
+Then build, with the tagging universe byte-identical to the record sets' universe.json:
+
+```sh
+python3 scripts/articles/build_store.py --record-set <batch 1 sets> --record-set <batch 2 sets> \
+    <collected.json's build_store_args> --tagging-universe <u1 universe.json> \
+    --campaign <id> --out <store>
+```
+
+and upload the store with `upload_store.py` as before.
 
 The submitted machine identity is the authenticated agent account, never a
 client-supplied owner or machine name. Existing agent tokens also carry their

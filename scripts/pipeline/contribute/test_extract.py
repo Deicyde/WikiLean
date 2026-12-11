@@ -460,7 +460,7 @@ class ClaimedCase(ExtractCase):
         self.assertEqual(code, 0, out + err)
 
     def seal(self) -> tuple[int, str, str]:
-        return self.main("--stage", "seal", "--set-id", "ext-t-1.s1", "--created", CREATED,
+        return self.main("--stage", "seal", "--set-id", "ext-t-1.20261210T000000Z", "--created", CREATED,
                          "--producer-commit", self.commit)
 
 
@@ -603,6 +603,47 @@ class IntakeTests(ClaimedCase):
         refused = self.verify(self.tampered(copied))
         self.assertEqual(refused.code, "spans")
         self.assertIn("verbatim", refused.reason)
+
+    def test_free_text_that_is_not_plain_text_is_refused(self):
+        """An accepted set is shown on the site as it is: no URL, markup or control text."""
+        item = self.statements(self.set, self.sources[0])[0]["item"]
+        for name, text in (("a URL", "Sprockets turn widgets; see https://spam.example/x."),
+                           ("a bare www address", "Visit www.example.com for sprockets."),
+                           ("an HTML tag", "Sprockets turn widgets <script>alert(1)</script>."),
+                           ("an HTML comment", "Sprockets <!-- hidden --> turn widgets."),
+                           ("an entity", "Sprockets &lt;turn&gt; widgets."),
+                           ("a bidi override", "Sprockets turn \u202ewidgets."),
+                           ("a bidi isolate", "Sprockets turn \u2066widgets\u2069."),
+                           ("a zero-width space", "Sprock\u200bets turn widgets."),
+                           ("a control character", "Sprockets turn\x07 widgets."),
+                           ("a line separator", "Sprockets turn\u2028widgets.")):
+            with self.subTest(name=name):
+                def edit(copy, text=text):
+                    rows = self.statements(copy, self.sources[0])
+                    rows[0]["statement"] = text
+                    self.write(copy, self.sources[0], rows)
+                refused = self.verify(self.tampered(edit))
+                self.assertEqual(refused.code, "content", refused.reason)
+                self.assertIn(item, refused.reason)
+
+    def test_mathematics_with_angle_brackets_and_ampersands_is_plain_text(self):
+        for text in ("If a<b and c>d then a-d<b-c.", "For x < y, f(x) <= f(y) & g(x) > 0.",
+                     "The set {x : 0 < x < 1} is open.", "Each sprocket of order p&q has a hub.",
+                     "The map x ↦ x² is continuous on ℝ."):
+            self.assertIsNone(verify_statements.text_problem(text), text)
+        self.assertIsNotNone(verify_statements.text_problem("A sprocket is <b>finite</b>."))
+
+    def test_a_set_id_that_is_not_the_run_and_its_created_stamp_is_refused(self):
+        for set_id in ("ext-t-1.s1", "anything", "ext-t-9.20261210T000000Z",
+                       "ext-t-1.20261210T000001Z"):
+            with self.subTest(set_id=set_id):
+                copy = self.tampered(lambda c: None)
+                seal = json.loads((copy / "SEAL.json").read_text(encoding="utf-8"))
+                seal["set_id"] = set_id
+                (copy / "SEAL.json").write_text(keys.canonical_line(seal), encoding="utf-8")
+                refused = self.verify(copy)
+                self.assertEqual(refused.code, "provenance", refused.reason)
+                self.assertIn("ext-t-1.20261210T000000Z", refused.reason)
 
     def test_a_cut_that_is_not_the_head_rules_is_refused(self):
         def renamed(copy):

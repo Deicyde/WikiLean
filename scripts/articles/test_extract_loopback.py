@@ -104,7 +104,7 @@ class LoopbackRoundTests(ExtractCase):
         self.assertEqual(code, 0, log)
         code, log = self.stage("--stage", "run", "--worker-command", self.stub())
         self.assertEqual(code, 0, log)
-        code, log = self.stage("--stage", "seal", "--set-id", "ext-loop-1.s1", "--created",
+        code, log = self.stage("--stage", "seal", "--set-id", "ext-loop-1." + CREATED.replace("-", "").replace(":", ""), "--created",
                                CREATED, "--producer-commit", self.commit)
         self.assertEqual(code, 0, log)
         code, log = self.stage("--stage", "results", "--execute", "--wait", "0")

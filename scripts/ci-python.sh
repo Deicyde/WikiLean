@@ -113,6 +113,7 @@ run_check "Pipeline contribute transport, claim and sandbox" "$PYTHON_BIN" scrip
 run_check "Pipeline contribute claims mode (run_package --claims)" "$PYTHON_BIN" scripts/pipeline/contribute/test_claims.py
 run_check "Pipeline extraction packages: plan, export check, seal, intake, waves" "$PYTHON_BIN" scripts/pipeline/contribute/test_extract.py
 run_check "An extraction round on loopback: claim, cut, seal, intake, release" "$PYTHON_BIN" scripts/articles/test_extract_loopback.py
+run_check "Statement sets for the store build: the accepted set of each done package, verified again" "$PYTHON_BIN" scripts/articles/test_collect_statement_sets.py
 run_check "Mac client fixture safety (no client or model)" "$PYTHON_BIN" scripts/pipeline/contribute/test_mac_client_harness.py
 run_check "Brain fold finalization tests" "$PYTHON_BIN" brain/test_fold_proposals.py
 run_check "Sealed proposal fold adapter tests" "$PYTHON_BIN" brain/test_proposal_fold_adapter.py

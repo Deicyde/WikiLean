@@ -163,3 +163,9 @@ python3 scripts/pipeline/locate.py --run-id loc-1 --out <root> \
 python3 scripts/pipeline/carry.py --from-set <set> --to-run inv-2 \
     --corpus <corpus> --manifest <file> --sources <dir> --store-out <dir>
 ```
+
+Accepted statement sets of extraction packages (`contribute/extract.py`) reach the store
+through `scripts/articles/collect_statement_sets.py`: per done package, only the set
+intake accepted for it on the claim released done, verified again against the package,
+no `set_id` twice, and a skim file of every statement the maintainer reads before the
+store build (docs/INTAKE.md, "Statement sets into the store").

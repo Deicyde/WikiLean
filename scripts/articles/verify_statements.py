@@ -17,9 +17,14 @@ What it checks, in order, each refusal a stable code:
        (``build_store.read_statement_set``);
     3. ``package`` — the package is an extraction package this pipeline runs;
     4. ``campaign`` and ``pins`` — the set names the package's campaign, its sourceset
-       version and its cut rules;
+       version and its cut rules; ``provenance`` — its ``set_id`` is
+       ``<run>.<created stamp>`` (``ext-w1-001.20261211T002935Z`` for a set created at
+       2026-12-11T00:29:35Z), so two sets never share one in the store;
     5. ``statement_set`` — every statement by the producer's reader
        (``statements.read_set``): the keys recomputed, the vocabulary, the quote cap;
+       ``content`` — every ``statement`` and conjunct is plain text: no URL, no HTML or
+       other markup, and no control, format (bidi, zero-width), private-use or
+       line-separator character, since an accepted set is shown on the site as it is;
     6. ``coverage`` — exactly the package's articles, each row the package's own
        (``sources.jsonl``), its family's licence among them (``sources.source_record``);
     7. ``spans`` — every span, quote and key against the package's own bytes, rendered
@@ -34,7 +39,9 @@ What it checks, in order, each refusal a stable code:
        here.
 
 What it cannot check: gate rule 8, that every mathematical paragraph is covered, needs
-the cut's ``skips``, which a statement set does not seal. The contributor's gate ran it.
+the cut's ``skips``, which a statement set does not seal (the contributor's gate ran it);
+and whether a statement is true or worth having. The maintainer skims every set before the
+store build (``collect_statement_sets.py`` writes the skim file, docs/INTAKE.md).
 
 Usage (CPython 3.12.13 or a later 3.12, as build_store needs)::
 
@@ -47,8 +54,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import tempfile
+import unicodedata
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -66,6 +75,52 @@ VERIFIER = "scripts/articles/verify_statements.py/1"
 UNPROCESSABLE = intake.UNPROCESSABLE
 Refusal = intake.Refusal
 Accepted = intake.Accepted
+
+
+#: Free text that is not plain text: a URL, an HTML tag, comment or entity.
+URL_RE = re.compile(r"(?i)\b(?:https?|ftp|file|javascript|data):|\bwww\.[a-z0-9-]+\.")
+HTML_TAGS = ("a|abbr|b|big|blockquote|body|br|button|center|code|div|em|embed|font|form|h[1-6]|"
+             "head|hr|html|i|iframe|img|input|li|link|math|meta|object|ol|p|pre|s|script|small|"
+             "span|strong|style|sub|sup|svg|table|td|th|tr|u|ul")
+MARKUP_RE = re.compile(r"(?i)<!--|<!\[CDATA\[|</?(?:" + HTML_TAGS + r")\b(?:\s+[a-z_:][-a-z0-9_:.]*"
+                       r"\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s>]+))*\s*/?>|&(?:[a-z][a-z0-9]{1,31}|"
+                       r"#[0-9]{1,7}|#x[0-9a-f]{1,6});")
+#: Unicode categories no statement holds: controls, format characters (the bidi overrides
+#: and isolates, zero-width spaces and joiners), private use, and line/paragraph separators.
+BAD_CATEGORIES = frozenset({"Cc", "Cf", "Co", "Cn", "Zl", "Zp"})
+
+
+def text_problem(text: str) -> str | None:
+    """Why ``text`` is not plain text a statement may be, or None."""
+    for char in text:
+        if unicodedata.category(char) in BAD_CATEGORIES:
+            return f"holds U+{ord(char):04X} ({unicodedata.name(char, 'unnamed')}), a " \
+                   f"{unicodedata.category(char)} character"
+    if URL_RE.search(text):
+        return "holds a URL"
+    if MARKUP_RE.search(text):
+        return f"holds markup ({MARKUP_RE.search(text).group(0)[:40]!r})"
+    return None
+
+
+def content_problems(st) -> list[str]:
+    """Each statement and conjunct that is not plain text, named by source and item."""
+    found = []
+    for sid, rows in sorted(st.statements.items()):
+        for row in rows:
+            texts = [("statement", row.get("statement"))]
+            texts += [(f"conjunct {c.get('id')}", c.get("text")) for c in row.get("conjuncts") or []
+                      if isinstance(c, dict)]
+            for name, text in texts:
+                problem = text_problem(text) if isinstance(text, str) else None
+                if problem:
+                    found.append(f"{sid} {row.get('item')}: its {name} {problem}")
+    return found
+
+
+def set_id_for(run_id: str, created: str) -> str:
+    """The one set_id a set of ``run_id`` created at ``created`` may carry."""
+    return f"{run_id}.{created.replace('-', '').replace(':', '')}"
 
 
 def _refuse(code: str, reason: str) -> Refusal:
@@ -206,10 +261,19 @@ def verify(set_dir: Path, *, package_dir: Path, received_at: str, machine_id: st
         if seal[name] != block[name]:
             return _refuse("pins", f"the set records {name} {json.dumps(seal[name], sort_keys=True)}, "
                                    f"and its package pins {json.dumps(block[name], sort_keys=True)}")
+    wanted = set_id_for(manifest["run_id"], seal["created"])
+    if seal["set_id"] != wanted:
+        return _refuse("provenance", f"the set's set_id is {str(seal['set_id'])[:140]!r}, and a set of "
+                                     f"package {manifest['run_id']} created at {seal['created']} is "
+                                     f"{wanted!r} (<run>.<created stamp>)")
     try:
         st = statements_mod.read_set(set_dir)
     except statements_mod.StatementSetProblem as exc:
         return _refuse("statement_set", str(exc))
+    problems = content_problems(st)
+    if problems:
+        return _refuse("content", "a statement is plain text, shown on the site as it is:\n"
+                                  + "\n".join(problems[:20]))
     rows = {}
     for line in (package_dir / package_mod.SOURCES_JSONL).read_text(encoding="utf-8").splitlines():
         if line.strip():
