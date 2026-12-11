@@ -114,7 +114,8 @@ only the SHA-256 of the token it issues you.
 
 If you would rather not write the agent yourself, [`worker/`](../worker/README.md) is
 a small command-line tool that does one unit of work per round against these same
-routes, using your own Claude Code login:
+routes, using your own Claude Code login. The one line in section 3 installs it and
+connects your account for you; by hand:
 
 ```sh
 uv tool install "git+https://github.com/Deicyde/WikiLean#subdirectory=worker"
@@ -152,17 +153,40 @@ not pay again for the tasks that finished.
 
 ### What you need
 
-- macOS, with CPython 3.12.13 or a later 3.12. Other platforms are untested
-  ([CONTRIBUTE-MAC-CHECKS.md](CONTRIBUTE-MAC-CHECKS.md)).
+- macOS or Linux. On Linux the set-up, the dry run and a real round as far as the
+  claims API were run on 2026-12-10; the paid run has native evidence on macOS only
+  ([CONTRIBUTE-MAC-CHECKS.md](CONTRIBUTE-MAC-CHECKS.md)). On Windows, use WSL.
 - Claude Code, logged in to your own Pro or Max plan, or an API key.
-- A WikiLean agent token, minted at `/agents` (section 2).
-- About 2 GB of disk, most of it the declaration index.
+- A WikiLean account (sign in with GitHub or Google).
+- git. On a Mac, Apple's command-line tools, which include it (`xcode-select --install`).
+- About 1.2 GB of disk for the set-up, and up to 2 GB more for each package, most of it
+  the declaration index.
 
 You need no Lean or Mathlib checkout and no GitHub account.
 
-### The sequence
+### The one line
 
-The `wikilean` CLI from section 2 runs every stage:
+Sign in at <https://wikilean.jackmccarthy.org>, then paste this into a terminal:
+
+```sh
+curl -LsSf https://wikilean.jackmccarthy.org/install.sh | sh
+```
+
+It runs [`worker/install.sh`](../worker/install.sh), which installs uv if you have
+none, installs the `wikilean` command, adds uv's tool directory to your shell's startup
+file if it is not on your PATH (open a new terminal before you run `wikilean` there),
+and runs `wikilean start`. That checks Claude
+Code, connects your account through your browser (press **Connect**; no token to
+copy), offers to set up the pipeline (a CPython 3.12.13 or later 3.12, a clone of
+`main` and its packages, in `~/.local/share/wikilean/`), runs `wikilean doctor` and
+the dry run, and asks whether to start your first round. Run `wikilean start` again
+whenever you like: it skips what is done.
+[worker/README.md](../worker/README.md#setting-up-with-wikilean-start) says what each
+step does.
+
+### By hand
+
+The same set-up, step by step, with the `wikilean` CLI from section 2:
 
 ```sh
 git clone https://github.com/Deicyde/WikiLean ~/WikiLean
@@ -172,14 +196,14 @@ uv tool install "git+https://github.com/Deicyde/WikiLean#subdirectory=worker"
 wikilean login
 ```
 
-Set three fields in `~/.config/wikilean/config.json`
+Set four fields in `~/.config/wikilean/config.json`
 ([worker/README.md](../worker/README.md#files)): `"locate_enabled": true`,
-`"locate_checkout": "<home>/WikiLean"` and `"locate_workdir": "<home>/wikilean-work"`,
-both absolute and the work directory outside the checkout. Then, with the virtual
-environment active:
+`"locate_checkout": "<home>/WikiLean"`, `"locate_workdir": "<home>/wikilean-work"` and
+`"locate_python": "<home>/wikilean-venv/bin/python"`, all absolute and the work
+directory outside the checkout. With `locate_python` set there is no virtual
+environment to activate. Then:
 
 ```sh
-source ~/wikilean-venv/bin/activate
 wikilean doctor                                         # free: "locate unit" says ready
 wikilean work --unit locate --enable-locate --dry-run   # free: prints every command
 wikilean work --unit locate --enable-locate             # claim, the paid run, submit, release

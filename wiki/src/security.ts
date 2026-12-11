@@ -213,6 +213,12 @@ function field(v: unknown): string | null {
   return null;
 }
 
+// A page or script address without its query or fragment: the connect page's query carries
+// `wikilean start`'s state, and no address's query belongs in the log.
+function withoutQuery(v: unknown): string | null {
+  return field(typeof v === "string" ? v.split(/[?#]/, 1)[0] : v);
+}
+
 function obj(v: unknown): Record<string, unknown> | null {
   return typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
 }
@@ -234,8 +240,8 @@ export function parseCspReports(payload: unknown): CspViolation[] {
       disposition: field(legacy["disposition"]),
       directive: field(legacy["effective-directive"] ?? legacy["violated-directive"]),
       blocked: field(legacy["blocked-uri"]),
-      document: field(legacy["document-uri"]),
-      source: field(legacy["source-file"]),
+      document: withoutQuery(legacy["document-uri"]),
+      source: withoutQuery(legacy["source-file"]),
       line: field(legacy["line-number"]),
     });
   } else if (Array.isArray(payload)) {
@@ -247,8 +253,8 @@ export function parseCspReports(payload: unknown): CspViolation[] {
         disposition: field(body.disposition),
         directive: field(body.effectiveDirective),
         blocked: field(body.blockedURL),
-        document: field(body.documentURL ?? report.url),
-        source: field(body.sourceFile),
+        document: withoutQuery(body.documentURL ?? report.url),
+        source: withoutQuery(body.sourceFile),
         line: field(body.lineNumber),
       });
     }

@@ -132,7 +132,11 @@ def preconditions(config: Config) -> list[Missing]:
                 missing.append(Missing(f"{script}", f"not in {checkout}; pull a newer main"))
     if not config.locate_workdir:
         missing.append(Missing("a work directory", 'set "locate_workdir" to a scratch directory'))
-    if not shutil.which("python3"):
+    if config.locate_python:
+        if not os.access(python_of(config), os.X_OK):
+            missing.append(Missing("the pipeline's Python", f"{config.locate_python} is not there; "
+                                                            "run `wikilean start` to set it up again"))
+    elif not shutil.which("python3"):
         missing.append(Missing("python3", "the pipeline runs under CPython 3.12"))
     if not shutil.which("git"):
         missing.append(Missing("git", "the seal records the checkout's commit, and the gate "
@@ -142,6 +146,12 @@ def preconditions(config: Config) -> list[Missing]:
     return missing
 
 
+def python_of(config: Config) -> str:
+    """The interpreter every step runs under: ``locate_python`` (the checkout's venv, which
+    `wikilean start` makes), or the ``python3`` on PATH when that is empty."""
+    return str(Path(config.locate_python).expanduser()) if config.locate_python else "python3"
+
+
 def _paths(config: Config) -> tuple[str, Path]:
     return (str(Path(config.locate_checkout).expanduser()),
             Path(config.locate_workdir).expanduser())
@@ -149,7 +159,7 @@ def _paths(config: Config) -> tuple[str, Path]:
 
 def _package(config: Config, workdir: str) -> list[str]:
     checkout, _top = _paths(config)
-    return ["python3", f"{checkout}/{RUN_PACKAGE}", "--claims", "--workdir", workdir,
+    return [python_of(config), f"{checkout}/{RUN_PACKAGE}", "--claims", "--workdir", workdir,
             "--base-url", config.base_url]
 
 
@@ -205,7 +215,8 @@ def steps(config: Config, workdir: str | None = None, seal: dict | None = None) 
 CLAIM_KEYS = ("claim-preview", "claim")
 
 
-def child_environment(token: str | None, *, keep_anthropic_env: bool = False) -> dict[str, str]:
+def child_environment(token: str | None, *, keep_anthropic_env: bool = False,
+                      python: str = "") -> dict[str, str]:
     """The environment one step runs in: the token, and never an Anthropic key.
 
     Every step is ``run_package.py --claims``, which reads the token from
@@ -220,8 +231,16 @@ def child_environment(token: str | None, *, keep_anthropic_env: bool = False) ->
     is the same failure wearing a different name). A contributor who really is
     paying by API key sets ``"locate_keep_anthropic_env": true`` and gets the
     variables passed through untouched.
+
+    ``python``, when it is a venv's interpreter (``locate_python``), puts that venv first
+    on PATH as activating it would, so nothing the pipeline starts by name finds another.
     """
     environment = dict(os.environ)
+    venv = Path(python).parent.parent if python and Path(python).is_absolute() else None
+    if venv is not None and (venv / "pyvenv.cfg").is_file():
+        environment["VIRTUAL_ENV"] = str(venv)
+        environment["PATH"] = os.pathsep.join([str(Path(python).parent), environment.get("PATH", "")])
+        environment.pop("PYTHONHOME", None)
     environment.pop(ENV_TOKEN, None)
     if not keep_anthropic_env:
         for name in ANTHROPIC_ENV_KEYS:
@@ -379,13 +398,16 @@ def adopted_progress(directory: Path, claim: dict, producer_commit: str) -> dict
             "run_id": claim["run_id"], "seal": seal, "done": done, "failures": {}}
 
 
-def interpreter_problem(checkout: str) -> str | None:
-    """Why `python3` cannot send a sealed set (--stage results refuses it), or None."""
-    done = subprocess.run(["python3", "-I", "-c", INTERPRETER_CHECK,
-                           str(Path(checkout) / "scripts" / "articles")],
-                          capture_output=True, text=True, env=child_environment(None))
+def interpreter_problem(checkout: str, python: str = "python3") -> str | None:
+    """Why ``python`` cannot send a sealed set (--stage results refuses it), or None."""
+    try:
+        done = subprocess.run([python, "-I", "-c", INTERPRETER_CHECK,
+                               str(Path(checkout) / "scripts" / "articles")],
+                              capture_output=True, text=True, env=child_environment(None, python=python))
+    except OSError as exc:
+        return f"{python} could not be run: {exc.strerror or exc}"
     if done.returncode != 0:
-        return f"python3 could not run the checkout's interpreter check: {done.stderr.strip()[-300:]}"
+        return f"{python} could not run the checkout's interpreter check: {done.stderr.strip()[-300:]}"
     return done.stdout.strip() or None
 
 
@@ -507,7 +529,8 @@ def _run_locate(config: Config, checkout: str, top: Path, *, log=print):
 
     stored = load_token()
     token = stored.token if stored else None
-    environment = child_environment(token, keep_anthropic_env=config.locate_keep_anthropic_env)
+    environment = child_environment(token, keep_anthropic_env=config.locate_keep_anthropic_env,
+                                    python=python_of(config))
     current: Path | None = None
 
     def run(step: Step) -> int:
@@ -578,11 +601,11 @@ def _run_locate(config: Config, checkout: str, top: Path, *, log=print):
                        summary=f"{step.name} failed {count} rounds in a row, and releasing claim "
                                f"{claim['claim_id']} failed too (exit {released})")
 
-    problem = interpreter_problem(checkout)
+    problem = interpreter_problem(checkout, python_of(config))
     if problem:
         journal.write("round", ok=False, unit="locate", stage="interpreter", error=problem)
         return Outcome(EX_FAILED, unit="locate",
-                       summary=f"python3 cannot send a sealed set, so nothing was claimed: {problem}")
+                       summary=f"{python_of(config)} cannot send a sealed set, so nothing was claimed: {problem}")
 
     progress, current = progress_of(top)
     claim = live_claim(current) if current else None

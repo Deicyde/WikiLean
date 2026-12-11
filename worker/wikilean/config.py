@@ -6,6 +6,9 @@ Three directories, all XDG with the usual defaults, all created mode 0700:
                                         Keychain is not used
     state    ~/.local/state/wikilean/   journal.jsonl and the round cursor
     cache    ~/.cache/wikilean/         the index shards, re-read at most hourly
+    data     ~/.local/share/wikilean/   what `wikilean start` sets up for the
+                                        pipeline: its checkout, venv and work
+                                        directory
 
 Nothing in config.json is a secret: the token lives in the Keychain or in its
 own 0600 file (secrets.py), never here.
@@ -44,6 +47,10 @@ def state_dir() -> Path:
 
 def cache_dir() -> Path:
     return _xdg("XDG_CACHE_HOME", ".cache")
+
+
+def data_dir() -> Path:
+    return _xdg("XDG_DATA_HOME", ".local/share")
 
 
 def ensure_dir(path: Path) -> Path:
@@ -98,6 +105,10 @@ class Config:
     # pipeline from (in claims mode), and the work directory it uses.
     locate_checkout: str = ""
     locate_workdir: str = ""
+    # The interpreter the pipeline runs under: the checkout's own venv, which
+    # `wikilean start` makes, so no venv has to be activated. Empty means the
+    # `python3` on PATH, as before.
+    locate_python: str = ""
     # The pipeline's model stages run on the contributor's Claude subscription,
     # and CLAUDE.md's "Max-auth gotcha" says an ANTHROPIC_API_KEY in the
     # environment makes such a call fail silently. The locate unit therefore

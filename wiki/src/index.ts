@@ -615,6 +615,16 @@ app.get("/", async (c) => {
 
 app.get("/contribute", (c) => c.html(contributePage()));
 
+// The one-line installer, `curl -LsSf https://wikilean.jackmccarthy.org/install.sh | sh`
+// (worker/install.sh). A redirect to the file on main, not a copy: what a contributor reads
+// on GitHub is what runs, and main is also what the script installs the CLI from.
+// Registered before the /:slug catch-all, so no article can shadow it. "install.sh" is not
+// in RESERVED because it does not need to be: only the pipeline bearer creates articles, their
+// slugs are Wikipedia titles, which start with a capital letter, and routes match case by case
+// (/INSTALL.SH is a 404), so no slug can be "install.sh".
+export const INSTALL_SCRIPT_URL = "https://raw.githubusercontent.com/Deicyde/WikiLean/main/worker/install.sh";
+app.get("/install.sh", (c) => c.redirect(INSTALL_SCRIPT_URL, 302));
+
 // ---- /api/articles — compact article index for the header search box -------
 // Serialized as arrays to keep the payload small
 // ([slug, display_title, n_formalized, n_partial,
