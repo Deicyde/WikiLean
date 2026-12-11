@@ -490,7 +490,7 @@ describe("working on a claim", () => {
     h.db.prepare("UPDATE pipeline_submissions SET state='queued', verdict=NULL WHERE id=?").run(queued);
     expect((await act(h, a.token, held.id, "submissions", { submission_id: queued })).status).toBe(200);
     h.db.prepare("UPDATE pipeline_submissions SET state='accepted', verdict=? WHERE id=?")
-      .run(JSON.stringify({ verifier: "test", code: "verified", submission: { campaign: "run:ext-2" } }), queued);
+      .run(JSON.stringify({ verifier: "scripts/articles/verify_statements.py/1", code: "verified", submission: { campaign: "run:ext-2" } }), queued);
     expect(await code(await act(h, a.token, held.id, "release", { reason: "done" }))).toBe("no_submission");
     expect(row(h, held.id).state).toBe("live");
     expect(state()).toBe("open");
@@ -518,7 +518,7 @@ describe("working on a claim", () => {
       expect((await act(h, griefer.token, held.id, "submissions", { submission_id: sub })).status).toBe(200);
     }
     h.db.prepare("UPDATE pipeline_submissions SET state='accepted', verdict=? WHERE id=?")
-      .run(JSON.stringify({ verifier: "test", code: "verified", submission: { campaign: "run:ext-2" } }), foreign);
+      .run(JSON.stringify({ verifier: "scripts/articles/verify_statements.py/1", code: "verified", submission: { campaign: "run:ext-2" } }), foreign);
     expect(await code(await act(h, griefer.token, held.id, "release", { reason: "done" }))).toBe("no_submission");
     expect(state()).toBe("open");
     expect((await act(h, griefer.token, held.id, "release", { reason: "other" })).status).toBe(200);
