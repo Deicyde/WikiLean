@@ -147,10 +147,21 @@ def render(found: Survey, *, log=print) -> None:
         log("  last rounds")
         for entry in found.rounds:
             unit = entry.get("unit") or "-"
-            result = entry.get("result") or entry.get("rejected") or entry.get("error") or ""
+            result = (entry.get("result") or entry.get("rejected") or entry.get("error")
+                      or STAGES.get(str(entry.get("stage")), "")
+                      + (f" (exit {entry['exit']})" if isinstance(entry.get("exit"), int) else ""))
             sent = "sent" if entry.get("sent") else ("dry run" if entry.get("dry_run") else "no write")
             log(f"    {entry.get('t')}  {str(unit).ljust(7)} {sent:9} {str(result)[:70]}")
         log("")
+
+
+#: What a round that ended at a stage did, as the dashboard says it (journal "stage").
+STAGES = {"run": "the cut stopped", "seal": "sealing stopped", "results": "sending stopped",
+          "release": "releasing stopped", "release-unspent": "gave the package back, nothing spent",
+          "give-up": "gave the package up", "claim": "claiming stopped",
+          "claim-preview": "looking for a package stopped", "renew": "renewing stopped",
+          "run-preview": "preparing the articles stopped", "preconditions": "not set up",
+          "interpreter": "not set up", "checkout": "the checkout is not ready"}
 
 
 def plural(count: int, noun: str) -> str:

@@ -684,7 +684,7 @@ def _run_extract(config: Config, checkout: str, top: Path, *, log=print):
                                       if released == 0 else
                                       f"was to go back, but giving it back failed too (exit {released})")
                                    + ". Extraction waits until " + resume_time(until)
-                                   + "; `wikilean doctor` checks that Claude Code works" + where(),
+                                   + "; `wikilean doctor` checks that Claude Code works",
                            details={"cap": "unspent", "until": until})
         # A run the gate refused (it ran, and some article's cut did not pass) is counted
         # apart from the steps' other failures, which count only when they repeat.
@@ -714,7 +714,7 @@ def _run_extract(config: Config, checkout: str, top: Path, *, log=print):
                                                         f" (exit {code})")
                                    + f", {count} of {GIVE_UP_AFTER} times the same way; claim "
                                    f"{claim['claim_id']} is still held, and the next round "
-                                   "tries again from there" + cost + where())
+                                   "tries again from there" + cost)
         released = run(give_up_step(config, str(current), step, count, unfinished=unfinished))
         journal.write("round", ok=False, unit="extract", stage="give-up", exit=released,
                       claim=claim["claim_id"], failed=counter, failures=count)
@@ -726,7 +726,7 @@ def _run_extract(config: Config, checkout: str, top: Path, *, log=print):
                                + ("released as gave_up, for someone else to cut"
                                   if released == 0
                                   else f"to be released, and that failed too (exit {released})")
-                               + cost + where())
+                               + cost)
 
     problem = interpreter_problem(checkout, python_of(config))
     if problem:

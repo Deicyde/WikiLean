@@ -293,10 +293,11 @@ class DashboardTest(unittest.TestCase):
 
         journal.write("round", ok=True, unit="extract", dry_run=True, sent=False)
         journal.write("round", ok=True, unit="review", sent=True, result="agree")
+        journal.write("round", ok=False, unit="extract", stage="run", exit=3)
         def offline(*_a, **_k):
             raise dashboard.SiteError("offline")
         found = dashboard.survey(Config(base_url="http://127.0.0.1:9"), site_factory=offline)
-        self.assertEqual([entry.get("unit") for entry in found.rounds], ["review"])
+        self.assertEqual([entry.get("unit") for entry in found.rounds], ["review", "extract"])
         found.work = {"not_formalized": 1, "partial": 0, "articles": 2}
         found.extraction_open = 1
         printed: list[str] = []
@@ -307,6 +308,7 @@ class DashboardTest(unittest.TestCase):
         self.assertIn("1 extraction package open to claim", text)
         self.assertNotIn("dry run", text)
         self.assertIn("agree", text)
+        self.assertIn("the cut stopped (exit 3)", text)
 
 
 class UsageLimitTest(unittest.TestCase):

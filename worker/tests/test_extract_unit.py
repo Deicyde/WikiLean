@@ -273,7 +273,6 @@ class ExtractRoundTest(ExtractCase):
         self.assertIn("give-up", fake.calls)
         self.assertIn("the cut failed 3 rounds in a row, so claim", outcome.summary)
         self.assertIn("released as gave_up, for someone else to cut", outcome.summary)
-        self.assertIn("The round's log:", outcome.summary)
 
     def test_a_paid_cut_failing_in_different_ways_is_given_up_after_six_rounds(self):
         for number, code in enumerate((3, 1, 3, 1, 3), start=1):
