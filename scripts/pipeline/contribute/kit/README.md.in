@@ -54,7 +54,7 @@ bash "$K/publish-wave.sh" . "$D"                 # the checks again, then backup
    `{bundle}`;
 4. the two validator pins (`site/ops/intake-container/VALIDATOR_COMMIT` and the Actions
    workflow's) are equal, on main, and check statement sets with this code's rules
-   (PR B, docs/INTAKE.md "Validator operations"; the ffmain cron checkout, if it still
+   (PR B, docs/INTAKE.md "Validator operations"; a cron checkout of the validator, if one still
    runs, is checked by hand);
 5. the site write brake is open, the bundle is live with universe `{universe}`, and no
    `ext-{wave}-` row is registered yet;

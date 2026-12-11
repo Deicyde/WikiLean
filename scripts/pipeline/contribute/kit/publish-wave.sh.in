@@ -101,7 +101,7 @@ case "$pinned" in
   *--check-imports*) ;;
   *) die "the validator pin $pin does not check statement sets as this kit's code does (PR B, docs/INTAKE.md)" ;;
 esac
-echo "   pin $pin (the ffmain cron checkout, if it still runs, is checked by hand: docs/INTAKE.md)"
+echo "   pin $pin (a cron checkout of the validator, if one still runs, is checked by hand: docs/INTAKE.md)"
 
 step "5. the live site: brake open, the bundle live, no row of this wave yet"
 mode=$(d1 "SELECT value FROM site_settings WHERE key='site_write_mode'") || die "D1 could not be read (wrangler d1 execute)"
