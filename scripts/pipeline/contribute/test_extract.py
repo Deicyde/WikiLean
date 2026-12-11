@@ -117,20 +117,20 @@ CUTS = {
 }
 
 #: The stub worker. It writes the cut ``CUTS`` names for its task's source; given
-#: ``copy_first``, its first attempt copies the article verbatim into a restatement
-#: (13 words), which the gate passes and the export refuses, and its second is the cut.
+#: ``first``, its first attempt writes that as the second passage's restatement (the
+#: article copied verbatim, 13 words, which the gate passes and the export refuses, or
+#: text that is not plain text), and its second is the cut.
 STUB = """\
 import json, pathlib, sys
 cuts = json.loads({cuts!r})
-copy_first = {copy_first!r}
+first = {first!r}
 manifest = json.loads(pathlib.Path("task.json").read_text(encoding="utf-8"))
 document = manifest["documents"][0]
 source_id = document["source_id"]
 target = pathlib.Path("findings") / manifest["task_id"] / (source_id + ".json")
 passages = [dict(p) for p in cuts[source_id]]
-if copy_first and not target.exists():
-    passages[1]["statement"] = ("Every sprocket is finite. Every finite gadget with a hub "
-                                "is a sprocket. So it says.")
+if first is not None and not target.exists():
+    passages[1]["statement"] = first
 target.write_text(json.dumps({{
     "schema": {schema!r}, "mode": "locate-inventory", "run_id": manifest["run_id"],
     "task_id": manifest["task_id"], "source_id": source_id,
@@ -219,9 +219,11 @@ class ExtractCase(unittest.TestCase):
               producer_commit=self.commit, out=out, max_cost=12.0, created=CREATED)
         return out
 
-    def stub(self, copy_first: bool = False) -> str:
-        script = self.tmp / f"stub-{copy_first}.py"
-        script.write_text(STUB.format(cuts=json.dumps(CUTS), copy_first=copy_first,
+    def stub(self, copy_first: bool = False, first: str | None = None) -> str:
+        if copy_first:
+            first = "Every sprocket is finite. Every finite gadget with a hub is a sprocket. So it says."
+        script = self.tmp / f"stub-{keys.sha256_bytes(str(first).encode())[:12]}.py"
+        script.write_text(STUB.format(cuts=json.dumps(CUTS), first=first,
                                       schema=vocab.DOCUMENT_SCHEMA), encoding="utf-8")
         return f"{sys.executable} {script}"
 
@@ -351,6 +353,45 @@ class ExportCheckTests(ExtractCase):
         self.assertIn("13+ words of the source verbatim", first["gate"]["output"])
         self.assertTrue(second["gate"]["ok"], second)
         self.assertEqual(record["promoted"], [f"{self.sources[0]}.json"])
+
+    def test_a_restatement_that_is_not_plain_text_goes_back_to_the_worker(self):
+        """The content rule intake runs is the export's, so a cut is told during the run,
+        and a refusal is never first met at the seal, after the cut was paid for."""
+        for text, why in (("Each sprocket has finite parts; see https://spam.example/x.",
+                           "holds a URL"),
+                          ("Each sprocket is <b>finite</b>.", "holds markup"),
+                          ("Each sprocket has \u202efinitely many parts.", "U+202E")):
+            with self.subTest(why=why):
+                root = self.root()
+                record = task_mod.run_task(root=root, task_id=f"inv-{self.sources[0]}",
+                                           sources=self.sourceset / "sources",
+                                           worker_command=self.stub(first=text), reviewer=False)
+                first, second = record["attempts"]
+                self.assertEqual(first["export"]["refused"], 1, first)
+                self.assertIn(why, first["gate"]["output"])
+                self.assertIn("write it as plain text", first["gate"]["output"])
+                self.assertTrue(second["gate"]["ok"], second)
+                shutil.rmtree(root)
+
+    def test_mathematical_notation_passes_and_the_invisible_operators_are_taken_out(self):
+        import export_statements  # noqa: PLC0415
+
+        text = "Each sprocket <a> of data: order p has sin\u2061x and A\u2062B, Lambert \u2060W\u2060, soft\xadly."
+        root = self.root()
+        record = task_mod.run_task(root=root, task_id=f"inv-{self.sources[0]}",
+                                   sources=self.sourceset / "sources",
+                                   worker_command=self.stub(first=text), reviewer=False)
+        self.assertEqual(len(record["attempts"]), 1, record["attempts"])
+        self.assertTrue(record["gate"]["ok"], record["gate"]["output"])
+        document = json.loads((root / "findings" / f"inv-{self.sources[0]}"
+                               / f"{self.sources[0]}.json").read_text(encoding="utf-8"))
+        layer = (self.sourceset / "sources" / self.sources[0] / "layer.txt").read_text(
+            encoding="utf-8")
+        kept, refused = export_statements.source_statements(
+            {"source_id": self.sources[0], "pageid": 11}, document["passages"], layer)
+        self.assertEqual(refused, [])
+        self.assertIn("Each sprocket <a> of data: order p has sin x and AB, Lambert W, softly.",
+                      [row["statement"] for row in kept])
 
     def test_without_the_check_a_plan_promotes_what_the_gate_passed(self):
         root = self.root()
@@ -629,12 +670,34 @@ class IntakeTests(ClaimedCase):
                 self.assertEqual(refused.code, "content", refused.reason)
                 self.assertIn(item, refused.reason)
 
+    def test_a_conjunct_that_is_not_plain_text_is_refused(self):
+        def compound(copy):
+            rows = self.statements(copy, self.sources[0])
+            row = next(r for r in rows if r["scope"] == "formal_math"
+                       and r["prominence"] != "subject")
+            row["shape"] = "conclusions"
+            row["conjuncts"] = [{"id": "a", "text": "Each sprocket has finitely many parts."},
+                                {"id": "b", "text": "See <a href=\"https://x.example\">x</a>."}]
+            self.write(copy, self.sources[0], rows)
+        refused = self.verify(self.tampered(compound))
+        self.assertEqual(refused.code, "content", refused.reason)
+        self.assertIn("conjunct b", refused.reason)
+
     def test_mathematics_with_angle_brackets_and_ampersands_is_plain_text(self):
-        for text in ("If a<b and c>d then a-d<b-c.", "For x < y, f(x) <= f(y) & g(x) > 0.",
+        for text in ("The cyclic group <a> generated by a has the order of a.",
+                     "The ideal <p> is maximal in Z exactly when p is prime.",
+                     "Let s denote the statement <s>; the inner product <u, v> is linear in u.",
+                     "Given data: a sample x1, ..., xn, the mean is their sum over n.",
+                     "file: not a URL; neither is arXiv:1903.07012 or mersenne.org.",
+                     "For all x, sin\u2061x <= x; the Lambert \u2060W\u2060 function; A\u2062B; soft\xadly.",
+                     "If a<b and c>d then a-d<b-c.", "For x < y, f(x) <= f(y) & g(x) > 0.",
                      "The set {x : 0 < x < 1} is open.", "Each sprocket of order p&q has a hub.",
                      "The map x ↦ x² is continuous on ℝ."):
             self.assertIsNone(verify_statements.text_problem(text), text)
-        self.assertIsNotNone(verify_statements.text_problem("A sprocket is <b>finite</b>."))
+        for text in ("A sprocket is <b>finite</b>.", '<a href="x">the group</a>', "a<br/>b",
+                     "See data://x or file:///etc.", "Run javascript:alert(1).",
+                     "Spam at www.example.org today.", "a &le; b"):
+            self.assertIsNotNone(verify_statements.text_problem(text), text)
 
     def test_a_set_id_that_is_not_the_run_and_its_created_stamp_is_refused(self):
         for set_id in ("ext-t-1.s1", "anything", "ext-t-9.20261210T000000Z",

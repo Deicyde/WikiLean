@@ -28,7 +28,9 @@ What it refuses, statement by statement, naming each one in the report and exiti
 non-zero after writing the rest: a passage with no item the head rule could have given,
 a span outside the layer, a quote that is not at the span's start or not unique on the
 layer, a quote or an affix over the cap, a statement, a conjunct or a quote that carries
-the source past the quote cap, a kind, a prominence, a scope or a finder outside the
+the source past the quote cap, a statement or a conjunct that is not plain text (a URL,
+markup, a control or format character; the invisible operators of MathML text are taken
+out instead, ``statements.plain_text``), a kind, a prominence, a scope or a finder outside the
 vocabulary, a compound with no shape (or a shape with no conjuncts), conjuncts on a
 passage that is not ``formal_math``, a passage that is not ``formal_math`` and not
 ``supporting``, two passages of one source with one item, one span text or one shared
@@ -168,8 +170,24 @@ def statement(source: Mapping[str, Any], passage: Mapping[str, Any], layer: str)
             value = passage[name]
             out[name] = ([dict(row) if isinstance(row, Mapping) else row for row in value]
                          if name == "conjuncts" and isinstance(value, (list, tuple)) else value)
-    problems = statements_mod.statement_problems(out, source.get("pageid"),
-                                                 item or "(no item)", layer=layer)
+    # the free text is shown on the site as it is: the invisible operators of MathML text
+    # are taken out, and anything else that is not plain text is refused here, where the
+    # runner's export check hands it back to the worker to rewrite
+    texts = [("statement", out)]
+    if isinstance(out.get("conjuncts"), list):
+        texts += [(f"conjunct {row.get('id')}", row) for row in out["conjuncts"]
+                  if isinstance(row, dict)]
+    problems = []
+    for name, holder in texts:
+        key = "statement" if name == "statement" else "text"
+        if isinstance(holder.get(key), str):
+            holder[key] = statements_mod.plain_text(holder[key])
+            why = statements_mod.text_problem(holder[key])
+            if why:
+                problems.append(f"{item or '(no item)'}: its {name} {why}; write it as plain "
+                                "text, with no URL or markup")
+    problems += statements_mod.statement_problems(out, source.get("pageid"),
+                                                  item or "(no item)", layer=layer)
     if problems:
         raise records_mod.RecordProblem("; ".join(problems))
     return out

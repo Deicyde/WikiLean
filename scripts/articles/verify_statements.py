@@ -22,9 +22,13 @@ What it checks, in order, each refusal a stable code:
        2026-12-11T00:29:35Z), so two sets never share one in the store;
     5. ``statement_set`` — every statement by the producer's reader
        (``statements.read_set``): the keys recomputed, the vocabulary, the quote cap;
-       ``content`` — every ``statement`` and conjunct is plain text: no URL, no HTML or
-       other markup, and no control, format (bidi, zero-width), private-use or
-       line-separator character, since an accepted set is shown on the site as it is;
+       ``content`` — every ``statement`` and conjunct is plain text, since an accepted set
+       is shown on the site as it is: no URL (a scheme with ``://``, or ``www.``), no
+       real markup (a tag with attributes, a closing tag, a comment or an entity; ``<a>``
+       alone is the group it generates), and no control, format (bidi, zero-width),
+       private-use or line-separator character, but for the invisible operators of
+       Wikipedia's MathML text, which the export takes out (``statements.text_problem``,
+       the export's own rule, which the runner hands back to the worker during the cut);
     6. ``coverage`` — exactly the package's articles, each row the package's own
        (``sources.jsonl``), its family's licence among them (``sources.source_record``);
     7. ``spans`` — every span, quote and key against the package's own bytes, rendered
@@ -54,10 +58,8 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 import tempfile
-import unicodedata
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -77,30 +79,12 @@ Refusal = intake.Refusal
 Accepted = intake.Accepted
 
 
-#: Free text that is not plain text: a URL, an HTML tag, comment or entity.
-URL_RE = re.compile(r"(?i)\b(?:https?|ftp|file|javascript|data):|\bwww\.[a-z0-9-]+\.")
-HTML_TAGS = ("a|abbr|b|big|blockquote|body|br|button|center|code|div|em|embed|font|form|h[1-6]|"
-             "head|hr|html|i|iframe|img|input|li|link|math|meta|object|ol|p|pre|s|script|small|"
-             "span|strong|style|sub|sup|svg|table|td|th|tr|u|ul")
-MARKUP_RE = re.compile(r"(?i)<!--|<!\[CDATA\[|</?(?:" + HTML_TAGS + r")\b(?:\s+[a-z_:][-a-z0-9_:.]*"
-                       r"\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s>]+))*\s*/?>|&(?:[a-z][a-z0-9]{1,31}|"
-                       r"#[0-9]{1,7}|#x[0-9a-f]{1,6});")
-#: Unicode categories no statement holds: controls, format characters (the bidi overrides
-#: and isolates, zero-width spaces and joiners), private use, and line/paragraph separators.
-BAD_CATEGORIES = frozenset({"Cc", "Cf", "Co", "Cn", "Zl", "Zp"})
-
-
 def text_problem(text: str) -> str | None:
-    """Why ``text`` is not plain text a statement may be, or None."""
-    for char in text:
-        if unicodedata.category(char) in BAD_CATEGORIES:
-            return f"holds U+{ord(char):04X} ({unicodedata.name(char, 'unnamed')}), a " \
-                   f"{unicodedata.category(char)} character"
-    if URL_RE.search(text):
-        return "holds a URL"
-    if MARKUP_RE.search(text):
-        return f"holds markup ({MARKUP_RE.search(text).group(0)[:40]!r})"
-    return None
+    """Why ``text`` is not plain text a statement may be, or None: the export's own rule
+    (``statements.text_problem``), so a set the contributor's export sealed passes it."""
+    import statements as statements_mod  # noqa: PLC0415
+
+    return statements_mod.text_problem(text)
 
 
 def content_problems(st) -> list[str]:

@@ -146,8 +146,13 @@ never judged. Then, in order:
 - `statement_set` — every statement by the producer's reader (`statements.read_set`):
   keys recomputed, vocabulary, the quote cap, the family's licence;
 - `content` — every `statement` and conjunct is plain text, as the site will show it:
-  no URL, no HTML tag, comment or entity, and no control, format (bidi, zero-width),
-  private-use or line-separator character;
+  no URL (a scheme with `://`, `javascript:` or a `www.` host), no real markup (a tag
+  with attributes, a closing or self-closing tag, a comment or an entity: the cyclic
+  group `<a>` and the ideal `<p>` are mathematics), and no control, format (bidi,
+  zero-width), private-use or line-separator character, but for the invisible operators
+  of Wikipedia's MathML text (U+2060–U+2064) and the soft hyphen, which the export takes
+  out. It is the export's own rule (`statements.text_problem`), so the runner's export
+  check hands a refusal back to the worker during the cut, as it does the gate's;
 - `coverage` — exactly the package's articles, each row the package's own;
 - `spans` — every span, quote and key against the package's own bytes, rendered by the
   frozen renderer, and the restatements held to the quote cap against that layer;
