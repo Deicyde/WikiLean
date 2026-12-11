@@ -67,6 +67,13 @@ const MODE = /^[a-z][a-z0-9_-]{0,31}$/;
 // Re-checked inside the statements: the brake, read as writeBrake reads it, and the access
 // of a claim's agent (a live token, neither the agent nor its owner blocked).
 const BRAKE_OPEN = "COALESCE((SELECT value FROM site_settings WHERE key='site_write_mode'),'open')='open'";
+// An accepted receipt counts for a package only when intake judged it against that package: its
+// verdict's campaign is the package's own (run:<run id> for an extraction package). Without this
+// any accepted set, cut from another package, would close this one. `s` is the submission and
+// `p` the package.
+const FOR_PACKAGE = "json_extract(s.verdict,'$.submission.campaign')=p.campaign";
+// How many claims on one package may end gave_up before the coordinator is told to look at it.
+export const GAVE_UP_ATTENTION = 2;
 const ACCESS = "SELECT 1 FROM agent_tokens t JOIN users a ON a.id=t.agent_id JOIN users o ON o.id=t.owner_id " +
   "WHERE t.agent_id=contrib_claims.agent_id AND t.revoked_at IS NULL AND a.role='agent' AND o.role!='blocked'";
 const CLAIM_SHAPE = 'send {"request_key": <32 lowercase hex>, "run_id"?: <run id>, "mode"?: <package mode>}';
@@ -420,11 +427,14 @@ export function registerClaimRoutes(app: Hono<{ Bindings: Env }>): void {
     }
     const id = c.req.param("id");
     const now = Date.now();
-    // The receipt must be the same agent's, and the claim live; a receipt joins one claim.
+    // The receipt must be the same agent's, and the claim live; a receipt joins one claim. One
+    // intake already accepted must have been judged against this claim's package (FOR_PACKAGE);
+    // one still queued is linked, and only counts for the package once it is (see release).
     const result = await c.env.DB.prepare(
       "INSERT INTO contrib_claim_submissions (submission_id,claim_id,linked_at) " +
       "SELECT s.id,k.id,? FROM contrib_claims k JOIN pipeline_submissions s ON s.id=? AND s.agent_id=k.agent_id " +
-      "WHERE k.id=? AND k.agent_id=? AND k.state='live' AND k.lease_until>? " +
+      "JOIN contrib_packages p ON p.run_id=k.run_id " +
+      `WHERE k.id=? AND k.agent_id=? AND k.state='live' AND k.lease_until>? AND (s.state!='accepted' OR ${FOR_PACKAGE}) ` +
       "AND (SELECT COUNT(*) FROM contrib_claim_submissions WHERE claim_id=?) < ? " +
       `AND ${BRAKE_OPEN} ON CONFLICT(submission_id) DO NOTHING`,
     ).bind(now, sub, id, user.id, now, id, CLAIM_LINKS_MAX).run();
@@ -442,8 +452,13 @@ export function registerClaimRoutes(app: Hono<{ Bindings: Env }>): void {
     if (link) return refuse(c, "linked_elsewhere", "that submission is linked to another claim", 409);
     const brake = await writeBrake(c); if (brake) return brake;
     const lapse = leaseProblem(c, own, now); if (lapse) return lapse;
-    if (!await first(c, "SELECT 1 FROM pipeline_submissions WHERE id = ? AND agent_id = ?", sub, user.id)) {
-      return refuse(c, "not_found", "this agent made no submission with that id", 404);
+    const mine = await first<{ state: string; campaign: string | null }>(c,
+      "SELECT state, json_extract(verdict,'$.submission.campaign') AS campaign FROM pipeline_submissions WHERE id = ? AND agent_id = ?",
+      sub, user.id);
+    if (!mine) return refuse(c, "not_found", "this agent made no submission with that id", 404);
+    if (mine.state === "accepted" && mine.campaign !== own.pkg.campaign) {
+      return refuse(c, "wrong_package", `intake accepted that submission for campaign ${String(mine.campaign)}, ` +
+        `not this claim's package (${own.pkg.campaign})`, 409);
     }
     return refuse(c, "link_limit", `a claim takes at most ${CLAIM_LINKS_MAX} submissions`, 409);
   });
@@ -462,21 +477,26 @@ export function registerClaimRoutes(app: Hono<{ Bindings: Env }>): void {
     const id = c.req.param("id");
     const state = reason === "done" ? "completed" : "released";
     const now = Date.now();
-    // Done means at least one receipt is linked; any other reason just ends the claim. A claim
-    // this release completes with a receipt intake ACCEPTED also closes its package, in the same
-    // batch, so no later claim hands out finished work; the coordinator can re-open it.
+    // Done means at least one linked receipt that intake has not accepted for another package
+    // (one still queued counts; one accepted for another campaign never does); any other reason
+    // just ends the claim. A claim this release completes with a receipt intake ACCEPTED for its
+    // own package (FOR_PACKAGE) also closes the package, in the same batch, so no later claim
+    // hands out finished work; the coordinator can re-open it.
     const done = reason === "done" ? 1 : 0;
     const [result, closed] = await c.env.DB.batch([
       c.env.DB.prepare(
         "UPDATE contrib_claims SET state=?, ended_at=?, end_reason=?, note=? WHERE id=? AND agent_id=? AND state='live' " +
-        "AND (?=0 OR EXISTS (SELECT 1 FROM contrib_claim_submissions WHERE claim_id=contrib_claims.id)) " +
+        "AND (?=0 OR EXISTS (SELECT 1 FROM contrib_claim_submissions l JOIN pipeline_submissions s ON s.id=l.submission_id " +
+        "JOIN contrib_packages p ON p.run_id=contrib_claims.run_id " +
+        `WHERE l.claim_id=contrib_claims.id AND (s.state!='accepted' OR ${FOR_PACKAGE}))) ` +
         `AND ${BRAKE_OPEN}`,
       ).bind(state, now, reason, note, id, user.id, done),
       c.env.DB.prepare(
         "UPDATE contrib_packages SET state='done', updated_at=? WHERE ?=1 AND state='open' AND run_id=(" +
         "SELECT run_id FROM contrib_claims WHERE id=? AND agent_id=? AND state='completed' AND ended_at=?) " +
         "AND EXISTS (SELECT 1 FROM contrib_claim_submissions l JOIN pipeline_submissions s ON s.id=l.submission_id " +
-        `WHERE l.claim_id=? AND s.state='accepted') AND ${BRAKE_OPEN}`,
+        `WHERE l.claim_id=? AND s.state='accepted' AND ${FOR_PACKAGE.replace("p.campaign", "contrib_packages.campaign")}) ` +
+        `AND ${BRAKE_OPEN}`,
       ).bind(now, done, id, user.id, now, id),
     ]);
     const own = await ownClaim(c, user, id);
@@ -486,10 +506,20 @@ export function registerClaimRoutes(app: Hono<{ Bindings: Env }>): void {
       // A repeated release is answered as the first was.
       if (own.claim.state === state && own.claim.end_reason === reason) return c.json({ ok: true, claim: describeClaim(own, now) });
       if (own.claim.state !== "live") return refuse(c, "lease", `the claim has ended (${own.claim.state})`, 409);
-      return refuse(c, "no_submission", "a claim is done once an intake receipt is linked to it; link one, or release it with another reason", 409);
+      return refuse(c, "no_submission", "a claim is done once an intake receipt for its own package is linked to it; " +
+        "link one, or release it with another reason", 409);
     }
     console.log(JSON.stringify({ event: "claim-release", claim_id: id, run_id: own.claim.run_id, reason,
       package_done: closed.meta.changes > 0, agent_id: user.id, owner_id: user.ownerId }));
+    if (reason === "gave_up") {
+      // A package no claimant gets through goes back to open each time; say so once it has
+      // happened GAVE_UP_ATTENTION times, as GET /api/packages/<run>/claims also does.
+      const gaveUp = await first<{ n: number }>(c,
+        "SELECT COUNT(*) AS n FROM contrib_claims WHERE run_id = ? AND end_reason = 'gave_up'", own.claim.run_id);
+      if ((gaveUp?.n ?? 0) >= GAVE_UP_ATTENTION) {
+        console.log(JSON.stringify({ event: "package-given-up", run_id: own.claim.run_id, gave_up: gaveUp!.n }));
+      }
+    }
     return c.json({ ok: true, claim: describeClaim(own, now) });
   });
 
@@ -613,7 +643,11 @@ export function registerClaimRoutes(app: Hono<{ Bindings: Env }>): void {
       "LEFT JOIN pipeline_submissions s ON s.id=l.submission_id WHERE k.run_id=? ORDER BY l.linked_at, l.submission_id",
     ).bind(run).all<{ claim_id: string; id: string; linked_at: number; state: string | null; seal_sha256: string | null;
       body_sha256: string | null; received_at: number | null; verdict: string | null }>();
-    return c.json({ ok: true, package: describePackage(pkg), claims: claims.map(k => ({
+    // gave_up counts the claims released that way; attention is set once there are
+    // GAVE_UP_ATTENTION of them, a package the coordinator should look at (docs/AGENT-CONTRIBUTIONS.md).
+    const gaveUp = claims.filter(k => k.end_reason === "gave_up").length;
+    return c.json({ ok: true, package: describePackage(pkg), gave_up: gaveUp, attention: gaveUp >= GAVE_UP_ATTENTION,
+      claims: claims.map(k => ({
       id: k.id, agent_id: k.agent_id, owner_id: k.owner_id, state: stateNow(k, now), claimed_at: k.claimed_at,
       renewed_at: k.renewed_at, lease_until: k.lease_until, ended_at: k.ended_at, end_reason: k.end_reason, note: k.note,
       submissions: links.filter(l => l.claim_id === k.id).map(l => ({
