@@ -35,12 +35,21 @@ Its safety is the locate unit's, and reuses its code (``locate.py``):
   claim; a progress record that a round resumes from after an interruption, and a live
   claim found with no progress is carried on with, its paid run included.
 * **A paid run is resumed, never paid twice**: a cut the gate passed is not run again,
-  and a cut it refused is retried on the next round. A claim whose run has started is
-  never given up by the unit, with one bound: ``GIVE_UP_AFTER`` runs whose gate still
-  refused some article (each one a first call and a retry; counted as ``unfinished``,
-  apart from the run's other failures, which never give a paid claim up) release the
-  claim as ``gave_up``, so a cut no model gets through cannot spend for ever; anything
-  before the run is released after ``GIVE_UP_AFTER`` definite failures in a row.
+  and a cut it refused is retried on the next round. "Paid" means what the run's own
+  envelopes under ``root/usage/`` say was spent (``spent``), never that a run started:
+  a run that stopped before any call cost anything (a Claude Code that is not logged in,
+  a network that blocks the API) releases the claim at once as ``other``, says so, and
+  holds extraction for ``UNSPENT_HOLD`` so the next round does not claim another package
+  only to fail the same way. A claim with spend on it is kept, but never retried for
+  ever: ``GIVE_UP_AFTER`` failures of one step in a row with the same exit, or runs whose
+  gate still refused some article (``unfinished``; each one a first call and a retry),
+  or ``MAX_FAILED_ROUNDS`` failing rounds in all, release it as ``gave_up``.
+* **A usage limit stops the loop**: when Claude says the plan's usage limit is reached
+  inside the cut, the claim is kept (the cut resumes where it stopped) and the loop stops
+  with the time to run again, as it does for a link round.
+* **Plain output**: a round says what it claimed, each article as the gate judges its
+  cut, the seal, the submission and what the calls cost; every step's own output goes
+  to the round's log file (``logs/`` in the claim's directory), named once.
 * **Spend is reported**: after the run, the round sums what the run's model calls cost
   (their own envelopes under ``root/usage/``), the API price and the tokens, and says it.
 """
@@ -52,7 +61,7 @@ import os
 import re
 import shutil
 import subprocess
-import sys
+import threading
 import time
 from pathlib import Path
 
@@ -87,6 +96,18 @@ SDK_CHECK = "import claude_agent_sdk"
 SET_DIR = "set"
 SUBMISSIONS_DIR = "submissions"
 CLAIM_KEYS = ("claim-preview", "claim")
+# Where a claim's rounds keep the steps' own output, one file a round.
+LOGS_DIR = "logs"
+# How long extraction waits after a cut that failed with nothing spent: the round released
+# the claim, and claiming the next package straight away would fail the same way.
+UNSPENT_HOLD = 3600.0
+# A claim with spend on it is given up after this many failing rounds, however they failed.
+MAX_FAILED_ROUNDS = 2 * GIVE_UP_AFTER
+# Each step as a person reads it, when it fails.
+PLAIN = {"claim-preview": "looking for a package", "claim": "claiming the package",
+         "renew": "renewing the claim", "run-preview": "preparing the articles",
+         "run": "the cut", "seal": "sealing the set", "results-preview": "checking the set",
+         "results": "sending the set", "release": "releasing the claim"}
 
 
 # What extraction is, said once to a contributor whose config predates this unit.
@@ -369,6 +390,82 @@ def say_once(log, line: str) -> None:
 _SAID: set[str] = set()
 
 
+def spent(total: dict | None) -> bool:
+    """Whether the run's envelopes record anything spent: a price or a token."""
+    total = total or {}
+    return bool(total.get("usd")) or any(total.get(key) for key in (
+        "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens"))
+
+
+def usage_limit_in(workdir: Path, since: float, said: str = "") -> str | None:
+    """When the run's calls since ``since`` say the plan's usage limit is reached: when it
+    resets, in Claude's words ("" for none); None when none says so."""
+    from .model import usage_limit
+
+    texts = [said]
+    for path in sorted((Path(workdir) / "root" / "usage").glob("*.json")):
+        try:
+            if path.stat().st_mtime < since - 1:
+                continue
+        except OSError:
+            continue
+        record = _read(path) or {}
+        if record.get("dry_run") or not record.get("is_error"):
+            continue
+        call = record.get("agent_call") if isinstance(record.get("agent_call"), dict) else {}
+        texts.append(f"{record.get('result') or ''}\n{call.get('why') or ''}")
+    for text in texts:
+        limit = usage_limit(text)
+        if limit is not None:
+            return limit
+    return None
+
+
+def package_titles(workdir: Path, run_id: str) -> dict[str, str]:
+    """``{source id: title}`` of the claimed package's articles, from its sources.jsonl."""
+    titles: dict[str, str] = {}
+    path = Path(workdir) / "packages" / run_id / "sources.jsonl"
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return titles
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and isinstance(row.get("source_id"), str):
+            titles[row["source_id"]] = str(row.get("title") or row["source_id"])
+    return titles
+
+
+def cut_results(workdir: Path, since: float = 0.0) -> dict[str, dict]:
+    """``{task id: its attempts record}`` the runner wrote at or after ``since``."""
+    found: dict[str, dict] = {}
+    for path in sorted((Path(workdir) / "root" / "attempts").glob("*.json")):
+        try:
+            if path.stat().st_mtime < since - 1:
+                continue
+        except OSError:
+            continue
+        record = _read(path)
+        if record and isinstance(record.get("task_id"), str):
+            found[record["task_id"]] = record
+    return found
+
+
+def describe_cut(record: dict, titles: dict[str, str]) -> str:
+    """One article's cut, as the gate judged it."""
+    task = str(record.get("task_id") or "")
+    source = task[len("inv-"):] if task.startswith("inv-") else task
+    title = titles.get(source, source)
+    tries = len(record.get("attempts") or [])
+    if (record.get("gate") or {}).get("ok"):
+        return f"{title}: the gate passed its cut" + (" on the retry" if tries > 1 else "")
+    return (f"{title}: the gate refused its cut ({tries} attempt(s)); the next round "
+            "tries this article again")
+
+
 def open_package(site) -> dict | None:
     """The first free extraction package the site lists, or None (any error is None)."""
     try:
@@ -440,36 +537,71 @@ def _run_extract(config: Config, checkout: str, top: Path, *, log=print):
                                     keep_anthropic_env=config.locate_keep_anthropic_env,
                                     python=python_of(config))
     current: Path | None = None
-
+    started_at = time.time()
     said: dict[str, str] = {}
+    logfile: dict[str, Path] = {}
+
+    def log_path() -> Path | None:
+        """This round's log file, in the claim's directory, named to the person once."""
+        if current is None:
+            return None
+        if "path" not in logfile:
+            stamp = _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            logfile["path"] = current / LOGS_DIR / f"round-{stamp}.log"
+            logfile["path"].parent.mkdir(parents=True, exist_ok=True)
+        return logfile["path"]
 
     def run(step: Step) -> int:
-        log(f"  {step.name}")
+        """Run one step; its own output goes to the round's log file, not to the person."""
         journal.write("extract-step", step=step.key, argv=step.argv)
-        if step.key not in CLAIM_KEYS:
-            return subprocess.run(step.argv, env=environment, cwd=checkout).returncode
-        # A claim step is short, and what it says is how the site's daily cap is told
-        # from any other "try again later": kept, and passed on as it was printed.
-        done = subprocess.run(step.argv, env=environment, cwd=checkout, capture_output=True,
-                              text=True)
-        out, err = (text if isinstance(text, str) else "" for text in (done.stdout, done.stderr))
-        sys.stdout.write(out)
-        sys.stderr.write(err)
-        said[step.key] = f"{out}\n{err}"
-        return done.returncode
+        path = log_path()
+        handle = open(path, "a", encoding="utf-8") if path else None
+        try:
+            if handle:
+                handle.write(f"\n$ {step.name}\n$ {' '.join(step.argv)}\n")
+                handle.flush()
+            started = time.time()
+            watcher = _CutWatcher(current, log, started) if step.key == "run" and current else None
+            if watcher:
+                watcher.start()
+            try:
+                done = subprocess.run(step.argv, env=environment, cwd=checkout,
+                                      capture_output=True, text=True)
+            finally:
+                if watcher:
+                    watcher.stop()
+            out, err = (text if isinstance(text, str) else "" for text in (done.stdout, done.stderr))
+            if handle:
+                handle.write(out + err + f"[exit {done.returncode}]\n")
+            said[step.key] = f"{out}\n{err}"
+            return done.returncode
+        finally:
+            if handle:
+                handle.close()
+
+    def last_words(key: str) -> str:
+        """The last line a step said that a person can read: its reason, usually."""
+        lines = [line.strip() for line in said.get(key, "").splitlines()
+                 if line.strip() and not line.lstrip().startswith("#")]
+        return lines[-1][:240] if lines else ""
 
     def report_spend(progress: dict | None) -> dict | None:
         if current is None:
             return None
         total = spend(current)
         if total["calls"]:
-            log(f"  spent    : {describe_spend(total)}")
             journal.write("extract-spend", claim=(progress or {}).get("claim_id"), **total)
         return total
+
+    def where() -> str:
+        path = logfile.get("path")
+        return f" (the round's log: {path})" if path else ""
 
     def failed(step: Step, code: int, claim: dict | None, progress: dict | None = None):
         journal.write("round", ok=False, unit="extract", stage=step.key, exit=code,
                       claim=(claim or {}).get("claim_id"))
+        plain = PLAIN.get(step.key, step.name)
+        words = last_words(step.key)
         if not claim:
             if code == RP_RETRY and step.key in CLAIM_KEYS and daily_cap(said.get(step.key, "")):
                 until = next_utc_midnight()
@@ -480,56 +612,102 @@ def _run_extract(config: Config, checkout: str, top: Path, *, log=print):
                                details={"cap": "claims", "until": until})
             if code == RP_RETRY:
                 return Outcome(EX_WAIT, unit="extract", wait=RETRY_WAIT,
-                               summary=f"{step.name}: the site said try again later")
-            return Outcome(EX_FAILED, unit="extract", summary=f"{step.name} exited {code}")
+                               summary=f"{plain}: the site said try again later")
+            return Outcome(EX_FAILED, unit="extract",
+                           summary=f"{plain} failed" + (f": {words}" if words else "") + where())
+        if step.key == "run" and current is not None:
+            limit = usage_limit_in(current, started_at, said.get(step.key, ""))
+            if limit is not None:
+                # The plan's limit, not the cut's: kept, and resumed once it resets.
+                journal.write("round", ok=False, unit="extract", stage="run", usage_limit=limit,
+                              claim=claim["claim_id"])
+                resume = "once it resets" + (f", at {limit}" if limit else "")
+                return Outcome(EX_WAIT, unit="extract", wait=RETRY_WAIT,
+                               summary=f"Claude says your plan's usage limit is reached; claim "
+                                       f"{claim['claim_id']} is kept, and the cut carries on "
+                                       "where it stopped",
+                               details={"stop": "Claude says your plan's usage limit is reached",
+                                        "resume": resume})
         if code == RP_RETRY:
             ends = deadline(live_claim(current) or claim) if current else deadline(claim)
             left = None if ends is None else ends - time.time()
             if left is None or left > 0:
                 wait = RETRY_WAIT if left is None else max(1.0, min(RETRY_WAIT, left))
                 return Outcome(EX_WAIT, unit="extract", wait=wait,
-                               summary=f"{step.name}: try again later (the site, the network or "
+                               summary=f"{plain}: try again later (the site, the network or "
                                        f"intake); claim {claim['claim_id']} is still held")
             log(f"  claim {claim['claim_id']}'s lease or its seven days ran out while waiting")
         if progress is not None and code == RP_NOT_RUN and step.key == "run":
             # nothing was paid for in this directory, so the run is not started after all
             progress.pop("started", None)
             progress["done"] = [key for key in progress.get("done", []) if key != "run-preview"]
-        paid = progress is not None and ("run" in progress.get("done", [])
-                                         or progress.get("started") == "run")
+        total = spend(current) if current is not None else {}
+        if step.key == "run" and code != RP_NOT_RUN and not spent(total):
+            # The cut stopped before any call cost anything: nothing is kept by holding the
+            # claim, so it goes back at once, and extraction waits before claiming another.
+            released = run(Step("release-other", "release the claim",
+                                [*_package(config, str(current)), "--stage", "release",
+                                 "--reason", "other", "--note",
+                                 f"wikilean CLI: the cut stopped (exit {code}) before any model "
+                                 "call cost anything", "--execute"]))
+            journal.write("round", ok=False, unit="extract", stage="release-unspent",
+                          exit=released, claim=claim["claim_id"], run_exit=code)
+            if progress is not None:
+                progress.update(done=[], failures={}, unspent=True)
+                progress.pop("started", None)
+                save_progress(top, progress)
+            until = time.time() + UNSPENT_HOLD
+            return Outcome(EX_FAILED, unit="extract",
+                           summary="the cut stopped before any model call cost anything"
+                                   + (f" ({words})" if words else f" (exit {code})")
+                                   + f"; nothing was spent, so claim {claim['claim_id']} was "
+                                   + ("given back for someone else to take"
+                                      if released == 0 else
+                                      f"to be given back, and that failed too (exit {released})")
+                                   + ". Extraction waits until " + resume_time(until)
+                                   + "; `wikilean doctor` checks that Claude Code works" + where(),
+                           details={"cap": "unspent", "until": until})
         # A run the gate refused (it ran, and some article's cut did not pass) is counted
-        # apart from the run's other failures: only those give a paid claim up.
+        # apart from the steps' other failures, which count only when they repeat.
         unfinished = code == RP_UNFINISHED and step.key == "run"
         counter = UNFINISHED_KEY if unfinished else step.key
         failures = progress.setdefault("failures", {}) if progress is not None else {}
+        signature = f"{counter}:{code}"
+        if not unfinished and progress is not None and progress.get("last_failure") != signature:
+            failures[counter] = 0
         failures[counter] = count = failures.get(counter, 0) + 1
+        rounds = 1
         if progress is not None:
+            progress["last_failure"] = signature
+            progress["failed_rounds"] = rounds = int(progress.get("failed_rounds") or 0) + 1
             save_progress(top, progress)
-        if unfinished and count < GIVE_UP_AFTER:
+        paid = spent(total)
+        cost = f"; {describe_spend(total)} so far" if paid else ""
+        if count < GIVE_UP_AFTER and not (paid and rounds >= MAX_FAILED_ROUNDS):
+            if unfinished:
+                return Outcome(EX_FAILED, unit="extract",
+                               summary=f"the gate refused the cut of some article(s) ({count} of "
+                                       f"{GIVE_UP_AFTER} runs); claim {claim['claim_id']} is "
+                                       "still held, and the next round runs only those again"
+                                       + cost)
             return Outcome(EX_FAILED, unit="extract",
-                           summary=f"the gate refused the cut of some article(s) ({count} of "
-                                   f"{GIVE_UP_AFTER} runs); claim {claim['claim_id']} is still "
-                                   "held, and the next round runs only those again")
-        if paid and not unfinished:
-            return Outcome(EX_FAILED, unit="extract",
-                           summary=f"{step.name} exited {code} ({count} in a row); the cut of "
-                                   f"claim {claim['claim_id']} is paid for, so the claim is still "
-                                   "held and never given up by this unit: read the step's message, "
-                                   f"and the next round starts again here ({current})")
-        if count < GIVE_UP_AFTER:
-            return Outcome(EX_FAILED, unit="extract",
-                           summary=f"{step.name} exited {code} ({count} of {GIVE_UP_AFTER}); claim "
-                                   f"{claim['claim_id']} is still held, and the next round starts "
-                                   "again here")
+                           summary=f"{plain} failed" + (f" ({words})" if words else
+                                                        f" (exit {code})")
+                                   + f", {count} of {GIVE_UP_AFTER} times the same way; claim "
+                                   f"{claim['claim_id']} is still held, and the next round "
+                                   "tries again from there" + cost + where())
         released = run(give_up_step(config, str(current), step, count, unfinished=unfinished))
         journal.write("round", ok=False, unit="extract", stage="give-up", exit=released,
                       claim=claim["claim_id"], failed=counter, failures=count)
         why = (f"the gate refused the cut of some article(s) in {count} runs" if unfinished
-               else f"{step.name} failed {count} rounds in a row")
+               else f"{plain} failed {count} rounds in a row" if count >= GIVE_UP_AFTER
+               else f"{rounds} rounds failed")
         return Outcome(EX_FAILED, unit="extract",
                        summary=f"{why}, so claim {claim['claim_id']} was "
-                               + ("released as gave_up" if released == 0
-                                  else f"to be released, and that failed too (exit {released})"))
+                               + ("released as gave_up, for someone else to cut"
+                                  if released == 0
+                                  else f"to be released, and that failed too (exit {released})")
+                               + cost + where())
 
     problem = interpreter_problem(checkout, python_of(config))
     if problem:
@@ -550,8 +728,8 @@ def _run_extract(config: Config, checkout: str, top: Path, *, log=print):
             if commit is None:
                 return Outcome(EX_FAILED, unit="extract",
                                summary=f"{checkout} has no commit to record as the set's producer")
-            log(f"  found claim {claim['claim_id']} on {claim['run_id']} live in {current} with "
-                "no progress recorded; carrying on with it")
+            log(f"  found claim {claim['claim_id']} on {claim['run_id']} with no progress "
+                "recorded; carrying on with it")
             progress = adopted_progress(current, claim, commit)
             save_progress(top, progress)
     resumed = False
@@ -561,6 +739,7 @@ def _run_extract(config: Config, checkout: str, top: Path, *, log=print):
         if live_claim(current) is None:
             log(f"  claim {claim['claim_id']} has ended; claiming another package")
             progress, claim = None, None
+            logfile.clear()
         elif code != 0:
             return failed(renew, code, claim, progress)
         else:
@@ -568,8 +747,9 @@ def _run_extract(config: Config, checkout: str, top: Path, *, log=print):
             claim = live_claim(current)
             if progress.get("failures", {}).pop("renew", None) is not None:
                 save_progress(top, progress)
-            log(f"  resuming claim {claim['claim_id']} on {claim['run_id']} after "
-                f"{progress['done'][-1]}")
+            last = progress["done"][-1] if progress.get("done") else "claim"
+            log(f"  carrying on with {claim['run_id']} (claim {claim['claim_id']}), after "
+                f"{PLAIN.get(last, last)}; the round's log: {log_path()}")
     if not resumed:
         problem = checkout_problem(checkout, log=log)
         if problem:
@@ -590,6 +770,7 @@ def _run_extract(config: Config, checkout: str, top: Path, *, log=print):
         claim = live_claim(current)
         if claim is None:
             journal.write("round", ok=True, unit="extract", result="no package free")
+            shutil.rmtree(current / LOGS_DIR, ignore_errors=True)
             return Outcome(EX_NOTHING, unit="extract", summary="no extraction package is free to claim")
         commit = head_commit(checkout)
         if commit is None:
@@ -598,14 +779,22 @@ def _run_extract(config: Config, checkout: str, top: Path, *, log=print):
         progress.update(claim_id=claim["claim_id"], run_id=claim["run_id"],
                         seal=seal_values(claim, commit), done=list(CLAIM_KEYS), failures={})
         save_progress(top, progress)
+        titles = package_titles(current, claim["run_id"])
+        log(f"  claimed {claim['run_id']}"
+            + (f": {len(titles)} article(s) ({', '.join(titles.values())})" if titles else "")
+            + f"; the round's log: {log_path()}")
 
+    titles = package_titles(current, claim["run_id"])
     for step in steps(config, str(current), progress["seal"]):
         if step.key in progress["done"]:
             continue
         if step.key == "run":
             if progress.get("started") == "run":
-                log("  the cut was started by an earlier round: resuming it (articles the gate "
+                log("  the cut was started by an earlier round: carrying on (articles the gate "
                     "passed are not paid for again)")
+            else:
+                log(f"  cutting {len(titles) or 'the'} article(s) with your Claude, one at a "
+                    "time; the gate checks each cut (usually under half an hour)")
             progress["started"] = "run"
             save_progress(top, progress)
         code = run(step)
@@ -616,14 +805,80 @@ def _run_extract(config: Config, checkout: str, top: Path, *, log=print):
             return failed(step, code, claim, progress)
         progress["done"].append(step.key)
         progress.pop("started", None)
+        progress.pop("last_failure", None)
         progress.get("failures", {}).pop(step.key, None)
         if step.key == "run":
             progress.get("failures", {}).pop(UNFINISHED_KEY, None)
+            results = cut_results(current)
+            passed = sum(1 for record in results.values() if (record.get("gate") or {}).get("ok"))
+            log(f"  the gate passed the cut of {passed} of {len(titles) or len(results)} "
+                "article(s)")
+        elif step.key == "seal":
+            log(f"  sealed {count_statements(current / SET_DIR)} statement(s) into a set, checked "
+                "here as intake checks it")
+        elif step.key == "results":
+            log("  sent the set to WikiLean, where intake checks it again")
+        elif step.key == "release":
+            log("  intake accepted it, and the claim is released as done")
         save_progress(top, progress)
     total = progress.get("spend") or report_spend(progress) or {}
+    if total.get("calls"):
+        log(f"  cost: {describe_spend(total)}")
     journal.write("round", ok=True, unit="extract", sent=True, result="released",
                   claim=claim["claim_id"], set_id=progress["seal"]["set_id"], spend=total)
     return Outcome(EX_OK, unit="extract", wrote=True,
                    summary=f"statement set {progress['seal']['set_id']} was accepted and the claim "
                            "released" + (f"; {describe_spend(total)}" if total.get("calls") else ""),
                    details={"spend": total})
+
+
+def count_statements(set_dir: Path) -> int:
+    """How many statements a sealed set holds: one line each in statements/*.jsonl."""
+    total = 0
+    for path in sorted(Path(set_dir).glob("statements/*.jsonl")):
+        try:
+            total += sum(1 for line in path.read_text(encoding="utf-8").splitlines() if line.strip())
+        except OSError:
+            continue
+    return total
+
+
+class _CutWatcher:
+    """Says each article's cut as the gate judges it, while the run step runs.
+
+    The runner writes ``root/attempts/<task>.json`` when a task is done; this polls for new
+    ones every few seconds, and once more when the run ends, so every article is said once.
+    """
+
+    POLL = 3.0
+
+    def __init__(self, workdir: Path, log, since: float):
+        self.workdir, self.log, self.since = Path(workdir), log, since
+        self.seen: set[str] = set()
+        self.done = threading.Event()
+        self.thread = threading.Thread(target=self._loop, daemon=True)
+        self.titles: dict[str, str] = {}
+        self.lock = threading.Lock()
+
+    def start(self) -> None:
+        self.thread.start()
+
+    def stop(self) -> None:
+        self.done.set()
+        self.thread.join(timeout=10)
+        self._say()
+
+    def _loop(self) -> None:
+        while not self.done.wait(self.POLL):
+            self._say()
+
+    def _say(self) -> None:
+        with self.lock:
+            if not self.titles:
+                claim = live_claim(self.workdir) or {}
+                if claim.get("run_id"):
+                    self.titles = package_titles(self.workdir, claim["run_id"])
+            for task, record in sorted(cut_results(self.workdir, self.since).items()):
+                if task not in self.seen:
+                    self.seen.add(task)
+                    self.log(f"    {describe_cut(record, self.titles)}")

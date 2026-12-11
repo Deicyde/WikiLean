@@ -288,6 +288,21 @@ class RoundTest(unittest.TestCase):
         entry = journal.read(1, event="round")[0]
         self.assertEqual((entry["stage"], entry["status"]), ("validate", 500))
 
+    def test_a_usage_limit_in_a_link_round_stops_the_loop_saying_when_to_run_again(self):
+        """L10: the round maps Claude's usage limit to a stop, and the loop stops on it."""
+        fakes.set_control(self.directory, raw=True, reply=json.dumps(
+            {"type": "result", "subtype": "success", "is_error": True,
+             "result": "You've hit your limit · resets 3pm (Europe/London)"}))
+        printed: list[str] = []
+        slept: list[float] = []
+        code = run_loop(self.site, self.config, Options(verbose=False), log=printed.append,
+                        sleep=slept.append, rounds=3)
+        self.assertEqual(code, EX_WAIT)
+        self.assertEqual(slept, [])
+        self.assertEqual(self.site_server.writes, [])
+        self.assertIn("stopped: Claude says your plan's usage limit is reached. Run `wikilean "
+                      "work --loop` again once it resets, at 3pm (Europe/London).", printed[-1])
+
     def test_an_oracle_failure_does_not_kill_the_loop(self):
         self._ask_about_a_missed_declaration("Fixture.known")
         self.site_server.decl_answer = (500, {"ok": False, "error": "boom"}, {})

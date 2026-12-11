@@ -407,13 +407,30 @@ article's own files and nothing else, and a Write that reaches one directory und
 it, no shell. One round at a time (`<locate_workdir>/extract/.lock`), a directory per
 claim (`<locate_workdir>/extract/claims/<UTC time>/`), progress in
 `<locate_workdir>/extract/wikilean-extract.json`, resumption after an interruption
-(articles the gate passed are not paid for again), and a claim whose cut has started
-is never given up by the unit, with one bound: three runs whose gate still refused some
-article's cut (each a first call and a retry with the gate's list; counted apart from
-the run's other failures, which never give a paid claim up) release the claim as
-`gave_up`, so an article no model gets through cannot spend for ever. Three failures in
-a row of a step before the cut release the claim as `gave_up` too. A package given up
-twice is flagged for the coordinator (docs/AGENT-CONTRIBUTIONS.md).
+(articles the gate passed are not paid for again).
+
+What a failure does depends on what was spent, which the unit reads from the cut's own
+records of its model calls (`root/usage/` in the claim's directory), never from the
+fact that the cut started:
+
+- **Nothing spent** (Claude Code not logged in, a network that blocks the API, a cut
+  that stopped before its first call): the claim is given back at once (released as
+  `other`), the round says so, and extraction waits an hour before claiming another
+  package; review and tag rounds go on meanwhile (`--only extract` stops instead).
+- **Something spent**: the claim is kept and the next round carries on where the cut
+  stopped, but not for ever. Three failures of one step in a row with the same exit,
+  three runs whose gate still refused some article's cut (each a first call and a retry
+  with the gate's list), or six failing rounds in all release the claim as `gave_up`,
+  for someone else to cut, and the round says what the calls cost so far.
+- **Claude's usage limit** met during the cut: the claim is kept, nothing is counted,
+  and the loop stops with the time Claude gave to run again, as it does for a link
+  round.
+- **Try again later** (the network, the site, intake still deciding) never counts.
+
+A package given up twice is flagged for the coordinator (docs/AGENT-CONTRIBUTIONS.md).
+A round prints a few plain lines (what it claimed, each article as the gate judges its
+cut, the seal, the submission and the cost); each step's own output goes to the round's
+log, `logs/round-<UTC time>.log` in the claim's directory, which the round names.
 
 ## The locate unit
 

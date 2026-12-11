@@ -25,8 +25,15 @@ class FakeExtractPackage(FakeRunPackage):
     """run_package.py --claims --mode extract, as the extract unit drives it.
 
     The locate fake's answers, its renewals and its claim record, with the run leaving
-    the envelopes of its model calls under ``root/usage/`` as the pipeline's runner does.
+    the envelopes of its model calls under ``root/usage/`` and each article's record under
+    ``root/attempts/`` as the pipeline's runner does. ``spend=False`` is a run whose calls
+    cost nothing (a Claude Code that is not logged in); ``limit`` is what a call that met
+    the plan's usage limit said.
     """
+
+    def __init__(self, *, spend: bool = True, limit: str | None = None, **kwargs):
+        super().__init__(**kwargs)
+        self.spend, self.limit = spend, limit
 
     def __call__(self, argv, env=None, cwd=None, capture_output=False, text=False, timeout=None):
         if not hasattr(self, "argvs"):
@@ -45,11 +52,29 @@ class FakeExtractPackage(FakeRunPackage):
                 and "--execute" in argv:
             usage = self.workdir / "root" / "usage"
             usage.mkdir(parents=True, exist_ok=True)
-            (usage / f"inv-a.worker.attempt1.{len(self.calls)}.json").write_text(json.dumps(
-                {"total_cost_usd": 0.42, "duration_ms": 61000,
-                 "usage": {"input_tokens": 1200, "output_tokens": 800,
-                           "cache_read_input_tokens": 30000,
-                           "cache_creation_input_tokens": 4000}}), encoding="utf-8")
+            envelope = usage / f"inv-a.worker.attempt1.{len(self.calls)}.json"
+            if self.limit is not None:
+                envelope.write_text(json.dumps(
+                    {"type": "result", "subtype": "success", "is_error": True,
+                     "result": self.limit, "total_cost_usd": 0,
+                     "usage": {"input_tokens": 0, "output_tokens": 0}}), encoding="utf-8")
+            elif self.spend:
+                envelope.write_text(json.dumps(
+                    {"total_cost_usd": 0.42, "duration_ms": 61000,
+                     "usage": {"input_tokens": 1200, "output_tokens": 800,
+                               "cache_read_input_tokens": 30000,
+                               "cache_creation_input_tokens": 4000}}), encoding="utf-8")
+            else:
+                envelope.write_text(json.dumps(
+                    {"total_cost_usd": None, "is_error": True,
+                     "agent_call": {"elapsed_s": 0.4, "why": "ProcessError: not logged in"}}),
+                    encoding="utf-8")
+            attempts = self.workdir / "root" / "attempts"
+            attempts.mkdir(parents=True, exist_ok=True)
+            ok = answer.returncode == 0
+            (attempts / "inv-enwiki-1-2.json").write_text(json.dumps(
+                {"task_id": "inv-enwiki-1-2", "attempts": [{}, {}] if not ok else [{}],
+                 "gate": {"ok": ok}}), encoding="utf-8")
         return answer
 
 
@@ -180,12 +205,14 @@ class ExtractRoundTest(ExtractCase):
         fake = FakeExtractPackage(free=False)
         self.assertEqual(self.round(fake).code, EX_NOTHING)
 
-    def test_a_cut_that_fails_is_held_resumed_and_never_given_up(self):
-        for number in range(1, 5):
+    def test_a_paid_cut_that_fails_is_held_and_resumed(self):
+        for number in range(1, 3):
             fake = FakeExtractPackage(fail="run")
             outcome = self.round(fake)
             self.assertEqual(outcome.code, EX_FAILED)
-            self.assertIn("never given up", outcome.summary)
+            self.assertIn(f"{number} of 3 times the same way", outcome.summary)
+            self.assertIn("still held", outcome.summary)
+            self.assertIn("at API prices so far", outcome.summary)
             self.assertNotIn("give-up", fake.calls)
             self.assertEqual(self.progress()["started"], "run")
         fake = FakeExtractPackage()
@@ -206,19 +233,112 @@ class ExtractRoundTest(ExtractCase):
         self.assertIn("give-up", fake.calls)
         self.assertIn("released as gave_up", outcome.summary)
 
+    def test_a_paid_cut_failing_the_same_way_is_given_up_after_three_rounds(self):
+        """N2: a claim with spend on it is kept, but not retried for ever."""
+        for number in range(1, 3):
+            outcome = self.round(FakeExtractPackage(fail={"run": 3}))
+            self.assertIn(f"{number} of 3 times the same way", outcome.summary)
+        fake = FakeExtractPackage(fail={"run": 3})
+        outcome = self.round(fake)
+        self.assertIn("give-up", fake.calls)
+        self.assertIn("the cut failed 3 rounds in a row, so claim", outcome.summary)
+        self.assertIn("released as gave_up, for someone else to cut", outcome.summary)
+        self.assertIn("the round's log:", outcome.summary)
+
+    def test_a_paid_cut_failing_in_different_ways_is_given_up_after_six_rounds(self):
+        for number, code in enumerate((3, 1, 3, 1, 3), start=1):
+            fake = FakeExtractPackage(fail={"run": code})
+            outcome = self.round(fake)
+            self.assertIn("1 of 3 times the same way", outcome.summary, number)
+            self.assertNotIn("give-up", fake.calls)
+        fake = FakeExtractPackage(fail={"run": 1})
+        outcome = self.round(fake)
+        self.assertIn("give-up", fake.calls)
+        self.assertIn("6 rounds failed, so claim", outcome.summary)
+
+    def test_a_cut_that_fails_before_spending_anything_gives_the_claim_back(self):
+        """N2: nothing spent, nothing kept: the claim is released as other, at once."""
+        fake = FakeExtractPackage(fail={"run": 3}, spend=False)
+        outcome = self.round(fake)
+        self.assertEqual(outcome.code, EX_FAILED)
+        self.assertIn("the cut stopped before any model call cost anything", outcome.summary)
+        self.assertIn("nothing was spent, so claim", outcome.summary)
+        self.assertIn("given back for someone else to take", outcome.summary)
+        self.assertNotIn("paid", outcome.summary)
+        release = fake.argvs[-1]
+        self.assertEqual(release[release.index("--stage") + 1], "release")
+        self.assertEqual(release[release.index("--reason") + 1], "other")
+        self.assertEqual(outcome.details["cap"], "unspent")
+        self.assertGreater(outcome.details["until"], time.time() + 3000)
+        self.assertNotIn("started", self.progress())
+        # the next round claims afresh: the old claim was given back
+        fake = FakeExtractPackage()
+        self.assertEqual(self.round(fake).code, EX_OK)
+        self.assertIn("claim", fake.calls)
+
+    def test_an_unspent_failure_holds_extraction_and_link_work_goes_on(self):
+        until = time.time() + 3600
+        unspent = work.Outcome(EX_FAILED, unit="extract", summary="the cut stopped before any "
+                               "model call cost anything", details={"cap": "unspent", "until": until})
+        printed: list[str] = []
+        with mock.patch.object(extract, "run_extract", return_value=unspent), \
+                mock.patch.object(extract, "open_package", return_value={"run_id": "ext-1"}), \
+                mock.patch.object(extract, "preconditions", return_value=[]):
+            self.assertIsNone(work._try_extract(None, self.config, Options(), log=printed.append))
+        self.assertIn("until then, rounds do review and tag work", printed[-1])
+        self.assertGreaterEqual(work.state.held_until("extract"), until - 1)
+
+    def test_a_usage_limit_inside_the_cut_keeps_the_claim_and_stops_the_loop(self):
+        """S-c: Claude's usage limit met during the cut is a stop with when to resume, not a
+        failure of the cut: the claim is kept, nothing is counted, and the loop ends."""
+        epoch = int(time.time()) + 7200
+        fake = FakeExtractPackage(fail={"run": extract.RP_UNFINISHED},
+                                  limit=f"Claude AI usage limit reached|{epoch}")
+        printed: list[str] = []
+        with mock.patch.object(extract.subprocess, "run", side_effect=fake), \
+                mock.patch.object(locate.subprocess, "run", side_effect=fake):
+            code = work.run_loop(None, self.config, Options(unit="extract", verbose=False),
+                                 log=printed.append, sleep=lambda _s: None, rounds=3)
+        self.assertEqual(code, EX_WAIT)
+        self.assertNotIn("give-up", fake.calls)
+        self.assertNotIn("release", [argv[argv.index("--stage") + 1] for argv in fake.argvs
+                                     if "--stage" in argv])
+        self.assertIn("stopped: Claude says your plan's usage limit is reached", printed[-1])
+        self.assertIn(time.strftime("%H:%M on %a %d %b", time.localtime(epoch)), printed[-1])
+        self.assertEqual(self.progress().get("failures"), {})
+        self.assertEqual(self.progress()["started"], "run")
+
+    def test_a_round_says_plain_lines_and_keeps_the_steps_output_in_its_log(self):
+        """S-d: claimed what, each article, the gate, sealed, sent, the cost; no raw log."""
+        printed: list[str] = []
+        fake = FakeExtractPackage()
+        with mock.patch.object(extract.subprocess, "run", side_effect=fake), \
+                mock.patch.object(locate.subprocess, "run", side_effect=fake):
+            outcome = extract.run_extract(self.config, Options(), log=printed.append)
+        self.assertEqual(outcome.code, EX_OK, outcome.summary)
+        text = "\n".join(printed)
+        for line in ("claimed ", "the round's log: ", "cutting ", "the gate passed its cut",
+                     "the gate passed the cut of 1 of", "sealed ", "sent the set to WikiLean",
+                     "intake accepted it", "cost: 1 model call(s)"):
+            self.assertIn(line, text)
+        for raw in ("DRY RUN", "--execute", "gate exit", "0 of 0", "#"):
+            self.assertNotIn(raw, text)
+        logs = list((fake.workdir / extract.LOGS_DIR).glob("round-*.log"))
+        self.assertEqual(len(logs), 1)
+        self.assertIn("--stage run --execute", logs[0].read_text(encoding="utf-8"))
+
     def test_broken_paid_runs_do_not_count_towards_giving_a_refused_cut_up(self):
-        """Three runs that broke after paying (never given up), then one the gate refused:
-        the refused run is the first of three, not the fourth failure."""
-        for number in range(1, 4):
+        """Two runs that broke after paying, then one the gate refused: the refused run is
+        the first of three, not the third failure."""
+        for number in range(1, 3):
             fake = FakeExtractPackage(fail={"run": 3})
             outcome = self.round(fake)
-            self.assertIn("never given up", outcome.summary)
+            self.assertIn("times the same way", outcome.summary)
         fake = FakeExtractPackage(fail={"run": extract.RP_UNFINISHED})
         outcome = self.round(fake)
         self.assertNotIn("give-up", fake.calls)
         self.assertIn("(1 of 3 runs)", outcome.summary)
-        self.assertNotIn("4 rounds", outcome.summary)
-        self.assertEqual(self.progress()["failures"], {"run": 3, extract.UNFINISHED_KEY: 1})
+        self.assertEqual(self.progress()["failures"], {"run": 2, extract.UNFINISHED_KEY: 1})
         for number in (2, 3):
             fake = FakeExtractPackage(fail={"run": extract.RP_UNFINISHED})
             outcome = self.round(fake)
