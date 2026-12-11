@@ -1,7 +1,7 @@
 // Public entry routes must stay usable without loading the graph or corpus.
 import { describe, it, expect, vi } from "vitest";
 import { setup, get, blockNetwork } from "./helpers/harness.js";
-import { INSTALL_LINE } from "../src/home.js";
+import { EXTRA_LINES, INSTALL_LINE, LOOP_LINE } from "../src/home.js";
 import { INSTALL_SCRIPT_URL } from "../src/index.js";
 
 blockNetwork();
@@ -65,22 +65,28 @@ describe("public entry pages", () => {
     for (const gone of ["uv tool install", "wikilean login", "--enable-locate"]) expect(html).not.toContain(gone);
   });
 
-  // "Make it really easy for anyone to start contributing" (the maintainer): sign in, paste one
-  // line, and `wikilean start` (worker/wikilean/start.py) asks the rest. The page stays short.
-  it("leads with two steps, sign in and the one line, then a few short facts", async () => {
+  // "Make it really easy for anyone to start contributing" (the maintainer), and "a single command
+  // they can run? Or like 2/3 at most?": sign in, paste one line (`wikilean start`,
+  // worker/wikilean/start.py, asks the rest), then `wikilean work --loop`. The page stays short.
+  it("leads with sign-in and the two commands, then the extras and a few short facts", async () => {
     const html = await (await get(setup().env, "/contribute")).text();
     const main = html.slice(html.indexOf("<main"), html.indexOf("</main>"));
     const headings = [...main.matchAll(/<h2>([^<]*)<\/h2>/g)].map((m) => m[1]);
     expect(headings).toEqual(["Contribute with your own Claude", "Check or add a link by hand", "What you are sharing"]);
     const steps = main.slice(main.indexOf('<ol class="steps">'), main.indexOf("</ol>"));
-    expect(steps.match(/<li>/g)).toHaveLength(2);
+    expect(steps.match(/<li>/g)).toHaveLength(3);
     expect(steps).toContain('<li><a href="/login?returnTo=%2Fcontribute">Sign in</a>.</li>');
     const commands = [...main.matchAll(/<pre tabindex="0"><code>([\s\S]*?)<\/code><\/pre>/g)].map((m) => m[1]);
-    expect(commands.map((c) => c.replace("<wbr>", ""))).toEqual([INSTALL_LINE]);
+    expect(commands.map((c) => c.replace("<wbr>", ""))).toEqual([INSTALL_LINE, LOOP_LINE, EXTRA_LINES]);
+    expect(LOOP_LINE).toBe("wikilean work --loop");
+    expect(steps).toContain("<li>Contribute until you press Ctrl-C:");
     // At 390 px the line may break after "https://" and nowhere inside the host name.
     expect(commands[0]).toContain("https://<wbr>wikilean.jackmccarthy.org");
     expect(INSTALL_LINE).toBe("curl -LsSf https://wikilean.jackmccarthy.org/install.sh | sh");
-    expect(main).toContain("It installs the <code>wikilean</code> command and walks you through connecting your account and checking your machine.");
+    expect(main).toContain("Paste this into a terminal; it installs <code>wikilean</code>, connects your account and sets up:");
+    // The extras, below the two commands, in one block of several lines (so no Copy button).
+    expect(EXTRA_LINES.split("\n").map((line) => line.split("#")[0].trim())).toEqual(["wikilean", "wikilean work", "wikilean work --loop --only extract"]);
+    expect(main.indexOf("Then, as you like:")).toBeGreaterThan(main.indexOf("</ol>"));
     expect(main).toContain("You need macOS or Linux, git (on a Mac, Apple’s command-line tools) and <a href=\"https://claude.com/claude-code\">Claude Code</a> on your own plan.");
     // What a round is, in the order `wikilean work` tries its units: extraction when a package waits, then a link.
     expect(main).toContain("Each round, your Claude cuts a few articles into their statements or, when none wait, re-checks a link.");

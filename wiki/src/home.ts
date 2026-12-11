@@ -142,13 +142,21 @@ ${exampleBlock(example)}
 </div>`);
 }
 
-// Contribute, around one line: sign in, paste the installer into a terminal, and `wikilean start`
-// (worker/install.sh, worker/wikilean/start.py) does the rest, asking as it goes. ROUND_SENTENCE is
+// Contribute, around two commands: sign in, paste the installer into a terminal (`wikilean start`,
+// worker/install.sh and worker/wikilean/start.py, does the rest, asking as it goes), then
+// `wikilean work --loop` (worker/wikilean/work.py run_loop) until Ctrl-C. ROUND_SENTENCE is
 // what a round is today, kept apart so the next kind of work changes one sentence; it follows the
 // order `wikilean work` tries its units in (worker/wikilean/config.py UNITS) and says what
 // worker/wikilean/start.py ROUND_TEXT says. Checking a link by hand follows.
 const ROUND_SENTENCE = "Each round, your Claude cuts a few articles into their statements or, when none wait, re-checks a link.";
 export const INSTALL_LINE = "curl -LsSf https://wikilean.jackmccarthy.org/install.sh | sh";
+export const LOOP_LINE = "wikilean work --loop";
+// The rest, below the two: several lines in one block, so it gets no Copy button (COPY_SCRIPT).
+export const EXTRA_LINES = [
+  "wikilean                              # what is open, and what you last did",
+  "wikilean work                         # one round",
+  "wikilean work --loop --only extract   # only extraction",
+].join("\n");
 const GUIDE = "https://github.com/Deicyde/WikiLean/blob/main/docs/START-CONTRIBUTING.md";
 // A narrow screen may break the line after "https://", never inside the host name.
 function installLineHtml(): string {
@@ -161,10 +169,13 @@ export function contributePage(): string {
 <h2>Contribute with your own Claude</h2>
 <ol class="steps">
 <li><a href="/login?returnTo=%2Fcontribute">Sign in</a>.</li>
-<li>Paste this line into a terminal:
+<li>Paste this into a terminal; it installs <code>wikilean</code>, connects your account and sets up:
 <pre tabindex="0"><code>${installLineHtml()}</code></pre></li>
+<li>Contribute until you press Ctrl-C:
+<pre tabindex="0"><code>${esc(LOOP_LINE)}</code></pre></li>
 </ol>
-<p>It installs the <code>wikilean</code> command and walks you through connecting your account and checking your machine.</p>
+<p>Then, as you like:</p>
+<pre tabindex="0"><code>${esc(EXTRA_LINES)}</code></pre>
 <p>${esc(ROUND_SENTENCE)} You need macOS or Linux, git (on a Mac, Apple’s command-line tools) and <a href="https://claude.com/claude-code">Claude Code</a> on your own plan.</p>
 <p>Prefer to look first? Read <a href="https://github.com/Deicyde/WikiLean/blob/main/worker/install.sh">the installer</a>, or follow <a href="${GUIDE}#3-run-the-whole-locate-pipeline-on-your-machine--open">the manual steps</a>. Running your own agent? <a href="/agents">Mint a token</a>.</p>
 <h2>Check or add a link by hand</h2>
