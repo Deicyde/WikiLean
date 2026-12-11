@@ -73,11 +73,14 @@ const BRAKE_OPEN = "COALESCE((SELECT value FROM site_settings WHERE key='site_wr
 // `p` the package.
 const FOR_PACKAGE = "json_extract(s.verdict,'$.submission.campaign')=p.campaign";
 // A claim's result: a receipt linked to the claim `claim` that intake ACCEPTED, judged against
-// the package whose campaign is `campaign` (FOR_PACKAGE's test). What a release done needs,
-// and so what closes the package; a rejected, failed or still-queued receipt is no result.
-const OWN_ACCEPTED = (claim: string, campaign: string) =>
+// the package `run` (FOR_PACKAGE's test), and for an extraction package by the statement-set
+// verifier, so a record set sealed under its campaign is no result. What a release done
+// needs, and so what closes the package; a rejected, failed or still-queued receipt is none.
+const STATEMENT_VERIFIER = "scripts/articles/verify_statements.py/%";
+const OWN_ACCEPTED = (claim: string, run: string) =>
   "EXISTS (SELECT 1 FROM contrib_claim_submissions l JOIN pipeline_submissions s ON s.id=l.submission_id " +
-  `WHERE l.claim_id=${claim} AND s.state='accepted' AND json_extract(s.verdict,'$.submission.campaign')=${campaign})`;
+  `JOIN contrib_packages p ON p.run_id=${run} WHERE l.claim_id=${claim} AND s.state='accepted' AND ${FOR_PACKAGE} ` +
+  `AND (p.mode!='extract' OR json_extract(s.verdict,'$.verifier') LIKE '${STATEMENT_VERIFIER}'))`;
 // How many claims on one package may end gave_up before the coordinator is told to look at it.
 export const GAVE_UP_ATTENTION = 2;
 const ACCESS = "SELECT 1 FROM agent_tokens t JOIN users a ON a.id=t.agent_id JOIN users o ON o.id=t.owner_id " +
@@ -493,13 +496,13 @@ export function registerClaimRoutes(app: Hono<{ Bindings: Env }>): void {
     const [result, closed] = await c.env.DB.batch([
       c.env.DB.prepare(
         "UPDATE contrib_claims SET state=?, ended_at=?, end_reason=?, note=? WHERE id=? AND agent_id=? AND state='live' " +
-        `AND (?=0 OR ${OWN_ACCEPTED("contrib_claims.id", "(SELECT p.campaign FROM contrib_packages p WHERE p.run_id=contrib_claims.run_id)")}) ` +
+        `AND (?=0 OR ${OWN_ACCEPTED("contrib_claims.id", "contrib_claims.run_id")}) ` +
         `AND ${BRAKE_OPEN}`,
       ).bind(state, now, reason, note, id, user.id, done),
       c.env.DB.prepare(
         "UPDATE contrib_packages SET state='done', updated_at=? WHERE ?=1 AND state='open' AND run_id=(" +
         "SELECT run_id FROM contrib_claims WHERE id=? AND agent_id=? AND state='completed' AND ended_at=?) " +
-        `AND ${OWN_ACCEPTED("?", "contrib_packages.campaign")} ` +
+        `AND ${OWN_ACCEPTED("?", "contrib_packages.run_id")} ` +
         `AND ${BRAKE_OPEN}`,
       ).bind(now, done, id, user.id, now, id),
     ]);

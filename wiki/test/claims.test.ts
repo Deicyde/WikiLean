@@ -96,10 +96,13 @@ function row(h: Harness, id: string) {
 }
 // An intake receipt of this agent's, as intake stores one: accepted, and judged against the
 // package whose campaign it names (a verdict's submission.campaign), if any.
-function submission(h: Harness, agentId: string, owner = "u-human", campaign: string | null = null) {
+// An accepted receipt; one for an extraction package (run:ext-…) is a statement set's, as
+// intake's verify_statements.py writes it, unless `verifier` says otherwise.
+function submission(h: Harness, agentId: string, owner = "u-human", campaign: string | null = null,
+                    verifier = campaign?.startsWith("run:ext-") ? "scripts/articles/verify_statements.py/1" : "test") {
   const id = "sub-" + sha256(`${agentId}/${(counter += 1)}`);
   const now = Date.now();
-  const verdict = campaign === null ? { verifier: "test", code: "ok" } : { verifier: "test", code: "ok", submission: { campaign } };
+  const verdict = campaign === null ? { verifier, code: "ok" } : { verifier, code: "ok", submission: { campaign } };
   h.db.prepare(
     "INSERT INTO pipeline_submissions (id,agent_id,owner_id,seal_sha256,body_sha256,body_bytes,received_at,updated_at,state,verdict) " +
     "VALUES (?,?,?,?,?,?,?,?,'accepted',?)",
@@ -519,6 +522,14 @@ describe("working on a claim", () => {
     expect(await code(await act(h, griefer.token, held.id, "release", { reason: "done" }))).toBe("no_submission");
     expect(state()).toBe("open");
     expect((await act(h, griefer.token, held.id, "release", { reason: "other" })).status).toBe(200);
+    // A record set intake accepted under the extraction package's campaign is no statement set:
+    // not a result either.
+    const again = (await claim(h, griefer.token, { mode: "extract" })).body.claim!;
+    const recordSet = submission(h, griefer.agent.id, "u-human", "run:ext-1", "scripts/articles/verify_submission.py/1");
+    expect((await act(h, griefer.token, again.id, "submissions", { submission_id: recordSet })).status).toBe(200);
+    expect(await code(await act(h, griefer.token, again.id, "release", { reason: "done" }))).toBe("no_submission");
+    expect(state()).toBe("open");
+    expect((await act(h, griefer.token, again.id, "release", { reason: "other" })).status).toBe(200);
     // The honest claimant's accepted set completes its claim and closes the package; the
     // package's claims hold exactly one done, the honest one.
     const fair = (await claim(h, honest.token, { mode: "extract" })).body.claim!;
@@ -529,7 +540,8 @@ describe("working on a claim", () => {
     expect(state()).toBe("done");
     const ends = h.db.prepare("SELECT agent_id, end_reason FROM contrib_claims WHERE run_id='ext-1' ORDER BY claimed_at")
       .all() as { agent_id: string; end_reason: string }[];
-    expect(ends).toEqual([{ agent_id: griefer.agent.id, end_reason: "other" }, { agent_id: honest.agent.id, end_reason: "done" }]);
+    expect(ends).toEqual([{ agent_id: griefer.agent.id, end_reason: "other" }, { agent_id: griefer.agent.id, end_reason: "other" },
+      { agent_id: honest.agent.id, end_reason: "done" }]);
   });
 
   it("caps a claim's receipts", async () => {
