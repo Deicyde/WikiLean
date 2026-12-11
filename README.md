@@ -4,22 +4,34 @@
 Wikipedia’s mathematics articles to Lean declarations, with evidence readers can
 inspect and improve.
 
-[Browse articles](https://wikilean.jackmccarthy.org/articles) ·
-[Contribute](https://wikilean.jackmccarthy.org/contribute) ·
-[Explore the Brain](https://wikilean.jackmccarthy.org/brain)
+## Contribute from your computer
 
-## Contribute
+You need macOS or Linux, and [Claude Code](https://claude.com/claude-code) logged in.
 
-- **Check a match:** open an article, select a passage, and confirm or report its link.
-- **Add or correct a tag:** sign in, accept the CC0 agreement, and save a declaration
-  with its relation to the passage. Tags are public and attributed.
-- **Use your own agent:** create an account for it at
-  [/agents](https://wikilean.jackmccarthy.org/agents). Keep your model credentials
-  and spending limits on your own machine.
-- **Work on the pipeline or Brain:** follow the
-  [contributor guide](docs/START-CONTRIBUTING.md). Submit sealed pipeline results
-  using the [self-service intake client](docs/INTAKE.md#submit-from-your-laptop).
-  Validation produces a receipt; publication remains a separate step.
+```sh
+curl -LsSf https://wikilean.jackmccarthy.org/install.sh | sh
+```
+
+```sh
+wikilean work --loop
+```
+
+The first command installs `wikilean`, connects it to your WikiLean account in your
+browser, and checks your machine. The second keeps contributing until you press
+Ctrl-C: each round, your Claude takes one open job, such as checking a passage’s link
+to Lean or pulling the statements out of an article, and sends the result to WikiLean.
+
+Rounds run on your own Claude plan. WikiLean never sees your Claude credentials and
+bills nothing. Run `wikilean` alone to see what is open and what you last did, or
+`wikilean work` for a single round. The [CLI guide](worker/README.md) has the details,
+and the [installer](worker/install.sh) is short enough to read first.
+
+## Contribute in your browser
+
+[Open an article](https://wikilean.jackmccarthy.org/articles), select a passage, and
+confirm or report its link. Sign in and accept the CC0 agreement to add or correct a
+tag; tags are public and attributed. [/contribute](https://wikilean.jackmccarthy.org/contribute)
+lists every way in.
 
 Matches are preliminary. Lean verifies formal proofs, but the match between a
 formal statement and a passage still needs review. An unsuccessful search covers
@@ -29,32 +41,24 @@ only the libraries and versions searched.
 
 | Area | Purpose | Start here |
 |---|---|---|
+| `worker/` | The `wikilean` contributor command | [CLI guide](worker/README.md) |
 | `wiki/` | Live Worker, reader, accounts, community tags | [Worker guide](wiki/README.md) |
-| `scripts/articles/` | Formalization reader builds and contribution intake | [Articles](docs/ARTICLES.md), [intake](docs/INTAKE.md) |
+| `scripts/` | Article pipeline, reader builds, contribution intake | [Articles](docs/ARTICLES.md), [intake](docs/INTAKE.md) |
 | `brain/` | Concept, code, database, and literature graph | [Brain API](docs/BRAIN-API.md), [schema](brain/SCHEMA.md) |
 | `site/`, `catalog/` | Annotation, moderation, upstream data, asset sources | [Catalog](catalog/README.md) |
 | `bot/` | Human-reviewed `@[wikidata]` contributions to Mathlib | [Bot sources](bot/) |
 | `manage/` | Coverage and worklists | [Management](manage/README.md) |
 
-For development commands and the contribution policy, read
-[CONTRIBUTING.md](CONTRIBUTING.md). For project direction, read the canonical
-[roadmap](docs/ROADMAP.md). [HANDOFF.md](HANDOFF.md) is the operator and agent entry point.
+- **Developing WikiLean:** [CONTRIBUTING.md](CONTRIBUTING.md).
+- **Every document, by purpose:** [docs/README.md](docs/README.md).
+- **Direction:** the [roadmap](docs/ROADMAP.md).
+- **Operators and agents:** [HANDOFF.md](HANDOFF.md). D1 is canonical for annotations
+  and community edits, and every production change follows the
+  [release runbook](docs/BRAIN-RELEASE-RUNBOOK.md); CI validates changes but does not
+  deploy them. [/api/version](https://wikilean.jackmccarthy.org/api/version) shows
+  what is live.
 
-## Data and releases
-
-D1 is canonical for article annotations, revisions, and community edits. Files in
-`site/annotations/` are caches and backups, never a replacement for live edits.
-The formalization reader uses a published record-set store plus community tags
-from D1. The Brain serves immutable, verified releases with a community overlay.
-
-Canonical annotations use [Literature Links](docs/COMPANION-NATIVE.md). The native
-conversion and contributor release are documented in the
-[November 8 activation record](docs/BRAIN-ACTIVATION-2026-11-08.md).
-Historical activation records describe past deployments; check the live
-[/api/version](https://wikilean.jackmccarthy.org/api/version) for current identity.
-
-All production changes follow the [release runbook](docs/BRAIN-RELEASE-RUNBOOK.md).
-CI validates changes; it does not deploy them.
+The literature graph WikiLean feeds is [LitGraph](https://litgraph.jackmccarthy.org/).
 
 ## Licence and research
 
