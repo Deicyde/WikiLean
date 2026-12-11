@@ -29,7 +29,9 @@ whether a statement is true, or lazy. Then the store build takes each set as
         --base-url https://wikilean.jackmccarthy.org --wave <wave dir>/wave.json --out <dir>
 
 Exit codes: 0 every package named was collected or is not done yet, 2 one or more
-packages were refused (each named in collected.json and on stderr), 3 failed.
+packages were refused (each named in collected.json and on stderr; a set whose bytes
+cannot be read is one of them, and the others are still collected), 3 failed (the network,
+the token, the output directory).
 """
 from __future__ import annotations
 
@@ -132,10 +134,17 @@ def collect_one(base: str, token: str, run: str, out: Path, take: str | None,
         return None
     claim, receipt = chosen_receipt(run, view, take)
     body = download_body(base, token, receipt)
-    files = transport.unpack(body)
-    if not transport.statement_upload(files):
+    try:
+        # bytes that cannot be read refuse this package, never the whole collection
+        files = transport.unpack(body)
+        seal = json.loads(files["SEAL.json"]) if transport.statement_upload(files) else None
+    except (ValueError, KeyError, TypeError) as exc:
+        raise Refused(f"{receipt['id']}'s bytes cannot be read as a sealed set: "
+                      f"{type(exc).__name__}: {str(exc)[:300]}") from exc
+    if seal is None:
         raise Refused(f"{receipt['id']} is not a statement set")
-    seal = json.loads(files["SEAL.json"])
+    if not isinstance(seal, dict):
+        raise Refused(f"{receipt['id']}'s SEAL.json is not an object")
     set_id = seal.get("set_id")
     if not isinstance(set_id, str) or not set_id or "/" in set_id or set_id.startswith("."):
         raise Refused(f"{receipt['id']}'s set_id {str(set_id)[:80]!r} cannot name a directory")
@@ -154,9 +163,13 @@ def collect_one(base: str, token: str, run: str, out: Path, take: str | None,
         package_dir = intake_worker.fetch_package(base, token, run, scratch)
         if isinstance(package_dir, transport.intake.Refusal):
             raise Refused(f"its package: {package_dir.reason}")
-        verdict = verify_statements.verify(unpacked, package_dir=Path(package_dir),
-                                           received_at=received_at,
-                                           machine_id=str(claim.get("agent_id")))
+        try:
+            verdict = verify_statements.verify(unpacked, package_dir=Path(package_dir),
+                                               received_at=received_at,
+                                               machine_id=str(claim.get("agent_id")))
+        except (ValueError, KeyError, TypeError) as exc:
+            raise Refused(f"verify_statements.py could not read it: {type(exc).__name__}: "
+                          f"{str(exc)[:300]}") from exc
         if isinstance(verdict, verify_statements.Refusal):
             raise Refused(f"verify_statements.py refuses it again: {verdict.code}: "
                           f"{verdict.reason[:300]}")
