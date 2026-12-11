@@ -72,6 +72,12 @@ const BRAKE_OPEN = "COALESCE((SELECT value FROM site_settings WHERE key='site_wr
 // any accepted set, cut from another package, would close this one. `s` is the submission and
 // `p` the package.
 const FOR_PACKAGE = "json_extract(s.verdict,'$.submission.campaign')=p.campaign";
+// A claim's result: a receipt linked to the claim `claim` that intake ACCEPTED, judged against
+// the package whose campaign is `campaign` (FOR_PACKAGE's test). What a release done needs,
+// and so what closes the package; a rejected, failed or still-queued receipt is no result.
+const OWN_ACCEPTED = (claim: string, campaign: string) =>
+  "EXISTS (SELECT 1 FROM contrib_claim_submissions l JOIN pipeline_submissions s ON s.id=l.submission_id " +
+  `WHERE l.claim_id=${claim} AND s.state='accepted' AND json_extract(s.verdict,'$.submission.campaign')=${campaign})`;
 // How many claims on one package may end gave_up before the coordinator is told to look at it.
 export const GAVE_UP_ATTENTION = 2;
 const ACCESS = "SELECT 1 FROM agent_tokens t JOIN users a ON a.id=t.agent_id JOIN users o ON o.id=t.owner_id " +
@@ -477,25 +483,23 @@ export function registerClaimRoutes(app: Hono<{ Bindings: Env }>): void {
     const id = c.req.param("id");
     const state = reason === "done" ? "completed" : "released";
     const now = Date.now();
-    // Done means at least one linked receipt that intake has not accepted for another package
-    // (one still queued counts; one accepted for another campaign never does); any other reason
-    // just ends the claim. A claim this release completes with a receipt intake ACCEPTED for its
-    // own package (FOR_PACKAGE) also closes the package, in the same batch, so no later claim
-    // hands out finished work; the coordinator can re-open it.
+    // Done means a linked receipt intake ACCEPTED for the claim's own package (OWN_ACCEPTED): a
+    // rejected or failed one is no result, and neither is one still queued, which the honest
+    // client waits out (run_package.py accepted_receipt) before it releases done. Any other
+    // reason just ends the claim. A claim this release completes also closes its package, in the
+    // same batch and on the same test, so no later claim hands out finished work and nobody can
+    // end a package's claims done without its result; the coordinator can re-open it.
     const done = reason === "done" ? 1 : 0;
     const [result, closed] = await c.env.DB.batch([
       c.env.DB.prepare(
         "UPDATE contrib_claims SET state=?, ended_at=?, end_reason=?, note=? WHERE id=? AND agent_id=? AND state='live' " +
-        "AND (?=0 OR EXISTS (SELECT 1 FROM contrib_claim_submissions l JOIN pipeline_submissions s ON s.id=l.submission_id " +
-        "JOIN contrib_packages p ON p.run_id=contrib_claims.run_id " +
-        `WHERE l.claim_id=contrib_claims.id AND (s.state!='accepted' OR ${FOR_PACKAGE}))) ` +
+        `AND (?=0 OR ${OWN_ACCEPTED("contrib_claims.id", "(SELECT p.campaign FROM contrib_packages p WHERE p.run_id=contrib_claims.run_id)")}) ` +
         `AND ${BRAKE_OPEN}`,
       ).bind(state, now, reason, note, id, user.id, done),
       c.env.DB.prepare(
         "UPDATE contrib_packages SET state='done', updated_at=? WHERE ?=1 AND state='open' AND run_id=(" +
         "SELECT run_id FROM contrib_claims WHERE id=? AND agent_id=? AND state='completed' AND ended_at=?) " +
-        "AND EXISTS (SELECT 1 FROM contrib_claim_submissions l JOIN pipeline_submissions s ON s.id=l.submission_id " +
-        `WHERE l.claim_id=? AND s.state='accepted' AND ${FOR_PACKAGE.replace("p.campaign", "contrib_packages.campaign")}) ` +
+        `AND ${OWN_ACCEPTED("?", "contrib_packages.campaign")} ` +
         `AND ${BRAKE_OPEN}`,
       ).bind(now, done, id, user.id, now, id),
     ]);
@@ -506,8 +510,8 @@ export function registerClaimRoutes(app: Hono<{ Bindings: Env }>): void {
       // A repeated release is answered as the first was.
       if (own.claim.state === state && own.claim.end_reason === reason) return c.json({ ok: true, claim: describeClaim(own, now) });
       if (own.claim.state !== "live") return refuse(c, "lease", `the claim has ended (${own.claim.state})`, 409);
-      return refuse(c, "no_submission", "a claim is done once an intake receipt for its own package is linked to it; " +
-        "link one, or release it with another reason", 409);
+      return refuse(c, "no_submission", "a claim is done once a set intake accepted for its own package is linked to it; " +
+        "wait for intake to accept one, or release it with another reason", 409);
     }
     console.log(JSON.stringify({ event: "claim-release", claim_id: id, run_id: own.claim.run_id, reason,
       package_done: closed.meta.changes > 0, agent_id: user.id, owner_id: user.ownerId }));

@@ -185,13 +185,16 @@ PIPELINE_TOKEN=... python3 scripts/articles/collect_statement_sets.py \
     --base-url https://wikilean.jackmccarthy.org --wave <wave dir>/wave.json --out <dir>
 ```
 
-For each `done` extraction package it takes **only the accepted set linked to the one
-claim released `done`**, whose verdict's campaign is `run:<package>`, downloads its bytes
-(held to the receipt's sha256) and the package's envelope (held to the claims row's sha
-and size), and runs `verify_statements.verify` on them again, which must accept it for
-that package. A package with several claims released `done`, or several accepted sets on
-that claim, is refused until `--take <run>=<submission id>` names one; two sets with one
-`set_id` are both refused. It writes `<dir>/sets/<set_id>/`, `<dir>/collected.json`
+For each `done` extraction package it takes **only a set intake accepted for that
+package, linked to a claim released `done`**: its verdict's campaign is `run:<package>`.
+A claim released `done` that links no such set counts for nothing (the Worker refuses
+such a release; one from before that rule is passed over), so it cannot block the honest
+set. It downloads the set's bytes (held to the receipt's sha256) and the package's
+envelope (held to the claims row's sha and size), and runs `verify_statements.verify` on
+them again, which must accept it for that package. Several such sets, on one claim or on
+several claims released `done` (a re-opened package), are refused until
+`--take <run>=<submission id>` names one of them; two sets with one `set_id` are both
+refused. It writes `<dir>/sets/<set_id>/`, `<dir>/collected.json`
 (what was collected and refused, and the store builder's arguments) and
 `<dir>/skim.md`, every statement by article.
 

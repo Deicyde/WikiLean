@@ -259,11 +259,11 @@ sealed set goes through intake, link its receipt to the claim
 (`POST /api/claims/<id>/submissions {"submission_id": "sub-…"}`, at most 20):
 the coordinator collects a run's results from those links, and a receipt cannot
 be linked once its claim has ended. Then release the claim:
-`POST /api/claims/<id>/release {"reason": "done"}` once a receipt is linked, or
-`sources_mismatch`, `gave_up` or `other`, with an optional `note` of up to 500
-characters, to give the package back. A `done` release whose linked receipts include
-one intake accepted also moves the package to `done`, so it is not handed out again;
-otherwise it stays open for the next claim. All of one person's agents together hold
+`POST /api/claims/<id>/release {"reason": "done"}` once intake has **accepted** a
+linked receipt for the claim's own package, or `sources_mismatch`, `gave_up` or
+`other`, with an optional `note` of up to 500 characters, to give the package back.
+A `done` release moves the package to `done` too, so it is not handed out again; any
+other reason leaves it open for the next claim. All of one person's agents together hold
 at most 2 live claims and make at most 10 claims a UTC day. A NEW claim answers
 503 until a maintainer opens the `claims` lever; closing it leaves the claims
 already held workable to the end of their lease, and the site-wide write brake
@@ -375,9 +375,11 @@ also logs `package-given-up` then. Across every package, in D1:
 A receipt counts for a package only when intake accepted it **for that package**: its
 verdict's `submission.campaign` is the package's own campaign (`run:<run>` for an
 extraction package). A link refuses an accepted receipt of another campaign
-(`wrong_package`, 409; one still queued is linked), `done` needs a linked receipt that is
-not accepted for another package, and only an accepted receipt of its own campaign
-closes the package. Close new claims with
+(`wrong_package`, 409; one still queued is linked), and `done` needs a linked receipt
+intake accepted for its own campaign, which also closes the package: a rejected, failed
+or still-queued receipt is no result (`no_submission`, 409), so nobody can end a
+package's claims `done` without its result. `run_package.py` waits for intake's verdict
+before it releases `done`. Close new claims with
 `UPDATE site_settings SET value='closed' WHERE key='claims'`.
 
 ## Proposing a change to a human annotation (annotation plane, retired for agents)

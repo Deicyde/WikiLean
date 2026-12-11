@@ -440,12 +440,17 @@ describe("working on a claim", () => {
     const second = (await claim(h, a.token)).body.claim!;
     const state = (run: string) =>
       (h.db.prepare("SELECT state FROM contrib_packages WHERE run_id=?").get(run) as { state: string }).state;
-    // A receipt intake rejected can be linked and the claim released done, but the package stays open.
-    const rejected = submission(h, a.agent.id);
-    h.db.prepare("UPDATE pipeline_submissions SET state='rejected' WHERE id=?").run(rejected);
-    expect((await act(h, a.token, second.id, "submissions", { submission_id: rejected })).status).toBe(200);
-    expect((await act(h, a.token, second.id, "release", { reason: "done" })).status).toBe(200);
-    expect(state(second.run_id)).toBe("open");
+    // A receipt intake rejected, or one still queued, can be linked, but it is no result: the
+    // claim is not done and the package stays open. Released as another reason, it is free again.
+    for (const kind of ["rejected", "failed", "queued"]) {
+      const sub = submission(h, a.agent.id, "u-human", campaignOf(second.run_id));
+      h.db.prepare("UPDATE pipeline_submissions SET state=? WHERE id=?").run(kind, sub);
+      expect((await act(h, a.token, second.id, "submissions", { submission_id: sub })).status).toBe(200);
+      expect(await code(await act(h, a.token, second.id, "release", { reason: "done" }))).toBe("no_submission");
+      expect(row(h, second.id).state).toBe("live");
+      expect(state(second.run_id)).toBe("open");
+    }
+    expect((await act(h, a.token, second.id, "release", { reason: "other" })).status).toBe(200);
     // An accepted one closes it, and a later claim is not handed the finished package.
     expect((await act(h, a.token, first.id, "submissions",
       { submission_id: submission(h, a.agent.id, "u-human", campaignOf(first.run_id)) })).status).toBe(200);
@@ -491,6 +496,40 @@ describe("working on a claim", () => {
     expect((await act(h, a.token, held.id, "submissions", { submission_id: own })).status).toBe(200);
     expect((await act(h, a.token, held.id, "release", { reason: "done" })).status).toBe(200);
     expect(state()).toBe("done");
+  });
+
+  it("lets no junk receipt end a package's claim done, so its honest result is the one collected", async () => {
+    // CHECK2 N3: a claimant who links a rejected set (or a foreign one, linked while queued and
+    // accepted for another package) must not complete the claim, and must not close the package.
+    const { h, bucket } = world();
+    for (const run of ["ext-1", "ext-2"]) await publish(h, bucket, run, { mode: "extract", campaign: `run:${run}`, index_sha256: null });
+    const griefer = await agent(h), honest = await agent(h, "u-admin");
+    const state = () => (h.db.prepare("SELECT state FROM contrib_packages WHERE run_id='ext-1'").get() as { state: string }).state;
+    const held = (await claim(h, griefer.token, { mode: "extract" })).body.claim!;
+    expect(held.run_id).toBe("ext-1");
+    const junk = submission(h, griefer.agent.id, "u-human", "run:ext-1");
+    h.db.prepare("UPDATE pipeline_submissions SET state='rejected' WHERE id=?").run(junk);
+    const foreign = submission(h, griefer.agent.id, "u-human", "run:ext-2");
+    h.db.prepare("UPDATE pipeline_submissions SET state='queued', verdict=NULL WHERE id=?").run(foreign);
+    for (const sub of [junk, foreign]) {
+      expect((await act(h, griefer.token, held.id, "submissions", { submission_id: sub })).status).toBe(200);
+    }
+    h.db.prepare("UPDATE pipeline_submissions SET state='accepted', verdict=? WHERE id=?")
+      .run(JSON.stringify({ verifier: "test", code: "verified", submission: { campaign: "run:ext-2" } }), foreign);
+    expect(await code(await act(h, griefer.token, held.id, "release", { reason: "done" }))).toBe("no_submission");
+    expect(state()).toBe("open");
+    expect((await act(h, griefer.token, held.id, "release", { reason: "other" })).status).toBe(200);
+    // The honest claimant's accepted set completes its claim and closes the package; the
+    // package's claims hold exactly one done, the honest one.
+    const fair = (await claim(h, honest.token, { mode: "extract" })).body.claim!;
+    expect(fair.run_id).toBe("ext-1");
+    const good = submission(h, honest.agent.id, "u-admin", "run:ext-1");
+    expect((await act(h, honest.token, fair.id, "submissions", { submission_id: good })).status).toBe(200);
+    expect((await act(h, honest.token, fair.id, "release", { reason: "done" })).status).toBe(200);
+    expect(state()).toBe("done");
+    const ends = h.db.prepare("SELECT agent_id, end_reason FROM contrib_claims WHERE run_id='ext-1' ORDER BY claimed_at")
+      .all() as { agent_id: string; end_reason: string }[];
+    expect(ends).toEqual([{ agent_id: griefer.agent.id, end_reason: "other" }, { agent_id: honest.agent.id, end_reason: "done" }]);
   });
 
   it("caps a claim's receipts", async () => {

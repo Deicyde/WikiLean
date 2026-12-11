@@ -135,12 +135,58 @@ class CollectTests(fixtures.ClaimedCase):
         self.site.claim("ext-t-1", receipts=[
             self.site.receipt(self.body, "run:ext-t-1", verifier="scripts/articles/verify_submission.py/1"),
             self.site.receipt(self.body, "run:ext-t-1", state="rejected")])
-        self.assertIn("links no set intake accepted", self.collect()["refused"][0]["reason"])
+        self.assertIn("no claim released done links a set intake accepted", self.collect()["refused"][0]["reason"])
 
-    def test_several_claims_released_done_need_a_maintainer(self):
-        for _ in range(2):
-            self.site.claim("ext-t-1", receipts=[self.site.receipt(self.body, "run:ext-t-1")])
-        self.assertIn("2 claims released done", self.collect()["refused"][0]["reason"])
+    def test_several_claims_released_done_need_a_maintainer_who_may_take_either(self):
+        first = self.site.receipt(self.body, "run:ext-t-1")
+        second = dict(first, id="sub-" + "d" * 64)
+        self.site.bodies[second["id"]] = self.body
+        self.site.claim("ext-t-1", receipts=[first])
+        other = self.site.claim("ext-t-1", receipts=[second])
+        reason = self.collect()["refused"][0]["reason"]
+        self.assertIn("2 claims released done", reason)
+        self.assertIn("--take ext-t-1=", reason)
+        summary = self.collect(takes={"ext-t-1": second["id"]})
+        self.assertEqual(summary["refused"], [])
+        self.assertEqual((summary["collected"][0]["submission_id"], summary["collected"][0]["claim_id"]),
+                         (second["id"], other["id"]))
+
+    def test_a_junk_claim_released_done_does_not_block_the_honest_set(self):
+        """CHECK2 N3 (grief.sh): a claim released done with only a rejected set, or a set
+        accepted for another package, counts for nothing; the honest claim's set is collected."""
+        self.site.claim("ext-t-1", receipts=[self.site.receipt(self.body, "run:ext-t-1", state="rejected")])
+        self.site.claim("ext-t-1", receipts=[self.site.receipt(self.body, "run:ext-t-2")])
+        honest = self.site.claim("ext-t-1", receipts=[self.site.receipt(self.body, "run:ext-t-1")])
+        summary = self.collect()
+        self.assertEqual(summary["refused"], [])
+        self.assertEqual(summary["collected"][0]["claim_id"], honest["id"])
+
+    def test_a_set_verified_for_another_package_than_the_one_named_is_refused(self):
+        """C5: the set is held to the package collect was asked for, even if the package it
+        fetched to verify against were another's (its own run check gone wrong)."""
+        other = self.envelope("ext-t-2")
+        self.site.package("ext-t-2", other.read_bytes())
+        rows = {}
+        self.site.claim("ext-t-1", receipts=[self.site.receipt(self.body, "run:ext-t-1")])
+        real = collect_mod.intake_worker.fetch_package
+
+        def wrong(base, token, run, into):
+            rows["asked"] = run
+            return real(base, token, "ext-t-2", into)
+
+        # the set must name ext-t-2 for verify to accept it against ext-t-2's package
+        files = dict(self.files)
+        seal = json.loads(files["SEAL.json"])
+        seal["campaign"] = "run:ext-t-2"
+        seal["set_id"] = "ext-t-2.20261210T000000Z"
+        files["SEAL.json"] = keys.canonical_line(seal).encode()
+        self.site.views["ext-t-1"]["claims"][0]["submissions"] = [
+            self.site.receipt(body_of(files), "run:ext-t-1")]
+        with patch.object(collect_mod.intake_worker, "fetch_package", wrong):
+            summary = self.collect()
+        self.assertEqual(rows["asked"], "ext-t-1")
+        self.assertEqual(summary["collected"], [])
+        self.assertIn("accepted it for ext-t-2, not ext-t-1", summary["refused"][0]["reason"])
 
     def test_several_accepted_sets_need_take(self):
         first = self.site.receipt(self.body, "run:ext-t-1")

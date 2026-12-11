@@ -5,10 +5,12 @@ Operator tool, the first step of docs/INTAKE.md's "Statement sets into the store
 each package it is given (``--run``, or every package of a ``--wave`` file), as the
 pipeline bearer and reading only:
 
-1. the package must be ``done``, and exactly one of its claims released ``done``;
-2. from that claim it takes the one linked receipt intake **accepted for this package**:
-   its verdict's campaign is ``run:<package>`` and its verifier verify_statements.py
-   (several such receipts are refused until ``--take <run>=<submission id>`` names one);
+1. the package must be ``done``;
+2. of its claims released ``done``, it takes the one linked receipt intake **accepted for
+   this package**: its verdict's campaign is ``run:<package>`` and its verifier
+   verify_statements.py. A done claim linking no such receipt counts for nothing, so a
+   junk claim cannot block the honest one; several such receipts, on one claim or several,
+   are refused until ``--take <run>=<submission id>`` names one;
 3. it downloads that set's bytes (``GET /api/submissions/<id>/body``, held to the
    receipt's sha256) and the package's envelope (``intake_worker.fetch_package``: the
    claims row's sha and size, the mode, the run), and runs ``verify_statements.verify``
@@ -65,31 +67,44 @@ def runs_of(wave: Path) -> list[str]:
 
 
 def chosen_receipt(run: str, view: dict, take: str | None) -> tuple[dict, dict]:
-    """``(claim, receipt)``: the accepted set of this package on its one claim released done."""
+    """``(claim, receipt)``: the one set intake accepted for this package on a claim released done.
+
+    Only a claim released done that links a set intake accepted for this package counts: the
+    Worker refuses ``done`` without one, and a claim from before that rule which links only a
+    rejected, queued or foreign set is passed over here too, so it cannot block the honest
+    set. Several such sets, on one claim or on several (a re-opened package), need a
+    maintainer's ``--take <run>=<submission id>``, which may name any of them.
+    """
+    campaign = f"run:{run}"
     done = [k for k in view.get("claims") or []
             if k.get("state") == "completed" and k.get("end_reason") == "done"]
-    if len(done) != 1:
-        raise Refused(f"{len(done)} claims released done (the store takes one set a package; "
-                      "re-opened packages need a maintainer's choice)")
-    claim = done[0]
-    campaign = f"run:{run}"
-    ours = [s for s in claim.get("submissions") or []
-            if s.get("state") == "accepted" and isinstance(s.get("verdict"), dict)
-            and s["verdict"].get("verifier") == verify_statements.VERIFIER
-            and (s["verdict"].get("submission") or {}).get("campaign") == campaign]
-    others = [s for s in claim.get("submissions") or [] if s.get("state") == "accepted" and s not in ours]
+    if not done:
+        raise Refused("no claim was released done")
+    found: list[tuple[dict, dict]] = []
+    others = 0
+    for claim in done:
+        for s in claim.get("submissions") or []:
+            if (s.get("state") == "accepted" and isinstance(s.get("verdict"), dict)
+                    and s["verdict"].get("verifier") == verify_statements.VERIFIER
+                    and (s["verdict"].get("submission") or {}).get("campaign") == campaign):
+                found.append((claim, s))
+            elif s.get("state") == "accepted":
+                others += 1
     if take is not None:
-        ours = [s for s in ours if s.get("id") == take]
-        if not ours:
-            raise Refused(f"--take {run}={take} names no receipt intake accepted for {campaign} "
-                          f"on claim {claim.get('id')}")
-    if not ours:
-        raise Refused(f"claim {claim.get('id')} links no set intake accepted for {campaign}"
-                      + (f" ({len(others)} accepted for another campaign or verifier)" if others else ""))
-    if len(ours) > 1:
-        raise Refused(f"claim {claim.get('id')} links {len(ours)} sets accepted for {campaign}; "
-                      f"name one with --take {run}=<submission id>")
-    receipt = ours[0]
+        found = [(claim, s) for claim, s in found if s.get("id") == take]
+        if not found:
+            raise Refused(f"--take {run}={take} names no set intake accepted for {campaign} on a "
+                          "claim released done")
+    if not found:
+        raise Refused(f"no claim released done links a set intake accepted for {campaign}"
+                      + (f" ({others} accepted for another campaign or verifier)" if others else ""))
+    if len(found) > 1:
+        claims = sorted({str(claim.get("id")) for claim, _s in found})
+        raise Refused(f"{len(found)} sets accepted for {campaign}, on "
+                      + (f"claim {claims[0]}" if len(claims) == 1 else f"{len(claims)} claims released done")
+                      + f"; name one with --take {run}=<submission id> ("
+                      + ", ".join(str(s.get("id")) for _claim, s in found) + ")")
+    claim, receipt = found[0]
     if not (isinstance(receipt.get("id"), str) and SUBMISSION_ID.fullmatch(receipt["id"])
             and isinstance(receipt.get("body_sha256"), str)):
         raise Refused(f"claim {claim.get('id')}'s receipt is not one intake still holds")
