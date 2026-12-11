@@ -222,10 +222,17 @@ def _source_rows(text: str, found: list[str]) -> dict[str, dict]:
 
 #: Free text that is not plain text. A URL needs its ``://`` (or is ``javascript:`` or a
 #: ``www.`` host), so "Given data: a sample …" is prose. Markup is a real tag: one with
-#: attributes, a closing or self-closing tag, a comment, a CDATA block or an entity, so the
-#: cyclic group ``<a>``, the ideal ``<p>`` and ``<u, v>`` are mathematics.
+#: attributes, a closing or self-closing tag, a comment, a CDATA block, an entity, or a bare
+#: opening tag of an HTML element whose name is more than one letter (``<script>``,
+#: ``<br>``), so the cyclic group ``<a>``, the ideal ``<p>``, the subgroup ``<h1>`` and
+#: ``<u, v>`` are mathematics.
 URL_RE = re.compile(r"(?i)\b(?:https?|ftp|file|data)://|\bjavascript:|\bwww\.[a-z0-9-]+\.")
+HTML_ELEMENTS = ("abbr|audio|base|big|blockquote|body|br|button|center|code|div|em|embed|font|form|"
+                 "frame|frameset|head|hr|html|iframe|img|input|li|link|math|meta|noscript|object|ol|"
+                 "option|pre|script|select|small|source|span|strong|style|sub|sup|svg|table|td|"
+                 "template|textarea|th|tr|ul|video")
 MARKUP_RE = re.compile(r"(?i)<!--|<!\[CDATA\[|</[a-z][a-z0-9-]*\s*>|<[a-z][a-z0-9-]*\s*/>"
+                       r"|<(?:" + HTML_ELEMENTS + r")\s*>"
                        r"|<[a-z][a-z0-9-]*(?:\s+[a-z_:][-a-z0-9_:.]*\s*=\s*"
                        r"(?:\"[^\"]*\"|'[^']*'|[^\s>]+))+\s*/?>"
                        r"|&(?:[a-z][a-z0-9]{1,31}|#[0-9]{1,7}|#x[0-9a-f]{1,6});")
