@@ -318,7 +318,8 @@ class UsageLimitTest(unittest.TestCase):
         self.assertEqual(model.usage_limit("5-hour limit reached ∙ resets 11am"), "11am")
         epoch = int(time.time()) + 7200
         self.assertEqual(model.usage_limit(f"Claude AI usage limit reached|{epoch}"),
-                         time.strftime("%H:%M on %a %d %b", time.localtime(epoch)))
+                         extract.resume_time(epoch))
+        self.assertTrue(model.usage_limit(f"Claude AI usage limit reached|{epoch}").endswith(" your time"))
         self.assertEqual(model.usage_limit("Usage limit reached."), "")
         self.assertIsNone(model.usage_limit("`claude` exited 1: network unreachable"))
 
@@ -473,6 +474,50 @@ class OlderCheckoutTest(TwoCommandsCase):
         self.assertEqual(len(said), 1, printed)
         self.assertIn("its Python is 3.14.0", said[0])
         self.assertFalse(any("extraction rounds are off" in line for line in printed), printed)
+
+    def test_only_extract_says_the_real_reason_once_and_stops(self):
+        """S4 (6e): `--only extract` on a computer whose pipeline cannot cut says why, once,
+        and stops: no "other work goes on", and no consent question or line."""
+        self.own_checkout()
+        secrets.store_token(TOKEN, prefer="file")
+        for packages in (list(OPEN), []):
+            with self.subTest(open=bool(packages)):
+                self.site_server.packages = packages
+                extract._SAID.clear()
+                code, rounds, out, err = self.work(["work", "--loop", "--only", "extract"],
+                                                   terminal=False)
+                self.assertEqual(code, EX_FAILED)
+                self.assertEqual(rounds, [])
+                lines = [line for line in err.splitlines() if line and not line.startswith("web:")]
+                self.assertEqual(len(lines), 1, err)
+                self.assertIn("`--only extract` cannot run here", lines[0])
+                self.assertIn("its Python is 3.14.0, and the pipeline needs Python 3.12", lines[0])
+                for contradiction in ("Other work goes on", "extraction rounds are off", "doctor"):
+                    self.assertNotIn(contradiction, err)
+
+    def test_only_extract_at_a_terminal_after_a_no_stops_with_the_reason(self):
+        self.own_checkout()
+        secrets.store_token(TOKEN, prefer="file")
+        self.site_server.packages = list(OPEN)
+        self.answers = ["n"]
+        code, rounds, out, err = self.work(["work", "--loop", "--only", "extract"], terminal=True,
+                                           world=self.world())
+        self.assertEqual(code, EX_FAILED, self.text())
+        self.assertEqual(rounds, [])
+        self.assertIn("`--only extract` cannot run here", self.said[-1])
+        self.assertNotIn("Other work goes on", self.text())
+
+    def test_an_only_extract_round_checks_the_pipeline_before_asking_anything(self):
+        self.own_checkout()
+        secrets.store_token(TOKEN, prefer="file")
+        with mock.patch.object(extract, "run_extract") as ran:
+            outcome = work.run_round(None, self.config(),
+                                     Options(unit="extract", prompt=lambda q: self.fail(f"asked: {q}")),
+                                     log=lambda line: self.fail(f"said: {line}"))
+        ran.assert_not_called()
+        self.assertEqual(outcome.code, EX_FAILED)
+        self.assertTrue(outcome.details["setup"])
+        self.assertIn("its Python is 3.14.0", outcome.summary)
 
     def test_a_missing_or_changed_checkout_is_said_in_plain_words(self):
         own = self.own_checkout(build_store="def interpreter_problem():\n    return None\n")

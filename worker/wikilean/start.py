@@ -738,7 +738,7 @@ def before_work(config: Config, *, interactive: bool, unit: str | None,
     asked again; `wikilean start` still offers it.
     """
     from .extract import _SAID, cannot_cut, consent, in_progress, open_package, say_once
-    from .work import EX_USAGE, Options
+    from .work import EX_FAILED, EX_USAGE, Options
 
     world = world or World()
     if load_token() is None:
@@ -756,10 +756,21 @@ def before_work(config: Config, *, interactive: bool, unit: str | None,
     site = world.site_factory(config.base_url, stored.token if stored else None)
     problem = pipeline_problem(config, flag=False)
     if problem is not None:
+        # `--only extract` has no other work to go on with: it stops, with the real reason
+        only = (f"wikilean: `--only extract` cannot run here: this computer cannot cut an "
+                f"extraction package yet"
+                + (f" ({problem.plain})" if problem.plain != "not set up yet" else "")
+                + ". `wikilean start` sets it up.") if unit == "extract" else None
         if in_progress(config) or not open_package(site):
+            if only:
+                world.say(only)
+                return EX_FAILED, config
             return None, config
         declined = state.note("pipeline_offer") == "no"
         if not interactive or declined or world.platform not in ("darwin", "linux"):
+            if only:
+                world.say(only)
+                return EX_FAILED, config
             say_once(world.say, cannot_cut(problem.plain))
             return None, config
         world.say("An extraction package is open, and this computer cannot cut it yet.")
@@ -774,6 +785,9 @@ def before_work(config: Config, *, interactive: bool, unit: str | None,
             if carry_on:
                 state.note("pipeline_offer", "no")
                 journal.write("pipeline-offer", answer="no")
+            if only:
+                world.say(only)
+                return EX_FAILED, config
             world.say("  Other work goes on meanwhile.")
             # said just now, in other words: the rounds do not say it again
             _SAID.add(cannot_cut(problem.plain))

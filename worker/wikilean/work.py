@@ -205,11 +205,23 @@ def run_round(site: Site, config: Config, options: Options, *, log=print) -> Out
         return run_locate(config, options, log=log)
     if options.unit == "extract":
         from .extract import consent, run_extract
+        from .start import pipeline_problem
 
+        held = _held(config, options)
+        if held is not None:
+            return held
+        problem = None if options.dry_run else pipeline_problem(config, flag=False)
+        if problem is not None:
+            # the real reason, before any question about taking packages it cannot cut
+            return Outcome(EX_FAILED, unit="extract", details={"setup": True},
+                           summary=f"this computer cannot cut an extraction package yet "
+                                   f"({problem.plain})")
         if not consent(config, options, log=log):
             return Outcome(EX_FAILED, unit="extract", details={"setup": True},
                            summary="extraction rounds are not turned on on this computer")
-        return run_extract(config, options, log=log)
+        outcome = run_extract(config, options, log=log)
+        _hold(outcome)
+        return outcome
     if "extract" in wanted:
         outcome = _try_extract(site, config, options, log=log)
         if outcome is not None:
@@ -365,8 +377,8 @@ def _try_extract(site: Site, config: Config, options: Options, *, log=print) -> 
         return None
     held = state.held_until("extract")
     if held > time.time() and not in_progress(config):
-        return None   # the site's daily claim cap, said when it was met
-    if not (in_progress(config) or open_package(site)):
+        return None   # the site's daily claim cap, or a failed cut: said when it was met
+    if not (in_progress(config) or open_package(site, skip=state.gave_up(), log=log)):
         return None
     problem = pipeline_problem(config, flag=False)
     if problem is not None:
@@ -383,14 +395,37 @@ def _try_extract(site: Site, config: Config, options: Options, *, log=print) -> 
         say_once(log, cannot_cut("; ".join(f"{gap.what}: {gap.detail}" for gap in gaps)))
         return None
     outcome = run_extract(config, options, log=log)
-    if outcome.details.get("cap"):
-        # No extraction claim until the cap's day is over; link work goes on meanwhile.
-        state.held_until("extract", outcome.details["until"])
+    if _hold(outcome):
+        # No extraction claim until then; link work goes on meanwhile.
         log(f"  {outcome.summary}")
         log("  until then, rounds do review and tag work")
-        journal.write("extract-held", until=outcome.details["until"], why=outcome.details["cap"])
         return None
     return None if outcome.code == EX_NOTHING else outcome
+
+
+def _hold(outcome: Outcome) -> bool:
+    """Hold extraction when an extract round says until when (the site's daily claim cap, a
+    cut that failed); whether it did."""
+    if not outcome.details.get("cap"):
+        return False
+    state.held_until("extract", outcome.details["until"], why=str(outcome.details["cap"]))
+    journal.write("extract-held", until=outcome.details["until"], why=outcome.details["cap"])
+    return True
+
+
+def _held(config: Config, options: Options) -> Outcome | None:
+    """`--only extract` while extraction is held and no claim is in progress: the outcome
+    that says until when, which the loop stops on as it does when the hold is set."""
+    from .extract import HELD_WHY, in_progress, resume_time
+
+    until = state.held_until("extract")
+    if options.dry_run or until <= time.time() or in_progress(config):
+        return None
+    why = HELD_WHY.get(state.held_why("extract"), "")
+    return Outcome(EX_WAIT, unit="extract", wait=until - time.time(),
+                   summary=f"extraction waits until {resume_time(until)}"
+                           + (f", because {why}" if why else ""),
+                   details={"cap": state.held_why("extract") or "held", "until": until})
 
 
 def _decide(candidate: Candidate, answer: dict, libraries: dict[str, str], site: Site,

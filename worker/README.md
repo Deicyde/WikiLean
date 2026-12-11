@@ -185,9 +185,10 @@ backing off when the site says to. It never stops because nothing is open: it
 says so in one line and looks again, after the interval and then twice as long
 each time, up to 15 minutes. It stops on its own, saying when to start it
 again, only when a cap or limit says no round can run before then: Claude's
-usage limit for your plan, or (with `--only extract`) the site's daily claim cap;
-without `--only`, the cap sets extraction aside until the next UTC day and the
-rounds do review and tag work meanwhile. It also stops when the site refuses
+usage limit for your plan, or (with `--only extract`) the site's daily claim cap
+or extraction held after a cut that failed; without `--only`, the cap sets
+extraction aside until the next UTC day, a failed cut for an hour, and the rounds
+do review and tag work meanwhile. It also stops when the site refuses
 this agent's writes, or when the kind of work `--only` names cannot run on this
 machine as it is set up. A passage that gets no usable answer twice
 (the call times out, or the reply is not the agreed JSON) is set aside like a
@@ -423,17 +424,23 @@ fact that the cut started:
 - **Nothing spent** (Claude Code not logged in, a network that blocks the API, a cut
   that stopped before its first call): the claim is given back at once (released as
   `other`), the round says so, and extraction waits an hour before claiming another
-  package; review and tag rounds go on meanwhile (`--only extract` stops instead). A
+  package; review and tag rounds go on meanwhile (`--only extract` stops, and run again
+  inside the hour stops at once, saying until when). When a call could not be made at
+  all, the round says "Claude Code could not make a call" with Claude Code's own reason. A
   call that ran for a minute or more without a price, or a cut stopped by a signal, may
   have been billed, so it counts as spent.
 - **Something spent**: the claim is kept and the next round carries on where the cut
   stopped, but not for ever. Three failures of one step in a row with the same exit,
   three runs whose gate still refused some article's cut (each a first call and a retry
   with the gate's list), or six failing rounds in all release the claim as `gave_up`,
-  for someone else to cut, and the round says what the calls cost so far.
+  for someone else to cut, and the round says what the calls cost so far. Extraction
+  then waits an hour, as above, and this computer does not claim that package again
+  for a week (it keeps the list in its state file): a claim names another open package,
+  or none, and the round says so in one line. If giving the claim up fails, the next
+  round tries only that again, never the failing step.
 - **Claude's usage limit** met during the cut: the claim is kept, nothing is counted,
-  and the loop stops with the time Claude gave to run again, as it does for a link
-  round.
+  and the loop stops with the time Claude gave to run again (your own clock's time when
+  Claude gives a moment), saying the claim is kept, as it does for a link round.
 - **Try again later** (the network, the site, intake still deciding) never counts.
 
 A package given up twice is flagged for the coordinator (docs/AGENT-CONTRIBUTIONS.md).
