@@ -91,6 +91,7 @@ class Tools:
 
     def __init__(self, case: StartCase, *, fail: str | None = None):
         self.case, self.fail = case, fail
+        self.unborn = False  # the clone has no commits (one killed before it finished)
         self.calls: list[list[str]] = []
 
     def __call__(self, argv, **kwargs):
@@ -118,6 +119,8 @@ class Tools:
             python.unlink(missing_ok=True)
             python.symlink_to(sys.executable)
         elif name == "git rev-parse":
+            if "--verify" in argv and self.unborn:
+                return subprocess.CompletedProcess(argv, 1, "", "")
             return subprocess.CompletedProcess(argv, 0, "main\n", "")
         return subprocess.CompletedProcess(argv, 0, "", "")
 
@@ -218,7 +221,7 @@ class AccountStepTest(StartCase):
         self.assertEqual((status, location), (303, f"{self.site_server.base_url}/agents/connect/done"))
         self.assertNotIn(TOKEN, self.text())
         self.assertIn(browser.opened[0], self.text(), "the URL is printed too, for a machine with no browser")
-        self.assertIn("connected as Fixture (agent)", self.text())
+        self.assertIn("connected as Fixture (agent), owner person-1", self.text())
 
     def test_a_wrong_state_is_refused_and_the_real_one_still_gets_through(self):
         browser = Browser(forge(), deliver())
@@ -246,9 +249,18 @@ class AccountStepTest(StartCase):
         self.assertEqual([answer[0] for answer in browser.answers], [403, 400, 404, 400, 303])
         self.assertEqual(secrets.load_token().token, TOKEN)
 
+    def closes(self):
+        """Watch the listener's server_close: the port refusing afterwards proves nothing on
+        its own, since CPython closes a socket nothing refers to any more."""
+        return mock.patch.object(start._Listener, "server_close", autospec=True,
+                                 side_effect=start.HTTPServer.server_close)
+
     def test_no_answer_times_out_stores_nothing_and_closes_the_listener(self):
         browser = Browser()
-        self.assertFalse(start.step_account(self.world(browser=browser, timeout=1.0), self.config(), paste=False))
+        with self.closes() as server_close:
+            self.assertFalse(start.step_account(self.world(browser=browser, timeout=1.0), self.config(),
+                                                paste=False))
+        server_close.assert_called_once()
         self.assertIsNone(secrets.load_token())
         self.assertIn("nothing was stored", self.text())
         self.assertIn("wikilean start --paste", self.text())
@@ -263,8 +275,9 @@ class AccountStepTest(StartCase):
             opened.append(url)
             raise KeyboardInterrupt
 
-        with self.assertRaises(KeyboardInterrupt):
+        with self.closes() as server_close, self.assertRaises(KeyboardInterrupt):
             start.step_account(self.world(browser=interrupt), self.config(), paste=False)
+        server_close.assert_called_once()
         self.assertIsNone(secrets.load_token())
         port = int(dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(opened[0]).query))["port"])
         with self.assertRaises(OSError):
@@ -329,6 +342,7 @@ class PipelineStepTest(StartCase):
         self.assertEqual(self.tools.names(), ["uv python", "git clone", "uv venv", "uv pip"])
         install, clone, venv, pip = self.tools.calls
         self.assertIn(start.PYTHON_REQUEST, install)
+        self.assertIn("--no-bin", install, "no python3.12 link in ~/.local/bin")
         self.assertIn("--filter=blob:none", clone)
         self.assertEqual(clone[clone.index("--branch") + 1], "main")
         self.assertIn(start.REPO_URL, clone)
@@ -360,6 +374,53 @@ class PipelineStepTest(StartCase):
         self.assertEqual((carry_on, ready), (False, False))
         self.assertFalse(config_path().exists())
         self.assertIn("failed (exit 1)", self.text())
+
+    def test_a_clone_with_no_commits_is_removed_and_cloned_again(self):
+        checkout = start.pipeline_paths()[0]
+        (checkout / ".git").mkdir(parents=True)
+        (checkout / "half-written").write_text("")
+        self.tools.unborn = True
+        self.answers = ["y"]
+        carry_on, ready = start.step_pipeline(self.world(), self.config())
+        self.assertEqual((carry_on, ready), (True, True), self.text())
+        self.assertIn("never finished", self.text())
+        self.assertIn("git clone", self.tools.names())
+        self.assertFalse((checkout / "half-written").exists())
+
+    def test_the_clone_is_made_beside_the_checkout_and_a_stopped_one_is_cleared(self):
+        checkout = start.pipeline_paths()[0]
+        partial = checkout.with_name("WikiLean.partial")
+        (partial / ".git").mkdir(parents=True)  # what a clone killed part-way leaves
+        self.answers = ["y"]
+        carry_on, ready = start.step_pipeline(self.world(), self.config())
+        self.assertEqual((carry_on, ready), (True, True), self.text())
+        self.assertIn("stopped before it finished", self.text())
+        clone = next(argv for argv in self.tools.calls if argv[:2] == ["git", "clone"])
+        self.assertEqual(clone[-1], str(partial), "cloned beside the checkout")
+        self.assertFalse(partial.exists())
+        self.assertTrue((checkout / "requirements-ci.txt").is_file(), "renamed into place once whole")
+
+    def test_a_failed_clone_says_what_to_do_next(self):
+        self.tools.fail = "git"
+        self.answers = ["y"]
+        self.assertEqual(start.step_pipeline(self.world(), self.config()), (False, False))
+        self.assertIn("Check your network connection", self.text())
+        self.assertFalse(start.pipeline_paths()[0].exists())
+
+    def test_a_mac_without_the_command_line_tools_is_told_to_install_them(self):
+        real = self.tools.__call__
+
+        def no_tools(argv, **kwargs):
+            if argv[0] == "xcode-select":
+                return subprocess.CompletedProcess(argv, 2, "", "")
+            return real(argv, **kwargs)
+
+        world = self.world()
+        world.platform, world.run = "darwin", no_tools
+        self.answers = ["y"]
+        self.assertEqual(start.step_pipeline(world, self.config()), (False, False))
+        self.assertIn("xcode-select --install", self.text())
+        self.assertEqual(self.tools.calls, [])
 
     def test_without_uv_it_says_how_to_get_it(self):
         self.answers = ["y"]
@@ -406,9 +467,12 @@ class WholeRunTest(StartCase):
         text = self.text()
         for words in ("1. Claude Code", "2. Your WikiLean account", "3. The pipeline", "4. Checking everything",
                       "all checks passed", "the pipeline's dry run", "Ready.", start.ROUND_TEXT,
-                      "Start your first round now? [y/N]", "When you are ready: wikilean work --enable-locate"):
+                      "Start your first round now? [y/N]",
+                      f"When you are ready: wikilean work --enable-locate  ({start.PACKAGE_COST})"):
             self.assertIn(words, text)
         self.assertLess(text.index("Ready."), text.index("Start your first round now?"))
+        self.assertLess(text.index(start.PACKAGE_COST), text.index("Start your first round now?"),
+                        "the cost is said before the question, and again beside the hint")
         self.assertEqual(self.site_server.writes, [], "nothing was sent to WikiLean")
         self.assertNotIn(TOKEN, text)
 
@@ -418,14 +482,15 @@ class WholeRunTest(StartCase):
             code = start.run_start(self.config(), world=self.world(browser=Browser(deliver())))
         self.assertEqual(code, 0)
         argv = cli_main.call_args.args[0]
-        self.assertEqual(argv[0], "work")
+        self.assertEqual(argv[:3], ["--base-url", self.site_server.base_url, "work"],
+                         "the round goes to the site start was given")
         self.assertNotIn("--unit", argv)
 
     def test_without_the_pipeline_the_offer_is_plain_work(self):
         self.answers = ["n", "y"]
         with mock.patch("wikilean.cli.main", return_value=0) as cli_main:
             start.run_start(self.config(), world=self.world(browser=Browser(deliver())))
-        cli_main.assert_called_once_with(["work"])
+        cli_main.assert_called_once_with(["--base-url", self.site_server.base_url, "work"])
 
     def test_a_second_run_skips_what_is_done_and_changes_nothing(self):
         self.answers = ["", "n"]
@@ -464,6 +529,35 @@ class WholeRunTest(StartCase):
         self.assertEqual(start.run_start(self.config(), world=world), 0, self.text())
         self.assertNotIn("git pull", self.tools.names())
         self.assertIn("left as it is", self.text())
+
+    def test_a_broken_own_checkout_is_not_called_ready(self):
+        own = self.directory / "mine"
+        own.mkdir()
+        config_path().parent.mkdir(parents=True, exist_ok=True)
+        config_path().write_text(json.dumps({"locate_enabled": True, "locate_checkout": str(own),
+                                             "locate_workdir": str(self.directory / "wd")}))
+        self.answers = ["n"]
+        self.assertEqual(start.run_start(self.config(), world=self.world(browser=Browser(deliver()))), 0,
+                         self.text())
+        self.assertIn("Ready for link work; the pipeline needs the fix above.", self.text())
+        self.assertNotIn("\nReady.\n", self.text())
+
+    def test_a_second_start_at_once_is_told_to_wait(self):
+        import fcntl
+
+        self.answers = ["y"]
+        start.data_dir().mkdir(parents=True, exist_ok=True)
+        with open(start.data_dir() / "start.lock", "a") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            code = start.run_start(self.config(), world=self.world(browser=Browser(deliver())))
+        self.assertEqual(code, 1)
+        self.assertIn("another `wikilean start` is running", self.text())
+        self.assertEqual(self.tools.calls, [], "nothing was set up under the other run")
+        # Once the other run has finished, the lock is free again.
+        self.said.clear()
+        self.answers = ["y", "n"]
+        self.assertEqual(start.run_start(self.config(), world=self.world(browser=Browser(deliver()))), 0,
+                         self.text())
 
     def test_windows_is_pointed_at_wsl(self):
         world = self.world()

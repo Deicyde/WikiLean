@@ -59,10 +59,15 @@ PYTHON_REQUEST = "cpython>=3.12.13,<3.13"
 CONNECT_TIMEOUT = 600.0
 # The callback's body is two short fields; anything longer is not ours.
 MAX_CALLBACK_BYTES = 4096
-# Measured in a clean Debian container: the checkout 650 MB, the venv 360 MB, uv's
-# Python 110 MB. Each package then brings its declaration index (docs/START-CONTRIBUTING.md
-# section 3 says about 2 GB), in a claim directory of its own that nothing deletes.
-DISK_NOTE = "about 1 GB, and up to 2 GB more for each package you run"
+# Measured in a clean Debian container, from the one line to "Ready": the checkout 650 MB,
+# the venv 360 MB, uv's Python 110 MB, and uv's cache 370 MB that is nearly all hard links
+# into the venv (install.sh keeps no copy of the repository it installs this command from):
+# 1.2 GB for the whole home directory. Each
+# package then brings its declaration index (docs/START-CONTRIBUTING.md section 3 says
+# about 2 GB), in a claim directory of its own that nothing deletes.
+DISK_NOTE = "about 1.2 GB, and up to 2 GB more for each package you run"
+# What a round may cost once the pipeline is set up, said again where the round is offered.
+PACKAGE_COST = "it may run a whole package: about an hour of your Claude plan and about 2 GB of disk"
 INSTALL_CLAUDE = "curl -fsSL https://claude.ai/install.sh | bash"
 INSTALL_UV = "curl -LsSf https://astral.sh/uv/install.sh | sh"
 
@@ -78,7 +83,8 @@ class World:
     """Everything `start` reaches outside the process, so a test can stand in for it."""
 
     ask: Callable[[str], str] = input
-    say: Callable[[str], None] = print
+    # Flushed, so a line comes out before the output of the command it announces.
+    say: Callable[[str], None] = lambda line: print(line, flush=True)
     open_browser: Callable[[str], bool] = webbrowser.open
     run: Callable[..., subprocess.CompletedProcess] = subprocess.run
     which: Callable[[str], str | None] = shutil.which
@@ -242,7 +248,7 @@ def step_account(world: World, config: Config, *, paste: bool) -> bool:
                 return False
             user = None
         if user and user.get("role") == "agent":
-            world.say(f"   ok: already connected as {user.get('name')}")
+            world.say(f"   ok: already connected as {user.get('name')}, owner {user.get('ownerId') or 'none'}")
             return True
         if stored.source == "environment":
             world.say("   WIKILEAN_AGENT_TOKEN is set in this shell and the site does not accept it. "
@@ -273,7 +279,9 @@ def step_account(world: World, config: Config, *, paste: bool) -> bool:
     except SiteError as exc:
         world.say(f"   stored in the {where}, but the site did not accept it: {exc}")
         return False
-    world.say(f"   ok: connected as {user.get('name')} (stored in the {where})")
+    # The owner is the account the token works for: it should be yours.
+    world.say(f"   ok: connected as {user.get('name')}, owner {user.get('ownerId') or 'none'} "
+              f"(stored in the {where})")
     return True
 
 
@@ -326,6 +334,11 @@ def _git_out(world: World, checkout: Path, *argv: str) -> str | None:
     return done.stdout.strip() if done.returncode == 0 else None
 
 
+def _unborn(world: World, checkout: Path) -> bool:
+    """A clone with no commits: one stopped hard (kill -9, power loss) before it finished."""
+    return _git_out(world, checkout, "rev-parse", "--verify", "--quiet", "HEAD") is None
+
+
 def _update_checkout(world: World, checkout: Path) -> bool:
     """Bring an existing clone up to date, if that cannot lose anything; say so either way."""
     branch = _git_out(world, checkout, "rev-parse", "--abbrev-ref", "HEAD")
@@ -359,6 +372,15 @@ def save_fields(**fields) -> bool:
     return True
 
 
+def _xcode_tools(world: World) -> bool:
+    """On a Mac, git is real only once Apple's command-line tools are installed;
+    before that /usr/bin/git is a stub that offers to install them."""
+    try:
+        return world.run(["xcode-select", "-p"], capture_output=True, text=True).returncode == 0
+    except OSError:
+        return False
+
+
 def set_up_pipeline(world: World) -> Config | None:
     """Do the set-up; the saved config, or None when a step failed (already said)."""
     from .locate import interpreter_problem
@@ -370,15 +392,24 @@ def set_up_pipeline(world: World) -> Config | None:
         world.say(f"   This needs uv, which installs Python for it. Install it with\n     {INSTALL_UV}\n"
                   "   then run `wikilean start` again.")
         return None
-    if world.which("git") is None:
+    if world.which("git") is None or (world.platform == "darwin" and not _xcode_tools(world)):
         world.say("   This needs git. " + ("Run `xcode-select --install`, " if world.platform == "darwin"
                                             else "Install it with your package manager, ")
                   + "then run `wikilean start` again.")
         return None
     ensure_dir(data_dir())
     if not _do(world, "getting a Python 3.12 for the pipeline (uv python install)",
-               [uv, "python", "install", PYTHON_REQUEST]):
+               [uv, "python", "install", "--no-bin", PYTHON_REQUEST]):
         return None
+    # The clone is made beside the checkout and renamed into place once it is whole, so one
+    # stopped part-way (kill -9, power loss, a closed lid) is only ever this directory.
+    partial = checkout.with_name(checkout.name + ".partial")
+    if partial.exists():
+        world.say(f"   - removing {partial}, a clone that was stopped before it finished")
+        shutil.rmtree(partial)
+    if (checkout / ".git").exists() and _unborn(world, checkout):
+        world.say(f"   - {checkout} is a clone that never finished (it has no commits); removing it")
+        shutil.rmtree(checkout)
     if (checkout / ".git").exists():
         if not _update_checkout(world, checkout):
             return None
@@ -386,9 +417,13 @@ def set_up_pipeline(world: World) -> Config | None:
         world.say(f"   {checkout} is there and is not a git clone; move it away and run "
                   "`wikilean start` again.")
         return None
-    elif not _do(world, "downloading the WikiLean code (git clone)",
-                 ["git", "clone", "--quiet", "--filter=blob:none", "--branch", "main",
-                  os.environ.get(REPO_ENV) or REPO_URL, str(checkout)], quiet=True, env=_quiet_git_env()):
+    elif _do(world, "downloading the WikiLean code (git clone)",
+             ["git", "clone", "--quiet", "--filter=blob:none", "--branch", "main",
+              os.environ.get(REPO_ENV) or REPO_URL, str(partial)], quiet=True, env=_quiet_git_env()):
+        partial.rename(checkout)
+    else:
+        shutil.rmtree(partial, ignore_errors=True)
+        world.say("     Check your network connection (it needs github.com), then run `wikilean start` again.")
         return None
     if not (python.exists() and interpreter_problem(str(checkout), str(python)) is None):
         if not _do(world, "making its virtual environment (uv venv)",
@@ -436,7 +471,8 @@ def step_pipeline(world: World, config: Config) -> tuple[bool, bool]:
                   "or clear locate_checkout in config.json and run `wikilean start` again.")
         return True, False
     checkout, venv, workdir = pipeline_paths()
-    world.say(f"   It goes in {data_dir()}, and changes nothing outside it but config.json:")
+    world.say(f"   It goes in {data_dir()}; outside it, only config.json changes, and uv keeps its "
+              "Python and its download cache in its own directories:")
     world.say("     - a Python 3.12 just for the pipeline (uv python install)")
     world.say(f"     - a copy of the WikiLean code, from main ({checkout})")
     world.say(f"     - its Python packages, in a virtual environment of its own ({venv})")
@@ -478,6 +514,20 @@ def step_check(world: World, config: Config, *, pipeline: bool) -> bool:
 # ---- the whole thing ---------------------------------------------------------------
 
 
+def pipeline_lock():
+    """The lock file, held for the pipeline step; None when another `wikilean start` holds it.
+    Two set-ups at once would each clear the venv the other is filling."""
+    import fcntl
+
+    handle = open(ensure_dir(data_dir()) / "start.lock", "a")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    return handle
+
+
 def run_start(config: Config, *, paste: bool = False, world: World | None = None) -> int:
     world = world or World()
     if world.platform.startswith(("win", "cygwin", "msys")):
@@ -490,7 +540,13 @@ def run_start(config: Config, *, paste: bool = False, world: World | None = None
         return 1
     if not step_account(world, config, paste=paste):
         return 1
-    carry_on, pipeline = step_pipeline(world, config)
+    lock = pipeline_lock()
+    if lock is None:
+        world.say("3. The pipeline: another `wikilean start` is running. Let it finish, then run "
+                  "`wikilean start` again.")
+        return 1
+    with lock:
+        carry_on, pipeline = step_pipeline(world, config)
     if not carry_on:
         return 1
     base_url, config = config.base_url, Config.load()
@@ -498,16 +554,22 @@ def run_start(config: Config, *, paste: bool = False, world: World | None = None
     if not step_check(world, config, pipeline=pipeline):
         return 1
     world.say("")
-    world.say("Ready.")
+    if not pipeline and config.locate_checkout and pipeline_problem(config):
+        world.say("Ready for link work; the pipeline needs the fix above.")
+    else:
+        world.say("Ready.")
     world.say(f"  {ROUND_TEXT}")
     world.say("  It uses your Claude plan's usage; WikiLean bills nothing. Stop it any time with "
               "Ctrl-C; the next round carries on.")
+    if pipeline:
+        world.say(f"  With the pipeline set up, {PACKAGE_COST}.")
     journal.write("start", ok=True, pipeline=pipeline)
     argv = ["work", "--enable-locate"] if pipeline else ["work"]
     if not yes(world, "Start your first round now?", default=False):
-        world.say(f"When you are ready: wikilean {' '.join(argv)}")
+        world.say(f"When you are ready: wikilean {' '.join(argv)}"
+                  + (f"  ({PACKAGE_COST})" if pipeline else ""))
         return 0
     world.say(f"\n  running: wikilean {' '.join(argv)}\n")
     from .cli import main
 
-    return main(argv)
+    return main(["--base-url", config.base_url, *argv])
