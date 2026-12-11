@@ -315,9 +315,9 @@ def verify(set_dir: Path, *, package_dir: Path, received_at: str, machine_id: st
 
 #: Where the intake's code is: what ``sys.path`` above names, in that order.
 CODE_DIRS = (HERE, PIPELINE, PIPELINE / "gate", PIPELINE / "contribute", CHECKOUT / "site")
-#: The files the validator starts from: every module they import, at the top or inside a
-#: function, is loaded by :func:`check_imports`.
-ENTRY_POINTS = ("intake_worker.py", "verify_submission.py", "verify_statements.py")
+#: The files the validator starts from, and the publisher the same image runs (auto_publish.py):
+#: every module they import, at the top or inside a function, is loaded by :func:`check_imports`.
+ENTRY_POINTS = ("intake_worker.py", "verify_submission.py", "verify_statements.py", "auto_publish.py")
 
 
 def _imported(path: Path) -> set[str]:

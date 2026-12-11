@@ -157,6 +157,10 @@ class RemoteError(Exception):
     """A request to the bucket failed after its retries (exit 3)."""
 
 
+class PreconditionFailed(RemoteError):
+    """A conditional PUT (If-Match or If-None-Match) found the object not as expected: HTTP 412."""
+
+
 class Interrupted(Exception):
     """Ctrl-C after writing began (exit 130); the message says what state the bucket was left in."""
 
@@ -767,11 +771,21 @@ class Bucket:
                 if "CERTIFICATE_VERIFY_FAILED" in failure else "")
         raise RemoteError(f"{what} failed after {ATTEMPTS} attempts ({failure}){hint}")
 
-    def put(self, key: str, data: bytes) -> str:
-        """Upload one object in a single part; returns the ETag the bucket answered with."""
+    def put(self, key: str, data: bytes, *, if_match: str | None = None, if_none_match: bool = False) -> str:
+        """Upload one object in a single part; returns the ETag the bucket answered with.
+
+        ``if_match`` (an ETag) or ``if_none_match`` (the key must not exist) make the write
+        conditional, which R2 evaluates atomically with the write itself; a write whose condition
+        does not hold raises PreconditionFailed and changes nothing (auto_publish.py)."""
         headers = {"content-md5": base64.b64encode(hashlib.md5(data, usedforsecurity=False).digest()).decode("ascii"),
                    "content-type": CONTENT_TYPES.get(Path(key).suffix, "application/octet-stream")}
+        if if_match is not None:
+            headers["if-match"] = f'"{if_match}"'
+        if if_none_match:
+            headers["if-none-match"] = "*"
         response = self.request("PUT", key, what=f"PUT {key}", body=data, headers=headers)
+        if response.status == 412:
+            raise PreconditionFailed(f"PUT {key}: the object is not as this write expected (HTTP 412)")
         if response.status != 200:
             raise RemoteError(f"PUT {key}: {describe_error(response.status, response.body)}")
         return etag_value(response.headers.get("etag", ""))

@@ -1,0 +1,1144 @@
+#!/usr/bin/env python3
+"""Publish accepted statement sets to the live articles store, one set a pass, and the tools around it.
+
+New code (docs/ARTICLES.md section 6, "Automatic publishing"; site/ops/intake-container/README.md).
+The intake container runs ``auto_publish.py pass`` every few minutes while the switch is on. One
+pass, in order:
+
+  1. If the switch (WIKILEAN_AUTO_PUBLISH, exactly "on") is off it does nothing and logs one line;
+     if a credential is missing it logs one line and exits 78 (the Worker records misconfigured).
+  2. It reads the bucket: the live current.json and manifest.json, the journal's state and any
+     unfinished publish (pending.json), which it finishes or undoes first, and nothing else.
+  3. It reads the enrolled runs (auto-publish/runs/<wave>.json) and asks the claims API about each
+     one it has not yet published, refused or found in conflict, until one is done.
+  4. It handles at most that one set: fetched and verified exactly as collect_statement_sets.py
+     does (collect_one: the set accepted for that package, on a claim released done, its bytes
+     held to their sha256, verify_statements.verify accepting it again against the package), its
+     package's universe held to the store's, then added to the live store (add_to_store.add),
+     checked (every base object read back against the live manifest by sha256, and
+     add_to_store.check_add), published and journaled.
+
+Publishing keeps upload_store.py's order (objects first, then index shards and manifest.json,
+current.json last) and makes every write conditional, which R2 evaluates atomically with the write:
+a new key must not exist (If-None-Match), a replaced one must still be the object read
+(If-Match), and current.json must still be the one the pass started from. Just before current.json
+it lists the store again and refuses if anything is not as planned. So a concurrent writer (an
+operator's upload_store.py, a second pass) makes the pass stop, never interleave.
+
+The journal, under auto-publish/ in the same bucket (outside articles/v1/, which upload_store.py
+alone deletes from), keeps every version so it can be restored:
+
+    auto-publish/state.json                    the versions, and each run published, refused, in
+                                               conflict or dropped
+    auto-publish/pending.json                  a publish under way: written before the store is
+                                               touched, removed when it is done
+    auto-publish/runs/<wave>.json              the runs the operator enrolled
+    auto-publish/versions/<n>/version.json     what version n replaced and wrote, by sha256
+    auto-publish/versions/<n>/replaced/<key>   every object it replaced, as it was
+    auto-publish/versions/<n>/written/<key>    every object it wrote (current.json and manifest.json
+                                               always)
+    auto-publish/versions/<n>/set/...          the published set's sealed files, and universe.json
+                                               its package names
+    auto-publish/versions/<n>/skim.md          the set's statements, as collect_statement_sets.py
+                                               writes them
+
+A crash at any step leaves the old current.json live. The next pass finds pending.json and, when
+current.json is still the old one, puts back every object the publish replaced and deletes every
+object it added; when current.json is the new one, it finishes the publish.
+
+The operator's tools run from the Mac with upload_store.py's credential rules, each a dry run
+until --execute: status, plan (a whole pass against the live bucket and site that writes
+nothing), rollback --to <version>, drop --run <run>, rebuild-inputs, enroll, enrollment and forget.
+
+Exit codes: 0 done (or nothing to do, or the dry run printed); 1 the bucket did not match after
+writing began; 2 refused before writing (the store is not as expected, a concurrent writer); 3 a
+request failed, or an internal error; 78 misconfigured (a credential or a setting missing).
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shlex
+import sys
+import tempfile
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable, Mapping, Sequence, TextIO
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+import add_to_store  # noqa: E402
+import build_store as bs  # noqa: E402
+import upload_store as us  # noqa: E402
+
+PREFIX = us.PREFIX
+CURRENT_KEY, MANIFEST_KEY = us.CURRENT_KEY, us.MANIFEST_KEY
+JOURNAL = "auto-publish/"
+STATE_KEY = JOURNAL + "state.json"
+PENDING_KEY = JOURNAL + "pending.json"
+RUNS_PREFIX = JOURNAL + "runs/"
+VERSIONS_PREFIX = JOURNAL + "versions/"
+
+STATE_SCHEMA = "wikilean.auto-publish.state/1"
+PENDING_SCHEMA = "wikilean.auto-publish.pending/1"
+RUNS_SCHEMA = "wikilean.auto-publish.runs/1"
+VERSION_SCHEMA = "wikilean.auto-publish.version/1"
+
+SWITCH_VAR = "WIKILEAN_AUTO_PUBLISH"
+TOKEN_VAR = "PIPELINE_TOKEN"
+BASE_URL_VAR = "WIKILEAN_BASE_URL"
+ACCOUNT_VAR = "WIKILEAN_ARTICLES_ACCOUNT_ID"
+BUCKET_VAR = "WIKILEAN_ARTICLES_BUCKET"
+BUDGET_VAR = "WIKILEAN_PUBLISH_SECONDS"
+DEFAULT_BUCKET = "wikilean-articles"
+DEFAULT_BUDGET = 100
+# Writes start only with this much of the budget left; a pass that has spent more stops before
+# writing anything, and the next pass starts again.
+WRITE_RESERVE_SECONDS = 40
+MAX_RUNS = 1000
+
+EXIT_OK, EXIT_MISMATCH, EXIT_REFUSED, EXIT_FAILED, EXIT_MISCONFIGURED = 0, 1, 2, 3, 78
+
+RUN_RE = re.compile(rf"^{bs.RUN_ID}\Z")
+WAVE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
+SET_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
+JOURNAL_KEY_RE = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9._-]*(?:/[A-Za-z0-9_-][A-Za-z0-9._-]*)*\Z")
+
+
+class Refused(Exception):
+    """Stopped before anything was written (exit 2)."""
+
+
+class Misconfigured(Exception):
+    """A credential or setting is missing (exit 78)."""
+
+
+class Transient(Exception):
+    """The site or the bucket failed this time; the next pass tries again (exit 3)."""
+
+
+def sha256_hex(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def md5_hex(data: bytes) -> str:
+    return hashlib.md5(data, usedforsecurity=False).hexdigest()
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def canonical(value: object) -> bytes:
+    return bs.canonical(value)
+
+
+def parse(data: bytes | None, what: str) -> dict | None:
+    if data is None:
+        return None
+    try:
+        value = bs.strict_json(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise Refused(f"{what} is not UTF-8 JSON ({exc})") from None
+    if not isinstance(value, dict):
+        raise Refused(f"{what} is not an object")
+    return value
+
+
+# ---- the bucket ----------------------------------------------------------------------------
+
+
+class Store:
+    """upload_store.Bucket with the publisher's writes: each conditional, each checked by ETag."""
+
+    def __init__(self, bucket: us.Bucket, console: us.Console):
+        self.bucket, self.console = bucket, console
+        self.writes = 0
+
+    def get(self, key: str) -> bytes | None:
+        return self.bucket.get(key)
+
+    def list(self, prefix: str) -> dict[str, us.RemoteObject]:
+        return self.bucket.list(prefix)
+
+    def put(self, key: str, data: bytes, *, expect: str | None) -> None:
+        """Write ``key``: ``expect`` None means it must not exist, else its ETag must be ``expect``.
+
+        A write found already done (the condition fails because these very bytes are there, as
+        after a retried request whose first answer was lost) counts as done.
+        """
+        self.writes += 1
+        try:
+            etag = (self.bucket.put(key, data, if_none_match=True) if expect is None
+                    else self.bucket.put(key, data, if_match=expect))
+        except us.PreconditionFailed:
+            if self.bucket.get(key) == data:
+                return
+            raise Refused(f"{key} changed under this publish (another writer?); nothing more was written") from None
+        if etag != md5_hex(data):
+            raise us.Mismatch(f"PUT {key}: the bucket answered ETag {etag or '(none)'}, not the MD5 of the bytes")
+
+    def delete(self, key: str) -> None:
+        self.writes += 1
+        self.bucket.delete(key)
+
+
+# ---- the journal ---------------------------------------------------------------------------
+
+
+def version_dir(n: int) -> str:
+    return f"{VERSIONS_PREFIX}{n}/"
+
+
+def empty_state() -> dict:
+    return {"schema": STATE_SCHEMA, "version": None, "next_version": 0, "base_version": None,
+            "current_sha256": None, "versions": [], "runs": {}}
+
+
+@dataclass
+class Journal:
+    """state.json as read (with its ETag, for the conditional write), and pending.json."""
+    state: dict
+    state_etag: str | None
+    pending: dict | None
+    pending_etag: str | None
+
+    @classmethod
+    def read(cls, store: Store) -> "Journal":
+        raw = store.get(STATE_KEY)
+        state = parse(raw, STATE_KEY) or empty_state()
+        if state.get("schema") != STATE_SCHEMA:
+            raise Refused(f"{STATE_KEY} is not {STATE_SCHEMA}")
+        pending_raw = store.get(PENDING_KEY)
+        pending = parse(pending_raw, PENDING_KEY)
+        if pending is not None and pending.get("schema") != PENDING_SCHEMA:
+            raise Refused(f"{PENDING_KEY} is not {PENDING_SCHEMA}")
+        return cls(state, md5_hex(raw) if raw is not None else None, pending,
+                   md5_hex(pending_raw) if pending_raw is not None else None)
+
+    def save(self, store: Store) -> None:
+        data = canonical(self.state)
+        store.put(STATE_KEY, data, expect=self.state_etag)
+        self.state_etag = md5_hex(data)
+
+
+def version_records(store: Store) -> dict[int, dict]:
+    """Every journaled version's version.json, by number."""
+    out = {}
+    for key in store.list(VERSIONS_PREFIX):
+        match = re.fullmatch(re.escape(VERSIONS_PREFIX) + r"([0-9]+)/version\.json", key)
+        if match:
+            record = parse(store.get(key), key)
+            if record is not None and record.get("schema") == VERSION_SCHEMA:
+                out[int(match[1])] = record
+    return out
+
+
+class Objects:
+    """Bytes of any store object any version held, by (key, sha256): live, or from the journal."""
+
+    def __init__(self, store: Store, records: Mapping[int, dict]):
+        self.store = store
+        self.where: dict[tuple[str, str], str] = {}
+        for n, record in sorted(records.items()):
+            # A deleted object's old bytes are kept beside the replaced ones (publish).
+            for side, folder in (("replaced", "replaced"), ("deleted", "replaced"), ("written", "written")):
+                for key, sha in (record.get(side) or {}).items():
+                    self.where.setdefault((key, sha), f"{version_dir(n)}{folder}/{key}")
+
+    def get(self, key: str, sha: str) -> bytes:
+        live = self.store.get(key)
+        if live is not None and sha256_hex(live) == sha:
+            return live
+        where = self.where.get((key, sha))
+        data = self.store.get(where) if where else None
+        if data is None or sha256_hex(data) != sha:
+            raise Refused(f"{key} at sha256 {sha} is neither live nor in the journal")
+        return data
+
+
+# ---- the live store ------------------------------------------------------------------------
+
+
+@dataclass
+class Live:
+    store: Store
+    listing: dict[str, us.RemoteObject]
+    current: bytes
+    manifest: bytes
+
+    @property
+    def current_sha(self) -> str:
+        return sha256_hex(self.current)
+
+    def etag(self, key: str) -> str:
+        return self.listing[key].etag
+
+    def base(self) -> add_to_store.Base:
+        """The live store as an add's base: every object read on demand and held to the manifest."""
+        fixed = {CURRENT_KEY: self.current, MANIFEST_KEY: self.manifest}
+        return add_to_store.Base(lambda key: fixed[key] if key in fixed else self.store.get(key))
+
+
+def read_live(store: Store) -> Live:
+    listing = store.list(PREFIX)
+    us.refuse_foreign(listing)
+    current, manifest = store.get(CURRENT_KEY), store.get(MANIFEST_KEY)
+    if current is None or manifest is None:
+        raise Refused("the bucket has no published store (current.json or manifest.json is missing)")
+    return Live(store, listing, current, manifest)
+
+
+def consistent(live: Live) -> bool:
+    """Whether the live manifest lists the live current.json: one build's pair."""
+    try:
+        files = json.loads(live.manifest)["files"]
+        return files[CURRENT_KEY] == {"bytes": len(live.current), "sha256": live.current_sha}
+    except (ValueError, KeyError, TypeError):
+        return False
+
+
+def base_problems(live: Live, base: add_to_store.Base, deadline: Callable[[], None] | None = None) -> list[str]:
+    """Every base object the live manifest lists, read back and held to it by sha256; and nothing
+    else under articles/v1/. An empty list means the live store is exactly its manifest."""
+    problems = []
+    for key, entry in sorted(base.files.items()):
+        found = live.listing.get(key)
+        if found is None:
+            problems.append(f"missing: {key}")
+            continue
+        if found.size != entry.get("bytes"):
+            problems.append(f"size: {key} is {found.size} bytes, the manifest says {entry.get('bytes')}")
+            continue
+        if deadline is not None:
+            deadline()
+        try:
+            base.get(key)
+        except add_to_store.Refused as exc:
+            problems.append(f"sha256: {exc}")
+    for key in sorted(set(live.listing) - set(base.files) - {MANIFEST_KEY}):
+        problems.append(f"unexpected: {key} is under {PREFIX} and not in the live manifest")
+    return problems
+
+
+# ---- publishing a version ------------------------------------------------------------------
+
+
+@dataclass
+class Version:
+    """One version to publish: what it writes and deletes, its journal files, and the state update."""
+    kind: str
+    writes: dict[str, bytes]           # every object written, current.json and manifest.json included
+    deletes: list[str]                 # objects under articles/v1/ the new manifest no longer lists
+    files: dict[str, bytes]            # extra journal files (set/..., skim.md), relative to the version
+    record: dict                       # extra fields of version.json
+    runs: dict[str, dict] = field(default_factory=dict)  # state.runs entries this version sets
+
+
+def publish(store: Store, journal: Journal, live: Live, version: Version, console: us.Console) -> dict:
+    """Publish ``version`` over ``live``, journal first and current.json last; returns its record."""
+    state = journal.state
+    n = state["next_version"]
+    replaced = {key: live.etag(key) for key in version.writes if key in live.listing}
+    old_bytes = {}
+    for key in list(replaced) + version.deletes:
+        data = live.current if key == CURRENT_KEY else live.manifest if key == MANIFEST_KEY else store.get(key)
+        if data is None or md5_hex(data) != live.etag(key):
+            raise Refused(f"{key} changed while this publish read it")
+        old_bytes[key] = data
+    new_current = version.writes[CURRENT_KEY]
+    record = {"schema": VERSION_SCHEMA, "version": n, "kind": version.kind, "at": now_iso(),
+              "previous": state.get("version"), "previous_current_sha256": live.current_sha,
+              "current_sha256": sha256_hex(new_current),
+              "manifest_sha256": sha256_hex(version.writes[MANIFEST_KEY]),
+              "replaced": {key: sha256_hex(old_bytes[key]) for key in sorted(replaced)},
+              "written": {key: sha256_hex(data) for key, data in sorted(version.writes.items())},
+              "deleted": {key: sha256_hex(old_bytes[key]) for key in sorted(version.deletes)},
+              **version.record}
+    pending = {"schema": PENDING_SCHEMA, "version": n, "record": record, "runs": version.runs,
+               "base_current_sha256": live.current_sha, "new_current_sha256": record["current_sha256"],
+               "writes": {key: {"old_md5": replaced.get(key), "new_md5": md5_hex(data)}
+                          for key, data in sorted(version.writes.items())},
+               "deletes": {key: live.etag(key) for key in sorted(version.deletes)}}
+    # 1. The intent, which also holds off a second publisher: it must not exist.
+    store.put(PENDING_KEY, canonical(pending), expect=None)
+    journal.pending, journal.pending_etag = pending, md5_hex(canonical(pending))
+    # 2. The journal, before the store is touched: whatever happens next can be undone from it.
+    prefix = version_dir(n)
+    for key, data in sorted(old_bytes.items()):
+        store.put(f"{prefix}replaced/{key}", data, expect=None)
+    for key, data in sorted(version.writes.items()):
+        store.put(f"{prefix}written/{key}", data, expect=None)
+    for rel, data in sorted(version.files.items()):
+        store.put(prefix + rel, data, expect=None)
+    store.put(prefix + "version.json", canonical(record), expect=None)
+    console.say(f"journal   version {n} at {prefix}")
+    # 3. The store, upload_store's order: nothing before what it refers to, current.json last.
+    for key in sorted((k for k in version.writes if k != CURRENT_KEY), key=us.upload_rank):
+        store.put(key, version.writes[key], expect=replaced.get(key))
+        console.say(f"put       {key}  ok")
+    # 4. Nothing else moved: the store is exactly the plan but for current.json.
+    listing = store.list(PREFIX)
+    target = set(json.loads(version.writes[MANIFEST_KEY])["files"]) | {MANIFEST_KEY}
+    wrong = []
+    for key in sorted(target | set(listing)):
+        if key == CURRENT_KEY or key in version.deletes:
+            want = live.etag(key)             # not written yet: still the object read
+        elif key in version.writes:
+            want = md5_hex(version.writes[key])
+        elif key in target and key in live.listing:
+            want = live.etag(key)             # untouched
+        else:
+            want = None                       # in the listing and in no plan: another writer's
+        have = listing.get(key)
+        if want is None or have is None or have.etag != want:
+            wrong.append(key)
+    if wrong:
+        raise Refused(f"the store changed under this publish before current.json ({', '.join(wrong[:5])}); "
+                      "current.json was not written and the next pass undoes this one")
+    # 5. current.json, only if it is still the one this publish started from.
+    store.put(CURRENT_KEY, new_current, expect=live.etag(CURRENT_KEY))
+    console.say(f"put       {CURRENT_KEY}  ok: version {n} is published")
+    return finish(store, journal, console)
+
+
+def finish(store: Store, journal: Journal, console: us.Console) -> dict:
+    """After current.json: read back, delete, record, and remove the intent. Safe to run again."""
+    pending = journal.pending
+    assert pending is not None
+    record = pending["record"]
+    for key, sha in record["written"].items():
+        data = store.get(key)
+        if data is None or sha256_hex(data) != sha:
+            raise us.Mismatch(f"{key} does not read back as version {record['version']} wrote it")
+    for key in record["deleted"]:
+        store.delete(key)
+        console.say(f"delete    {key}  ok")
+    target = set(json.loads(store.get(MANIFEST_KEY) or b'{"files":{}}')["files"]) | {MANIFEST_KEY}
+    extra = sorted(set(store.list(PREFIX)) - target)
+    if extra:
+        raise us.Mismatch(f"version {record['version']} is published, but {PREFIX} holds objects its manifest "
+                          f"does not list: {', '.join(extra[:5])}")
+    state = journal.state
+    state["version"] = record["version"]
+    state["next_version"] = max(state["next_version"], record["version"] + 1)
+    state["current_sha256"] = record["current_sha256"]
+    state["versions"].append({key: record[key] for key in ("version", "kind", "at", "current_sha256",
+                                                           "manifest_sha256") }
+                             | {key: record[key] for key in ("run", "set_id", "restores") if key in record})
+    for run, entry in pending.get("runs", {}).items():
+        state["runs"][run] = entry
+    journal.save(store)
+    store.delete(PENDING_KEY)
+    journal.pending = None
+    return record
+
+
+def recover(store: Store, journal: Journal, live: Live, console: us.Console) -> str:
+    """An unfinished publish: finished when its current.json is live, undone when the old one is."""
+    pending = journal.pending
+    assert pending is not None
+    n = pending["version"]
+    if live.current_sha == pending["new_current_sha256"]:
+        finish(store, journal, console)
+        console.say(f"recover   version {n}'s current.json was live: the publish is finished")
+        return "finished"
+    if live.current_sha != pending["base_current_sha256"]:
+        raise Refused(f"{PENDING_KEY} names version {n}, and current.json is neither the version it replaced nor "
+                      "the one it wrote: another writer published. Read `auto_publish.py status` and decide by hand")
+    record = pending["record"]
+    for key, write in sorted(pending["writes"].items(), key=lambda item: us.delete_rank(item[0])):
+        if key == CURRENT_KEY:
+            continue
+        have = live.listing.get(key)
+        if have is None or have.etag == write["old_md5"]:
+            continue
+        if have.etag != write["new_md5"]:
+            raise Refused(f"{key} is neither what version {n} found nor what it wrote: another writer. "
+                          "Decide by hand")
+        if write["old_md5"] is None:
+            store.delete(key)
+            console.say(f"undo      delete {key}")
+        else:
+            data = store.get(f"{version_dir(n)}replaced/{key}")
+            if data is None or sha256_hex(data) != record["replaced"][key]:
+                raise Refused(f"the journal has no copy of {key} as version {n} found it")
+            store.put(key, data, expect=write["new_md5"])
+            console.say(f"undo      put back {key}")
+    journal.state["next_version"] = max(journal.state["next_version"], n + 1)
+    journal.save(store)
+    store.delete(PENDING_KEY)
+    journal.pending = None
+    console.say(f"recover   version {n} never reached current.json: every object it wrote is undone")
+    return "undone"
+
+
+def adopt(store: Store, journal: Journal, live: Live, console: us.Console) -> dict:
+    """The live store as a new base version: the first pass's, or after someone else published."""
+    data = {CURRENT_KEY: live.current, MANIFEST_KEY: live.manifest}
+    version = Version("base", writes=data, deletes=[], files={}, record={})
+    n = journal.state["next_version"]
+    prefix = version_dir(n)
+    earlier = parse(store.get(prefix + "version.json"), prefix + "version.json")
+    if earlier is not None:
+        # A base whose journal landed and whose state did not (a pass stopped between the two).
+        if earlier.get("kind") != "base" or earlier.get("current_sha256") != live.current_sha:
+            raise Refused(f"{prefix}version.json is another version's; the journal's state is behind it")
+        finish_base(store, journal, earlier)
+        return earlier
+    record = {"schema": VERSION_SCHEMA, "version": n, "kind": "base", "at": now_iso(),
+              "previous": journal.state.get("version"), "previous_current_sha256": journal.state.get("current_sha256"),
+              "current_sha256": live.current_sha, "manifest_sha256": sha256_hex(live.manifest),
+              "replaced": {}, "written": {key: sha256_hex(value) for key, value in sorted(data.items())},
+              "deleted": {}, "campaign": (parse(live.current, CURRENT_KEY) or {}).get("campaign")}
+    for key, value in sorted(version.writes.items()):
+        store.put(f"{prefix}written/{key}", value, expect=None)
+    store.put(prefix + "version.json", canonical(record), expect=None)
+    finish_base(store, journal, record)
+    console.say(f"base      version {n}: the live store ({record['campaign']}, current.json {live.current_sha[:12]}) "
+                "is the base later versions add to")
+    return record
+
+
+def finish_base(store: Store, journal: Journal, record: dict) -> None:
+    state = journal.state
+    state["version"] = state["base_version"] = record["version"]
+    state["next_version"] = record["version"] + 1
+    state["current_sha256"] = record["current_sha256"]
+    state["versions"].append({key: record[key] for key in ("version", "kind", "at", "current_sha256",
+                                                           "manifest_sha256")})
+    journal.save(store)
+    journal.pending = None
+
+
+# ---- enrolled runs, and one set ------------------------------------------------------------
+
+
+def enrolled(store: Store) -> dict[str, str]:
+    """Every enrolled run and the wave that enrolled it."""
+    out: dict[str, str] = {}
+    for key in sorted(store.list(RUNS_PREFIX)):
+        doc = parse(store.get(key), key)
+        if not doc or doc.get("schema") != RUNS_SCHEMA or not WAVE_RE.match(str(doc.get("wave"))) \
+                or key != f"{RUNS_PREFIX}{doc['wave']}.json" or not isinstance(doc.get("runs"), list):
+            raise Refused(f"{key} is not a {RUNS_SCHEMA} enrollment named for its wave")
+        for run in doc["runs"]:
+            if not isinstance(run, str) or not RUN_RE.match(run):
+                raise Refused(f"{key} names {str(run)[:80]!r}, which is not a run id")
+            out.setdefault(run, doc["wave"])
+        if len(out) > MAX_RUNS:
+            raise Refused(f"more than {MAX_RUNS} runs are enrolled")
+    return out
+
+
+def enrollment(wave: str, runs: Sequence[str]) -> bytes:
+    if not WAVE_RE.match(wave):
+        raise Refused(f"--wave-id {wave!r} is not a wave id (letters, digits and ._-, at most 64)")
+    bad = [run for run in runs if not RUN_RE.match(run)]
+    if bad or not runs:
+        raise Refused(f"not run ids: {', '.join(bad[:5])}" if bad else "no run to enroll")
+    return canonical({"schema": RUNS_SCHEMA, "wave": wave, "runs": sorted(set(runs))})
+
+
+@dataclass
+class Candidate:
+    run: str
+    record: dict                 # collect_one's record (skim popped)
+    set_dir: Path
+    universe: bytes              # the package's universe.json, as it is
+    skim: str
+
+
+def fetch_candidate(base_url: str, token: str, run: str, scratch: Path) -> Candidate | None:
+    """The run's set as collect_statement_sets.collect_one fetches and verifies it; None if not done.
+
+    Raises collect.Refused for a package whose set will never be published as it stands, and
+    Transient for anything the network did."""
+    import collect_statement_sets as collect  # noqa: PLC0415
+    import contrib_transport  # noqa: PLC0415
+    import submission_transport as transport  # noqa: PLC0415
+
+    universes: list[bytes] = []
+    try:
+        record = collect.collect_one(base_url, token, run, scratch, None, {},
+                                     on_package=lambda d: universes.append((d / "universe.json").read_bytes()))
+    except contrib_transport.Refusal as exc:
+        if exc.status in (404, 422):
+            raise collect.Refused(f"the claims API: {exc}") from None
+        raise Transient(f"the claims API: {exc}") from None
+    except (transport.TransportError, contrib_transport.TransportError, OSError) as exc:
+        raise Transient(f"{type(exc).__name__}: {exc}") from None
+    if record is None:
+        return None
+    skim = collect.skim_document([record.pop("skim")])
+    return Candidate(run, record, scratch / record["set_dir"], universes[0], skim)
+
+
+def universe_problem(candidate: Candidate, base: add_to_store.Base) -> str | None:
+    """Why the set's package names another universe than the store's, or None."""
+    with tempfile.TemporaryDirectory(prefix="wikilean-universe-") as scratch:
+        path = Path(scratch) / "universe.json"
+        path.write_bytes(candidate.universe)
+        try:
+            universe, _ = bs.read_tagging_universe(path)
+        except bs.ArticlesError as exc:
+            return f"its package's universe.json is not one: {exc}"
+    live = base.current["universe"]["sha256"]
+    if universe["sha256"] != live:
+        return f"its package names universe {universe['sha256']}, and the store's is {live}"
+    if canonical(universe) != base.get(f"{PREFIX}universes/{live}.json"):
+        return f"its package's universe.json is not the store's universe {live}, though it names its sha256"
+    return None
+
+
+def set_files(set_dir: Path) -> dict[str, bytes]:
+    return {p.relative_to(set_dir).as_posix(): p.read_bytes() for p in sorted(set_dir.rglob("*")) if p.is_file()}
+
+
+def add_version(live: Live, base: add_to_store.Base, candidate: Candidate) -> Version:
+    """The version adding one candidate's set: built, checked, and its journal files."""
+    added = add_to_store.add(base, [candidate.set_dir])
+    problems = add_to_store.check_add(base, [candidate.set_dir], added.objects)
+    if problems:
+        raise Refused("the add does not check: " + "; ".join(problems[:5]))
+    record = candidate.record
+    files = {f"set/{rel}": data for rel, data in set_files(candidate.set_dir).items()}
+    files["set/universe.json"] = candidate.universe
+    files["skim.md"] = candidate.skim.encode("utf-8")
+    described = added.sets[0]
+    fields = {"run": candidate.run, "set_id": record["set_id"], "seal_sha256": record["seal_sha256"],
+              "submission_id": record["submission_id"], "body_sha256": record["body_sha256"],
+              "claim_id": record["claim_id"], "agent_id": record["agent_id"], "owner_id": record["owner_id"],
+              "statements": record["statements"], "pageids": described["pageids"], "titles": described["titles"],
+              "stamped": len(added.stamped)}
+    runs = {candidate.run: {"state": "published", "set_id": record["set_id"], "submission_id": record["submission_id"],
+                            "at": now_iso(), "pageids": described["pageids"]}}
+    return Version("add", writes=added.objects, deletes=[], files=files, record=fields, runs=runs)
+
+
+# ---- the pass ------------------------------------------------------------------------------
+
+
+@dataclass
+class Settings:
+    token: str
+    base_url: str
+    bucket: str
+    endpoint: us.Endpoint
+    credentials: us.Credentials
+    budget: float
+
+
+def settings_from(environ: Mapping[str, str], endpoint: str | None) -> Settings:
+    """The container's settings, from its environment; Misconfigured naming what is missing."""
+    missing = [name for name in (TOKEN_VAR, BASE_URL_VAR, *us.CREDENTIAL_VARS) if not environ.get(name, "").strip()]
+    if endpoint is None and not environ.get(ACCOUNT_VAR, "").strip():
+        missing.append(ACCOUNT_VAR)
+    if missing:
+        raise Misconfigured(f"{', '.join(missing)} not set")
+    try:
+        credentials = us.load_credentials(None, environ)
+        where = us.loopback_endpoint(endpoint) if endpoint else us.r2_endpoint(environ[ACCOUNT_VAR].strip())
+    except us.Refused as exc:
+        raise Misconfigured(str(exc)) from None
+    bucket = environ.get(BUCKET_VAR, "").strip() or DEFAULT_BUCKET
+    if not us.BUCKET_RE.match(bucket):
+        raise Misconfigured(f"{BUCKET_VAR} is not a bucket name")
+    budget = environ.get(BUDGET_VAR, "").strip() or str(DEFAULT_BUDGET)
+    if not budget.isdigit() or not 60 <= int(budget) <= 140:
+        raise Misconfigured(f"{BUDGET_VAR} must be a whole number of seconds from 60 to 140")
+    return Settings(environ[TOKEN_VAR].strip(), environ[BASE_URL_VAR].strip(), bucket, where, credentials,
+                    float(budget))
+
+
+class Clock:
+    def __init__(self, budget: float, monotonic: Callable[[], float] = time.monotonic):
+        self.monotonic, self.started, self.budget = monotonic, monotonic(), budget
+
+    def left(self) -> float:
+        return self.budget - (self.monotonic() - self.started)
+
+    def check(self) -> None:
+        if self.left() < WRITE_RESERVE_SECONDS:
+            raise Transient(f"the pass has spent its time budget ({self.budget:.0f} s) before writing; "
+                            "nothing was written and the next pass starts again")
+
+
+def run_pass(store: Store, settings: Settings, console: us.Console, clock: Clock, *,
+             execute: bool = True, every: bool = False) -> dict:
+    """One pass (the module docstring). With execute False it writes nothing and, with every,
+    judges every done run against the live store rather than stopping at the first (plan)."""
+    import collect_statement_sets as collect  # noqa: PLC0415
+
+    journal = Journal.read(store)
+    live = read_live(store)
+    if journal.pending is not None:
+        if not execute:
+            return {"outcome": "pending", "version": journal.pending["version"]}
+        return {"outcome": "recovered", "how": recover(store, journal, live, console)}
+    if not consistent(live):
+        raise Refused("the live manifest.json does not list the live current.json: a publish is under way "
+                      "(upload_store.py?) or stopped half-way; nothing was written")
+    state = journal.state
+    if state["current_sha256"] != live.current_sha:
+        if not execute:
+            console.say("base      the live store is not the journal's latest version; a pass would take it as "
+                        "a new base first")
+        else:
+            adopt(store, journal, live, console)
+    runs = enrolled(store)
+    todo = [run for run in sorted(runs) if run not in state["runs"]]
+    console.say(f"runs      {len(runs)} enrolled, {len(todo)} not yet published, refused or in conflict")
+    results = []
+    for run in todo:
+        if execute:
+            clock.check()
+        with tempfile.TemporaryDirectory(prefix="wikilean-autopub-") as scratch:
+            try:
+                candidate = fetch_candidate(settings.base_url, settings.token, run, Path(scratch))
+            except collect.Refused as exc:
+                results.append(settle(store, journal, run, "refused", str(exc), console, execute))
+                if execute:
+                    return results[-1]
+                continue
+            if candidate is None:
+                continue
+            base = live.base()
+            problem = universe_problem(candidate, base)
+            if problem:
+                results.append(settle(store, journal, run, "refused", problem, console, execute))
+                if execute:
+                    return results[-1]
+                continue
+            try:
+                version = add_version(live, base, candidate)
+            except add_to_store.Conflict as exc:
+                results.append(settle(store, journal, run, "conflict", str(exc), console, execute))
+                if execute:
+                    return results[-1]
+                continue
+            except add_to_store.Refused as exc:
+                results.append(settle(store, journal, run, "refused", str(exc), console, execute))
+                if execute:
+                    return results[-1]
+                continue
+            problems = base_problems(live, base, clock.check if execute else None)
+            if problems:
+                raise Refused("the live store is not its manifest: " + "; ".join(problems[:5]))
+            describe(version, console)
+            if not execute:
+                results.append({"outcome": "would_publish", "run": run, "set_id": version.record["set_id"],
+                                "pageids": version.record["pageids"]})
+                if every:
+                    continue
+                return results[-1]
+            clock.check()
+            record = publish(store, journal, live, version, console)
+            return {"outcome": "published", "run": run, "set_id": record["set_id"], "version": record["version"],
+                    "pageids": record["pageids"]}
+    if not execute and every:
+        return {"outcome": "plan", "runs": results}
+    return {"outcome": "idle"}
+
+
+def settle(store: Store, journal: Journal, run: str, state: str, reason: str, console: us.Console,
+           execute: bool) -> dict:
+    """A run that will not be published as it stands: refused, or in conflict for the maintainer."""
+    console.say(f"{state:<9} {run}: {us.shown(reason, 600)}")
+    if execute:
+        journal.state["runs"][run] = {"state": state, "reason": reason[:2000], "at": now_iso()}
+        journal.save(store)
+    return {"outcome": state, "run": run, "reason": reason[:500]}
+
+
+def describe(version: Version, console: us.Console) -> None:
+    record = version.record
+    new = sorted(key for key in version.writes if key.startswith(PREFIX + "articles/"))
+    console.say(f"set       {record.get('run')}: {record.get('set_id')}, {record.get('statements')} statements, "
+                f"page(s) {', '.join(map(str, record.get('pageids', [])))} ({'; '.join(record.get('titles', []))})")
+    console.say(f"plan      {len(version.writes)} objects written ({len(new)} articles, "
+                f"{record.get('stamped', 0)} of them existing articles stamped checked), current.json last")
+
+
+# ---- the operator's tools ------------------------------------------------------------------
+
+
+def live_versions(store: Store, journal: Journal) -> dict[int, dict]:
+    records = version_records(store)
+    return {n: r for n, r in records.items() if any(v["version"] == n for v in journal.state["versions"])}
+
+
+def target_objects(store: Store, records: Mapping[int, dict], manifest: bytes, current: bytes) -> dict[str, bytes]:
+    """Every object of a version, by its manifest: from the live bucket or the journal, each held to its sha."""
+    objects = Objects(store, records)
+    files = json.loads(manifest)["files"]
+    out = {MANIFEST_KEY: manifest}
+    for key, entry in files.items():
+        out[key] = current if key == CURRENT_KEY else objects.get(key, entry["sha256"])
+        if len(out[key]) != entry["bytes"]:
+            raise Refused(f"{key} is not the size its manifest says")
+    return out
+
+
+def full_version(kind: str, live: Live, target: dict[str, bytes], record: dict, runs: dict) -> Version:
+    """A version that makes articles/v1/ exactly ``target``: writes what differs, deletes the rest."""
+    writes = {key: data for key, data in target.items()
+              if key not in live.listing or live.etag(key) != md5_hex(data)}
+    writes[CURRENT_KEY], writes[MANIFEST_KEY] = target[CURRENT_KEY], target[MANIFEST_KEY]
+    deletes = sorted((key for key in live.listing if key not in target), key=us.delete_rank)
+    return Version(kind, writes=writes, deletes=deletes, files={}, record=record, runs=runs)
+
+
+def plan_rollback(store: Store, journal: Journal, live: Live, to: int) -> Version:
+    records = version_records(store)
+    record = records.get(to)
+    if record is None or not any(v["version"] == to for v in journal.state["versions"]):
+        raise Refused(f"version {to} is not a published version (see `status`)")
+    manifest = Objects(store, records).get(MANIFEST_KEY, record["manifest_sha256"])
+    current = Objects(store, records).get(CURRENT_KEY, record["current_sha256"])
+    target = target_objects(store, records, manifest, current)
+    # The check: the restored version is its manifest, object by object.
+    bad = [key for key, entry in json.loads(manifest)["files"].items()
+           if sha256_hex(target[key]) != entry["sha256"]]
+    if bad:
+        raise Refused(f"version {to} cannot be restored exactly: {', '.join(bad[:5])}")
+    return full_version("rollback", live, target, {"restores": to}, {})
+
+
+def plan_drop(store: Store, journal: Journal, live: Live, run: str) -> tuple[Version, int]:
+    state = journal.state
+    entry = state["runs"].get(run)
+    if not entry or entry.get("state") != "published":
+        raise Refused(f"{run} is not a published run")
+    records = version_records(store)
+    history = [v for v in state["versions"]]
+    base_n = state["base_version"]
+    added = [v for v in history if v["kind"] == "add" and v["version"] > base_n]
+    mine = [v for v in added if v.get("run") == run]
+    if not mine:
+        raise Refused(f"{run} was published before version {base_n}, the base the journal adds to (a later "
+                      "publish by hand took it in); drop it with a full build that leaves it out")
+    current_sets = {e.get("set_id") for e in (parse(live.current, CURRENT_KEY) or {}).get("record_sets", [])}
+    keep = [v for v in added if v.get("run") != run and v.get("set_id") in current_sets
+            and state["runs"].get(v["run"], {}).get("state") == "published"]
+    base_record = records[base_n]
+    objects = Objects(store, records)
+    base_manifest = objects.get(MANIFEST_KEY, base_record["manifest_sha256"])
+    base_files = json.loads(base_manifest)["files"]
+
+    def read(key: str) -> bytes | None:
+        if key == MANIFEST_KEY:
+            return base_manifest
+        entry = base_files.get(key)
+        return objects.get(key, entry["sha256"]) if entry else None
+    base = add_to_store.Base(read)
+    with tempfile.TemporaryDirectory(prefix="wikilean-drop-") as scratch:
+        dirs = []
+        for v in keep:
+            d = Path(scratch) / v["set_id"]
+            prefix = version_dir(v["version"]) + "set/"
+            for key in store.list(prefix):
+                rel = key[len(prefix):]
+                if rel == "universe.json":
+                    continue
+                (d / rel).parent.mkdir(parents=True, exist_ok=True)
+                (d / rel).write_bytes(store.get(key) or b"")
+            dirs.append(d)
+        if dirs:
+            added_objects = add_to_store.add(base, dirs)
+            problems = add_to_store.check_add(base, dirs, added_objects.objects)
+            if problems:
+                raise Refused("the drop does not check: " + "; ".join(problems[:5]))
+            target = added_objects.tree(base)
+        else:
+            target = {key: read(key) for key in base_files}
+            target[MANIFEST_KEY] = base_manifest
+            problems = [key for key, e in base_files.items() if sha256_hex(target[key]) != e["sha256"]]
+            if problems:
+                raise Refused("the base version cannot be restored exactly: " + ", ".join(problems[:5]))
+    version = full_version("drop", live, target, {"run": run, "set_id": entry.get("set_id"),
+                                                  "keeps": [v["run"] for v in keep]},
+                           {run: {**entry, "state": "dropped", "at": now_iso()}})
+    return version, len(keep)
+
+
+def rebuild_inputs(store: Store, journal: Journal, live: Live, out: Path, console: us.Console) -> list[str]:
+    """Every auto-published set the live store holds, sealed, under ``out``; returns the builder's arguments."""
+    current = parse(live.current, CURRENT_KEY) or {}
+    live_sets = {e.get("set_id"): e.get("seal_sha256") for e in current.get("record_sets", [])}
+    args: list[str] = []
+    universe = None
+    for v in journal.state["versions"]:
+        if v["kind"] != "add" or live_sets.get(v.get("set_id")) is None:
+            continue
+        prefix = version_dir(v["version"]) + "set/"
+        target = out / "sets" / v["set_id"]
+        if target.exists():
+            raise Refused(f"{target} exists; give an empty --out")
+        for key in store.list(prefix):
+            rel = key[len(prefix):]
+            data = store.get(key) or b""
+            if rel == "universe.json":
+                if universe is not None and universe != data:
+                    raise Refused("the published sets' packages name different universe.json bytes")
+                universe = data
+                continue
+            (target / rel).parent.mkdir(parents=True, exist_ok=True)
+            (target / rel).write_bytes(data)
+        if sha256_hex((target / "SEAL.json").read_bytes()) != live_sets[v["set_id"]]:
+            raise Refused(f"the journal's copy of {v['set_id']} is not the set the live store names")
+        args += ["--statement-set", str(target)]
+        console.say(f"set       {v['set_id']} (run {v.get('run')}, version {v['version']}) -> {target}")
+    if universe is not None:
+        (out / "tagging-universe.json").write_bytes(universe)
+        args += ["--tagging-universe", str(out / "tagging-universe.json")]
+    return args
+
+
+def status(store: Store, journal: Journal, console: us.Console) -> None:
+    state = journal.state
+    live = read_live(store)
+    current = parse(live.current, CURRENT_KEY) or {}
+    live_sets = {e.get("set_id") for e in current.get("record_sets", [])}
+    same = state["current_sha256"] == live.current_sha
+    console.say(f"live      {us.build_summary(current)}; current.json {live.current_sha}")
+    console.say(f"journal   version {state['version']} (base {state['base_version']}); "
+                + ("the live store is that version" if same else
+                   "the live store is NOT the journal's latest version (published by hand?): the next pass "
+                   "takes it as a new base"))
+    if journal.pending is not None:
+        console.say(f"pending   version {journal.pending['version']} is unfinished: the next pass finishes or undoes it")
+    for v in state["versions"]:
+        extra = f" {v.get('run')} {v.get('set_id')}" if v.get("run") else f" restores {v['restores']}" if "restores" in v else ""
+        console.say(f"version   {v['version']:>4} {v['kind']:<9} {v['at']} current.json {v['current_sha256'][:12]}{extra}")
+    runs = enrolled(store)
+    for run in sorted(set(runs) | set(state["runs"])):
+        entry = state["runs"].get(run)
+        if entry is None:
+            console.say(f"run       {run:<16} pending (wave {runs[run]}): not done, or not looked at yet")
+            continue
+        word = entry["state"]
+        if word == "published" and entry.get("set_id") not in live_sets:
+            word = "published, NOT LIVE (a later publish left it out)"
+        detail = entry.get("set_id") or us.shown(entry.get("reason", ""), 300)
+        console.say(f"run       {run:<16} {word}: {detail}")
+
+
+# ---- the command ---------------------------------------------------------------------------
+
+
+def reopen_command(base_url: str, run: str) -> str:
+    return ("printf 'Authorization: Bearer %s\\n' \"$PIPELINE_TOKEN\" | curl -sS -H @- -H 'Content-Type: "
+            f"application/json' --data '{{\"state\": \"open\"}}' {shlex.quote(base_url)}/api/packages/{run}/state")
+
+
+def container_pass(environ: Mapping[str, str], console: us.Console, endpoint: str | None = None,
+                   sleep: Callable[[float], None] = time.sleep) -> int:
+    if environ.get(SWITCH_VAR, "") != "on":
+        console.say(f"auto-publish: off ({SWITCH_VAR} is not \"on\"); nothing read, nothing written")
+        return EXIT_OK
+    try:
+        settings = settings_from(environ, endpoint)
+    except Misconfigured as exc:
+        console.say(f"auto-publish: misconfigured: {exc}; nothing read, nothing written")
+        return EXIT_MISCONFIGURED
+    console.hide(settings.token, settings.credentials.access_key_id, settings.credentials.secret_access_key)
+    bucket = us.Bucket(settings.endpoint, settings.bucket, settings.credentials, sleep=sleep,
+                       tls=us.tls_context()[0] if settings.endpoint.scheme == "https" else None)
+    try:
+        result = run_pass(Store(bucket, console), settings, console, Clock(settings.budget))
+        console.say(json.dumps({"ok": True, **result}, sort_keys=True))
+        return EXIT_OK
+    finally:
+        bucket.close()
+
+
+def operator(args: argparse.Namespace, environ: Mapping[str, str], console: us.Console,
+             sleep: Callable[[float], None]) -> int:
+    if args.command == "enrollment":
+        runs = list(args.run) + read_envelopes(args.envelopes)
+        sys.stdout.buffer.write(enrollment(args.wave_id, runs)) if args.out is None else args.out.write_bytes(
+            enrollment(args.wave_id, runs))
+        return EXIT_OK
+    credentials = us.load_credentials(args.credentials_file, environ)
+    console.hide(credentials.access_key_id, credentials.secret_access_key, environ.get(TOKEN_VAR, ""))
+    if not us.BUCKET_RE.match(args.bucket):
+        raise Refused("--bucket must be an R2 bucket name")
+    endpoint = us.loopback_endpoint(args.endpoint) if args.endpoint else us.r2_endpoint(args.account_id)
+    bucket = us.open_bucket(endpoint, args.bucket, credentials, sleep, console)
+    store = Store(bucket, console)
+    try:
+        journal = Journal.read(store)
+        if args.command == "status":
+            status(store, journal, console)
+            return EXIT_OK
+        if args.command == "enroll":
+            data = enrollment(args.wave_id, list(args.run) + read_envelopes(args.envelopes))
+            key = f"{RUNS_PREFIX}{args.wave_id}.json"
+            existing = store.get(key)
+            console.say(f"enroll    {key}: {len(json.loads(data)['runs'])} runs"
+                        + (" (unchanged)" if existing == data else " (replaces the wave's enrollment)" if existing else ""))
+            if existing == data or not args.execute:
+                if not args.execute:
+                    console.say("dry run   nothing was written; add --execute")
+                return EXIT_OK
+            if existing is not None:
+                old = set(json.loads(existing).get("runs", []))
+                if not old <= set(json.loads(data)["runs"]):
+                    raise Refused(f"{key} enrolls runs this command leaves out; an enrollment only grows")
+            store.put(key, data, expect=None if existing is None else md5_hex(existing))
+            console.say(f"put       {key}  ok")
+            return EXIT_OK
+        if args.command == "forget":
+            if args.run_id not in journal.state["runs"]:
+                raise Refused(f"{args.run_id} is not in the journal's runs")
+            if journal.state["runs"][args.run_id]["state"] == "published":
+                raise Refused("a published run is dropped (drop), not forgotten")
+            console.say(f"forget    {args.run_id}: {journal.state['runs'][args.run_id]['state']}; the next pass looks again")
+            if args.execute:
+                del journal.state["runs"][args.run_id]
+                journal.save(store)
+            else:
+                console.say("dry run   nothing was written; add --execute")
+            return EXIT_OK
+        live = read_live(store)
+        if args.command == "plan":
+            token = environ.get(TOKEN_VAR, "")
+            if not token:
+                raise Misconfigured(f"{TOKEN_VAR} is required: the plan reads the claims API as the pipeline bearer")
+            settings = Settings(token, args.base_url, args.bucket, endpoint, credentials, 10_000)
+            started = time.monotonic()
+            result = run_pass(store, settings, console, Clock(10_000), execute=False, every=True)
+            console.say(json.dumps({"ok": True, **result}, sort_keys=True))
+            # A pass in the container has DEFAULT_BUDGET seconds, writes included; this is the reading.
+            console.say(f"dry run   nothing was written ({store.writes} writes); the reading took "
+                        f"{time.monotonic() - started:.0f} s from here, for every done run")
+            return EXIT_OK
+        if args.command == "rebuild-inputs":
+            out_args = rebuild_inputs(store, journal, live, args.out, console)
+            console.say("builder   add these to the full build's arguments (build_store.py; upload_store.py after --):")
+            console.say("          " + shlex.join(out_args))
+            return EXIT_OK
+        if journal.pending is not None:
+            raise Refused("a publish is unfinished (pending.json): let a pass finish or undo it first")
+        if journal.state["current_sha256"] != live.current_sha:
+            raise Refused("the live store is not the journal's latest version; let a pass take it as a base first")
+        if args.command == "rollback":
+            version = plan_rollback(store, journal, live, args.to)
+        else:
+            version, kept = plan_drop(store, journal, live, args.run_id)
+        console.say(f"{args.command:<9} {len(version.writes)} objects written, current.json last, then "
+                    f"{len(version.deletes)} deleted under {PREFIX}")
+        for key in sorted(version.writes, key=us.upload_rank):
+            console.say(f"  put     {key}")
+        for key in version.deletes:
+            console.say(f"  delete  {key}")
+        if not args.execute:
+            console.say("dry run   nothing was written; add --execute")
+        else:
+            record = publish(store, journal, live, version, console)
+            console.say(f"done      version {record['version']} is live")
+        if args.command == "drop":
+            console.say("re-open   to have the package cut again, as the pipeline bearer (not run here):")
+            console.say("          " + reopen_command(args.base_url, args.run_id))
+        return EXIT_OK
+    finally:
+        bucket.close()
+
+
+def read_envelopes(path: Path | None) -> list[str]:
+    """A publish kit's envelopes.tsv: the run id first on each line."""
+    if path is None:
+        return []
+    return [line.split()[0] for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def parse_arguments(argv: Sequence[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="auto_publish.py", description=__doc__.split("\n\n")[0])
+    sub = parser.add_subparsers(dest="command", required=True)
+    pass_ = sub.add_parser("pass", help="one pass, as the intake container runs it (settings from the environment)")
+    pass_.add_argument("--endpoint", help="tests only: a loopback S3 server")
+
+    def bucket_args(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--bucket", required=True, help="the articles bucket (wikilean-articles)")
+        where = p.add_mutually_exclusive_group(required=True)
+        where.add_argument("--account-id", help="the Cloudflare account id")
+        where.add_argument("--endpoint", help="tests only: a loopback S3 server")
+        p.add_argument("--credentials-file", type=Path, help="a 0600 file of the R2 token's two lines (UPLOAD.md)")
+        p.add_argument("--base-url", default="https://wikilean.jackmccarthy.org")
+
+    for name, text in (("status", "what is published, pending, refused and in conflict, and the live version"),
+                       ("plan", "a pass that writes nothing: what it would publish (PIPELINE_TOKEN read)")):
+        bucket_args(sub.add_parser(name, help=text))
+    p = sub.add_parser("rollback", help="restore an earlier version (the base included)")
+    bucket_args(p)
+    p.add_argument("--to", type=int, required=True)
+    p.add_argument("--execute", action="store_true")
+    p = sub.add_parser("drop", help="a new version without one run's set")
+    bucket_args(p)
+    p.add_argument("--run", dest="run_id", required=True)
+    p.add_argument("--execute", action="store_true")
+    p = sub.add_parser("forget", help="let the next pass look again at a refused run or one in conflict")
+    bucket_args(p)
+    p.add_argument("--run", dest="run_id", required=True)
+    p.add_argument("--execute", action="store_true")
+    p = sub.add_parser("rebuild-inputs", help="the sealed sets the live store holds, for a full build")
+    bucket_args(p)
+    p.add_argument("--out", type=Path, required=True)
+    for name in ("enroll", "enrollment"):
+        p = sub.add_parser(name, help="enroll a wave's runs" if name == "enroll"
+                           else "write a wave's enrollment object locally (to put with wrangler)")
+        if name == "enroll":
+            bucket_args(p)
+            p.add_argument("--execute", action="store_true")
+        else:
+            p.add_argument("--out", type=Path)
+        p.add_argument("--wave-id", required=True)
+        p.add_argument("--run", action="append", default=[])
+        p.add_argument("--envelopes", type=Path, help="a publish kit's envelopes.tsv")
+    return parser.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None, *, environ: Mapping[str, str] | None = None,
+         stdout: TextIO | None = None, stderr: TextIO | None = None,
+         sleep: Callable[[float], None] = time.sleep) -> int:
+    console = us.Console(stdout or sys.stdout, stderr or sys.stderr)
+    environ = os.environ if environ is None else environ
+    try:
+        args = parse_arguments(list(sys.argv[1:] if argv is None else argv))
+    except SystemExit as exc:
+        return EXIT_REFUSED if exc.code else EXIT_OK
+    label = f"auto-publish {args.command}"
+    try:
+        problem = bs.interpreter_problem()
+        if problem:
+            raise Misconfigured(problem)
+        if args.command == "pass":
+            return container_pass(environ, console, args.endpoint, sleep)
+        return operator(args, environ, console, sleep)
+    except Misconfigured as exc:
+        console.warn(f"{label}: misconfigured: {exc}")
+        return EXIT_MISCONFIGURED
+    except (Refused, us.Refused, add_to_store.Refused) as exc:
+        console.warn(f"{label}: REFUSED: {exc}")
+        return EXIT_REFUSED
+    except us.Mismatch as exc:
+        console.warn(f"{label}: MISMATCH: {exc}")
+        return EXIT_MISMATCH
+    except (Transient, us.RemoteError) as exc:
+        console.warn(f"{label}: FAILED: {exc}")
+        return EXIT_FAILED
+    except Exception as exc:  # noqa: BLE001 - never a traceback: it could carry request details
+        console.warn(f"{label}: {us.internal_error(exc)}")
+        return EXIT_FAILED
+
+
+if __name__ == "__main__":
+    sys.exit(main())
