@@ -1035,6 +1035,7 @@ class WaveTests(ExtractCase):
 
         for title, kind in (("Abel Prize", "a prize or a lecture"), ("Noether Lecture", "a prize or a lecture"),
                             ("Putnam Competition", "a contest"), ("Mathematical modelling competition", "a contest"),
+                            ("Mathematical Kangaroo", "a contest"),
                             ("Annals of Mathematics", "a journal"), ("Order (journal)", "a journal"),
                             ("Mathematical Association of America", "an organisation"),
                             ("Clay Mathematics Institute", "an organisation"),
@@ -1045,7 +1046,8 @@ class WaveTests(ExtractCase):
             self.assertEqual(exclude_nonmath.kind_of(title), kind, title)
         for title in ("Union (set theory)", "Disjoint union", "Association scheme", "Millennium Prize Problems",
                       "Union-closed sets conjecture", "Tournament (graph theory)", "Centre (geometry)",
-                      "Network simplex algorithm", "Group (mathematics)", "Stacks Project"):
+                      "Network simplex algorithm", "Group (mathematics)", "Stacks Project",
+                      "Pollard's kangaroo algorithm"):
             self.assertIsNone(exclude_nonmath.kind_of(title), title)
         catalog = self.catalog([self.row(1, "C", "Mid", title="Abel Prize"),
                                 self.row(2, "B", "Top", title="Group (mathematics)"),
