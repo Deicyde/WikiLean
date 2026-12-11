@@ -423,7 +423,9 @@ fact that the cut started:
 - **Nothing spent** (Claude Code not logged in, a network that blocks the API, a cut
   that stopped before its first call): the claim is given back at once (released as
   `other`), the round says so, and extraction waits an hour before claiming another
-  package; review and tag rounds go on meanwhile (`--only extract` stops instead).
+  package; review and tag rounds go on meanwhile (`--only extract` stops instead). A
+  call that ran for a minute or more without a price, or a cut stopped by a signal, may
+  have been billed, so it counts as spent.
 - **Something spent**: the claim is kept and the next round carries on where the cut
   stopped, but not for ever. Three failures of one step in a row with the same exit,
   three runs whose gate still refused some article's cut (each a first call and a retry

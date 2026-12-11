@@ -380,7 +380,8 @@ A receipt counts for a package only when intake accepted it **for that package**
 verdict's `submission.campaign` is the package's own campaign (`run:<run>` for an
 extraction package). A link refuses an accepted receipt of another campaign
 (`wrong_package`, 409; one still queued is linked), and `done` needs a linked receipt
-intake accepted for its own campaign, which also closes the package: a rejected, failed
+intake accepted for its own campaign (for an extraction package, by the statement-set
+verifier: a record set is no result of one), which also closes the package: a rejected, failed
 or still-queued receipt is no result (`no_submission`, 409), so nobody can end a
 package's claims `done` without its result. `run_package.py` waits for intake's verdict
 before it releases `done`. Close new claims with
