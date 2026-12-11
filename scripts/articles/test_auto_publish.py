@@ -50,6 +50,7 @@ class ConditionalS3(s3_tests.FakeS3):
         super().__init__(bucket=s3_tests.BUCKET)
         self.fail_after: int | None = None   # writes (PUT and DELETE) to let through, then fail
         self.store_writes = 0
+        self.before_put: dict[str, object] = {}  # key -> called just before a PUT of it is judged
 
     def handle(self, request):
         if request.command in ("PUT", "DELETE"):
@@ -64,6 +65,9 @@ class ConditionalS3(s3_tests.FakeS3):
         return super().handle(request)
 
     def put(self, request, key, body):
+        callback = self.before_put.pop(key, None)
+        if callback is not None:
+            callback()
         with self.lock:
             exists = key in self.objects
             etag = self.etags.get(key)
@@ -466,6 +470,17 @@ class ConcurrentWriterTests(PassCase):
         self.assertIn("another writer published", text)
         self.assertEqual(self.s3.objects[CURRENT], theirs)
 
+    def test_current_json_changed_just_before_the_last_write_is_never_overwritten(self):
+        """After the check that nothing moved, before current.json: only the conditional write
+        itself can see it, and it does."""
+        self.done()
+        self.enroll("ext-t-1")
+        theirs = FIX.base[CURRENT].replace(b'"autopub-fixture"', b'"someone-else"')
+        self.s3.before_put[CURRENT] = lambda: self.s3.put_object(CURRENT, theirs)
+        code, text = self.pass_()
+        self.assertEqual(code, 2, text)
+        self.assertEqual(self.s3.objects[CURRENT], theirs)
+
     def test_a_shard_rewritten_under_the_publish_stops_it(self):
         self.done()
         self.enroll("ext-t-1")
@@ -484,6 +499,24 @@ class ConcurrentWriterTests(PassCase):
         code, text = self.pass_()
         self.assertEqual(code, 2, text)
         self.assertEqual(self.store(), FIX.base)
+
+
+class BaseCheckTests(PassCase):
+    def test_a_base_object_changed_under_its_manifest_is_refused_before_any_write(self):
+        """An object the add itself never reads (an article of the base), changed in the bucket
+        with its manifest entry left alone: the read-back of every base object refuses it."""
+        self.done()
+        self.enroll("ext-t-1")
+        key = PREFIX + "articles/1005.json"
+        data = self.s3.objects[key]
+        self.s3.put_object(key, data.replace(b'"mid"', b'"low"', 1))
+        self.assertEqual(len(self.s3.objects[key]), len(data))
+        before = self.store()
+        code, text = self.pass_()
+        self.assertEqual(code, 2, text)
+        self.assertIn("not its manifest", text)
+        self.assertEqual(self.store(), before)
+        self.assertNotIn(ap.PENDING_KEY, self.s3.objects)
 
 
 class ToolTests(PassCase):

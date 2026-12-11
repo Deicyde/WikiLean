@@ -244,10 +244,12 @@ class PolicyTests(AddCase):
         self.assertIn("title", str(caught.exception))
 
     def test_a_base_object_that_is_not_its_manifest_is_refused(self):
-        tree = tree_of(STORE)
-        tree[PREFIX + "index/1.json"] = tree[PREFIX + "index/1.json"].replace(b'"', b'"', 1) + b" "
-        with self.assertRaises(add_to_store.Refused):
-            add_to_store.add(base_of(tree), [STATEMENTSET])
+        for change in (lambda d: d + b" ", lambda d: d.replace(b'"schema"', b'"schemb"', 1)):  # longer; same size
+            tree = tree_of(STORE)
+            tree[PREFIX + "index/1.json"] = change(tree[PREFIX + "index/1.json"])
+            with self.assertRaises(add_to_store.Refused) as caught:
+                add_to_store.add(base_of(tree), [STATEMENTSET])
+            self.assertIn("not the object the base's", str(caught.exception))
 
     def test_a_single_run_store_takes_no_add(self):
         tree = tree_of(STORE)
