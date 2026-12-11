@@ -357,7 +357,7 @@ class OlderCheckoutTest(TwoCommandsCase):
         code = start.run_start(self.config(), world=self.world(browser=Browser(deliver())))
         self.assertEqual(code, EX_OK, self.text())
         self.assertIn(self.QUESTION, self.text())
-        self.assertIn("it runs Python 3.14.0, and the pipeline needs Python 3.12", self.text())
+        self.assertIn("its Python is 3.14.0, and the pipeline needs Python 3.12", self.text())
         for word in ("ReaderScan", "html.parser", "build_store"):
             self.assertNotIn(word, self.text())
         checkout, venv, workdir = start.pipeline_paths()
@@ -384,8 +384,8 @@ class OlderCheckoutTest(TwoCommandsCase):
             self.assertNotIn(word, self.text())
         # step 4 never calls a unit ready that step 3 found it cannot run
         self.assertNotIn("[ok  ] locate unit", self.text())
-        self.assertIn("-- locate unit: it runs Python 3.14.0", self.text())
-        self.assertIn("-- extract unit: it runs Python 3.14.0", self.text())
+        self.assertIn("-- locate unit: its Python is 3.14.0", self.text())
+        self.assertIn("-- extract unit: its Python is 3.14.0", self.text())
         self.assertTrue(own.is_dir())
 
     def test_doctor_fails_where_step_3_fails_and_keeps_the_precise_reason(self):
@@ -397,7 +397,7 @@ class OlderCheckoutTest(TwoCommandsCase):
         for name in ("extract unit", "locate unit"):
             self.assertFalse(checks[name].ok, name)
             self.assertNotIn("ReaderScan", checks[name].note)
-            self.assertIn("Python 3.14.0", checks[name].note)
+            self.assertIn("its Python is 3.14.0", checks[name].note)
         detail = {row["name"]: row for row in json.loads(doctor.as_json(list(checks.values())))}
         self.assertIn("ReaderScan", detail["locate unit"]["detail"])
         printed: list[str] = []
@@ -415,6 +415,25 @@ class OlderCheckoutTest(TwoCommandsCase):
         checks = {check.name: check for check in doctor.run_checks(config)}
         self.assertTrue(checks["locate unit"].ok, checks["locate unit"].note)
         self.assertTrue(checks["extract unit"].ok, checks["extract unit"].note)
+
+    def test_a_round_says_once_that_it_cannot_cut_and_asks_nothing(self):
+        self.own_checkout()
+        secrets.store_token(TOKEN, prefer="file")
+        self.site_server.packages = list(OPEN)
+        client = Site(self.site_server.base_url, TOKEN)
+        printed: list[str] = []
+        with mock.patch.object(work, "find_candidate", return_value=None), \
+                mock.patch.object(extract, "run_extract") as ran:
+            for _ in range(2):
+                outcome = work.run_round(client, self.config(),
+                                         Options(prompt=lambda q: self.fail(f"asked: {q}")),
+                                         log=printed.append)
+                self.assertEqual(outcome.code, EX_NOTHING)
+        ran.assert_not_called()
+        said = [line for line in printed if "cannot cut it" in line]
+        self.assertEqual(len(said), 1, printed)
+        self.assertIn("its Python is 3.14.0", said[0])
+        self.assertFalse(any("extraction rounds are off" in line for line in printed), printed)
 
     def test_a_missing_or_changed_checkout_is_said_in_plain_words(self):
         own = self.own_checkout(build_store="def interpreter_problem():\n    return None\n")

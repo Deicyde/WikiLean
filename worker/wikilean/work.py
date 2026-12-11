@@ -357,8 +357,8 @@ def _try_extract(site: Site, config: Config, options: Options, *, log=print) -> 
     the site lists a free extraction package, and the checkout and work directory it
     runs from are configured. A package another contributor took first is no failure.
     """
-    from .extract import (consent, in_progress, open_package, preconditions, resume_time,
-                          run_extract, say_once)
+    from .extract import consent, in_progress, open_package, preconditions, run_extract, say_once
+    from .start import pipeline_problem
 
     if preconditions(config, sdk=False):
         return None
@@ -366,6 +366,13 @@ def _try_extract(site: Site, config: Config, options: Options, *, log=print) -> 
     if held > time.time() and not in_progress(config):
         return None   # the site's daily claim cap, said when it was met
     if not (in_progress(config) or open_package(site)):
+        return None
+    problem = pipeline_problem(config, flag=False)
+    if problem is not None:
+        # the pipeline the config names cannot run (start's own test): said once, and no
+        # question about taking packages this machine cannot cut
+        say_once(log, f"  an extraction package is open, but this machine cannot cut it: {problem.plain} "
+                      "(`wikilean start` sets up one that can)")
         return None
     if not consent(config, options, log=log):
         return None
@@ -510,7 +517,7 @@ def run_loop(site: Site, config: Config, options: Options, *, log=print,
 
 
 def _duration(seconds: float) -> str:
-    return f"{seconds:.0f}s" if seconds < 90 else f"{seconds / 60:.0f} min"
+    return f"{seconds:.0f}s" if seconds < 120 else f"{seconds / 60:.0f} min"
 
 
 def _resume(moment) -> str:

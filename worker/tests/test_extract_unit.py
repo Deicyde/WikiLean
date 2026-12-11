@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import fakes
 from test_locate_and_cli import TOKEN, FakeRunPackage, LocateCase
-from wikilean import doctor, extract, locate, secrets, work
+from wikilean import doctor, extract, locate, secrets, start, work
 from wikilean.config import UNITS, Config
 from wikilean.site import Site
 from wikilean.work import EX_FAILED, EX_NOTHING, EX_OK, EX_WAIT, Options
@@ -54,6 +54,14 @@ class FakeExtractPackage(FakeRunPackage):
 
 
 class ExtractCase(LocateCase):
+    def setUp(self):
+        super().setUp()
+        # The stand-in checkout has no build_store.py and python3 here no Agent SDK: the
+        # pipeline's own test (start.pipeline_problem) is test_two_commands', not these.
+        ready = mock.patch.object(start, "pipeline_problem", return_value=None)
+        ready.start()
+        self.addCleanup(ready.stop)
+
     def ready_config(self) -> Config:
         config = super().ready_config()
         checkout = Path(config.locate_checkout)

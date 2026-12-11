@@ -543,10 +543,11 @@ def set_up_pipeline(world: World, *, new: bool = False, quiet: bool = False) -> 
     return config
 
 
-def _the_list(world: World) -> None:
+def _the_list(world: World, *, own: bool = False) -> None:
     checkout, venv, workdir = pipeline_paths()
-    world.say(f"   It goes in {data_dir()} ({DISK_NOTE}); outside it, only config.json changes, "
-              "and uv keeps its Python and its download cache in its own directories:")
+    world.say(f"   {'WikiLean’s own copy' if own else 'It'} goes in {data_dir()} ({DISK_NOTE}); "
+              "outside it, only config.json changes, and uv keeps its Python and its download "
+              "cache in its own directories:")
     world.say("     - a Python 3.12 just for the pipeline (uv python install)")
     world.say(f"     - a copy of the WikiLean code, from main ({checkout})")
     world.say(f"     - its Python packages, in a virtual environment of its own ({venv})")
@@ -584,12 +585,12 @@ def step_pipeline(world: World, config: Config, *, number: str = "3. ",
         return (True, True) if done else (False, False)
     if config.locate_checkout and not ours(config):
         world.say(f"{number}The pipeline: your config names a checkout of your own "
-                  f"({config.locate_checkout}), and {found.plain}.")
+                  f"({config.locate_checkout}), which it cannot use as it is: {found.plain}.")
         journal.write("start", step="pipeline", ok=False, own=config.locate_checkout,
                       problem=found.detail)
+        _the_list(world, own=True)
         if yes(world, "   Set up WikiLean's own copy instead? Your checkout is left as it is.",
                default=True):
-            _the_list(world)
             return (True, True) if set_up_pipeline(world, new=True) else (False, False)
         world.say(f"   Kept as it is. To use your checkout: {found.fix}.")
         return True, False
@@ -759,11 +760,11 @@ def before_work(config: Config, *, interactive: bool, unit: str | None,
             return None, config
         declined = state.note("pipeline_offer") == "no"
         if not interactive or declined or world.platform not in ("darwin", "linux"):
-            world.say("  an extraction package is open, but this computer is not set up to cut it "
-                      f"({problem.plain}): `wikilean start` sets it up. Other work goes on meanwhile.")
+            why = "" if problem.plain == "not set up yet" else f" ({problem.plain})"
+            world.say(f"  an extraction package is open, but this computer cannot cut it yet{why}: "
+                      "`wikilean start` sets it up. Other work goes on meanwhile.")
             return None, config
-        world.say("An extraction package is open, and this computer is not set up to cut it yet "
-                  f"({problem.plain}).")
+        world.say("An extraction package is open, and this computer cannot cut it yet.")
         lock = pipeline_lock()
         if lock is None:
             world.say("  Another `wikilean start` is setting it up; other work goes on meanwhile.")

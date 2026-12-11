@@ -420,8 +420,8 @@ def plain_interpreter_problem(problem: str, python: str) -> str:
     which names the checkout's own rule, is for `doctor --json`, `--verbose` and the journal."""
     found = re.search(r"\(this is (\w+) ([0-9][0-9.]*)\)", problem)
     if found:
-        name = "Python" if found.group(1) == "cpython" else found.group(1)
-        return (f"it runs {name} {found.group(2)}, and the pipeline needs Python 3.12 "
+        name = "" if found.group(1) == "cpython" else f"{found.group(1)} "
+        return (f"its Python is {name}{found.group(2)}, and the pipeline needs Python 3.12 "
                 "(3.12.13 or a later 3.12)")
     if "could not be run" in problem:
         return f"its Python ({python}) could not be run"
