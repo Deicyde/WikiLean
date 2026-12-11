@@ -176,7 +176,8 @@ brain/acquire-wikidata-entities.sh /absolute/private/request-plan.json \
   `intake-image-changes`, a plain `git diff` against the PR base or the pushed-over commit,
   finds a change under `site/ops/intake-container/`, `.github/intake-validator/`,
   `.github/workflows/intake-validator.yml` or `ci.yml`, or in one of its e2e's inputs
-  (`wiki/e2e/`, `wiki/src/submissions.ts`, `wiki/src/agents.ts`, `wiki/test/helpers/`,
+  (`wiki/e2e/`, `wiki/src/submissions.ts`, `wiki/src/agents.ts`, `wiki/src/claims.ts`,
+  `wiki/test/helpers/`,
   `wiki/migrations/`, `wiki/package.json`, `wiki/package-lock.json`,
   `scripts/pipeline/fixtures/recordset/`), or has no usable base; `required`
   passes it skipped only when that diff ran and found nothing, and fails it otherwise.

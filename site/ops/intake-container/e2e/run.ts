@@ -10,7 +10,12 @@
 // temporary directory, injected the same way on both sides). The container validates
 // the first copy; intake_worker.py, run outside it from a full git archive of
 // VALIDATOR_COMMIT, validates the second. Their verdicts must be byte-identical once the two fields that name the job
-// (its agent and its arrival time) are set aside. Loopback only: the base URL is
+// (its agent and its arrival time) are set aside. Then the same for two statement sets
+// (one accepted, one refused for a URL in a statement), cut from an extraction package by
+// VALIDATOR_COMMIT's own scripts/articles/statement_set_fixture.py and published to a
+// second harness, wiki/test/helpers/contrib-server.ts (the claims API and a stand-in for
+// the bucket), on the base port + 20: the image must fetch the package and run
+// verify_statements.py. Loopback only: the base URL is
 // required and production is refused (guard.ts).
 import { spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -23,6 +28,7 @@ import { requireLoopbackBase } from "./guard.ts";
 const HERE = resolve(import.meta.dirname, "..");
 const ROOT = resolve(HERE, "../../..");
 const WIKI = resolve(ROOT, "wiki");
+const CONTRIB_SERVER = resolve(WIKI, "test/helpers/contrib-server.ts");
 const FIXTURE = resolve(ROOT, "scripts/pipeline/fixtures/recordset");
 const PIN = readFileSync(resolve(HERE, "VALIDATOR_COMMIT"), "utf8").trim();
 const TOKEN = "test-pipeline-token"; // wiki/test/helpers/fixture.ts; never a real credential
@@ -38,6 +44,10 @@ const { values: opts } = parseArgs({
 });
 const base = requireLoopbackBase(opts["base-url"] ?? process.env.INTAKE_E2E_BASE_URL);
 const BASE = base.origin;
+// The statement-set harness (contrib-server.ts listens on 127.0.0.1), past the browser
+// harness's own ports (the base port to the base port + 8, wiki/e2e/server.ts).
+const STATEMENTS_PORT = Number(base.port) + 20;
+const STATEMENTS_BASE = `http://127.0.0.1:${STATEMENTS_PORT}`;
 const engine = opts.engine ?? process.env.CONTAINER_ENGINE ??
   (spawnSync("podman", ["--version"]).status === 0 ? "podman" : "docker");
 const python = opts.python ?? process.env.INTAKE_E2E_PYTHON ?? "python3";
@@ -88,6 +98,23 @@ function cases(): Case[] {
   ];
 }
 
+// The statement-set cases, cut by VALIDATOR_COMMIT's own fixture script from its full tree.
+interface StatementFixture { dir: string; bucket: string; manifest: string; register: string; cases: Case[] }
+function statementFixture(full: string): StatementFixture {
+  const dir = mkdtempSync(join(tmpdir(), "intake-e2e-statements-"));
+  const made = run(python, ["-B", "-E", "-s", "scripts/articles/statement_set_fixture.py", "--out", join(dir, "out")],
+    { cwd: full, env: { PATH: process.env.PATH ?? "/usr/bin:/bin" } });
+  check(made.status === 0, `statement_set_fixture.py exited ${made.status}:\n${made.stdout}${made.stderr}`);
+  const out = join(dir, "out");
+  const fixture = JSON.parse(readFileSync(join(out, "cases.json"), "utf8")) as
+    { cases: { name: string; files: Record<string, string>; expect: Case["expect"]; code: string }[] };
+  return {
+    dir, bucket: join(out, "bucket"), manifest: join(out, "MANIFEST.json"),
+    register: readFileSync(join(out, "register.json"), "utf8"),
+    cases: fixture.cases.map(c => ({ name: c.name, ...envelope(c.files), expect: c.expect, code: c.code })),
+  };
+}
+
 // ---- the harness ---------------------------------------------------------------------------
 async function startHarness(): Promise<() => Promise<void>> {
   const tsx = resolve(WIKI, "node_modules/.bin/tsx");
@@ -113,25 +140,51 @@ async function startHarness(): Promise<() => Promise<void>> {
   };
 }
 
-async function api(path: string, init: RequestInit & { bearer?: string; user?: string } = {}) {
+async function startStatementsHarness(fixture: StatementFixture): Promise<() => Promise<void>> {
+  const tsx = resolve(WIKI, "node_modules/.bin/tsx");
+  const child = spawn(tsx, [CONTRIB_SERVER], {
+    cwd: ROOT, stdio: ["ignore", "pipe", "pipe"],
+    env: { ...process.env, WIKILEAN_PORT: String(STATEMENTS_PORT), WIKILEAN_CONTRIB_DIR: fixture.bucket,
+      WIKILEAN_BUNDLE_MANIFEST: fixture.manifest },
+  });
+  let output = "";
+  await new Promise<void>((ready, failed) => {
+    const timer = setTimeout(() => failed(new Error(`the statement-set harness did not start:\n${output}`)), 60_000);
+    const listen = (chunk: Buffer) => {
+      output += chunk.toString();
+      if (output.includes(`"origin":"${STATEMENTS_BASE}"`)) { clearTimeout(timer); ready(); }
+    };
+    child.stdout.on("data", listen);
+    child.stderr.on("data", listen);
+    child.on("exit", code => { clearTimeout(timer); failed(new Error(`the statement-set harness exited ${code}:\n${output}`)); });
+  });
+  return async () => {
+    child.removeAllListeners("exit");
+    const exited = new Promise(done => child.once("exit", done));
+    child.kill("SIGTERM");
+    await exited;
+  };
+}
+
+async function api(path: string, init: RequestInit & { bearer?: string; user?: string; origin?: string } = {}) {
   const headers = new Headers(init.headers);
   if (init.bearer) headers.set("Authorization", `Bearer ${init.bearer}`);
   if (init.user) headers.set("Cookie", `wl_dev_user=${init.user}`);
   if (init.body) headers.set("Content-Type", "application/json");
-  const res = await fetch(BASE + path, { ...init, headers, redirect: "manual" });
+  const res = await fetch((init.origin ?? BASE) + path, { ...init, headers, redirect: "manual" });
   const text = await res.text();
   return { status: res.status, json: () => JSON.parse(text) };
 }
 
-async function newAgent(name: string): Promise<string> {
-  const res = await api("/api/agents", { method: "POST", user: "u-human", body: JSON.stringify({ name }) });
+async function newAgent(name: string, origin = BASE): Promise<string> {
+  const res = await api("/api/agents", { method: "POST", user: "u-human", body: JSON.stringify({ name }), origin });
   check(res.status === 201, `could not mint an agent: HTTP ${res.status}`);
   return res.json().token;
 }
 
-async function submit(agent: string, item: Case): Promise<string> {
+async function submit(agent: string, item: Case, origin = BASE): Promise<string> {
   const res = await api("/api/submissions", {
-    method: "POST", bearer: agent, body: item.body,
+    method: "POST", bearer: agent, body: item.body, origin,
     headers: { "Content-Digest": sha(item.body), "Idempotency-Key": item.seal },
   });
   check(res.status === 202, `${item.name}: upload answered HTTP ${res.status}`);
@@ -139,8 +192,8 @@ async function submit(agent: string, item: Case): Promise<string> {
 }
 
 interface Receipt { id: string; state: string; agent_id: string; received_at: number; verdict: Record<string, unknown> | null }
-async function receipt(agent: string, id: string): Promise<Receipt> {
-  const res = await api(`/api/submissions/${id}`, { bearer: agent });
+async function receipt(agent: string, id: string, origin = BASE): Promise<Receipt> {
+  const res = await api(`/api/submissions/${id}`, { bearer: agent, origin });
   check(res.status === 200, `receipt ${id}: HTTP ${res.status}`);
   return res.json().submission;
 }
@@ -161,13 +214,13 @@ function canonical(r: Receipt): string {
 }
 
 // ---- the two validators --------------------------------------------------------------------
-function containerPass(image: string, broken: boolean): { status: number; output: string; seconds: number } {
+function containerPass(image: string, broken: boolean, origin = BASE): { status: number; output: string; seconds: number } {
   const started = performance.now();
   const result = run(engine, ["run", "--rm", "--network", "host", "-e", "PIPELINE_TOKEN", "-e", "WIKILEAN_BASE_URL",
     // A read-only root and no temporary filesystem: the checker cannot make its directory.
     // (podman mounts a writable /tmp on a read-only root unless told not to).
     ...(broken ? ["--read-only", ...(engine.endsWith("podman") ? ["--read-only-tmpfs=false"] : [])] : []), image], {
-    env: { ...process.env, PIPELINE_TOKEN: TOKEN, WIKILEAN_BASE_URL: BASE },
+    env: { ...process.env, PIPELINE_TOKEN: TOKEN, WIKILEAN_BASE_URL: origin },
   });
   return { status: result.status ?? -1, output: result.stdout + result.stderr, seconds: (performance.now() - started) / 1000 };
 }
@@ -183,7 +236,10 @@ function pinnedSources(): { full: string; subset: string } {
   }
   const dir = mkdtempSync(join(tmpdir(), "intake-e2e-pin-"));
   const extract = run("sh", ["-c", 'set -e; mkdir "$3/full" "$3/subset"; git -C "$1" archive --format=tar "$2" | tar -x -C "$3/full"; ' +
-    'git -C "$1" archive --format=tar "$2" ":(glob)scripts/articles/*.py" ":(glob)site/*.py" wiki/src/vendor/literature-links | tar -x -C "$3/subset"',
+    'git -C "$1" archive --format=tar "$2" ":(glob)scripts/articles/*.py" ":(glob)scripts/pipeline/*.py" ' +
+    '":(glob)scripts/pipeline/gate/*.py" ":(glob)scripts/pipeline/contribute/*.py" ":(glob)scripts/pipeline/run/*.py" ' +
+    '":(glob)site/*.py" ' +
+    'wiki/src/vendor/literature-links | tar -x -C "$3/subset"',
     "sh", ROOT, PIN, dir]);
   check(extract.status === 0, `cannot extract VALIDATOR_COMMIT's sources: ${extract.stderr}`);
   return { full: join(dir, "full"), subset: join(dir, "subset") };
@@ -195,10 +251,10 @@ sys.path.insert(0, "scripts/articles")
 sys.argv = ["scripts/articles/intake_worker.py", "--once", "--base-url", sys.argv[1]]
 runpy.run_path("scripts/articles/intake_worker.py", run_name="__main__")
 `;
-function outsidePass(dir: string, broken: boolean): string {
+function outsidePass(dir: string, broken: boolean, origin = BASE): string {
   let output = "";
   for (let i = 0; i < 10; i++) {
-    const args = broken ? ["-B", "-E", "-s", "-c", INJECT, BASE] : ["-B", "-E", "-s", "scripts/articles/intake_worker.py", "--once", "--base-url", BASE];
+    const args = broken ? ["-B", "-E", "-s", "-c", INJECT, origin] : ["-B", "-E", "-s", "scripts/articles/intake_worker.py", "--once", "--base-url", origin];
     const result = run(python, args, { cwd: dir, env: { PATH: process.env.PATH ?? "/usr/bin:/bin", PIPELINE_TOKEN: TOKEN } });
     output += result.stdout + result.stderr;
     check(result.status === 0, `intake_worker.py outside the container exited ${result.status}:\n${output}`);
@@ -293,6 +349,40 @@ async function main() {
       check(canonical(inside) === canonical(outside),
         `${item.name}: the verdicts differ\n container: ${canonical(inside)}\n outside:   ${canonical(outside)}`);
       results.push({ case: item.name, state: inside.state, verdict: inside.verdict, identical_outside: true });
+    }
+    // The statement sets: the package published, both sets sent under two agents, the
+    // container validating one copy and the outside validator the other.
+    const statements = statementFixture(pinned.full);
+    const stopStatements = await startStatementsHarness(statements);
+    try {
+      const published = await api("/api/packages", { method: "POST", bearer: TOKEN, body: statements.register, origin: STATEMENTS_BASE });
+      check(published.status === 201 || published.status === 200, `publishing the extraction package answered HTTP ${published.status}`);
+      const agents = { container: await newAgent("Container e2e", STATEMENTS_BASE), outside: await newAgent("Outside e2e", STATEMENTS_BASE) };
+      const ids: Record<"container" | "outside", string[]> = { container: [], outside: [] };
+      for (const side of ["container", "outside"] as const) {
+        for (const item of statements.cases) ids[side].push(await submit(agents[side], item, STATEMENTS_BASE));
+        if (side === "container") {
+          const pass = containerPass(image, false, STATEMENTS_BASE);
+          sides.container.logs += pass.output;
+          check(pass.status === 0, `the statement-set container pass exited ${pass.status}:\n${pass.output}`);
+        } else {
+          sides.outside.logs += outsidePass(pinned.full, false, STATEMENTS_BASE);
+        }
+      }
+      for (const [i, item] of statements.cases.entries()) {
+        const inside = await receipt(agents.container, ids.container[i], STATEMENTS_BASE);
+        const outside = await receipt(agents.outside, ids.outside[i], STATEMENTS_BASE);
+        check(inside.state === item.expect && inside.verdict?.code === item.code,
+          `${item.name}: the container gave ${inside.state}/${inside.verdict?.code}, expected ${item.expect}/${item.code}`);
+        check(inside.verdict?.verifier === "scripts/articles/verify_statements.py/1",
+          `${item.name}: the verdict's verifier is ${inside.verdict?.verifier}, not verify_statements.py`);
+        check(canonical(inside) === canonical(outside),
+          `${item.name}: the verdicts differ\n container: ${canonical(inside)}\n outside:   ${canonical(outside)}`);
+        results.push({ case: item.name, state: inside.state, verdict: inside.verdict, identical_outside: true });
+      }
+    } finally {
+      await stopStatements();
+      rmSync(statements.dir, { recursive: true, force: true });
     }
     check(!sides.container.logs.includes(TOKEN), "the container's log carries the token");
     const summary = { base: BASE, engine, validator_commit: PIN, image, image_bytes: size, image_files: image_.files,
