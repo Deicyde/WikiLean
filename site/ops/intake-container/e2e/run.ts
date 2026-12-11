@@ -19,7 +19,7 @@
 // required and production is refused (guard.ts).
 import { spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -286,6 +286,18 @@ function imageChecks(image: string, dir: string) {
   const onlyImage = inImage.filter(l => !expected.includes(l)), onlyPin = expected.filter(l => !inImage.includes(l));
   check(!onlyImage.length && !onlyPin.length,
     `the image's /opt/validator is not VALIDATOR_COMMIT's files:\n only in the image: ${onlyImage.join(", ")}\n only at the pin: ${onlyPin.join(", ")}`);
+  // The publish pass (README.md): with the switch off it reads and writes nothing, so it needs no
+  // network; switched on with no setting it is misconfigured (78); and at a pin without
+  // auto_publish.py (a merge before the re-pin) it exits 78 whatever the switch says.
+  const publisher = existsSync(resolve(dir, "scripts/articles/auto_publish.py"));
+  const off = run(engine, ["run", "--rm", "--network", "none", "-e", "WIKILEAN_PASS=publish", image]);
+  const on = run(engine, ["run", "--rm", "--network", "none", "-e", "WIKILEAN_PASS=publish", "-e", "WIKILEAN_AUTO_PUBLISH=on", image]);
+  check(publisher ? off.status === 0 && off.stdout.includes("auto-publish: off") : off.status === 78,
+    `the publish pass with the switch off exited ${off.status}:\n${off.stdout}${off.stderr}`);
+  check(on.status === 78 && (publisher ? on.stdout.includes("misconfigured") : on.stdout.includes("has no scripts/articles/auto_publish.py")),
+    `the publish pass with no setting exited ${on.status}:\n${on.stdout}${on.stderr}`);
+  log(`publish pass: ${publisher ? "the publisher is in the image: off with the switch off, misconfigured without its settings"
+    : "the pin has no publisher: exit 78 (misconfigured)"}`);
   const pip = run(engine, ["run", "--rm", "--entrypoint", "python", image, "-m", "pip", "freeze", "--all"]).stdout;
   return { files: inImage.length, pip: pip.trim().split("\n").filter(l => !/^(pip|setuptools|wheel)==/.test(l)) };
 }

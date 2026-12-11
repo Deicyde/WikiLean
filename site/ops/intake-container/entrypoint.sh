@@ -3,9 +3,24 @@
 # workflow's loop made shorter. It stops when the queue is idle or when about
 # WIKILEAN_PASS_SECONDS (45) have passed, and exits 0; a failed --once is logged and
 # its exit status is this pass's. Everything goes to stdout; the token is never echoed.
+#
+# With WIKILEAN_PASS=publish it is the publish pass instead (README.md, "The publish pass"):
+# scripts/articles/auto_publish.py at the same pin, which reads its settings from the
+# environment and is bounded by WIKILEAN_PUBLISH_SECONDS. An image whose pinned files have no
+# auto_publish.py exits 78, which the Worker records as misconfigured. Any other value of
+# WIKILEAN_PASS, or none, is the validation pass below, unchanged.
 set -u
 exec 2>&1
 cd /opt/validator || exit 3
+
+if [ "${WIKILEAN_PASS:-}" = publish ]; then
+  if [ ! -f scripts/articles/auto_publish.py ]; then
+    echo "intake-pass: publish: the validator at $(cat VALIDATOR_COMMIT) has no scripts/articles/auto_publish.py; nothing published"
+    exit 78
+  fi
+  echo "intake-pass: publish, validator $(cat VALIDATOR_COMMIT)"
+  exec python -B -E -s scripts/articles/auto_publish.py pass
+fi
 
 if [ -z "${PIPELINE_TOKEN:-}" ]; then echo "intake-pass: PIPELINE_TOKEN is missing"; exit 3; fi
 if [ -z "${WIKILEAN_BASE_URL:-}" ]; then echo "intake-pass: WIKILEAN_BASE_URL is missing"; exit 3; fi

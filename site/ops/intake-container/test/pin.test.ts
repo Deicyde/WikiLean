@@ -66,16 +66,35 @@ describe("the Worker's configuration", () => {
   it("is the documented one", () => {
     expect(config.name).toBe("wikilean-intake");
     expect(config.triggers).toEqual({ crons: ["* * * * *"] });
-    expect(config.containers).toEqual([{ class_name: "IntakeValidator", image: "./Dockerfile", instance_type: "basic", max_instances: 1 }]);
+    // Two instances: the validation pass's and the publish pass's, each its own container.
+    expect(config.containers).toEqual([{ class_name: "IntakeValidator", image: "./Dockerfile", instance_type: "basic", max_instances: 2 }]);
     expect(config.durable_objects).toEqual({ bindings: [{ name: "VALIDATOR", class_name: "IntakeValidator" }] });
     expect(config.migrations).toEqual([{ tag: "v1", new_sqlite_classes: ["IntakeValidator"] }]);
     expect(config.observability).toEqual({ enabled: true });
     expect(config.compatibility_date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
   });
 
-  it("holds the base URL as a plain var and no secret", () => {
-    expect(config.vars).toEqual({ WIKILEAN_BASE_URL: "https://wikilean.jackmccarthy.org" });
-    expect(read("wrangler.jsonc")).not.toMatch(/PIPELINE_TOKEN\s*["=:]/);
+  it("holds the base URL, the account, the bucket and the interval as plain vars, and no secret", () => {
+    expect(config.vars).toEqual({
+      WIKILEAN_BASE_URL: "https://wikilean.jackmccarthy.org",
+      WIKILEAN_ARTICLES_ACCOUNT_ID: "02e868c47ebe2b175a0609df94e857e6",
+      WIKILEAN_ARTICLES_BUCKET: "wikilean-articles",
+      WIKILEAN_AUTO_PUBLISH_MINUTES: "5",
+    });
+    // A var named like a secret would replace that secret on the next deploy (Cloudflare,
+    // "Move a value between a variable and a secret"): the switch above all, which must
+    // survive every Workers Builds redeploy from main.
+    for (const secret of ["PIPELINE_TOKEN", "WIKILEAN_AUTO_PUBLISH", "WIKILEAN_ARTICLES_R2_ACCESS_KEY_ID",
+      "WIKILEAN_ARTICLES_R2_SECRET_ACCESS_KEY"]) {
+      expect(Object.keys(config.vars)).not.toContain(secret);
+      expect(read("wrangler.jsonc")).not.toMatch(new RegExp(`"${secret}"\\s*:`));
+    }
+    expect(config.keep_vars).toBeUndefined();
+  });
+
+  it("is the account id the site's own wrangler.jsonc already names", () => {
+    const site = /^\s*"account_id":\s*"([0-9a-f]{32})",?\s*$/m.exec(readRoot("wiki/wrangler.jsonc"));
+    expect(site?.[1]).toBe(config.vars.WIKILEAN_ARTICLES_ACCOUNT_ID);
   });
 });
 
@@ -89,5 +108,27 @@ describe("npm dependencies", () => {
       expect(version, name).toMatch(/^\d+\.\d+\.\d+$/);
       expect(lock.packages[`node_modules/${name}`]?.version, name).toBe(version);
     }
+  });
+});
+
+describe("the publish pass in the image", () => {
+  const entrypoint = read("entrypoint.sh");
+
+  it("is chosen by WIKILEAN_PASS, and an image without the publisher exits 78", () => {
+    expect(entrypoint).toContain('if [ "${WIKILEAN_PASS:-}" = publish ]; then');
+    expect(entrypoint).toContain("[ ! -f scripts/articles/auto_publish.py ]");
+    expect(entrypoint).toMatch(/exit 78\n/);
+    // No setting, and no secret, on the command line: the publisher reads its environment.
+    expect(entrypoint).toContain("exec python -B -E -s scripts/articles/auto_publish.py pass\n");
+  });
+
+  it("leaves the validation pass's loop as it was", () => {
+    const validation = entrypoint.slice(entrypoint.indexOf('if [ -z "${PIPELINE_TOKEN:-}" ]'));
+    expect(validation).toContain("scripts/articles/intake_worker.py --once --base-url \"$WIKILEAN_BASE_URL\"");
+    expect(validation).not.toContain("auto_publish");
+  });
+
+  it("takes no R2 credential or switch at build time", () => {
+    for (const name of ["WIKILEAN_AUTO_PUBLISH", "WIKILEAN_ARTICLES_R2"]) expect(read("Dockerfile")).not.toContain(name);
   });
 });
