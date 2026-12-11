@@ -75,11 +75,15 @@ describe("public entry pages", () => {
     const steps = main.slice(main.indexOf('<ol class="steps">'), main.indexOf("</ol>"));
     expect(steps.match(/<li>/g)).toHaveLength(2);
     expect(steps).toContain('<li><a href="/login?returnTo=%2Fcontribute">Sign in</a>.</li>');
-    const commands = [...main.matchAll(/<pre tabindex="0"><code>([^<]*)<\/code><\/pre>/g)].map((m) => m[1]);
-    expect(commands).toEqual([INSTALL_LINE]);
+    const commands = [...main.matchAll(/<pre tabindex="0"><code>([\s\S]*?)<\/code><\/pre>/g)].map((m) => m[1]);
+    expect(commands.map((c) => c.replace("<wbr>", ""))).toEqual([INSTALL_LINE]);
+    // At 390 px the line may break after "https://" and nowhere inside the host name.
+    expect(commands[0]).toContain("https://<wbr>wikilean.jackmccarthy.org");
     expect(INSTALL_LINE).toBe("curl -LsSf https://wikilean.jackmccarthy.org/install.sh | sh");
     expect(main).toContain("It installs the <code>wikilean</code> command and walks you through connecting your account and checking your machine.");
-    expect(main).toContain("You need a Mac or Linux, and <a href=\"https://claude.com/claude-code\">Claude Code</a> on your own plan.");
+    expect(main).toContain("You need macOS or Linux, git (on a Mac, Apple’s command-line tools) and <a href=\"https://claude.com/claude-code\">Claude Code</a> on your own plan.");
+    // What a round is, in the order `wikilean work` tries its units: a link first, a package when one waits.
+    expect(main).toContain("Each round, your Claude re-checks a link or, when a work package waits, runs it (about an hour).");
     for (const href of ["https://github.com/Deicyde/WikiLean/blob/main/worker/install.sh",
       "https://github.com/Deicyde/WikiLean/blob/main/docs/START-CONTRIBUTING.md#3-run-the-whole-locate-pipeline-on-your-machine--open"]) {
       expect(main, href).toContain(`href="${href}"`);
