@@ -75,6 +75,11 @@ class Conflict(Refused):
     """A set names an article the store already holds. It is never published."""
 
 
+class BaseRefused(Refused):
+    """The base store itself is not as an add needs it (an object not its manifest, a shard of
+    another schema): a problem of the store, never of the set being added."""
+
+
 # ---- the base store ------------------------------------------------------------------------
 
 
@@ -91,18 +96,18 @@ class Base:
         self._cache: dict[str, bytes] = {}
         data = read(MANIFEST_KEY)
         if data is None:
-            raise Refused(f"the base store has no {MANIFEST_KEY}")
+            raise BaseRefused(f"the base store has no {MANIFEST_KEY}")
         self.manifest_bytes = data
         self.manifest = _strict(data, MANIFEST_KEY)
         if self.manifest.get("schema") != bs.MANIFEST_SCHEMA or not isinstance(self.manifest.get("files"), dict):
-            raise Refused(f"{MANIFEST_KEY} is not a {bs.MANIFEST_SCHEMA} manifest")
+            raise BaseRefused(f"{MANIFEST_KEY} is not a {bs.MANIFEST_SCHEMA} manifest")
         self.files: dict[str, dict] = self.manifest["files"]
         if bs.canonical(self.manifest) != data:
-            raise Refused(f"{MANIFEST_KEY} is not in the store's canonical encoding")
+            raise BaseRefused(f"{MANIFEST_KEY} is not in the store's canonical encoding")
         self.current_bytes = self.get(CURRENT_KEY)
         self.current = _strict(self.current_bytes, CURRENT_KEY)
         if self.current.get("schema") != bs.CURRENT_SCHEMA:
-            raise Refused(f"{CURRENT_KEY} is not {bs.CURRENT_SCHEMA}")
+            raise BaseRefused(f"{CURRENT_KEY} is not {bs.CURRENT_SCHEMA}")
 
     @classmethod
     def from_dir(cls, root: Path) -> "Base":
@@ -118,19 +123,23 @@ class Base:
             return self._cache[key]
         entry = self.files.get(key)
         if not isinstance(entry, dict):
-            raise Refused(f"{key} is not listed in the base's {MANIFEST_KEY}")
+            raise BaseRefused(f"{key} is not listed in the base's {MANIFEST_KEY}")
         data = self._read(key)
         if data is None:
-            raise Refused(f"{key} is listed in the base's {MANIFEST_KEY} but missing")
+            raise BaseRefused(f"{key} is listed in the base's {MANIFEST_KEY} but missing")
         if len(data) != entry.get("bytes") or bs.sha256_hex(data) != entry.get("sha256"):
-            raise Refused(f"{key} is not the object the base's {MANIFEST_KEY} lists (bytes or sha256 differ)")
+            raise BaseRefused(f"{key} is not the object the base's {MANIFEST_KEY} lists (bytes or sha256 differ)")
         self._cache[key] = data
         return data
+
+    def held(self) -> dict[str, bytes]:
+        """Every object read so far, each already held to the manifest."""
+        return dict(self._cache)
 
     def json(self, key: str) -> dict:
         value = _strict(self.get(key), key)
         if bs.canonical(value) != self.get(key):
-            raise Refused(f"{key} is not in the store's canonical encoding")
+            raise BaseRefused(f"{key} is not in the store's canonical encoding")
         return value
 
     def article_keys(self) -> list[str]:
@@ -144,9 +153,9 @@ def _strict(data: bytes, what: str) -> dict:
     try:
         value = bs.strict_json(data.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as exc:
-        raise Refused(f"{what} is not UTF-8 JSON ({exc})") from None
+        raise BaseRefused(f"{what} is not UTF-8 JSON ({exc})") from None
     if not isinstance(value, dict):
-        raise Refused(f"{what} is not an object")
+        raise BaseRefused(f"{what} is not an object")
     return value
 
 
@@ -174,7 +183,7 @@ def stamp_article(data: bytes) -> bytes:
     """A record-set article as the builder writes it in a build that holds a statement set."""
     view = json.loads(data)
     if "checked" in view:
-        raise Refused(f"article {view.get('pageid')} already says checked, in a store with no statement set")
+        raise BaseRefused(f"article {view.get('pageid')} already says checked, in a store with no statement set")
     view["checked"] = True
     summary = view["summary"]
     _add_status(summary["by_status"])
@@ -198,7 +207,7 @@ def unstamp_article(data: bytes) -> bytes:
 
 def _add_status(counts: dict) -> None:
     if bs.NOT_CHECKED in counts:
-        raise Refused("a by-status map already counts not_checked, in a store with no statement set")
+        raise BaseRefused("a by-status map already counts not_checked, in a store with no statement set")
     counts[bs.NOT_CHECKED] = 0
 
 
@@ -209,11 +218,11 @@ def _set_entries(current: dict, manifest: dict) -> list[tuple[dict, str]]:
     if entries is None:
         entry = current.get("record_set")
         if not isinstance(entry, dict):
-            raise Refused(f"{CURRENT_KEY} names no record_set")
+            raise BaseRefused(f"{CURRENT_KEY} names no record_set")
         entries, shas = [{**entry, "campaign": current.get("campaign")}], [manifest.get("record_set")]
     if (not isinstance(entries, list) or not isinstance(shas, list) or len(entries) != len(shas)
             or any(not isinstance(e, dict) or e.get("seal_sha256") != sha for e, sha in zip(entries, shas))):
-        raise Refused("current.json's record_sets and manifest.json's do not name the same sets")
+        raise BaseRefused("current.json's record_sets and manifest.json's do not name the same sets")
     return list(zip(entries, shas))
 
 
@@ -223,7 +232,7 @@ def supplement_identity(current: dict) -> dict | None:
     if supplements is None:
         return None
     if not isinstance(supplements, dict):
-        raise Refused("current.json's supplements is not an object")
+        raise BaseRefused("current.json's supplements is not an object")
     return {kind: {k: v for k, v in entry.items() if k not in SUPPLEMENT_COUNTS.get(kind, ())}
             for kind, entry in supplements.items()}
 
@@ -246,14 +255,14 @@ def add(base: Base, sets: list[Path]) -> Added:
     campaign = current.get("campaign")
     entries = _set_entries(current, manifest)
     if (not isinstance(campaign, str) or not bs.CAMPAIGN_RE.match(campaign) or campaign.startswith("run:")):
-        raise Refused(f"the base store's campaign {str(campaign)[:80]!r} is one run's: a store built from one "
+        raise BaseRefused(f"the base store's campaign {str(campaign)[:80]!r} is one run's: a store built from one "
                       "set takes its seal's campaign, and a store of several needs a campaign id of its own. "
                       "Publish a combined build first")
     universe_key = f"{PREFIX}universes/{current.get('universe', {}).get('sha256')}.json"
     universe_bytes = base.get(universe_key)
     universe = base.json(universe_key)
     if universe.get("sha256") != current["universe"]["sha256"]:
-        raise Refused(f"{universe_key} is not the universe current.json names")
+        raise BaseRefused(f"{universe_key} is not the universe current.json names")
 
     shard_keys = base.shard_keys()
     shards = {key: base.json(key) for key in shard_keys}
@@ -263,18 +272,18 @@ def add(base: Base, sets: list[Path]) -> Added:
     for key, shard in shards.items():
         fields = shard.get("fields")
         if shard.get("schema") != bs.INDEX_SCHEMA or fields not in (bs.INDEX_FIELDS, bs.STATEMENT_INDEX_FIELDS):
-            raise Refused(f"{key} is not a v1 index shard this builder writes")
+            raise BaseRefused(f"{key} is not a v1 index shard this builder writes")
         has = fields == bs.STATEMENT_INDEX_FIELDS
         if statements_before not in (None, has):
-            raise Refused("the base's index shards disagree on whether the store holds a statement set")
+            raise BaseRefused("the base's index shards disagree on whether the store holds a statement set")
         statements_before = has
         for row in shard["articles"]:
             base_pages[row[1]] = row[0]
             base_titles[bs.title_key(row[0])] = row[0]
     if statements_before is None:
-        raise Refused("the base store lists no index shard")
+        raise BaseRefused("the base store lists no index shard")
     if len(base_pages) != current.get("index", {}).get("entries"):
-        raise Refused("the base's index shards do not list current.json's entries")
+        raise BaseRefused("the base's index shards do not list current.json's entries")
 
     built = built_sets(sets, universe, universe_bytes)
     # The same conflicts the builder refuses (combined_sets), and an article already in the store.

@@ -203,6 +203,29 @@ class PassCase(unittest.TestCase):
     def published_tree(self) -> dict[str, bytes]:
         return FIX.expected.tree(add_to_store.Base(FIX.base.get))
 
+    def crash_before_current(self) -> None:
+        """ext-t-1's publish stopped among its store writes, before current.json: pending.json left.
+        (The set must be done and enrolled; a probe bucket counts the pass's writes first.)"""
+        probe, keep = ConditionalS3(), self.s3
+        try:
+            for key, data in keep.objects.items():
+                probe.put_object(key, data)
+            self.s3 = probe
+            code, text = self.pass_()
+            self.assertEqual(code, 0, text)
+            total = probe.store_writes
+        finally:
+            self.s3 = keep
+            probe.close()
+        self.s3.fail_after = self.s3.store_writes + total - 4
+        self.pass_()
+        self.s3.fail_after = None
+        self.assertIn(ap.PENDING_KEY, self.s3.objects)
+        self.assertEqual(self.s3.objects[CURRENT], FIX.base[CURRENT])
+
+    def journal_keys(self, n: int) -> list[str]:
+        return [k for k in self.s3.objects if k.startswith(ap.version_dir(n))]
+
 
 class SwitchTests(PassCase):
     def test_off_reads_and_writes_nothing(self):
@@ -591,6 +614,522 @@ class ToolTests(PassCase):
         self.assertEqual(json.loads(self.s3.objects[ap.RUNS_PREFIX + "w9.json"])["runs"], ["ext-t-1", "ext-t-2"])
         code, text = self.tool("enroll", "--wave-id", "w9", "--run", "ext-t-1", "--execute")
         self.assertEqual(code, 2, text)
+        self.assertIn("leaves out (ext-t-2)", text)
+
+    def test_enrollment_with_the_buckets_copy_never_shrinks_it(self):
+        tmp = Path(tempfile.mkdtemp(prefix="wikilean-enroll-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        existing, out = tmp / "existing.json", tmp / "w9.json"
+        code, text = self.invoke("enrollment", "--wave-id", "w9", "--run", "ext-t-1", "--existing", str(existing),
+                                 "--out", str(out))
+        self.assertEqual(code, 0, text)     # no copy in the bucket yet
+        existing.write_bytes(ap.enrollment("w9", ["ext-t-1", "ext-t-2"]))
+        out.unlink()
+        code, text = self.invoke("enrollment", "--wave-id", "w9", "--run", "ext-t-1", "--existing", str(existing),
+                                 "--out", str(out))
+        self.assertEqual(code, 2, text)
+        self.assertIn("leaves out (ext-t-2)", text)
+        self.assertFalse(out.exists())
+        code, text = self.invoke("enrollment", "--wave-id", "w9", "--run", "ext-t-1", "--run", "ext-t-2",
+                                 "--run", "ext-t-3", "--existing", str(existing), "--out", str(out))
+        self.assertEqual(code, 0, text)
+        self.assertEqual(json.loads(out.read_bytes())["runs"], ["ext-t-1", "ext-t-2", "ext-t-3"])
+
+
+
+class RecoverTests(PassCase):
+    """An unfinished publish with the switch off: recover from the Mac, or abandon it."""
+
+    def test_recover_from_the_mac_undoes_it_and_leaves_no_journal_version(self):
+        self.done()
+        self.enroll("ext-t-1")
+        self.crash_before_current()
+        code, text = self.tool("status")
+        self.assertIn("pending   version 1 is unfinished", text)
+        self.assertIn("auto_publish.py recover", text)
+        code, text = self.tool("rollback", "--to", "0", "--execute")
+        self.assertEqual(code, 2, text)
+        before = dict(self.s3.objects)
+        code, text = self.tool("recover")
+        self.assertEqual(code, 0, text)
+        self.assertIn("never reached current.json", text)
+        self.assertEqual(self.s3.objects, before, "a dry run writes nothing")
+        code, text = self.tool("recover", "--execute")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.store(), FIX.base)
+        self.assertNotIn(ap.PENDING_KEY, self.s3.objects)
+        self.assertEqual(self.journal_keys(1), [], "an undone attempt leaves no journal version")
+        self.assertEqual(self.state()["next_version"], 1)
+        code, text = self.tool("recover")
+        self.assertIn("nothing is unfinished", text)
+        # the next publish takes the same number
+        code, text = self.pass_()
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.store(), self.published_tree())
+        self.assertEqual([v["version"] for v in self.state()["versions"]], [0, 1])
+
+    def test_recover_finishes_a_publish_whose_current_json_is_live(self):
+        self.done()
+        self.enroll("ext-t-1")
+        self.s3.fail = {}
+        published = self.published_tree()
+        # stopped just after current.json: the deletes and the record are left
+        probe_total = None
+        probe, keep = ConditionalS3(), self.s3
+        try:
+            for key, data in keep.objects.items():
+                probe.put_object(key, data)
+            self.s3 = probe
+            self.pass_()
+            probe_total = probe.store_writes
+        finally:
+            self.s3 = keep
+            probe.close()
+        self.s3.fail_after = probe_total - 2
+        self.pass_()
+        self.s3.fail_after = None
+        self.assertEqual(self.s3.objects[CURRENT], published[CURRENT])
+        self.assertIn(ap.PENDING_KEY, self.s3.objects)
+        code, text = self.tool("recover", "--execute")
+        self.assertEqual(code, 0, text)
+        self.assertIn("finishes it", text)
+        self.assertEqual(self.store(), published)
+        self.assertEqual(self.state()["runs"]["ext-t-1"]["state"], "published")
+
+    def test_abandon_after_another_writer_published_over_it_then_rollback_gives_exactly_that_version(self):
+        self.done()
+        self.enroll("ext-t-1")
+        self.crash_before_current()
+        # an operator's full build published by hand over it (objects, current.json; no deletes)
+        manual = bs.build([], built_at="2026-12-02T00:00:00Z", statement_sets=[FIX.tmp / "a"], tagging_universe=FIX.tmp / "universe.json")
+        for key, data in sorted(manual.items(), key=lambda item: upload_store.upload_rank(item[0])):
+            self.s3.put_object(key, data)
+        code, text = self.pass_()
+        self.assertEqual(code, 2, text)
+        self.assertIn("another writer published", text)
+        code, text = self.tool("recover", "--execute")
+        self.assertEqual(code, 2, text)
+        self.assertIn("--abandon", text)
+        before = dict(self.s3.objects)
+        code, text = self.tool("recover", "--abandon")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.s3.objects, before, "a dry run writes nothing")
+        self.assertIn("leaves behind", text)
+        self.assertIn("not in the live manifest", text)
+        code, text = self.tool("recover", "--abandon", "--execute")
+        self.assertEqual(code, 0, text)
+        self.assertNotIn(ap.PENDING_KEY, self.s3.objects)
+        state = self.state()
+        self.assertEqual([(v["version"], v["kind"]) for v in state["versions"]], [(0, "base"), (1, "base")])
+        self.assertEqual(state["current_sha256"], hashlib.sha256(manual[CURRENT]).hexdigest())
+        code, text = self.tool("rollback", "--to", "0", "--execute")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.store(), FIX.base, "exactly version 0, leftovers deleted")
+        code, text = self.tool("rollback", "--to", "1", "--execute")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.store(), manual, "exactly version 1, the manual build")
+        code, text = self.tool("recover", "--abandon", "--execute")
+        self.assertIn("nothing is unfinished", text)
+
+
+    def test_an_upload_interleaved_before_current_json_can_be_abandoned_and_published_again(self):
+        """The first review's test_upload_store_interleaves: an upload_store.py run already under way
+        writes its objects after the pass's check; the pass's current.json lands over them."""
+        self.done()
+        self.enroll("ext-t-1")
+        manual = bs.build([], built_at="2026-12-02T00:00:00Z", statement_sets=[FIX.tmp / "a"],
+                          tagging_universe=FIX.tmp / "universe.json")
+
+        def their_objects():
+            for key, data in sorted(manual.items(), key=lambda item: upload_store.upload_rank(item[0])):
+                if key != CURRENT:
+                    self.s3.put_object(key, data)
+        self.s3.before_put[CURRENT] = their_objects
+        code, text = self.pass_()
+        self.assertEqual(code, 1, text)
+        self.assertIn("recover --abandon", text)
+        self.assertIn(ap.PENDING_KEY, self.s3.objects)
+        code, text = self.tool("recover", "--execute")
+        self.assertEqual(code, 2, text)
+        self.assertIn("another writer wrote over it", text)
+        code, text = self.tool("recover", "--abandon", "--execute")
+        self.assertEqual(code, 0, text)
+        self.assertNotIn(ap.PENDING_KEY, self.s3.objects)
+        self.assertIn("not taken as a base yet", text)
+        # the operator's upload, run again: its objects, current.json, then its deletes
+        for key, data in sorted(manual.items(), key=lambda item: upload_store.upload_rank(item[0])):
+            self.s3.put_object(key, data)
+        for key in list(self.s3.under_prefix()):
+            if key not in manual:
+                del self.s3.objects[key]
+        code, text = self.tool("rollback", "--to", "0", "--execute")
+        self.assertEqual(code, 2, text)     # the journal has not taken the manual build as a base yet
+        code, text = self.pass_()
+        self.assertEqual(code, 0, text)
+        self.assertIn("is the base later versions add to", text)
+        self.assertIn('"outcome": "published"', text, "the abandoned run was never settled: published now")
+        # the manual build deleted a base article no version journaled: a rollback to the base
+        # refuses, naming it, and writes nothing (UPLOAD.md: the kept build is the way back)
+        before = self.store()
+        code, text = self.tool("rollback", "--to", "0", "--execute")
+        self.assertEqual(code, 2, text)
+        self.assertIn("is neither live nor in the journal", text)
+        self.assertEqual(self.store(), before)
+        code, text = self.tool("rollback", "--to", "1", "--execute")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.store(), manual, "exactly the manual build, version 1")
+
+
+class StoreRefusalTests(PassCase):
+    def test_a_shard_changed_under_its_manifest_is_the_stores_problem_not_the_sets(self):
+        """The first review's scen_store_refusal: an index shard the add reads is not its
+        manifest entry. The pass refuses (exit 2, so /health is not ok) and settles nothing."""
+        self.done()
+        self.enroll("ext-t-1")
+        current = json.loads(self.s3.objects[CURRENT])
+        shard = f"{PREFIX}index/{current['index']['shards'][0]}.json"
+        good = self.s3.objects[shard]
+        self.s3.put_object(shard, good + b" ")
+        code, text = self.pass_()
+        self.assertEqual(code, 2, text)
+        self.assertIn("not as an add needs it", text)
+        self.assertNotIn("ext-t-1", self.state()["runs"])
+        self.assertNotIn(ap.PENDING_KEY, self.s3.objects)
+        self.s3.put_object(shard, good)
+        code, text = self.pass_()
+        self.assertEqual(code, 0, text)
+        self.assertIn('"outcome": "published"', text)
+
+
+class FailingRunTests(PassCase):
+    def fail_claims_of(self, run: str, status: int = 403):
+        real = contrib_transport.call
+
+        def call(base, path, token, payload=None):
+            if f"/{run}/" in path or path.endswith(f"/{run}"):
+                raise contrib_transport.Refusal(status, "forbidden", "injected")
+            return real(base, path, token, payload)
+        patcher = patch.object(contrib_transport, "call", call)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_run_that_keeps_failing_never_blocks_the_runs_after_it(self):
+        self.done("ext-t-1")
+        self.done("ext-t-2")
+        self.enroll("ext-t-1", "ext-t-2")
+        self.fail_claims_of("ext-t-1")
+        code, text = self.pass_()
+        self.assertEqual(code, 0, text)
+        self.assertIn("failed    ext-t-1", text)
+        self.assertIn('"run": "ext-t-2"', text)
+        self.assertIn('"outcome": "published"', text)
+        state = self.state()
+        self.assertEqual(state["runs"]["ext-t-2"]["state"], "published")
+        self.assertEqual(state["failures"]["ext-t-1"]["count"], 1)
+        code, text = self.pass_()
+        self.assertEqual(code, 3, text)
+        self.assertIn("ext-t-1 (2 in a row)", text)
+        code, text = self.tool("status")
+        self.assertIn("ext-t-1          pending (wave w1): FAILING, 2 pass(es) in a row", text)
+        code, text = self.tool("forget", "--run", "ext-t-1", "--execute")
+        self.assertEqual(code, 0, text)
+        self.assertNotIn("ext-t-1", self.state().get("failures", {}))
+
+    def test_a_count_is_reset_once_the_run_is_fetched(self):
+        self.site.package("ext-t-1", FIX.envelope, state="open")
+        self.enroll("ext-t-1")
+        with patch.object(ap, "fetch_candidate", side_effect=ap.Transient("HTTP 503")):
+            code, text = self.pass_()
+        self.assertEqual(code, 3, text)
+        self.assertEqual(self.state()["failures"]["ext-t-1"]["count"], 1)
+        code, text = self.pass_()
+        self.assertEqual(code, 0, text)
+        self.assertNotIn("ext-t-1", self.state().get("failures", {}))
+
+
+class GuardTests(PassCase):
+    """The guards the first review found untested, each with a test it alone fails."""
+
+    def test_a_second_publisher_with_a_real_intent_is_held_off(self):
+        self.done()
+        self.enroll("ext-t-1")
+        theirs = bs.canonical({"schema": ap.PENDING_SCHEMA, "version": 7, "record": {}, "runs": {},
+                               "base_current_sha256": "0" * 64, "new_current_sha256": "1" * 64,
+                               "writes": {}, "deletes": {}})
+        self.s3.before_put[ap.PENDING_KEY] = lambda: self.s3.put_object(ap.PENDING_KEY, theirs)
+        code, text = self.pass_()
+        self.assertEqual(code, 2, text)
+        self.assertEqual(self.s3.objects[ap.PENDING_KEY], theirs, "the other publisher's intent stands")
+        self.assertEqual(self.store(), FIX.base)
+
+    def test_an_object_that_appears_after_the_store_writes_stops_current_json(self):
+        self.done()
+        self.enroll("ext-t-1")
+        extra = PREFIX + "articles/999999.json"
+        self.s3.on_put[MANIFEST] = lambda: self.s3.put_object(extra, b'{"theirs":true}\n')
+        code, text = self.pass_()
+        self.assertEqual(code, 2, text)
+        self.assertIn("the store changed under this publish before current.json", text)
+        self.assertEqual(self.s3.objects[CURRENT], FIX.base[CURRENT])
+
+    def test_a_universe_naming_the_stores_sha256_with_other_bytes_is_refused(self):
+        base = add_to_store.Base(FIX.base.get)
+        universe = json.loads(FIX.universe)
+        candidate = ap.Candidate("ext-t-1", {}, FIX.set_dir, FIX.universe, "")
+        self.assertIsNone(ap.universe_problem(candidate, base))
+        universe["frozen"] = "2001-01-01"
+        other = ap.Candidate("ext-t-1", {}, FIX.set_dir, json.dumps(universe).encode(), "")
+        self.assertIn("though it names its sha256", ap.universe_problem(other, base))
+
+    def test_a_hostile_enrollment_is_refused_before_any_site_call(self):
+        for runs in (["ext-t-1", "../../etc"], ["ext-t-1/x"], [7], ["ext-t-1\n"]):
+            with self.subTest(runs=runs):
+                self.s3.put_object(f"{ap.RUNS_PREFIX}w1.json", bs.canonical({"schema": ap.RUNS_SCHEMA, "wave": "w1",
+                                                                              "runs": runs}))
+                self.site_calls.clear()
+                code, text = self.pass_()
+                self.assertEqual((code, self.site_calls), (2, []), text)
+                self.assertIn("not a run id", text)
+                self.assertEqual(self.store(), FIX.base)
+        self.s3.put_object(f"{ap.RUNS_PREFIX}w1.json", bs.canonical({"schema": ap.RUNS_SCHEMA, "wave": "w2",
+                                                                      "runs": ["ext-t-1"]}))
+        code, text = self.pass_()
+        self.assertEqual(code, 2, text)
+        self.assertIn("named for its wave", text)
+
+
+class ContainerLimitTests(PassCase):
+    """The container never attempts a publish that replaces more than its limit (the first,
+    stamping one); the Mac's publish runs it."""
+
+    def test_the_pass_refuses_it_before_any_write_and_settles_nothing(self):
+        self.done()
+        self.enroll("ext-t-1")
+        replaces = len([k for k in FIX.expected.changed if k in FIX.base])
+        self.assertEqual(replaces, 2)   # current.json and manifest.json: its titles land in new shards
+        self.assertLessEqual(replaces, ap.DEFAULT_MAX_REPLACED, "a steady-state add fits the default")
+        env = {**self.env, ap.MAX_REPLACED_VAR: str(replaces - 1)}
+        code, text = self.pass_(env=env)
+        self.assertEqual(code, ap.EXIT_FIRST_PUBLISH, text)
+        self.assertIn("the first publish runs from the Mac", text)
+        self.assertEqual(self.store(), FIX.base)
+        self.assertNotIn(ap.PENDING_KEY, self.s3.objects)
+        self.assertEqual(self.journal_keys(1), [])
+        self.assertNotIn("ext-t-1", self.state()["runs"])
+        code, text = self.pass_(env={**self.env, ap.MAX_REPLACED_VAR: "x"})
+        self.assertEqual(code, ap.EXIT_MISCONFIGURED, text)
+
+    def test_the_macs_publish_is_a_dry_run_then_publishes_with_no_limit(self):
+        self.done()
+        self.enroll("ext-t-1")
+        prompts = []
+
+        def prompt(text):
+            prompts.append(text)
+            return TOKEN
+        env = {k: v for k, v in self.env.items() if k != ap.TOKEN_VAR}
+        env[ap.MAX_REPLACED_VAR] = "1"   # the container's limit; the Mac's publish has none
+        with patch.object(ap, "prompt_secret", prompt):
+            code, text = self.tool("publish", env=env)
+            self.assertEqual(code, 0, text)
+            self.assertIn("would_publish", text)
+            self.assertEqual(self.store(), FIX.base)
+            self.assertEqual([k for m, k in self.s3.writes() if k.startswith(PREFIX)], [])
+            code, text = self.tool("publish", "--execute", env=env)
+        self.assertEqual(code, 0, text)
+        self.assertIn('"outcome": "published"', text)
+        self.assertIn("written   ", text)
+        self.assertIn('"write_seconds"', text)
+        self.assertEqual(self.store(), self.published_tree())
+        self.assertEqual(len(prompts), 2)
+        with patch.object(ap, "prompt_secret", lambda _text: ""):
+            code, text = self.tool("publish", env=env)
+        self.assertEqual(code, ap.EXIT_MISCONFIGURED, text)
+
+    def test_plan_says_when_the_publish_must_run_from_the_mac(self):
+        self.done()
+        self.enroll("ext-t-1")
+        with patch.object(ap, "DEFAULT_MAX_REPLACED", 1):
+            code, text = self.tool("plan")
+        self.assertEqual(code, 0, text)
+        self.assertIn("first     ext-t-1", text)
+        self.assertIn('"replaces"', text)
+
+
+class WritePhaseTests(PassCase):
+    def test_the_base_objects_are_read_once_and_not_again_before_writing(self):
+        self.done()
+        self.enroll("ext-t-1")
+        code, text = self.pass_()
+        self.assertEqual(code, 0, text)
+        gets = [k for m, k in self.s3.log if m == "GET"]
+        for key in FIX.expected.changed:
+            if key in FIX.base and key not in (CURRENT, MANIFEST):
+                # once by the add's base, once read back after current.json
+                self.assertEqual(gets.count(key), 2, key)
+
+    def test_a_pass_short_of_time_while_writing_stops_before_current_json(self):
+        self.done()
+        self.enroll("ext-t-1")
+        calls = []
+
+        class Short(ap.Clock):
+            def check_writing(self):
+                calls.append(1)
+                if len(calls) > 5:
+                    raise ap.Transient("short of time (test)")
+        code, text = self.pass_(clock=Short)
+        self.assertEqual(code, 3, text)
+        self.assertIn("written   ", text)
+        self.assertEqual(self.s3.objects[CURRENT], FIX.base[CURRENT])
+        self.assertIn(ap.PENDING_KEY, self.s3.objects)
+        code, text = self.pass_()
+        self.assertIn('"how": "undone"', text)
+        self.assertEqual(self.store(), FIX.base)
+        self.assertEqual(self.journal_keys(1), [], "retries do not grow the journal")
+        code, text = self.pass_()
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.store(), self.published_tree())
+        self.assertEqual(self.journal_keys(2), [])
+
+
+class ForgetTests(PassCase):
+    def published(self):
+        self.done()
+        self.enroll("ext-t-1")
+        code, text = self.pass_()
+        self.assertEqual(code, 0, text)
+
+    def test_a_dropped_run_is_forgotten_only_with_republish_dropped(self):
+        self.published()
+        code, text = self.tool("drop", "--run", "ext-t-1", "--execute")
+        self.assertEqual(code, 0, text)
+        code, text = self.tool("forget", "--run", "ext-t-1", "--execute")
+        self.assertEqual(code, 2, text)
+        self.assertIn("--republish-dropped", text)
+        self.assertEqual(self.state()["runs"]["ext-t-1"]["state"], "dropped")
+        code, text = self.tool("forget", "--run", "ext-t-1", "--republish-dropped", "--execute")
+        self.assertEqual(code, 0, text)
+        code, text = self.pass_()
+        self.assertEqual(self.store(), self.published_tree(), "the same accepted set, published again")
+
+    def test_a_live_run_is_never_forgotten_and_a_rolled_back_one_is_marked_and_can_be(self):
+        self.published()
+        code, text = self.tool("forget", "--run", "ext-t-1", "--execute")
+        self.assertEqual(code, 2, text)
+        self.assertIn("is live", text)
+        code, text = self.tool("rollback", "--to", "0", "--execute")
+        self.assertEqual(code, 0, text)
+        code, text = self.tool("status")
+        self.assertIn("published, NOT LIVE (a rollback or a later version left it out", text)
+        code, text = self.pass_()
+        self.assertEqual(self.store(), FIX.base, "the pass leaves a rolled-back run")
+        code, text = self.tool("forget", "--run", "ext-t-1", "--execute")
+        self.assertEqual(code, 0, text)
+        code, text = self.pass_()
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.store(), self.published_tree())
+
+
+def renamed_set(root: Path, name: str, articles: list[tuple[int, str]]) -> Path:
+    """The pipeline's fixture statement set with its articles renamed to (pageid, title), sealed as
+    ``name`` (the first review's make_set): article i copies fixture article i % 2."""
+    rows = [json.loads(line) for line in (STATEMENTSET / "sources.jsonl").read_text().splitlines()]
+    out = root / name
+    (out / "statements").mkdir(parents=True)
+    written = []
+    for i, (pageid, title) in enumerate(articles):
+        row = dict(rows[i % len(rows)])
+        old = row["source_id"]
+        row.update(pageid=pageid, title=title, source_id=f"enwiki-{pageid}-{row['revision']}")
+        lines = []
+        for line in (STATEMENTSET / "statements" / f"{old}.jsonl").read_text().splitlines():
+            statement = json.loads(line)
+            statement["passage_key"] = hashlib.sha256(f"{pageid}\n{statement['span_sha256']}".encode()).hexdigest()
+            lines.append(json.dumps(statement, sort_keys=True, ensure_ascii=False, separators=(",", ":")))
+        (out / "statements" / f"{row['source_id']}.jsonl").write_text("".join(line + "\n" for line in lines))
+        written.append(row)
+    written.sort(key=lambda row: row["source_id"])
+    (out / "sources.jsonl").write_text("".join(json.dumps(row, sort_keys=True, ensure_ascii=False,
+                                                          separators=(",", ":")) + "\n" for row in written))
+    seal = json.loads((STATEMENTSET / "SEAL.json").read_text())
+    seal["set_id"] = name
+    seal["files"] = {p.relative_to(out).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+                     for p in sorted(out.rglob("*")) if p.is_file()}
+    (out / "SEAL.json").write_bytes(bs.canonical(seal))
+    return out
+
+
+class DropTests(PassCase):
+    """Two sets published onto the golden store (the first, stamping, publish included), then
+    drop and rollback (the first review's test_drop_first_of_two and test_drop_after_rollback)."""
+
+    GOLDEN = HERE / "fixtures" / "store"
+
+    def setUp(self):
+        super().setUp()
+        for key in list(self.s3.objects):
+            del self.s3.objects[key]
+        self.golden = {p.relative_to(self.GOLDEN).as_posix(): p.read_bytes()
+                       for p in sorted(self.GOLDEN.rglob("*")) if p.is_file()}
+        for key, data in self.golden.items():
+            self.s3.put_object(key, data)
+        tmp = Path(tempfile.mkdtemp(prefix="wikilean-autopub-drop-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        self.a = renamed_set(tmp, "drop-A", [(600001, "Alpha article"), (600002, "Beta article")])
+        self.b = renamed_set(tmp, "drop-B", [(600003, "Gamma article")])
+        golden = add_to_store.Base(self.golden.get)
+        self.tree_a = add_to_store.add(golden, [self.a]).tree(golden)
+        after_a = add_to_store.Base(self.tree_a.get)
+        self.tree_ab = add_to_store.add(after_a, [self.b]).tree(after_a)
+        self.tree_b = add_to_store.add(golden, [self.b]).tree(golden)
+
+    def publish_one(self, set_dir: Path, run: str):
+        bucket = upload_store.Bucket(upload_store.loopback_endpoint(self.s3.endpoint), s3_tests.BUCKET,
+                                     upload_store.load_credentials(None, self.env), sleep=lambda _s: None, tls=None)
+        try:
+            store = ap.Store(bucket, upload_store.Console(io.StringIO(), io.StringIO()))
+            journal, live = ap.Journal.read(store), ap.read_live(store)
+            if journal.state["current_sha256"] != live.current_sha:
+                ap.adopt(store, journal, live, store.console)
+                live = ap.read_live(store)
+            base = live.base()
+            added = add_to_store.add(base, [set_dir])
+            set_id = json.loads((set_dir / "SEAL.json").read_text())["set_id"]
+            files = {f"set/{rel}": data for rel, data in ap.set_files(set_dir).items()}
+            files["set/universe.json"] = (test_add_to_store.RECORDSET / "universe.json").read_bytes()
+            version = ap.Version("add", writes=added.objects, deletes=[], files=files,
+                                 record={"run": run, "set_id": set_id, "pageids": added.sets[0]["pageids"]},
+                                 runs={run: {"state": "published", "set_id": set_id,
+                                             "pageids": added.sets[0]["pageids"]}})
+            ap.publish(store, journal, live, version, store.console, held=base.held())
+        finally:
+            bucket.close()
+
+    def test_drop_first_of_two(self):
+        self.publish_one(self.a, "run-a")
+        self.publish_one(self.b, "run-b")
+        self.assertEqual(self.store(), self.tree_ab)
+        code, text = self.tool("drop", "--run", "run-a", "--execute")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.store(), self.tree_b)
+        for to, want in ((1, self.tree_a), (2, self.tree_ab), (0, self.golden)):
+            code, text = self.tool("rollback", "--to", str(to), "--execute")
+            self.assertEqual(code, 0, text)
+            self.assertEqual(self.store(), want, to)
+        self.assertTrue(self.journal_keys(1), "the journal is kept")
+
+    def test_drop_after_rollback(self):
+        self.publish_one(self.a, "run-a")
+        self.publish_one(self.b, "run-b")
+        code, text = self.tool("rollback", "--to", "1", "--execute")
+        self.assertEqual(code, 0, text)
+        code, text = self.tool("drop", "--run", "run-a", "--execute")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.store(), self.golden, "neither set is live: b was rolled back, a dropped")
+        code, text = self.tool("status")
+        self.assertIn("run-a            dropped", text)
+        self.assertIn("run-b            published, NOT LIVE", text)
 
 
 class BoundaryTests(unittest.TestCase):
