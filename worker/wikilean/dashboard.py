@@ -149,7 +149,7 @@ def render(found: Survey, *, log=print) -> None:
             unit = entry.get("unit") or "-"
             result = (entry.get("result") or entry.get("rejected") or entry.get("error")
                       or STAGES.get(str(entry.get("stage")), "")
-                      + (f" (exit {entry['exit']})" if isinstance(entry.get("exit"), int) else ""))
+                      + (f" (exit {entry['exit']})" if entry.get("exit") not in (None, 0) else ""))
             sent = "sent" if entry.get("sent") else ("dry run" if entry.get("dry_run") else "no write")
             log(f"    {entry.get('t')}  {str(unit).ljust(7)} {sent:9} {str(result)[:70]}")
         log("")
