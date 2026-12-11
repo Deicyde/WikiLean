@@ -951,17 +951,6 @@ class ContainerLimitTests(PassCase):
 
 
 class WritePhaseTests(PassCase):
-    def test_the_base_objects_are_read_once_and_not_again_before_writing(self):
-        self.done()
-        self.enroll("ext-t-1")
-        code, text = self.pass_()
-        self.assertEqual(code, 0, text)
-        gets = [k for m, k in self.s3.log if m == "GET"]
-        for key in FIX.expected.changed:
-            if key in FIX.base and key not in (CURRENT, MANIFEST):
-                # once by the add's base, once read back after current.json
-                self.assertEqual(gets.count(key), 2, key)
-
     def test_a_pass_short_of_time_while_writing_stops_before_current_json(self):
         self.done()
         self.enroll("ext-t-1")
@@ -1099,6 +1088,24 @@ class DropTests(PassCase):
             ap.publish(store, journal, live, version, store.console, held=base.held())
         finally:
             bucket.close()
+
+    def test_the_publish_reads_no_replaced_object_again(self):
+        """The first, stamping publish replaces every article and shard: their bytes are the ones
+        the add's base already read and held to the manifest, never fetched again before writing."""
+        start = []
+        real = ap.publish
+
+        def publish(*args, **kwargs):
+            start.append(len(self.s3.log))
+            return real(*args, **kwargs)
+        with patch.object(ap, "publish", publish):
+            self.publish_one(self.a, "run-a")
+        gets = [k for m, k in self.s3.log[start[0]:] if m == "GET"]
+        replaced = [k for k in self.golden if k in self.tree_a and self.tree_a[k] != self.golden[k]
+                    and k not in (CURRENT, MANIFEST)]
+        self.assertGreater(len(replaced), 3)
+        for key in replaced:
+            self.assertEqual(gets.count(key), 1, key)   # only the read-back after current.json
 
     def test_drop_first_of_two(self):
         self.publish_one(self.a, "run-a")
