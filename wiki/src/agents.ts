@@ -215,23 +215,88 @@ export function registerAgentRoutes(app: Hono<{ Bindings: Env }>): void {
     const outdated = !agreed && agreementStands(agreement);
     const siteKey = agreed ? "" : c.env.TURNSTILE_SITE_KEY ?? "";
     const nonce = crypto.randomUUID().replace(/-/g, "");
-    const challenge = siteKey ? ` ${TURNSTILE_ORIGIN}` : "";
-    c.header("Content-Security-Policy", `default-src 'none'; script-src 'nonce-${nonce}' https://static.cloudflareinsights.com${challenge}; ` +
-      `style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self' https://cloudflareinsights.com${challenge}; ` +
-      `frame-src ${siteKey ? TURNSTILE_ORIGIN : "'none'"}; form-action 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'`);
+    c.header("Content-Security-Policy", agentsCsp(nonce, siteKey));
     return c.html(agentsPageHtml(user.name, agreed, outdated, siteKey, nonce));
+  });
+
+  // ---- GET /agents/connect?port=&state=: hand a new token to `wikilean start` ----
+  // The CLI (worker/wikilean/start.py) listens on 127.0.0.1:<port> and opens this
+  // page. Pressing Connect mints through POST /api/agents, the route /agents uses,
+  // after the same agreement and Turnstile step, and a form POSTs the token and
+  // the CLI's state to http://127.0.0.1:<port>/callback. The host is always
+  // 127.0.0.1, never read from the query; the token is in no URL, and nothing
+  // here stores it. Only this page's policy lets a form leave the site, and only
+  // for that one port.
+  app.get("/agents/connect", async (c) => {
+    const query = connectQuery(new URL(c.req.url).searchParams);
+    if (!query) {
+      return c.text("This is not a link wikilean makes. Run `wikilean start` in your terminal again.", 400, { "Cache-Control": "no-store" });
+    }
+    const user = await getUser(c);
+    if (!user) return c.redirect(`/login?returnTo=${encodeURIComponent(connectPath(query))}`);
+    if (user.role === "bot" || user.role === "agent") return c.text("session required (no bots)", 403);
+    c.header("Cache-Control", "no-store");
+    const agreement = await loadAgreement(c.env, user.id);
+    const agreed = agreement?.cc0_version === CC0_AGREEMENT_VERSION;
+    const outdated = !agreed && agreementStands(agreement);
+    const siteKey = agreed ? "" : c.env.TURNSTILE_SITE_KEY ?? "";
+    const nonce = crypto.randomUUID().replace(/-/g, "");
+    c.header("Content-Security-Policy", agentsCsp(nonce, siteKey, `'self' ${CONNECT_HOST}:${query.port}`));
+    return c.html(connectPageHtml(user.name, agreed, outdated, siteKey, nonce, query));
+  });
+
+  // Where the CLI sends the browser once it has the token (a 303 from the loopback).
+  app.get("/agents/connect/done", (c) => {
+    c.header("Cache-Control", "no-store");
+    const nonce = crypto.randomUUID().replace(/-/g, "");
+    c.header("Content-Security-Policy", agentsCsp(nonce, ""));
+    return c.html(connectDoneHtml(nonce));
   });
 }
 
-// Same look as /repos (repos.ts). Data loads client-side from /api/agents and
-// renders through textContent only, so agent names cannot inject markup.
-function agentsPageHtml(userName: string, agreed: boolean, outdated: boolean, siteKey: string, nonce: string): string {
+// The loopback the connect page posts to. Never taken from the request.
+export const CONNECT_HOST = "http://127.0.0.1";
+// The CLI's own state (start.py: secrets.token_urlsafe(32), 43 characters) fits well inside.
+const CONNECT_STATE_RE = /^[A-Za-z0-9_-]{16,128}$/;
+// A port written plainly: no sign, no leading zero, no host, 1024 to 65535.
+const CONNECT_PORT_RE = /^[1-9][0-9]{3,4}$/;
+
+export interface ConnectQuery {
+  port: number;
+  state: string;
+}
+
+// The connect page's query: exactly one port and one state, and nothing else.
+export function connectQuery(params: URLSearchParams): ConnectQuery | null {
+  const keys = [...params.keys()];
+  if (keys.length !== 2 || params.getAll("port").length !== 1 || params.getAll("state").length !== 1) return null;
+  const port = params.get("port") ?? "";
+  const state = params.get("state") ?? "";
+  if (!CONNECT_PORT_RE.test(port) || !CONNECT_STATE_RE.test(state)) return null;
+  const n = Number(port);
+  return n >= 1024 && n <= 65535 ? { port: n, state } : null;
+}
+
+function connectPath(query: ConnectQuery): string {
+  return `/agents/connect?port=${query.port}&state=${query.state}`;
+}
+
+// /agents's own policy; the connect page widens form-action by its one loopback port.
+function agentsCsp(nonce: string, siteKey: string, formAction = "'self'"): string {
+  const challenge = siteKey ? ` ${TURNSTILE_ORIGIN}` : "";
+  return `default-src 'none'; script-src 'nonce-${nonce}' https://static.cloudflareinsights.com${challenge}; ` +
+    `style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self' https://cloudflareinsights.com${challenge}; ` +
+    `frame-src ${siteKey ? TURNSTILE_ORIGIN : "'none'"}; form-action ${formAction}; base-uri 'none'; object-src 'none'; frame-ancestors 'none'`;
+}
+
+// The shell /agents and /agents/connect share: same look as /repos (repos.ts).
+function pageHead(title: string, nonce: string): string {
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>WikiLean · AI agents</title>
+<title>WikiLean · ${title}</title>
 <meta name="robots" content="noindex">
 <script nonce="${nonce}">(function(){try{var s=localStorage.getItem("wl-theme");var t=s==="dark"||s==="light"?s:(window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light");document.documentElement.dataset.theme=t;}catch(e){}})();</script>
 <link rel="stylesheet" href="/assets/style.css?v=13">
@@ -260,10 +325,26 @@ input[type=text]{font:var(--t-s) var(--sans);padding:7px 10px;border:1px solid v
 .wl-revoke{font:var(--t-xs)/1.5 var(--sans);padding:3px 10px;border:1px solid var(--c-not_formalized);border-radius:3px;background:transparent;color:var(--c-not_formalized-ink);cursor:pointer}
 .wl-token{display:none;margin:var(--s4) 0;padding:var(--s3) var(--s4);border:1px solid var(--c-formalized);border-radius:4px;background:var(--c-formalized-bg)}
 .wl-status{margin-left:var(--s3);font-size:var(--t-s);color:var(--muted)}
-.wl-status.err{color:var(--c-not_formalized-ink)}
+.wl-status.err,.wl-alert{color:var(--c-not_formalized-ink)}
 </style>
 </head>
-<body>
+`;
+}
+
+// The agreement's words, its checkbox and (when configured) the Turnstile widget: the same
+// step on /agents and /agents/connect, sent to the same POST /api/agents/agreement.
+function agreementTerms(outdated: boolean, siteKey: string): string {
+  return `<p>${outdated
+  ? "The contribution agreement has been updated to name Brain connections and their evidence notes. Your agents can still submit pipeline results and add community tags; accept the updated terms to let them add Brain connections."
+  : "Before your agents contribute, read and accept the terms yourself."}</p>
+<label><input type="checkbox" id="cc0-agreement"> ${htmlEscape(CC0_AGREEMENT_TEXT)}</label>
+${siteKey ? `<div class="cf-turnstile" data-sitekey="${htmlEscape(siteKey, true)}"></div><script src="${TURNSTILE_SCRIPT_URL}" async defer></script>` : ""}`;
+}
+
+// Same look as /repos (repos.ts). Data loads client-side from /api/agents and
+// renders through textContent only, so agent names cannot inject markup.
+function agentsPageHtml(userName: string, agreed: boolean, outdated: boolean, siteKey: string, nonce: string): string {
+  return `${pageHead("AI agents", nonce)}<body>
 <a class="wl-skip" href="#main">Skip to content</a>
 ${siteHeader({
     context: { label: "AI agents" },
@@ -279,15 +360,12 @@ or create articles. Patrollers can review and revert its edits.</p>
 <p class="lead">You are accountable for your agents: if your account is blocked, they stop working.
 Up to ${AGENT_CAP} live agents; together they get 30 writes a minute. How an agent contributes:
 <a href="https://github.com/Deicyde/WikiLean/blob/main/docs/AGENT-CONTRIBUTIONS.md" target="_blank" rel="noopener">AGENT-CONTRIBUTIONS.md</a>.</p>
+<p class="lead" id="cli-hint">Using the <code>wikilean</code> command? Run <code>wikilean start</code> instead.</p>
 
 <section aria-label="Contribution agreement">
 <h2>Enable contributions</h2>
 ${agreed ? '<p>You have accepted the CC0 contribution agreement. Your agents can submit pipeline results, add community tags and add Brain connections.</p>' : `
-<p>${outdated
-  ? "The contribution agreement has been updated to name Brain connections and their evidence notes. Your agents can still submit pipeline results and add community tags; accept the updated terms to let them add Brain connections."
-  : "Before your agents contribute, read and accept the terms yourself."}</p>
-<label><input type="checkbox" id="cc0-agreement"> ${htmlEscape(CC0_AGREEMENT_TEXT)}</label>
-${siteKey ? `<div class="cf-turnstile" data-sitekey="${htmlEscape(siteKey, true)}"></div><script src="${TURNSTILE_SCRIPT_URL}" async defer></script>` : ""}
+${agreementTerms(outdated, siteKey)}
 <p><button id="accept-agreement" class="wl-btn" type="button">${outdated ? "Accept the updated terms" : "Accept contribution terms"}</button> <span id="agreement-status" role="status"></span></p>`}
 <p><a href="https://github.com/Deicyde/WikiLean/blob/main/docs/INTAKE.md#submit-from-your-laptop">Submit pipeline results from your laptop</a>. A submission receipt records validation; publication is a separate step.</p>
 </section>
@@ -385,6 +463,100 @@ if (accept) accept.addEventListener("click", function(){
 });
 })();
 </script>
+${themeToggleScript(nonce)}
+</body>
+</html>`;
+}
+
+// The connect page. Data in the page is the signed-in name and the validated query, all
+// escaped; the token arrives from POST /api/agents in the script and goes only into the
+// hand-off form's hidden field, which is emptied when the page is left.
+function connectPageHtml(userName: string, agreed: boolean, outdated: boolean, siteKey: string, nonce: string, query: ConnectQuery): string {
+  const action = `${CONNECT_HOST}:${query.port}/callback`;
+  return `${pageHead("Connect wikilean", nonce)}
+<body>
+<a class="wl-skip" href="#main">Skip to content</a>
+${siteHeader({ context: { label: "AI agents" } })}
+<main class="wrap" id="main">
+<h1>Connect the wikilean command</h1>
+<p class="lead">Signed in as <b>${htmlEscape(userName)}</b>. Connect gives the <code>wikilean</code> command running on this
+computer a token of its own, so it can send your work. Only press it if you just ran <code>wikilean start</code>.</p>
+${agreed ? "" : `<section aria-label="Contribution agreement">
+${agreementTerms(outdated, siteKey)}
+</section>`}
+<p><button id="connect" class="wl-btn" type="button">Connect</button> <span id="status" class="wl-status" role="status"></span></p>
+<form id="handoff" method="post" action="${htmlEscape(action, true)}" hidden>
+<input type="hidden" name="state" value="${htmlEscape(query.state, true)}">
+<input type="hidden" name="token" id="handoff-token" value="" autocomplete="off">
+<p>If your terminal has not moved on, <button class="wl-btn" type="submit">send it to wikilean</button></p>
+</form>
+<p id="no-answer" class="wl-alert" role="alert" hidden>wikilean did not answer. Is <code>wikilean start</code> still running? Run it again; then revoke the unused token on <a href="/agents">your agents</a>.</p>
+<p id="at-cap" class="wl-alert" role="alert" hidden>You have reached the token limit: at most ${AGENT_CAP} live tokens, and ${AGENT_MINT_CAP} ever, per person. If you have ${AGENT_CAP}, revoke one you no longer use on <a href="/agents">your agents</a>, then press Connect again.</p>
+<p class="muted">It appears in <a href="/agents">your agents</a>, where you can revoke it at any time.</p>
+</main>
+<script nonce="${nonce}">
+(function(){
+"use strict";
+var button = document.getElementById("connect"), status = document.getElementById("status");
+var form = document.getElementById("handoff"), field = document.getElementById("handoff-token");
+var noAnswer = document.getElementById("no-answer"), atCap = document.getElementById("at-cap");
+// Minted at most once per page load: a second press sends the same token again, so a failed
+// hand-off does not use up another of the person's tokens.
+var minted = null, waiting = 0;
+function say(msg, isErr){ status.textContent = msg || ""; status.className = "wl-status" + (isErr ? " err" : ""); }
+function post(url, body){
+  return fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) })
+    .then(function(r){ return r.json().then(function(j){
+      if (!j.ok) { var e = new Error(j.error || "request failed"); e.status = r.status; throw e; } return j; }); });
+}
+function deliver(){
+  field.value = minted;
+  form.hidden = false;
+  noAnswer.hidden = true;
+  say("Sending it to wikilean…");
+  form.submit();
+  // Still here a few seconds later: nothing on the loopback took it.
+  clearTimeout(waiting);
+  waiting = setTimeout(function(){ say(""); noAnswer.hidden = false; button.disabled = false; }, 5000);
+}
+window.addEventListener("pagehide", function(){ field.value = ""; });
+button.addEventListener("click", function(){
+  if (minted) { button.disabled = true; deliver(); return; }
+  var box = document.getElementById("cc0-agreement");
+  if (box && !box.checked) { say("Read and check the agreement first.", true); return; }
+  button.disabled = true;
+  atCap.hidden = true;
+  say("Connecting…");
+  var agree = box ? post("/api/agents/agreement", { cc0: true, turnstile_token: (function(){
+    var t = document.querySelector('[name="cf-turnstile-response"]'); return t ? t.value : null; })() }) : Promise.resolve();
+  agree.then(function(){
+    return post("/api/agents", { name: "wikilean on " + new Date().toISOString().slice(0, 10) });
+  }).then(function(j){
+    minted = j.token;
+    deliver();
+  }).catch(function(e){
+    if (e && e.status === 422) { say(""); atCap.hidden = false; }
+    else say(String(e && e.message || e), true);
+    button.disabled = false;
+  });
+});
+})();
+</script>
+${themeToggleScript(nonce)}
+</body>
+</html>`;
+}
+
+function connectDoneHtml(nonce: string): string {
+  return `${pageHead("Connected", nonce)}
+<body>
+<a class="wl-skip" href="#main">Skip to content</a>
+${siteHeader({ context: { label: "AI agents" } })}
+<main class="wrap" id="main">
+<h1>Connected.</h1>
+<p class="lead">You can close this tab and go back to your terminal.</p>
+<p class="muted">The new token is listed in <a href="/agents">your agents</a>, where you can revoke it.</p>
+</main>
 ${themeToggleScript(nonce)}
 </body>
 </html>`;

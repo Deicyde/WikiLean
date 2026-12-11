@@ -386,6 +386,21 @@ describe("POST /api/csp-report", () => {
     expect(parsed[0].blocked!.length).toBe(300);
     expect(parseCspReports({ unrelated: true })).toEqual([]);
   });
+
+  it("logs a page's and a script's address without its query or fragment", () => {
+    const state = "s".repeat(43);
+    const legacy = parseCspReports({ "csp-report": {
+      "effective-directive": "form-action", "blocked-uri": "http://127.0.0.1:5000",
+      "document-uri": `${ORIGIN}/agents/connect?port=5000&state=${state}`,
+      "source-file": `${ORIGIN}/agents/connect?port=5000&state=${state}#x`,
+    } });
+    const modern = parseCspReports([{ type: "csp-violation", url: `${ORIGIN}/agents/connect?state=${state}`,
+      body: { effectiveDirective: "form-action", sourceFile: `${ORIGIN}/a.js#${state}` } }]);
+    expect(legacy[0]).toMatchObject({ document: `${ORIGIN}/agents/connect`, source: `${ORIGIN}/agents/connect`,
+      blocked: "http://127.0.0.1:5000" });
+    expect(modern[0]).toMatchObject({ document: `${ORIGIN}/agents/connect`, source: `${ORIGIN}/a.js` });
+    expect(JSON.stringify([legacy, modern])).not.toContain(state);
+  });
 });
 
 // The static-asset `_headers` file (build-public writes it). This mirrors the
