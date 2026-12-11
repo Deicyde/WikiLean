@@ -934,9 +934,14 @@ class WaveTests(ExtractCase):
                          keys.sha256_file(self.bundle / "MANIFEST.json"))
         self.assertEqual((record["rules"]["max_article_text"], record["rules"]["max_package_text"]),
                          (60_000, 60_000))
-        # the kit is what the operator's publish-packages.sh takes: no SQL or script of its own
+        # the kit is what the operator's publish-packages.sh takes, and publish-wave.sh to run it
         kit = self.tmp / "wave" / "publish-kit"
-        self.assertFalse((kit / "publish.sql").exists() or (kit / "publish.sh").exists())
+        self.assertFalse((kit / "publish.sql").exists())
+        self.assertTrue(os.access(kit / "publish-wave.sh", os.X_OK))
+        script = (kit / "publish-wave.sh").read_text(encoding="utf-8")
+        self.assertNotIn("@WAVE@", script)
+        self.assertIn("COUNT=2\n", script)
+        self.assertIn("set -euo pipefail", script)
         expected = json.loads((kit / "expected.json").read_text(encoding="utf-8"))
         self.assertEqual(expected["ext-t1-001"]["mode"], "extract")
         self.assertIsNone(expected["ext-t1-001"]["index_sha256"])
@@ -953,8 +958,12 @@ class WaveTests(ExtractCase):
             self.assertEqual(keys.sha256_file(kit / rel), digest, rel)
         readme = (kit / "README.md").read_text(encoding="utf-8")
         self.assertIn(self.commit, readme)
-        self.assertIn("publish-packages.sh $D", readme)
-        self.assertIn("age-encryption.org/v1", readme)
+        self.assertIn('bash "$K/publish-wave.sh" --check-only . "$D"', readme)
+        self.assertIn("rsync -a --delete", readme)
+        self.assertIn("BACKUP_AGE_RECIPIENTS", readme)
+        self.assertIn("**exactly 2**", readme)
+        self.assertIn("without comparing its sha256", readme)
+        self.assertIn("**overwriting** them, then reads the key back", readme)
         # the next wave is built the same way and leaves the first one out: here that is
         # every article there is, so there is nothing left to pack
         self.assertEqual(plan_wave.excluded([self.tmp / "wave" / "wave.json"]), {11, 33})
@@ -965,6 +974,74 @@ class WaveTests(ExtractCase):
                             exclude=[self.tmp / "wave" / "wave.json"], checkout=self.checkout,
                             log=lambda _l: None)
         self.assertIn("no article", str(caught.exception))
+
+    def test_a_deferred_page_is_left_out_of_this_wave_and_listed_as_deferred(self):
+        import plan_wave  # noqa: PLC0415
+
+        catalog = self.catalog([self.row(33, "B", "Top"), self.row(11, "C", "High")])
+        defer = self.tmp / "defer.txt"
+        defer.write_text("# physics proper\n11\t# Article 11\n", encoding="utf-8")
+        record = quiet(plan_wave.build, wave="t4", out=self.tmp / "wave4", sourceset_dir=self.sourceset,
+                       universe=self.universe, bundle_dir=self.bundle, producer_commit=self.commit,
+                       created=CREATED, catalog=catalog, defer=[defer], packages=2, per_package=1,
+                       checkout=self.checkout)
+        self.assertEqual([p["articles"][0]["pageid"] for p in record["packages"]], [33])
+        self.assertEqual([(row["pageid"], row["reason"]) for row in record["left_out"]],
+                         [(11, plan_wave.DEFERRED_BY_LIST)])
+        self.assertEqual([e["sha256"] for e in record["inputs"]["defer"]], [keys.sha256_file(defer)])
+
+    def test_the_recorded_command_line_names_the_catalog(self):
+        import plan_wave  # noqa: PLC0415
+
+        argv = ["--wave", "w9", "--out", "x"]
+        recorded = plan_wave.recorded_argv(argv, Path("catalog/data/articles.jsonl"))
+        self.assertEqual(recorded[:4], argv)
+        self.assertEqual(recorded[4], "--catalog")
+        self.assertTrue(Path(recorded[5]).is_absolute())
+        given = [*argv, "--catalog", "/elsewhere/articles.jsonl"]
+        self.assertEqual(plan_wave.recorded_argv(given, Path("ignored")), given)
+
+    def test_the_non_mathematics_list_is_written_from_the_catalog_and_the_reviewed_list(self):
+        import exclude_nonmath  # noqa: PLC0415
+
+        for title, kind in (("Abel Prize", "a prize or a lecture"), ("Noether Lecture", "a prize or a lecture"),
+                            ("Putnam Competition", "a contest"), ("Mathematical modelling competition", "a contest"),
+                            ("Annals of Mathematics", "a journal"), ("Order (journal)", "a journal"),
+                            ("Mathematical Association of America", "an organisation"),
+                            ("Clay Mathematics Institute", "an organisation"),
+                            ("Association for Symbolic Logic", "an organisation"),
+                            ("Italian Mathematical Union", "an organisation"),
+                            ("Spectra (mathematical association)", "an organisation"),
+                            ("Fermat (computer algebra system)", "software")):
+            self.assertEqual(exclude_nonmath.kind_of(title), kind, title)
+        for title in ("Union (set theory)", "Disjoint union", "Association scheme", "Millennium Prize Problems",
+                      "Union-closed sets conjecture", "Tournament (graph theory)", "Centre (geometry)",
+                      "Network simplex algorithm", "Group (mathematics)", "Stacks Project"):
+            self.assertIsNone(exclude_nonmath.kind_of(title), title)
+        catalog = self.catalog([self.row(1, "C", "Mid", title="Abel Prize"),
+                                self.row(2, "B", "Top", title="Group (mathematics)"),
+                                self.row(3, "C", "Low", title="Fields Institute"),
+                                self.row(4, "C", "Low", title="Lecture on someone", is_human=True),
+                                self.row(5, "C", "Low", title="Association scheme")])
+        reviewed = self.tmp / "reviewed.txt"
+        reviewed.write_text("# a header line\n\n# --- read one by one\n1\t# Abel Prize — a prize\n"
+                            "99\t# Formula — chemistry\n", encoding="utf-8")
+        out = self.tmp / "exclude-nonmath.txt"
+        counts = exclude_nonmath.write(catalog=catalog, reviewed=reviewed, out=out)
+        self.assertEqual(counts, {"reviewed": 2, "by_title": 1})
+        text = out.read_text(encoding="utf-8")
+        import plan_wave  # noqa: PLC0415
+
+        self.assertEqual(plan_wave.excluded([out]), {1, 3, 99})
+        self.assertIn(keys.sha256_file(reviewed), text)
+        self.assertIn(keys.sha256_file(catalog), text)
+        self.assertNotIn("a header line", text)
+        first = text
+        exclude_nonmath.write(catalog=catalog, reviewed=reviewed, out=out)
+        self.assertEqual(out.read_text(encoding="utf-8"), first)
+        reviewed.write_text("1\nnot-a-page\n", encoding="utf-8")
+        with self.assertRaises(exclude_nonmath.InputProblem):
+            exclude_nonmath.write(catalog=catalog, reviewed=reviewed, out=out)
 
     def test_an_unfetched_article_is_named_without_fetch(self):
         import plan_wave  # noqa: PLC0415
@@ -984,6 +1061,218 @@ class WaveTests(ExtractCase):
                             log=lambda _l: None)
         self.assertIn("--fetch", str(caught.exception))
         self.assertIn(sid(88, 99), str(caught.exception))
+
+
+#: wrangler, as publish-wave.sh calls it: ``d1 execute`` answers from FAKE_D1 (a JSON file
+#: {"brake", "bundle", "rows"}), ``whoami`` passes, and every call is logged to FAKE_LOG.
+FAKE_WRANGLER = """#!/usr/bin/env python3
+import json, os, sys
+argv = sys.argv[1:]
+open(os.environ["FAKE_LOG"], "a").write(" ".join(argv) + "\\n")
+if argv[:1] == ["whoami"]:
+    sys.exit(0)
+if argv[:2] != ["d1", "execute"]:
+    sys.exit("fake wrangler: unexpected " + " ".join(argv))
+state = json.load(open(os.environ["FAKE_D1"]))
+sql = argv[argv.index("--command") + 1]
+if "site_settings" in sql:
+    rows = [{"value": state["brake"]}]
+elif "index_bundles" in sql:
+    rows = [state["bundle"]]
+elif "SELECT run_id FROM contrib_packages" in sql:
+    rows = [{"run_id": row["run_id"]} for row in state["registered"]]
+else:
+    rows = state["rows"]
+print(json.dumps([{"results": rows, "success": True}]))
+"""
+
+
+class PublishWaveTests(ExtractCase):
+    """The kit's publish-wave.sh, against stand-ins for wrangler, the site and the operator's
+    own scripts: it stops at the first failing check, and --check-only writes nothing."""
+
+    def setUp(self):
+        super().setUp()
+        import plan_wave  # noqa: PLC0415
+
+        catalog = self.tmp / "articles.jsonl"
+        catalog.write_text("".join(json.dumps({"title": f"Article {n}", "pageid": n, "class": c,
+                                               "importance": i, "is_human": False}) + "\n"
+                                   for n, c, i in ((33, "B", "Top"), (11, "C", "High"))),
+                           encoding="utf-8")
+        quiet(plan_wave.build, wave="t1", out=self.tmp / "wave", sourceset_dir=self.sourceset,
+              universe=self.universe, bundle_dir=self.bundle, producer_commit=self.commit,
+              created=CREATED, catalog=catalog, packages=2, per_package=1, checkout=self.checkout)
+        self.kit = self.tmp / "wave" / "publish-kit"
+        self.expected = json.loads((self.kit / "expected.json").read_text(encoding="utf-8"))
+        # the operator's checkout: main, the producer commit in it, and a validator pin whose
+        # verify_statements.py checks statement sets
+        co = self.checkout
+        (co / "scripts" / "articles").mkdir(parents=True, exist_ok=True)
+        (co / "scripts" / "articles" / "verify_statements.py").write_text("# --check-imports\n")
+        for argv in (["checkout", "-q", "-B", "main"], ["add", "."], ["commit", "-q", "-m", "pin"]):
+            subprocess.run(["git", "-C", str(co), *argv], check=True, capture_output=True)
+        pin = subprocess.run(["git", "-C", str(co), "rev-parse", "HEAD"], check=True,
+                             capture_output=True, text=True).stdout.strip()
+        (co / "site" / "ops" / "intake-container").mkdir(parents=True, exist_ok=True)
+        (co / "site" / "ops" / "intake-container" / "VALIDATOR_COMMIT").write_text(pin + "\n")
+        (co / ".github" / "workflows").mkdir(parents=True, exist_ok=True)
+        (co / ".github" / "workflows" / "intake-validator.yml").write_text(
+            f"env:\n  VALIDATOR_COMMIT: {pin}\n")
+        (co / "wiki" / "scripts").mkdir(parents=True, exist_ok=True)
+        (co / "wiki" / "scripts" / "backup-d1.sh").write_text(
+            'mkdir -p "$1"; printf "age-encryption.org/v1\\nx" > "$1/wikilean-20261211T000000Z.sql.age"\n')
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        self.log = self.tmp / "calls.log"
+        wrangler = bin_dir / "wrangler"
+        wrangler.write_text(FAKE_WRANGLER.replace("#!/usr/bin/env python3", f"#!{sys.executable}"))
+        wrangler.chmod(0o755)
+        # python3 as the script calls it: publish_package.py --check answers FAKE_CHECK, the
+        # rest is this interpreter
+        python = bin_dir / "python3"
+        python.write_text('#!/bin/sh\nif [ "$1" = scripts/pipeline/contribute/publish_package.py ]; then '
+                          'echo "check $3" >> "$FAKE_LOG"; exit "${FAKE_CHECK:-0}"; fi\n'
+                          f'exec {sys.executable} "$@"\n')
+        python.chmod(0o755)
+        ops = self.tmp / "ops"
+        (ops / "contrib-packages-2026-12-09").mkdir(parents=True)
+        (ops / "contrib-packages-2026-12-09" / "publish-packages.sh").write_text(
+            'echo "publish-packages $1" >> "$FAKE_LOG"\n')
+        (ops / "contrib-golive-2026-12-08" / "bundle-u1b").mkdir(parents=True)
+        (ops / "contrib-golive-2026-12-08" / "register-sql.mjs").write_text("// stand-in\n")
+        shutil.copyfile(self.bundle / "MANIFEST.json",
+                        ops / "contrib-golive-2026-12-08" / "bundle-u1b" / "MANIFEST.json")
+        self.d1 = self.tmp / "d1.json"
+        self.d1_state(registered=[], rows=[])
+        self.status = 200
+        self.seen: list[str] = []
+        self.server = self.site()
+        self.env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "FAKE_LOG": str(self.log),
+                    "FAKE_D1": str(self.d1), "WRANGLER": str(wrangler), "PYTHON": str(python),
+                    "WIKILEAN_OPERATOR_DIR": str(ops), "BACKUP_AGE_RECIPIENTS": "age1example",
+                    "WIKILEAN_AGENT_TOKEN": TOKEN,
+                    "WIKILEAN_BASE_URL": f"http://127.0.0.1:{self.server.server_address[1]}"}
+        self.out = self.tmp / "publish"
+
+    def d1_state(self, *, registered, rows, brake="open"):
+        bundle = {"state": "live", "universe_sha256": self.expected["ext-t1-001"]["universe_sha256"]}
+        self.d1.write_text(json.dumps({"brake": brake, "bundle": bundle, "registered": registered,
+                                       "rows": rows}), encoding="utf-8")
+
+    def site(self):
+        import http.server  # noqa: PLC0415
+        import threading  # noqa: PLC0415
+
+        test = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):  # noqa: N802
+                body = self.rfile.read(int(self.headers["Content-Length"])).decode()
+                test.seen.append(f"{self.path} {self.headers.get('Authorization')} {body}")
+                self.send_response(test.status)
+                self.end_headers()
+                self.wfile.write(b'{"ok": true, "claim": null}')
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        return server
+
+    def publish(self, *flags: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["bash", str(self.kit / "publish-wave.sh"), *flags, str(self.checkout),
+                               str(self.out)], env=self.env, capture_output=True, text=True,
+                              timeout=120)
+
+    def calls(self) -> str:
+        return self.log.read_text(encoding="utf-8") if self.log.exists() else ""
+
+    def test_check_only_runs_every_check_and_writes_nothing(self):
+        done = self.publish("--check-only")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("every check passed, and nothing was written", done.stdout)
+        self.assertEqual(self.calls().count("check "), 2)
+        self.assertNotIn("publish-packages", self.calls())
+        self.assertNotIn("r2 ", self.calls())
+        self.assertNotIn("--file", self.calls())
+        self.assertFalse(self.out.exists())
+        # the pre-flight named the extract mode, with the token in a header only
+        self.assertEqual(len(self.seen), 1)
+        self.assertIn('"mode":"extract"', self.seen[0])
+        self.assertIn(f"Bearer {TOKEN}", self.seen[0])
+
+    def test_it_publishes_and_reads_back_exactly_the_kits_rows(self):
+        rows = [{"run_id": run, **want} for run, want in sorted(self.expected.items())]
+        self.d1_state(registered=[], rows=rows)
+        done = self.publish()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("2 package(s) published and open", done.stdout)
+        self.assertIn(f"publish-packages {self.out}", self.calls())
+        self.assertEqual(sorted(p.name for p in self.out.glob("*.envelope.json")),
+                         ["ext-t1-001.envelope.json", "ext-t1-002.envelope.json"])
+        # one row short is a stop, not a pass
+        self.out = self.tmp / "publish-2"
+        self.d1_state(registered=[], rows=rows[:1])
+        done = self.publish()
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("1 row(s), 2 expected", done.stderr)
+
+    def test_every_failing_check_stops_it_before_any_write(self):
+        cases = []
+
+        def nonempty():
+            self.out.mkdir()
+            (self.out / "old.envelope.json").write_text("{}")
+        cases.append(("not empty", nonempty, "is not empty"))
+
+        def stale():
+            (self.kit / "packages" / "ext-t1-009.envelope.json").write_text("{}")
+        cases.append(("a stale file", stale, "files SHA256SUMS does not list"))
+
+        def tampered():
+            path = self.kit / "packages" / "ext-t1-002.envelope.json"
+            path.write_bytes(path.read_bytes() + b" ")
+        cases.append(("a changed envelope", tampered, "not as SHA256SUMS says"))
+        cases.append(("an envelope the check refuses", lambda: self.env.update(FAKE_CHECK="1"),
+                      "does not pass publish_package.py --check"))
+        cases.append(("an old Worker", lambda: setattr(self, "status", 422), "predates extraction packages"))
+        cases.append(("claims closed", lambda: setattr(self, "status", 503), "claims are closed"))
+        cases.append(("rows already there", lambda: self.d1_state(registered=[{"run_id": "ext-t1-001"}],
+                                                                  rows=[]), "already registered"))
+        cases.append(("the brake", lambda: self.d1_state(registered=[], rows=[], brake="locked"),
+                      "write brake is not open"))
+        cases.append(("no backup key", lambda: self.env.update(BACKUP_AGE_RECIPIENTS=" "),
+                      "BACKUP_AGE_RECIPIENTS"))
+        cases.append(("no agent token", lambda: self.env.pop("WIKILEAN_AGENT_TOKEN"),
+                      "WIKILEAN_AGENT_TOKEN"))
+
+        def other_pin():
+            path = self.checkout / "site" / "ops" / "intake-container" / "VALIDATOR_COMMIT"
+            path.write_text(self.commit + "\n")
+        cases.append(("pins that differ", other_pin, "is not the workflow's"))
+        for name, breaks, said in cases:
+            with self.subTest(name=name):
+                saved = (dict(self.env), self.status, self.d1.read_text(), self.kit)
+                fresh = self.tmp / f"kit-{len(self.seen)}-{name.replace(' ', '-')}"
+                shutil.copytree(self.kit, fresh)
+                self.kit = fresh
+                pin_file = self.checkout / "site" / "ops" / "intake-container" / "VALIDATOR_COMMIT"
+                pin = pin_file.read_text()
+                self.log.unlink(missing_ok=True)
+                try:
+                    breaks()
+                    done = self.publish()
+                    self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                    self.assertIn(said, done.stderr)
+                    self.assertNotIn("publish-packages", self.calls())
+                finally:
+                    self.env, self.status, _d1, self.kit = saved
+                    self.d1.write_text(_d1)
+                    pin_file.write_text(pin)
+                    shutil.rmtree(self.out, ignore_errors=True)
 
 
 if __name__ == "__main__":

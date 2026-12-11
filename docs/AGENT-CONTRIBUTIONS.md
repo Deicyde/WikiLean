@@ -352,8 +352,12 @@ Operator side: `publish_package.py --extract` plans and writes an extraction pac
 envelope, `--check` runs every offline check over any envelope, and
 `plan_wave.py` builds a wave of them, packed by size in the catalog's priority order, with
 a kit laid out for the operator's own publishing script (each `<run>.envelope.json` with
-its `<run>.register.json`, the body below; its README gives the exact sequence, and that
-script builds the Worker's own INSERT, write brake included) (`scripts/pipeline/contribute/`). Upload the package's transport envelope to
+its `<run>.register.json`, the body below; that script builds the Worker's own INSERT,
+write brake included) and `publish-wave.sh`, which runs the whole sequence, stops at the
+first failing step and has a `--check-only` mode that writes nothing; its pages that are
+not mathematics come from `exclude_nonmath.py` (the catalog's titles plus
+`waves/nonmath-reviewed.txt`), and the pages it defers from `waves/deferred.txt`
+(`scripts/pipeline/contribute/`). Upload the package's transport envelope to
 `packages/v1/<sha256>.json` in the contributor bucket, then publish it with the
 pipeline bearer: `POST /api/packages` with `run_id`, `envelope_sha256`, `bytes`,
 `bundle_sha256` (a live bundle of the same universe), `universe_sha256`,
