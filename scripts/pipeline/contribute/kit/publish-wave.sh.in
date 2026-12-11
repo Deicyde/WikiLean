@@ -181,9 +181,27 @@ PY
 step "11. enroll the wave's runs for automatic publishing (wikilean-articles: auto-publish/runs/$WAVE.json)"
 # The intake container's publish pass then publishes each set intake accepts for these packages,
 # while its switch is on (site/ops/intake-container/README.md). wrangler's own login writes it,
-# so no R2 token is needed here either; it is read back and compared byte for byte.
+# so no R2 token is needed here either; it is read back and compared byte for byte. An
+# enrollment only grows: one already in the bucket for this wave must name no run the kit's
+# leaves out (a missing object is wrangler's "does not exist"; any other failure stops here).
 ENROLL="wikilean-articles/auto-publish/runs/$WAVE.json"
 by_hand="enroll the wave by hand: cd $CHECKOUT/wiki && npx wrangler r2 object put $ENROLL --file $K/enrollment.json --content-type application/json --remote"
+if got=$(cd "$CHECKOUT/wiki" && "$W" r2 object get "$ENROLL" --file "$D/enrollment.existing.json" --remote 2>&1); then
+  "$PY" -I - "$D/enrollment.existing.json" "$K/enrollment.json" <<'PY' \
+    || die "the packages are published, but the enrollment was not written; read the bucket's $ENROLL first"
+import json, sys
+old = set(json.load(open(sys.argv[1])).get("runs", []))
+left_out = sorted(old - set(json.load(open(sys.argv[2]))["runs"]))
+if left_out:
+    sys.exit(f"the bucket's enrollment for this wave names runs this kit leaves out ({', '.join(left_out[:5])}); "
+             "an enrollment only grows")
+PY
+else
+  case "$got" in
+    *"does not exist"*|*"not found"*|*"Not Found"*|*NoSuchKey*) ;;
+    *) die "the packages are published, but the wave's existing enrollment could not be read (${got:0:300}); $by_hand" ;;
+  esac
+fi
 (cd "$CHECKOUT/wiki" && "$W" r2 object put "$ENROLL" --file "$K/enrollment.json" --content-type application/json --remote) >/dev/null \
   || die "the packages are published, but the enrollment was not written; $by_hand"
 (cd "$CHECKOUT/wiki" && "$W" r2 object get "$ENROLL" --file "$D/enrollment.readback.json" --remote) >/dev/null \

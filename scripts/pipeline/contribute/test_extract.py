@@ -1112,6 +1112,8 @@ if argv[:2] == ["r2", "object"]:
     source = argv[argv.index("--file") + 1]
     if argv[2] == "put":
         shutil.copyfile(source, store)
+    elif not os.path.exists(store):
+        sys.exit("X [ERROR] The specified key does not exist.")
     else:
         shutil.copyfile(store, source)
     sys.exit(0)
@@ -1274,6 +1276,14 @@ class PublishWaveTests(ExtractCase):
         self.assertIn(f"publish-packages {self.out}", self.calls())
         self.assertEqual(sorted(p.name for p in self.out.glob("*.envelope.json")),
                          ["ext-t1-001.envelope.json", "ext-t1-002.envelope.json"])
+        # a later kit of the same wave never shrinks its enrollment
+        (self.tmp / "wikilean-articles__auto-publish__runs__t1.json").write_text(
+            json.dumps({**enrolled, "runs": ["ext-t1-001", "ext-t1-002", "ext-t1-003"]}))
+        self.out = self.tmp / "publish-shrink"
+        done = self.publish()
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("names runs this kit leaves out (ext-t1-003)", done.stderr)
+        self.assertIn("ext-t1-003", (self.tmp / "wikilean-articles__auto-publish__runs__t1.json").read_text())
         # one row short is a stop, not a pass
         self.out = self.tmp / "publish-2"
         self.d1_state(registered=[], rows=rows[:1])
