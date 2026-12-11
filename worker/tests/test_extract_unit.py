@@ -31,9 +31,10 @@ class FakeExtractPackage(FakeRunPackage):
     the plan's usage limit said.
     """
 
-    def __init__(self, *, spend: bool = True, limit: str | None = None, **kwargs):
+    def __init__(self, *, spend: bool = True, limit: str | None = None, elapsed: float = 0.4,
+                 **kwargs):
         super().__init__(**kwargs)
-        self.spend, self.limit = spend, limit
+        self.spend, self.limit, self.elapsed = spend, limit, elapsed
 
     def __call__(self, argv, env=None, cwd=None, capture_output=False, text=False, timeout=None):
         if not hasattr(self, "argvs"):
@@ -67,7 +68,7 @@ class FakeExtractPackage(FakeRunPackage):
             else:
                 envelope.write_text(json.dumps(
                     {"total_cost_usd": None, "is_error": True,
-                     "agent_call": {"elapsed_s": 0.4, "why": "ProcessError: not logged in"}}),
+                     "agent_call": {"elapsed_s": self.elapsed, "why": "ProcessError: not logged in"}}),
                     encoding="utf-8")
             attempts = self.workdir / "root" / "attempts"
             attempts.mkdir(parents=True, exist_ok=True)
@@ -272,7 +273,7 @@ class ExtractRoundTest(ExtractCase):
         self.assertIn("give-up", fake.calls)
         self.assertIn("the cut failed 3 rounds in a row, so claim", outcome.summary)
         self.assertIn("released as gave_up, for someone else to cut", outcome.summary)
-        self.assertIn("the round's log:", outcome.summary)
+        self.assertIn("The round's log:", outcome.summary)
 
     def test_a_paid_cut_failing_in_different_ways_is_given_up_after_six_rounds(self):
         for number, code in enumerate((3, 1, 3, 1, 3), start=1):
@@ -291,8 +292,8 @@ class ExtractRoundTest(ExtractCase):
         outcome = self.round(fake)
         self.assertEqual(outcome.code, EX_FAILED)
         self.assertIn("the cut stopped before any model call cost anything", outcome.summary)
-        self.assertIn("nothing was spent, so claim", outcome.summary)
-        self.assertIn("given back for someone else to take", outcome.summary)
+        self.assertIn("so nothing was spent, and loc-7 went back for someone else to take",
+                      outcome.summary)
         self.assertNotIn("paid", outcome.summary)
         release = fake.argvs[-1]
         self.assertEqual(release[release.index("--stage") + 1], "release")
@@ -304,6 +305,19 @@ class ExtractRoundTest(ExtractCase):
         fake = FakeExtractPackage()
         self.assertEqual(self.round(fake).code, EX_OK)
         self.assertIn("claim", fake.calls)
+
+    def test_a_long_unpriced_call_or_a_killed_run_keeps_the_claim(self):
+        """Given back only when nothing can have been spent: an unpriced call that ran for
+        minutes may have been billed, and so may a run killed by a signal part-way."""
+        for fake in (FakeExtractPackage(fail={"run": 3}, spend=False, elapsed=600.0),
+                     FakeExtractPackage(fail={"run": -9}, spend=False)):
+            with self.subTest(fail=fake.fail):
+                outcome = self.round(fake)
+                self.assertIn("still held", outcome.summary)
+                self.assertNotIn("went back", outcome.summary)
+                self.assertNotIn("release", [argv[argv.index("--stage") + 1] for argv in fake.argvs
+                                             if "--stage" in argv])
+                self.round(FakeExtractPackage())   # finish it, for the next case
 
     def test_an_unspent_failure_holds_extraction_and_link_work_goes_on(self):
         until = time.time() + 3600
@@ -355,6 +369,28 @@ class ExtractRoundTest(ExtractCase):
         logs = list((fake.workdir / extract.LOGS_DIR).glob("round-*.log"))
         self.assertEqual(len(logs), 1)
         self.assertIn("--stage run --execute", logs[0].read_text(encoding="utf-8"))
+
+    def test_the_free_previews_records_are_not_said_as_the_cut(self):
+        """The preview writes a record a task (no cut, nothing gated); only records the run
+        writes again are said, so a run that stops at once says no article."""
+        claim = self.directory / "claim"
+        attempts = claim / "root" / "attempts"
+        attempts.mkdir(parents=True)
+        (attempts / "inv-a.json").write_text(json.dumps({"task_id": "inv-a", "attempts": [{}],
+                                                         "gate": {"ok": False}}))
+        printed: list[str] = []
+        watcher = extract._CutWatcher(claim, printed.append, time.time())
+        watcher.start()
+        watcher.stop()
+        self.assertEqual(printed, [])
+        watcher = extract._CutWatcher(claim, printed.append, time.time())
+        watcher.start()
+        time.sleep(0.01)
+        (attempts / "inv-a.json").write_text(json.dumps({"task_id": "inv-a", "attempts": [{}],
+                                                         "gate": {"ok": True}}))
+        os.utime(attempts / "inv-a.json", ns=(time.time_ns() + 10**9, time.time_ns() + 10**9))
+        watcher.stop()
+        self.assertEqual(printed, ["    a: the gate passed its cut"])
 
     def test_broken_paid_runs_do_not_count_towards_giving_a_refused_cut_up(self):
         """Two runs that broke after paying, then one the gate refused: the refused run is

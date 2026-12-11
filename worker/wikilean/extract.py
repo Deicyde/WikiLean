@@ -398,11 +398,18 @@ def cannot_cut(why: str = "") -> str:
             + ": `wikilean start` sets it up. Other work goes on meanwhile.")
 
 
+#: An unpriced call that ran this long (a timeout, a call killed part-way) may have been
+#: billed, so it counts as spent: a claim is only given back when nothing can have been.
+UNPRICED_SPENT_SECONDS = 60.0
+
+
 def spent(total: dict | None) -> bool:
-    """Whether the run's envelopes record anything spent: a price or a token."""
+    """Whether the run's envelopes record anything spent: a price, a token, or an unpriced
+    call that ran for a minute or more."""
     total = total or {}
     return bool(total.get("usd")) or any(total.get(key) for key in (
-        "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens"))
+        "input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")) \
+        or bool(total.get("unpriced") and total.get("seconds", 0) >= UNPRICED_SPENT_SECONDS)
 
 
 def usage_limit_in(workdir: Path, since: float, said: str = "") -> str | None:
@@ -603,7 +610,7 @@ def _run_extract(config: Config, checkout: str, top: Path, *, log=print):
 
     def where() -> str:
         path = logfile.get("path")
-        return f" (the round's log: {path})" if path else ""
+        return f". The round's log: {path}" if path else ""
 
     def failed(step: Step, code: int, claim: dict | None, progress: dict | None = None):
         journal.write("round", ok=False, unit="extract", stage=step.key, exit=code,
@@ -650,7 +657,8 @@ def _run_extract(config: Config, checkout: str, top: Path, *, log=print):
             progress.pop("started", None)
             progress["done"] = [key for key in progress.get("done", []) if key != "run-preview"]
         total = spend(current) if current is not None else {}
-        if step.key == "run" and code != RP_NOT_RUN and not spent(total):
+        if step.key == "run" and code not in (RP_NOT_RUN,) and code >= 0 and not spent(total):
+            # (a run killed by a signal, code < 0, may have been part-way through a paid call)
             # The cut stopped before any call cost anything: nothing is kept by holding the
             # claim, so it goes back at once, and extraction waits before claiming another.
             released = run(Step("release-other", "release the claim",
@@ -661,17 +669,20 @@ def _run_extract(config: Config, checkout: str, top: Path, *, log=print):
             journal.write("round", ok=False, unit="extract", stage="release-unspent",
                           exit=released, claim=claim["claim_id"], run_exit=code)
             if progress is not None:
-                progress.update(done=[], failures={}, unspent=True)
+                # given back: the next round claims afresh; not given back: it carries on
+                # with the live claim from its claim, which a release can follow later
+                progress.update(done=[] if released == 0 else list(CLAIM_KEYS), failures={},
+                                unspent=True)
                 progress.pop("started", None)
                 save_progress(top, progress)
             until = time.time() + UNSPENT_HOLD
             return Outcome(EX_FAILED, unit="extract",
                            summary="the cut stopped before any model call cost anything"
                                    + (f" ({words})" if words else f" (exit {code})")
-                                   + f"; nothing was spent, so claim {claim['claim_id']} was "
-                                   + ("given back for someone else to take"
+                                   + f", so nothing was spent, and {claim['run_id']} "
+                                   + ("went back for someone else to take"
                                       if released == 0 else
-                                      f"to be given back, and that failed too (exit {released})")
+                                      f"was to go back, but giving it back failed too (exit {released})")
                                    + ". Extraction waits until " + resume_time(until)
                                    + "; `wikilean doctor` checks that Claude Code works" + where(),
                            details={"cap": "unspent", "until": until})
@@ -691,7 +702,7 @@ def _run_extract(config: Config, checkout: str, top: Path, *, log=print):
             save_progress(top, progress)
         paid = spent(total)
         cost = f"; {describe_spend(total)} so far" if paid else ""
-        if count < GIVE_UP_AFTER and not (paid and rounds >= MAX_FAILED_ROUNDS):
+        if count < GIVE_UP_AFTER and rounds < MAX_FAILED_ROUNDS:
             if unfinished:
                 return Outcome(EX_FAILED, unit="extract",
                                summary=f"the gate refused the cut of some article(s) ({count} of "
@@ -753,7 +764,11 @@ def _run_extract(config: Config, checkout: str, top: Path, *, log=print):
         else:
             resumed = True
             claim = live_claim(current)
-            if progress.get("failures", {}).pop("renew", None) is not None:
+            renewed = progress.get("failures", {}).pop("renew", None) is not None
+            if str(progress.get("last_failure", "")).startswith("renew:"):
+                progress.pop("last_failure")
+                renewed = True
+            if renewed:
                 save_progress(top, progress)
             last = progress["done"][-1] if progress.get("done") else "claim"
             log(f"  carrying on with {claim['run_id']} (claim {claim['claim_id']}), after "
@@ -863,6 +878,10 @@ class _CutWatcher:
     def __init__(self, workdir: Path, log, since: float):
         self.workdir, self.log, self.since = Path(workdir), log, since
         self.seen: set[str] = set()
+        # the records already there (the free preview writes one a task) are not this run's
+        # until the runner writes them again
+        self.before = {path.name: path.stat().st_mtime_ns
+                       for path in (self.workdir / "root" / "attempts").glob("*.json")}
         self.done = threading.Event()
         self.thread = threading.Thread(target=self._loop, daemon=True)
         self.titles: dict[str, str] = {}
@@ -886,7 +905,9 @@ class _CutWatcher:
                 claim = live_claim(self.workdir) or {}
                 if claim.get("run_id"):
                     self.titles = package_titles(self.workdir, claim["run_id"])
-            for task, record in sorted(cut_results(self.workdir, self.since).items()):
-                if task not in self.seen:
+            fresh = {path.name for path in (self.workdir / "root" / "attempts").glob("*.json")
+                     if self.before.get(path.name) != path.stat().st_mtime_ns}
+            for task, record in sorted(cut_results(self.workdir).items()):
+                if task not in self.seen and f"{task}.json" in fresh:
                     self.seen.add(task)
                     self.log(f"    {describe_cut(record, self.titles)}")
