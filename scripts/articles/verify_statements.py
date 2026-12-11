@@ -51,8 +51,11 @@ Usage (CPython 3.12.13 or a later 3.12, as build_store needs)::
 
     python3 scripts/articles/verify_statements.py --statement-set <dir> --package <dir>
 
+    python3 scripts/articles/verify_statements.py --check-imports
+
 Exit codes: 0 accepted, 2 refused (the code and the reason on stderr), 3 the verifier
-failed. No network, no D1, no R2: the package is a directory the caller unpacked.
+failed (or, with ``--check-imports``, a module it reaches does not import). No network,
+no D1, no R2: the package is a directory the caller unpacked.
 """
 from __future__ import annotations
 
@@ -310,18 +313,83 @@ def verify(set_dir: Path, *, package_dir: Path, received_at: str, machine_id: st
     return Accepted(submission=submission, files=listed, records=[])
 
 
+#: Where the intake's code is: what ``sys.path`` above names, in that order.
+CODE_DIRS = (HERE, PIPELINE, PIPELINE / "gate", PIPELINE / "contribute", CHECKOUT / "site")
+#: The files the validator starts from: every module they import, at the top or inside a
+#: function, is loaded by :func:`check_imports`.
+ENTRY_POINTS = ("intake_worker.py", "verify_submission.py", "verify_statements.py")
+
+
+def _imported(path: Path) -> set[str]:
+    import ast  # noqa: PLC0415
+
+    names: set[str] = set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), str(path))):
+        if isinstance(node, ast.Import):
+            names.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            names.add(node.module.split(".")[0])
+    return names
+
+
+def check_imports() -> list[str]:
+    """Import every module the validator can reach; return what it could not.
+
+    Many are imported lazily, inside the function that needs them (the package reader, the
+    renderer, the gate's rules), and ``intake_worker.judge`` turns a failed import into a
+    ``failed / validator_error`` verdict. So an image missing one of their files would pass
+    every other build-time check and fail every statement set in production; the image
+    build runs this (``--check-imports``) and refuses to finish if anything is missing.
+    The modules are found by reading the entry points' source and following each module of
+    the intake's own code it names, so a new lazy import is covered without a list to keep.
+    """
+    import importlib  # noqa: PLC0415
+
+    def local(name: str) -> Path | None:
+        return next((d / f"{name}.py" for d in CODE_DIRS if (d / f"{name}.py").is_file()), None)
+
+    todo = [HERE / name for name in ENTRY_POINTS]
+    seen: set[str] = set()
+    problems: list[str] = []
+    while todo:
+        path = todo.pop()
+        for name in sorted(_imported(path) - seen):
+            seen.add(name)
+            found = local(name)
+            if found is not None:
+                todo.append(found)
+            try:
+                importlib.import_module(name)
+            except ImportError as exc:
+                problems.append(f"{path.name} imports {name}: {exc}")
+    return problems
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--statement-set", required=True, type=Path, help="the unpacked set")
-    parser.add_argument("--package", required=True, type=Path,
+    parser.add_argument("--statement-set", type=Path, help="the unpacked set")
+    parser.add_argument("--package", type=Path,
                         help="the extraction package it was cut from, unpacked")
     parser.add_argument("--machine-id", default="local")
     parser.add_argument("--received-at", default="1970-01-01T00:00:00Z")
+    parser.add_argument("--check-imports", action="store_true",
+                        help="import every module the validator can reach, and check nothing "
+                             "else (the intake image's build runs this)")
     args = parser.parse_args(argv)
     problem = build_store.interpreter_problem()
     if problem is not None:
         print(f"intake: {problem}; nothing was checked", file=sys.stderr)
         return 3
+    if args.check_imports:
+        problems = check_imports()
+        for line in problems:
+            print(f"intake: {line}", file=sys.stderr)
+        if problems:
+            return 3
+        print("intake: every module the validator reaches imports")
+        return 0
+    if args.statement_set is None or args.package is None:
+        parser.error("--statement-set and --package are required")
     outcome = verify(args.statement_set, package_dir=args.package,
                      received_at=args.received_at, machine_id=args.machine_id)
     if isinstance(outcome, Refusal):

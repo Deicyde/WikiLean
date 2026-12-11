@@ -699,6 +699,65 @@ class IntakeTests(ClaimedCase):
                      "Spam at www.example.org today.", "a &le; b"):
             self.assertIsNotNone(verify_statements.text_problem(text), text)
 
+    def test_every_module_the_validator_reaches_imports(self):
+        self.assertEqual(verify_statements.check_imports(), [])
+
+    def test_an_image_missing_a_module_the_check_imports_lazily_fails_its_build(self):
+        """The intake image runs --check-imports at build time: a pin whose files lack a
+        module verify_statements imports only inside a function fails there, instead of
+        failing every statement set in production as validator_error."""
+        root = Path(verify_statements.CHECKOUT)
+        image = self.tmp / "image"
+        for glob in ("scripts/articles/*.py", "scripts/pipeline/*.py", "scripts/pipeline/gate/*.py",
+                     "scripts/pipeline/contribute/*.py", "scripts/pipeline/run/*.py", "site/*.py"):
+            for path in root.glob(glob):
+                target = image / path.relative_to(root)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(path, target)
+        shutil.copytree(root / "wiki/src/vendor/literature-links",
+                        image / "wiki/src/vendor/literature-links")
+        argv = [sys.executable, "-B", "-E", "-s", "scripts/articles/verify_statements.py",
+                "--check-imports"]
+        whole = subprocess.run(argv, cwd=image, capture_output=True, text=True, check=False)
+        self.assertEqual(whole.returncode, 0, whole.stderr)
+        (image / "scripts/pipeline/render_web.py").unlink()
+        broken = subprocess.run(argv, cwd=image, capture_output=True, text=True, check=False)
+        self.assertEqual(broken.returncode, 3, broken.stdout + broken.stderr)
+        self.assertIn("imports render_web", broken.stderr)
+        shutil.rmtree(image / "scripts/pipeline")
+        bare = subprocess.run(argv, cwd=image, capture_output=True, text=True, check=False)
+        self.assertEqual(bare.returncode, 3)
+        for name in ("extract", "package", "statements", "verify_locate", "locate_text", "vocab"):
+            self.assertIn(f"imports {name}:", bare.stderr)
+
+    def test_the_intake_images_statement_set_fixture_is_accepted_and_refused(self):
+        """scripts/articles/statement_set_fixture.py, which the image's e2e sends through
+        the image: its first case is accepted here, and its second refused for content."""
+        import statement_set_fixture  # noqa: PLC0415
+
+        out = self.tmp / "fixture"
+        out.mkdir()
+        cases = statement_set_fixture.build(out)
+        self.assertEqual([(c["expect"], c["code"]) for c in cases["cases"]],
+                         [("accepted", "verified"), ("rejected", "content")])
+        envelopes = list((out / "bucket" / "packages" / "v1").glob("*.json"))
+        self.assertEqual(len(envelopes), 1)
+        register = json.loads((out / "register.json").read_text(encoding="utf-8"))
+        self.assertEqual((register["mode"], register["envelope_sha256"]),
+                         ("extract", envelopes[0].stem))
+        package_dir, _manifest = envelope_mod.unpack(envelopes[0].read_bytes(), self.tmp / "pk")
+        for case in cases["cases"]:
+            target = self.tmp / "sets" / case["code"]
+            for path, text in case["files"].items():
+                (target / path).parent.mkdir(parents=True, exist_ok=True)
+                (target / path).write_text(text, encoding="utf-8")
+            outcome = verify_statements.verify(target, package_dir=package_dir,
+                                               received_at=CREATED, machine_id="e2e")
+            if case["expect"] == "accepted":
+                self.assertIsInstance(outcome, verify_statements.Accepted, outcome)
+            else:
+                self.assertEqual(outcome.code, case["code"], outcome.reason)
+
     def test_a_set_id_that_is_not_the_run_and_its_created_stamp_is_refused(self):
         for set_id in ("ext-t-1.s1", "anything", "ext-t-9.20261210T000000Z",
                        "ext-t-1.20261210T000001Z"):
