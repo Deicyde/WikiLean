@@ -20,6 +20,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from unittest.mock import patch
 
@@ -232,6 +233,30 @@ class PassCase(unittest.TestCase):
         self.assertEqual(self.s3.objects[CURRENT], FIX.base[CURRENT])
         if lease_passes:
             self.lease_passes()
+
+    def holders_at_writes(self, which: Callable[[str], bool]) -> list:
+        """pending.json's lease_holder (None once it is gone) as each publisher write to a key
+        ``which`` accepts is sent, from here to the end of the test."""
+        seen = []
+        real_put, real_delete = ap.Store.put, ap.Store.delete
+
+        def holder():
+            data = self.s3.objects.get(ap.PENDING_KEY)
+            return json.loads(data).get("lease_holder") if data is not None else None
+
+        def put(store, key, data, *, expect):
+            if which(key):
+                seen.append(holder())
+            return real_put(store, key, data, expect=expect)
+
+        def delete(store, key):
+            if which(key):
+                seen.append(holder())
+            return real_delete(store, key)
+        for patcher in (patch.object(ap.Store, "put", put), patch.object(ap.Store, "delete", delete)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        return seen
 
     def journal_keys(self, n: int) -> list[str]:
         return [k for k in self.s3.objects if k.startswith(ap.version_dir(n))]
@@ -821,8 +846,10 @@ class RecoverTests(PassCase):
         self.assertIn(f"left    {key}: another writer's bytes", text)
         self.assertIn("finish the other writer's upload", text)
         left = self.journal_keys(1)
+        holders = self.holders_at_writes(lambda key: key == ap.STATE_KEY)
         code, text = self.tool("recover", "--abandon", "--execute")
         self.assertEqual(code, 0, text)
+        self.assertEqual(holders[0], "the Mac's recover --abandon", "it takes the lease over before writing")
         self.assertNotIn(ap.PENDING_KEY, self.s3.objects)
         self.assertEqual(self.journal_keys(1), left)
         self.assertGreater(self.state()["next_version"], 1, "the abandoned number is never reused")
@@ -1241,6 +1268,73 @@ class LeaseTests(PassCase):
         code, text = self.tool("recover", "--execute")
         self.assertEqual(code, 0, text)
         self.assertEqual(self.store(), FIX.base)
+
+    def test_recover_takes_the_lease_over_before_its_first_write(self):
+        """So that a publisher still running (its lease broken by --force or a clock) stops at its next
+        renewal rather than writing on."""
+        self.done()
+        self.enroll("ext-t-1")
+        self.crash_before_current()
+        holders = self.holders_at_writes(lambda key: key.startswith(PREFIX))
+        code, text = self.tool("recover", "--execute")
+        self.assertEqual((code, self.store()), (0, FIX.base), text)
+        self.assertTrue(holders)
+        self.assertEqual(set(holders), {"the Mac's recover"})
+
+    def test_the_lease_has_ended_at_its_lease_until(self):
+        self.done()
+        self.enroll("ext-t-1")
+        first = self.first_store_key()
+        self.s3.on_put[first] = lambda: self.now.__setitem__(
+            0, ap.lease_end(json.loads(self.s3.objects[ap.PENDING_KEY])))
+        code, text = self.mac_publish("--execute")
+        self.assertEqual(code, ap.EXIT_MISMATCH, text)
+        self.assertIn("lease ended at", text)
+        changed = sorted(k for k, v in self.store().items() if FIX.base.get(k) != v)
+        self.assertEqual(changed, [first], "nothing written once the clock reached lease_until")
+
+    def test_the_lease_is_checked_before_each_retry_of_a_write(self):
+        """A write's first attempt fails, and the lease passes during the wait before its retry (a
+        laptop that slept): the retry is never sent."""
+        self.done()
+        self.enroll("ext-t-1")
+        first = self.first_store_key()
+        self.s3.fail[("PUT", first)] = [500]
+        out, err = io.StringIO(), io.StringIO()
+
+        def sleep(_seconds):
+            self.now[0] += ap.LEASE_SECONDS + 1
+        env = {k: v for k, v in self.env.items() if k != ap.TOKEN_VAR}
+        with patch.object(ap, "prompt_secret", lambda _text: TOKEN):
+            code = ap.main(["publish", "--bucket", s3_tests.BUCKET, "--endpoint", self.s3.endpoint, "--execute"],
+                           environ=env, stdout=out, stderr=err, sleep=sleep)
+        text = out.getvalue() + err.getvalue()
+        self.outputs.append(text)
+        self.assertEqual(code, ap.EXIT_MISMATCH, text)
+        self.assertIn("lease ended at", text)
+        self.assertEqual(self.store(), FIX.base, "the retry was not sent")
+
+    def test_the_lease_is_checked_and_renewed_between_read_backs(self):
+        """After current.json the publisher reads back every object it wrote (every article, for a
+        stamping publish): reads that outlast one lease renew it, and the publish finishes."""
+        self.done()
+        self.enroll("ext-t-1")
+        reading = []
+        real_get = ap.Store.get
+
+        def get(store, key):
+            if reading and key.startswith(PREFIX):
+                self.now[0] += ap.LEASE_RENEW_SECONDS
+            return real_get(store, key)
+        patcher = patch.object(ap.Store, "get", get)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.s3.on_put[CURRENT] = lambda: reading.append(True)
+        code, text = self.mac_publish("--execute")
+        self.assertEqual(code, 0, text)
+        self.assertGreater(self.now[0] - 1_800_000_000, ap.LEASE_SECONDS, "the read-backs outlast one lease")
+        self.assertEqual(self.store(), self.published_tree())
+        self.assertNotIn(ap.PENDING_KEY, self.s3.objects)
 
     def test_recover_force_on_a_live_publish_leaves_what_rollback_to_the_live_version_repairs(self):
         """CHECK3.md's first attack: recover --execute --force while the Mac's publish writes, inside one
