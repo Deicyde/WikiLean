@@ -385,8 +385,21 @@ and `$WIKILEAN_PYTHON` the interpreter of "Operator tools".
    For the Mac's tools, put a token's pair in a 0600 file as `scripts/articles/UPLOAD.md`
    says: a second token of the same scope (so each can be revoked alone), or the same one.
    Record each expiry in `docs/SECRETS.md`'s register.
-4. **Enroll wave 1** (`ext-w1-001` … `ext-w1-020`) with wrangler's login, never shrinking an
-   enrollment already in the bucket (the publish kit makes the same check):
+4. **Enroll wave 1** (`ext-w1-001` … `ext-w1-020`). `enroll` reads the bucket's copy itself and
+   refuses to shrink an enrollment already there; first as a dry run, then with `--execute`:
+
+   ```sh
+   "$WIKILEAN_PYTHON" scripts/articles/auto_publish.py enroll --wave-id w1 \
+     $(for n in $(seq -w 1 20); do printf -- '--run ext-w1-0%s ' "$n"; done) \
+     --bucket wikilean-articles --account-id <account-id> --credentials-file <file>
+   "$WIKILEAN_PYTHON" scripts/articles/auto_publish.py enroll --wave-id w1 \
+     $(for n in $(seq -w 1 20); do printf -- '--run ext-w1-0%s ' "$n"; done) \
+     --bucket wikilean-articles --account-id <account-id> --credentials-file <file> --execute
+   ```
+
+   Or with wrangler's login, as the publish kit does. Then read wrangler's message if the `get`
+   fails: only a key that does not exist means there is no enrollment yet, and on any other
+   failure stop here, or the `put` can shrink the enrollment:
 
    ```sh
    rm -f /tmp/w1-existing.json
@@ -399,8 +412,6 @@ and `$WIKILEAN_PYTHON` the interpreter of "Operator tools".
      --file /tmp/w1-enrollment.json --content-type application/json --remote)
    ```
 
-   (or `auto_publish.py enroll --wave-id w1 --run … --bucket wikilean-articles --account-id
-   <account-id> --credentials-file <file> --execute`, which reads the bucket's copy itself).
    Later waves' publish kits enroll themselves.
 5. **Plan**, from the Mac, with the pipeline bearer read at a prompt:
 
@@ -425,19 +436,24 @@ and `$WIKILEAN_PYTHON` the interpreter of "Operator tools".
    5b. **The first publish, from the Mac**, with the switch still off. It is one pass with no
    container clock and no replace limit, and it shares every guard of the pass: the intent,
    the conditional writes, the check before `current.json`, the journal. It asks for the
-   pipeline bearer at a hidden prompt each time. First as a dry run, then with `--execute`:
+   pipeline bearer at a hidden prompt each time. `--run ext-w1-001` publishes the set you
+   skimmed or none, never the next done run if that one's fetch fails. First as a dry run,
+   then with `--execute`:
 
    ```sh
-   "$WIKILEAN_PYTHON" scripts/articles/auto_publish.py publish --bucket wikilean-articles \
-     --account-id <account-id> --credentials-file <file>
-   "$WIKILEAN_PYTHON" scripts/articles/auto_publish.py publish --bucket wikilean-articles \
-     --account-id <account-id> --credentials-file <file> --execute
+   "$WIKILEAN_PYTHON" scripts/articles/auto_publish.py publish --run ext-w1-001 \
+     --bucket wikilean-articles --account-id <account-id> --credentials-file <file>
+   "$WIKILEAN_PYTHON" scripts/articles/auto_publish.py publish --run ext-w1-001 \
+     --bucket wikilean-articles --account-id <account-id> --credentials-file <file> --execute
    ```
 
    The dry run says `would_publish` for `ext-w1-001` and writes nothing. The real run ends with
    `"outcome": "published"`, a `written` line (writes and seconds), and exit 0. If it stops
-   (exit 1 or 3), run `recover` (a dry run, then `--execute`), or run `publish --execute`
-   again: it first finishes or undoes the cut-short publish, and the next run publishes. Then
+   (exit 1, 2 or 3; 2 is a refusal at the check before `current.json`, which leaves the intent),
+   read `status`. Once it says the lease has ended (at once, unless the publish was killed or
+   lost the network), run `recover` (a dry run, then `--execute`), or run the same `publish
+   --execute` again: it first finishes or undoes the cut-short publish, and the next run
+   publishes. Then
    check, after a minute for the Worker's caches: `status` shows version 0 (base, `tierA-b1`)
    and version 1 (add, `ext-w1-001`) and no `pending` line; `GET /api/articles/current` lists
    49 entries and the set among `record_sets`, with `not_checked` counted apart from

@@ -1054,6 +1054,25 @@ class ContainerLimitTests(PassCase):
             code, text = self.tool("publish", env=env)
         self.assertEqual(code, ap.EXIT_MISCONFIGURED, text)
 
+    def test_the_macs_publish_run_publishes_that_run_or_none(self):
+        self.done("ext-t-1")
+        self.site.package("ext-t-2", FIX.envelope2, state="open")   # not done yet
+        self.enroll("ext-t-1", "ext-t-2")
+        env = {k: v for k, v in self.env.items() if k != ap.TOKEN_VAR}
+        with patch.object(ap, "prompt_secret", lambda _t: TOKEN):
+            code, text = self.tool("publish", "--run", "ext-t-9", "--execute", env=env)
+            self.assertEqual(code, 2, text)
+            self.assertIn("--run ext-t-9 is not an enrolled run", text)
+            code, text = self.tool("publish", "--run", "ext-t-2", "--execute", env=env)
+            self.assertEqual(code, 0, text)
+            self.assertIn('"outcome": "idle"', text)
+            self.assertEqual(self.store(), FIX.base)
+            self.done("ext-t-2")
+            code, text = self.tool("publish", "--run", "ext-t-2", "--execute", env=env)
+        self.assertEqual(code, 0, text)
+        self.assertIn('"run": "ext-t-2"', text)
+        self.assertNotIn("ext-t-1", self.state()["runs"], "the run named, never the one first in order")
+
     def test_plan_says_when_the_publish_must_run_from_the_mac(self):
         self.done()
         self.enroll("ext-t-1")
