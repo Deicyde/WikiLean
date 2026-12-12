@@ -19,9 +19,11 @@ export type Tick = "started" | "busy" | "misconfigured" | "start_failed" | "off"
 // (no PIPELINE_TOKEN or base URL), or `lost` (the pass ended and nobody saw how: no
 // stop event by the deadline, or a stop found only after the object restarted). The publish
 // pass also has `first_publish_from_mac` (exit 4): the set waiting is the first onto a store
-// with none, which replaces more objects than the container may, so it runs from the Mac.
+// with none, which stamps every existing article, so it runs from the Mac; `publish_running`
+// (exit 5): an unfinished publish whose lease is current, which the pass leaves alone; and
+// `over_replace_limit` (exit 6): a publish replacing more objects than the container may.
 export type Outcome = "ok" | `exit_${number}` | "timeout" | "start_failed" | "misconfigured" | "lost"
-  | "first_publish_from_mac";
+  | "first_publish_from_mac" | "publish_running" | "over_replace_limit";
 
 export interface Store {
   get<T>(key: string): Promise<T | undefined>;
@@ -82,9 +84,16 @@ export const VALIDATE: PassKind = {
 // The entrypoint's and auto_publish.py's exit for a missing setting (and for an image whose
 // pinned files have no auto_publish.py yet): recorded as misconfigured, not exit_78.
 export const EXIT_MISCONFIGURED = 78;
-// auto_publish.py's exit for a publish that replaces more than WIKILEAN_PUBLISH_MAX_REPLACED
-// objects (the first, stamping one): nothing written, and the operator runs it from the Mac.
+// auto_publish.py's exit for the first set onto a store with none (the stamping publish):
+// nothing written, and the operator runs it from the Mac.
 export const EXIT_FIRST_PUBLISH = 4;
+// Its exit for an unfinished publish whose lease is current (another publisher may still be
+// writing): nothing written. The lease ends inside PASS_KILL_SECONDS, so the next pass after
+// a killed one finds it passed.
+export const EXIT_PUBLISH_RUNNING = 5;
+// Its exit for a publish that replaces more than WIKILEAN_PUBLISH_MAX_REPLACED objects:
+// nothing written.
+export const EXIT_REPLACE_LIMIT = 6;
 // The default of that limit when the plain var is unset (auto_publish.py's own default too).
 export const PUBLISH_MAX_REPLACED = "12";
 // auto_publish.py's own bound on a pass, inside PASS_KILL_SECONDS.
@@ -114,7 +123,9 @@ export const PUBLISH: PassKind = {
     };
   },
   outcome: code => (code === EXIT_MISCONFIGURED ? "misconfigured"
-    : code === EXIT_FIRST_PUBLISH ? "first_publish_from_mac" : outcomeOf(code)),
+    : code === EXIT_FIRST_PUBLISH ? "first_publish_from_mac"
+    : code === EXIT_PUBLISH_RUNNING ? "publish_running"
+    : code === EXIT_REPLACE_LIMIT ? "over_replace_limit" : outcomeOf(code)),
   missing: "a setting of the publish pass is not set (PIPELINE_TOKEN, the R2 token, the account id or the bucket); no pass started",
 };
 

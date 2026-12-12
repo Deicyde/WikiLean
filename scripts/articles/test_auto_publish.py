@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -152,6 +153,11 @@ class PassCase(unittest.TestCase):
                     ap.BUCKET_VAR: s3_tests.BUCKET,
                     s3_tests.ACCESS_VAR: s3_tests.ACCESS_KEY_ID, s3_tests.SECRET_VAR: s3_tests.SECRET_ACCESS_KEY}
         self.outputs: list[str] = []
+        # The lease's clock: still unless a test moves it (lease_passes, or a hook).
+        self.now = [1_800_000_000.0]
+        patcher = patch.object(ap, "wall", lambda: self.now[0])
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def tearDown(self):
         for text in self.outputs:
@@ -197,9 +203,17 @@ class PassCase(unittest.TestCase):
     def published_tree(self) -> dict[str, bytes]:
         return FIX.expected.tree(add_to_store.Base(FIX.base.get))
 
-    def crash_before_current(self) -> None:
-        """ext-t-1's publish stopped among its store writes, before current.json: pending.json left.
-        (The set must be done and enrolled; a probe bucket counts the pass's writes first.)"""
+    # The container pass's lease ends at most this long after it starts (its budget and the slack).
+    CONTAINER_LEASE = ap.DEFAULT_BUDGET + ap.LEASE_SLACK_SECONDS
+
+    def lease_passes(self, seconds: float = CONTAINER_LEASE + 1) -> None:
+        """The clock moves on: by default past a killed container pass's lease, as by the next cron pass."""
+        self.now[0] += seconds
+
+    def crash_before_current(self, lease_passes: bool = True) -> None:
+        """ext-t-1's publish stopped among its store writes, before current.json: pending.json left,
+        and (unless ``lease_passes`` is False) its lease passed. (The set must be done and enrolled;
+        a probe bucket counts the pass's writes first.)"""
         probe, keep = ConditionalS3(), self.s3
         try:
             for key, data in keep.objects.items():
@@ -216,6 +230,8 @@ class PassCase(unittest.TestCase):
         self.s3.fail_after = None
         self.assertIn(ap.PENDING_KEY, self.s3.objects)
         self.assertEqual(self.s3.objects[CURRENT], FIX.base[CURRENT])
+        if lease_passes:
+            self.lease_passes()
 
     def journal_keys(self, n: int) -> list[str]:
         return [k for k in self.s3.objects if k.startswith(ap.version_dir(n))]
@@ -444,6 +460,7 @@ class CrashTests(PassCase):
                         for shard in current["index"]["shards"]:
                             self.assertIn(f"{PREFIX}index/{shard}.json", s3.objects)
                     s3.fail_after = None
+                    self.lease_passes()
                     for _ in range(4):
                         code, text = self.pass_()
                         self.assertEqual(code, 0, text)
@@ -467,6 +484,7 @@ class CrashTests(PassCase):
         self.assertIn(ap.PENDING_KEY, s3.objects)
         self.assertNotEqual(s3.under_prefix(), FIX.base)
         s3.fail_after = None
+        self.lease_passes()
         code, text = self.pass_()
         self.assertIn('"how": "undone"', text)
         self.assertEqual(s3.under_prefix(), FIX.base)
@@ -652,13 +670,17 @@ class RecoverTests(PassCase):
         self.assertEqual(code, 0, text)
         self.assertEqual(self.store(), FIX.base)
         self.assertNotIn(ap.PENDING_KEY, self.s3.objects)
-        self.assertEqual(self.journal_keys(1), [], "an undone attempt leaves no journal version")
+        left = self.journal_keys(1)
+        self.assertIn(ap.version_dir(1) + "version.json", left, "an undone attempt's journal files stay")
+        self.assertIn("journal files stay until the next publish takes number 1", text)
         self.assertEqual(self.state()["next_version"], 1)
+        self.assertEqual([v["version"] for v in self.state()["versions"]], [0], "and are no version")
         code, text = self.tool("recover")
         self.assertIn("nothing is unfinished", text)
         # the next publish takes the same number
         code, text = self.pass_()
         self.assertEqual(code, 0, text)
+        self.assertIn(f"cleared the {len(left)} files an undone attempt at version 1 left", text)
         self.assertEqual(self.store(), self.published_tree())
         self.assertEqual([v["version"] for v in self.state()["versions"]], [0, 1])
 
@@ -682,6 +704,7 @@ class RecoverTests(PassCase):
         self.s3.fail_after = probe_total - 2
         self.pass_()
         self.s3.fail_after = None
+        self.lease_passes()
         self.assertEqual(self.s3.objects[CURRENT], published[CURRENT])
         self.assertIn(ap.PENDING_KEY, self.s3.objects)
         code, text = self.tool("recover", "--execute")
@@ -893,10 +916,36 @@ class GuardTests(PassCase):
 
 
 class ContainerLimitTests(PassCase):
-    """The container never attempts a publish that replaces more than its limit (the first,
-    stamping one); the Mac's publish runs it."""
+    """The container never attempts the first, stamping publish, whatever its size, nor one that
+    replaces more than its limit; the Mac's publish runs either."""
 
-    def test_the_pass_refuses_it_before_any_write_and_settles_nothing(self):
+    def stamping(self, stamped: int = 3):
+        """The add, as if it were the first set onto a store with none (it stamps ``stamped`` articles)."""
+        real = ap.add_version
+
+        def add_version(live, base, candidate):
+            version = real(live, base, candidate)
+            version.record["stamped"] = stamped
+            return version
+        return patch.object(ap, "add_version", add_version)
+
+    def test_the_first_stamping_publish_is_refused_whatever_its_size(self):
+        self.done()
+        self.enroll("ext-t-1")
+        with self.stamping():
+            code, text = self.pass_()
+        self.assertEqual(code, ap.EXIT_FIRST_PUBLISH, text)
+        self.assertIn("it is the first set onto a store with none, and stamps 3 existing articles", text)
+        self.assertIn("2 existing objects replaced", text, "under the default limit of 12")
+        self.assertEqual(self.store(), FIX.base)
+        self.assertNotIn(ap.PENDING_KEY, self.s3.objects)
+        self.assertNotIn("ext-t-1", self.state()["runs"])
+        with self.stamping():
+            code, text = self.tool("plan")
+        self.assertEqual(code, 0, text)
+        self.assertIn("first     ext-t-1: it is the first set", text)
+
+    def test_the_pass_refuses_one_over_the_limit_before_any_write_and_settles_nothing(self):
         self.done()
         self.enroll("ext-t-1")
         replaces = len([k for k in FIX.expected.changed if k in FIX.base])
@@ -904,8 +953,9 @@ class ContainerLimitTests(PassCase):
         self.assertLessEqual(replaces, ap.DEFAULT_MAX_REPLACED, "a steady-state add fits the default")
         env = {**self.env, ap.MAX_REPLACED_VAR: str(replaces - 1)}
         code, text = self.pass_(env=env)
-        self.assertEqual(code, ap.EXIT_FIRST_PUBLISH, text)
-        self.assertIn("the first publish runs from the Mac", text)
+        self.assertEqual(code, ap.EXIT_REPLACE_LIMIT, text)
+        self.assertIn("over the replace limit: ext-t-1: it replaces 2 existing store objects, more than the "
+                      "container's 1", text)
         self.assertEqual(self.store(), FIX.base)
         self.assertNotIn(ap.PENDING_KEY, self.s3.objects)
         self.assertEqual(self.journal_keys(1), [])
@@ -946,7 +996,7 @@ class ContainerLimitTests(PassCase):
         with patch.object(ap, "DEFAULT_MAX_REPLACED", 1):
             code, text = self.tool("plan")
         self.assertEqual(code, 0, text)
-        self.assertIn("first     ext-t-1", text)
+        self.assertIn("limit     ext-t-1: it replaces 2", text)
         self.assertIn('"replaces"', text)
 
 
@@ -967,13 +1017,156 @@ class WritePhaseTests(PassCase):
         self.assertEqual(self.s3.objects[CURRENT], FIX.base[CURRENT])
         self.assertIn(ap.PENDING_KEY, self.s3.objects)
         code, text = self.pass_()
-        self.assertIn('"how": "undone"', text)
+        self.assertIn('"how": "undone"', text, "a pass that stopped ends its own lease: no wait")
         self.assertEqual(self.store(), FIX.base)
-        self.assertEqual(self.journal_keys(1), [], "retries do not grow the journal")
         code, text = self.pass_()
         self.assertEqual(code, 0, text)
         self.assertEqual(self.store(), self.published_tree())
         self.assertEqual(self.journal_keys(2), [])
+
+
+class LeaseTests(PassCase):
+    """Nothing acts on pending.json while its lease is current, and its publisher stops writing once
+    it no longer holds it (CHECK2.md B1)."""
+
+    def first_store_key(self) -> str:
+        return sorted(k for k in FIX.expected.objects if k.startswith(PREFIX + "articles/") and k not in FIX.base)[0]
+
+    def mac_publish(self, *argv) -> tuple[int, str]:
+        env = {k: v for k, v in self.env.items() if k != ap.TOKEN_VAR}
+        with patch.object(ap, "prompt_secret", lambda _text: TOKEN):
+            return self.tool("publish", *argv, env=env)
+
+    def test_recover_from_the_mac_while_a_pass_is_still_writing_is_refused(self):
+        """CHECK2.md's steady-state scenario: status, recover, the Mac's publish and a second pass, all
+        while the container's pass is between its store writes."""
+        self.done()
+        self.enroll("ext-t-1")
+        seen = {}
+
+        def meanwhile():
+            seen["status"] = self.tool("status")[1]
+            seen["recover"] = self.tool("recover", "--execute")
+            seen["publish"] = self.mac_publish("--execute")
+            seen["pass"] = self.pass_()
+        self.s3.on_put[self.first_store_key()] = meanwhile
+        code, text = self.pass_()
+        self.assertEqual(code, 0, text)
+        self.assertIn("pending   version 1 is being published: the container's publish pass may be writing",
+                      seen["status"])
+        self.assertNotIn("recover", seen["status"], "no recover command while the lease is current")
+        self.assertIn("ext-t-1          being published (version 1)", seen["status"])
+        for name in ("recover", "publish"):
+            self.assertEqual(seen[name][0], 2, seen[name][1])
+            self.assertIn("may still be running: the container's publish pass holds its lease until", seen[name][1])
+        self.assertEqual(seen["pass"][0], ap.EXIT_PUBLISH_RUNNING, seen["pass"][1])
+        self.assertEqual(self.store(), self.published_tree())
+        self.assertNotIn(ap.PENDING_KEY, self.s3.objects)
+        self.assertEqual(self.state()["runs"]["ext-t-1"]["state"], "published")
+
+    def test_a_killed_passes_lease_is_left_alone_until_it_passes(self):
+        self.done()
+        self.enroll("ext-t-1")
+        self.crash_before_current(lease_passes=False)
+        until = ap.lease_end(json.loads(self.s3.objects[ap.PENDING_KEY]))
+        self.assertLessEqual(until, self.now[0] + self.CONTAINER_LEASE, "the container's lease ends with its pass")
+        before = dict(self.s3.objects)
+        code, text = self.tool("status")
+        self.assertIn("is being published", text)
+        self.assertNotIn("auto_publish.py recover", text)
+        code, text = self.pass_()
+        self.assertEqual(code, ap.EXIT_PUBLISH_RUNNING, text)
+        self.assertIn("a publish is running", text)
+        for argv in (("recover",), ("recover", "--execute"), ("recover", "--abandon", "--execute")):
+            code, text = self.tool(*argv)
+            self.assertEqual(code, 2, text)
+            self.assertIn("add --force only if you know that publish is dead", text)
+        code, text = self.mac_publish("--execute")
+        self.assertEqual(code, 2, text)
+        code, text = self.mac_publish()
+        self.assertEqual(code, 0, text)
+        self.assertIn('"outcome": "pending"', text)
+        code, text = self.tool("recover", "--force")
+        self.assertEqual(code, 0, text)
+        self.assertIn("never reached current.json", text)
+        self.assertEqual(self.s3.objects, before, "nothing above wrote anything")
+        # the next cron pass after a killed one finds its lease passed
+        self.now[0] = until
+        code, text = self.tool("status")
+        self.assertIn("is unfinished, and its lease (the container's publish pass) ended at", text)
+        self.assertIn("auto_publish.py recover", text)
+        code, text = self.pass_()
+        self.assertEqual(code, 0, text)
+        self.assertIn('"how": "undone"', text)
+        self.assertEqual(self.store(), FIX.base)
+
+    def test_recover_force_takes_a_current_lease_over(self):
+        self.done()
+        self.enroll("ext-t-1")
+        self.crash_before_current(lease_passes=False)
+        code, text = self.tool("recover", "--execute", "--force")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.store(), FIX.base)
+        self.assertNotIn(ap.PENDING_KEY, self.s3.objects)
+
+    def test_the_macs_publish_renews_its_lease_while_it_writes(self):
+        self.done()
+        self.enroll("ext-t-1")
+        leases = []
+
+        def later():
+            self.now[0] += ap.LEASE_RENEW_SECONDS
+            leases.append(json.loads(self.s3.objects[ap.PENDING_KEY])["lease_until"])
+        self.s3.on_put[self.first_store_key()] = later
+        code, text = self.mac_publish("--execute")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.store(), self.published_tree())
+        self.assertEqual(leases, [ap.iso_at(1_800_000_000 + ap.LEASE_SECONDS)])
+        puts = [k for m, k in self.s3.writes() if m == "PUT" and k == ap.PENDING_KEY]
+        self.assertEqual(len(puts), 2, "the intent, then one renewal")
+
+    def test_a_renewal_refused_midway_stops_the_publisher(self):
+        """recover --force takes the publish over while the Mac's publish writes; at its next renewal
+        the publisher finds pending.json not its own and writes nothing more."""
+        self.done()
+        self.enroll("ext-t-1")
+        seen = {}
+
+        def forced():
+            self.now[0] += ap.LEASE_RENEW_SECONDS
+            seen["recover"] = self.tool("recover", "--execute", "--force")
+        self.s3.on_put[self.first_store_key()] = forced
+        code, text = self.mac_publish("--execute")
+        self.assertEqual(seen["recover"][0], 0, seen["recover"][1])
+        self.assertEqual(code, ap.EXIT_MISMATCH, text)
+        self.assertIn("another tool took the publish over", text)
+        self.assertEqual(self.store(), FIX.base, "the publisher wrote nothing after the take-over")
+        self.assertNotIn(ap.PENDING_KEY, self.s3.objects)
+
+    def test_a_lease_passed_on_the_publishers_own_clock_stops_it(self):
+        """A laptop that slept: before its next write the publisher finds its lease passed and stops."""
+        self.done()
+        self.enroll("ext-t-1")
+        first = self.first_store_key()
+        self.s3.on_put[first] = lambda: self.lease_passes(ap.LEASE_SECONDS + 1)
+        code, text = self.mac_publish("--execute")
+        self.assertEqual(code, ap.EXIT_MISMATCH, text)
+        self.assertIn("lease ended at", text)
+        changed = sorted(k for k, v in self.store().items() if FIX.base.get(k) != v)
+        self.assertEqual(changed, [first], "nothing written after the lease passed")
+        self.assertIn(ap.PENDING_KEY, self.s3.objects)
+        code, text = self.tool("recover", "--execute")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.store(), FIX.base)
+
+    def test_the_container_lease_ends_inside_the_containers_kill(self):
+        """pass.ts sets the pass's budget and kills it at PASS_KILL_SECONDS; the lease ends before."""
+        text = (ROOT / "site" / "ops" / "intake-container" / "src" / "pass.ts").read_text()
+        budget = int(re.search(r'PUBLISH_SECONDS = "(\d+)"', text)[1])
+        kill = int(re.search(r"PASS_KILL_SECONDS = (\d+)", text)[1])
+        self.assertEqual(budget, ap.DEFAULT_BUDGET)
+        self.assertLess(budget + ap.LEASE_SLACK_SECONDS, kill)
+        self.assertLessEqual(140 + ap.LEASE_SLACK_SECONDS, kill, "the largest budget settings_from takes")
 
 
 class ForgetTests(PassCase):
@@ -1088,6 +1281,53 @@ class DropTests(PassCase):
             ap.publish(store, journal, live, version, store.console, held=base.held())
         finally:
             bucket.close()
+
+    def crash_transition(self, after_store_writes: int):
+        """The base adopted, then the first, stamping publish stopped after this many of its writes."""
+        bucket = upload_store.Bucket(upload_store.loopback_endpoint(self.s3.endpoint), s3_tests.BUCKET,
+                                     upload_store.load_credentials(None, self.env), sleep=lambda _s: None, tls=None)
+        try:
+            store = ap.Store(bucket, upload_store.Console(io.StringIO(), io.StringIO()))
+            ap.adopt(store, ap.Journal.read(store), ap.read_live(store), store.console)
+        finally:
+            bucket.close()
+        self.s3.fail_after = self.s3.store_writes + after_store_writes
+        try:
+            with self.assertRaises(upload_store.RemoteError):
+                self.publish_one(self.a, "run-a")
+        finally:
+            self.s3.fail_after = None
+        self.assertIn(ap.PENDING_KEY, self.s3.objects)
+        self.assertEqual(self.s3.objects[CURRENT], self.golden[CURRENT])
+
+    def test_recover_while_the_stamping_publish_is_still_writing_is_refused(self):
+        """CHECK2.md's stamping scenario: `recover --execute` in one terminal while the first publish
+        writes in another."""
+        stamped = sorted(k for k in self.golden if k.startswith(PREFIX + "articles/")
+                         and self.tree_a.get(k) != self.golden[k])
+        seen = {}
+        self.s3.on_put[stamped[0]] = lambda: seen.setdefault("recover", self.tool("recover", "--execute"))
+        self.publish_one(self.a, "run-a")
+        self.assertEqual(seen["recover"][0], 2, seen["recover"][1])
+        self.assertIn("may still be running", seen["recover"][1])
+        self.assertEqual(self.store(), self.tree_a)
+        code, text = self.tool("rollback", "--to", "0", "--execute")
+        self.assertEqual((code, self.store()), (0, self.golden), text)
+
+    def test_rollback_to_0_after_an_undone_stamping_attempt(self):
+        self.crash_transition(28)   # the journal and some stamped articles written
+        self.assertNotEqual(self.store(), self.golden)
+        self.lease_passes(ap.LEASE_SECONDS + 1)
+        code, text = self.tool("recover", "--execute")
+        self.assertEqual((code, self.store()), (0, self.golden), text)
+        left = self.journal_keys(1)
+        self.assertTrue(any("/replaced/" + PREFIX + "articles/" in k for k in left), "its copies stay")
+        code, text = self.tool("rollback", "--to", "0", "--execute")
+        self.assertEqual((code, self.store()), (0, self.golden), text)
+        self.publish_one(self.a, "run-a")
+        self.assertEqual(self.store(), self.tree_a)
+        code, text = self.tool("rollback", "--to", "0", "--execute")
+        self.assertEqual((code, self.store()), (0, self.golden), text)
 
     def test_the_publish_reads_no_replaced_object_again(self):
         """The first, stamping publish replaces every article and shard: their bytes are the ones

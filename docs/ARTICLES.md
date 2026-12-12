@@ -1505,13 +1505,16 @@ recover --abandon` clears an intent such a run leaves behind. Before touching th
 publish journals the version under `auto-publish/versions/<n>/` in the same bucket (outside
 `articles/v1/`, where only `upload_store.py` and `auto_publish.py`'s publishes, rollbacks and drops
 delete): every object it replaces, every object it writes, the set's sealed files and its
-`skim.md`. The intent lets the next pass, or `auto_publish.py recover` from the Mac, finish a
-publish whose `current.json` landed or undo one whose did not; an undone attempt's journal files
-are deleted and its version number is the next publish's. In the container a publish may
-replace at most `WIKILEAN_PUBLISH_MAX_REPLACED` (12) existing objects. A steady-state add
-replaces `current.json`, `manifest.json` and a few shards. The first set onto a store with none
-replaces every article and shard (the stamp), so the pass refuses it before writing and the
-operator runs it from the Mac (`auto_publish.py publish`). The operator's tools, from the Mac and
+`skim.md`. The intent carries a lease (about 180 s, renewed while the publisher writes, and
+checked before each of its writes), and while the lease is current no tool acts on the intent.
+Once it has passed, the next pass, or `auto_publish.py recover` from the Mac, finishes a publish
+whose `current.json` landed or undoes one whose did not; an undone attempt's version number is
+the next publish's, and its journal files stay until that publish clears them. The container
+never publishes the first set onto a store with none, which stamps every existing article and
+shard checked: the pass refuses it before writing and the operator runs it from the Mac
+(`auto_publish.py publish`). It also refuses a publish that replaces more than
+`WIKILEAN_PUBLISH_MAX_REPLACED` (12) existing objects; a steady-state add replaces
+`current.json`, `manifest.json` and a few shards. The operator's tools, from the Mac and
 each a dry run until `--execute`: `status`, `plan`, `publish`, `recover`, `rollback --to
 <version>` (the base included), `drop --run <run>`, `rebuild-inputs` (the sealed sets a later
 full build must include: a manual publish of a build without them deletes them,

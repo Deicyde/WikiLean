@@ -712,6 +712,8 @@ class Bucket:
         self._tls = tls
         self._connection: http.client.HTTPConnection | None = None
         self.listing_encoding = ""  # what the last listing declared: "url", or "" when any page said nothing
+        # Called before every attempt of every PUT and DELETE (auto_publish.py's lease check), or None.
+        self.before_write: Callable[[], None] | None = None
 
     def close(self) -> None:
         if self._connection is not None:
@@ -758,6 +760,8 @@ class Bucket:
         payload = sha256_hex(body)
         failure = ""
         for attempt in range(1, ATTEMPTS + 1):
+            if self.before_write is not None and method in ("PUT", "DELETE"):
+                self.before_write()
             send = {"host": self.endpoint.host_header, "x-amz-content-sha256": payload, "x-amz-date": amz_now(),
                     **(headers or {})}
             send["authorization"] = authorization(method, path, query_string, send, payload,
@@ -958,8 +962,9 @@ def refuse_pending(bucket: Bucket) -> None:
     """No write while an automatic publish is unfinished: its pass, or recover, finishes or undoes it first."""
     if bucket.get(AUTO_PUBLISH_PENDING_KEY) is not None:
         raise Refused(f"an automatic publish is unfinished ({AUTO_PUBLISH_PENDING_KEY} exists). Let a pass finish or "
-                      "undo it, or run `auto_publish.py recover` from the Mac (a dry run until --execute), then run "
-                      "this again (UPLOAD.md, \"Statement sets published automatically\")")
+                      "undo it, or, once its lease has passed (`auto_publish.py status` says when), run "
+                      "`auto_publish.py recover` from the Mac (a dry run until --execute), then run this again (UPLOAD.md, "
+                      "\"Statement sets published automatically\")")
 
 
 def print_plan(plan: Plan, console: Console) -> None:

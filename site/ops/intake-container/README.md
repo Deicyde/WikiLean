@@ -232,10 +232,13 @@ is the pass it always was. The container gets the switch, `PIPELINE_TOKEN`, the 
 R2 token, the account id, the bucket, the budget and the replace limit as environment
 variables, never on a command line. Outcomes: `ok` (exit 0: published one set, recorded one
 as refused or in conflict, or had nothing to do; the log line `{"ok": true, "outcome": …}`
-says which), `first_publish_from_mac` (exit 4, above), `misconfigured` (a setting missing;
+says which), `first_publish_from_mac` (exit 4, above), `publish_running` (exit 5: an
+unfinished publish whose lease is current, below, which the pass leaves alone and writes
+nothing), `over_replace_limit` (exit 6, below), `misconfigured` (a setting missing;
 exit 78, which is also what an image whose pinned files have no `auto_publish.py` gives),
 `exit_2` (it refused to write: the live store is not as expected, or another writer moved
-it), `exit_1` (the bucket did not match after writing began), `exit_3` (a request failed, a
+it), `exit_1` (the bucket did not match after writing began, or the pass lost its lease),
+`exit_3` (a request failed, a
 run's fetch failed, or the time ran short), `timeout`, `start_failed` and `lost`, as for the
 validation pass.
 
@@ -256,11 +259,25 @@ npx wrangler secret delete WIKILEAN_AUTO_PUBLISH --name wikilean-intake   # off
 
 Each deploys a new version of `wikilean-intake` only, within a minute. Turning it off stops
 the next tick from waking the publish pass; one already running finishes (at most 150 s; its
-lock lasts 180 s). Off undoes nothing. If `status` still shows a `pending` line once the
-running pass has ended, a publish was cut short, and `rollback` and `drop` refuse until it is
-cleared. There are two ways out: turn the switch on until `status` shows no `pending` line (the
-next pass finishes or undoes it), or run `recover` from the Mac (below). Then roll back or drop
-with the tools below.
+lock lasts 180 s). Off undoes nothing.
+
+**The lease.** A publish writes `auto-publish/pending.json` before it touches the store, with a
+lease (`lease_until`) on its own clock: about 180 s ahead, renewed about every 30 s while it
+writes, each renewal `If-Match` the `pending.json` it last wrote. Before every write it checks
+its lease, and it stops at once, writing nothing more, if the lease has passed (a laptop that
+slept) or a renewal is refused (another tool took the publish over). A container pass's lease
+ends at most 10 s after its 100 s budget, inside its 150 s kill, so the next pass after a killed
+one finds it passed. While a lease is current every tool leaves `pending.json` alone: the pass
+exits 5 (`publish_running`), and `recover`, `publish`, `rollback`, `drop` and `upload_store.py`
+refuse, saying who holds the lease and until when. `status` says the same, and shows the run
+being published as `being published`. A publisher that stops on an error ends its own lease, so
+only a killed one makes the others wait.
+
+If `status` still shows a `pending` line and says the lease has ended, a publish was cut short,
+and `rollback` and `drop` refuse until it is cleared. There are two ways out: turn the switch on
+until `status` shows no `pending` line (the next pass finishes or undoes it), or run `recover`
+from the Mac (below). `recover --force` acts on a current lease, and is only for one known to be
+dead (the Mac that held it is off, say). Then roll back or drop with the tools below.
 
 ### /health
 
@@ -292,8 +309,8 @@ takes no bucket arguments; every other subcommand takes `--bucket wikilean-artic
 |---|---|
 | `status` | the live version, every journaled version, each run published (and whether still live), pending, failing, refused, in conflict or dropped, and any unfinished publish |
 | `plan` | a whole pass against the live bucket and site (`PIPELINE_TOKEN` from the environment) that judges every done run, names each run not done yet, says when a publish must run from the Mac, and writes nothing; use it before switching on |
-| `publish` | one pass from the Mac with no container clock and no replace limit: the first, stamping publish (step 5b). `PIPELINE_TOKEN` is read at a hidden prompt. A dry run until `--execute` |
-| `recover` | an unfinished publish (`pending.json`): finished when its `current.json` is live, undone when the old one is, exactly as a pass would. With `--abandon`, when another writer published over it, it prints what deleting `pending.json` leaves behind, then (with `--execute`) deletes it and takes the live store as a new base |
+| `publish [--run <run>]` | one pass from the Mac with no container clock and no replace limit: the first, stamping publish (step 5b). With `--run`, that run's set or none. `PIPELINE_TOKEN` is read at a hidden prompt. A dry run until `--execute`; refused while another publish's lease is current |
+| `recover` | an unfinished publish (`pending.json`) whose lease has passed: finished when its `current.json` is live, undone when the old one is, exactly as a pass would. An undone attempt's journal files stay until the next publish takes its number. With `--abandon`, for a publish no tool can finish or undo, it prints what deleting `pending.json` leaves behind, then (with `--execute`) deletes it. `--force` acts on a lease known to be dead |
 | `rollback --to <n>` | restore journaled version `n` exactly, the base (version 0, `tierA-b1`) included: its objects from the bucket or the journal, `current.json` last, then delete only the `articles/v1/` objects its manifest does not list; the journal is kept |
 | `drop --run <run>` | a new version without that run's set (the other sets added since the base and still live kept), then prints, without running it, the bearer command that re-opens the package |
 | `rebuild-inputs --out <dir>` | the sealed sets the live store holds and their tagging universe, with the builder arguments a later full build must add |

@@ -303,6 +303,10 @@ describe("the publish pass", () => {
     // exit 4: the first publish runs from the Mac; the validation pass has no such exit
     expect(publish.c.outcomeOf(4)).toBe("first_publish_from_mac");
     expect(validation.c.outcomeOf(4)).toBe("exit_4");
+    // exit 5: a publish holds its lease; exit 6: over the replace limit. Each its own outcome.
+    expect(publish.c.outcomeOf(5)).toBe("publish_running");
+    expect(publish.c.outcomeOf(6)).toBe("over_replace_limit");
+    expect(validation.c.outcomeOf(5)).toBe("exit_5");
   });
 
   it("starts nothing without its R2 token, account or bucket, and records misconfigured", async () => {
