@@ -240,7 +240,10 @@ script refuses while `pending.json` exists. To get out of either: `auto_publish.
 bytes and yours), deletes the `pending.json`, keeps the pass's journal files (so a rollback still
 finds every copy it replaced) and moves the journal's next version number past it. Then finish
 your upload (run it again with `--execute`) or roll back. Waiting out the running pass (step 2)
-prevents all of this.
+prevents all of this. If a pass refuses because `manifest.json` does not list `current.json`, or
+because the store is not its manifest, and no upload is under way, a publish whose lease was broken
+(`recover --force` on a live one) left objects behind: `auto_publish.py rollback --to <the live
+version> --execute` repairs it.
 
 ## Tests
 

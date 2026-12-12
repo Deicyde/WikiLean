@@ -280,7 +280,11 @@ If `status` still shows a `pending` line and says the lease has ended, a publish
 and `rollback` and `drop` refuse until it is cleared. There are two ways out: turn the switch on
 until `status` shows no `pending` line (the next pass finishes or undoes it), or run `recover`
 from the Mac (below). `recover --force` acts on a current lease, and is only for one known to be
-dead (the Mac that held it is off, say). Then roll back or drop with the tools below.
+dead (the Mac that held it is off, say). Then roll back or drop with the tools below. If that
+publisher was in fact still writing, it stops at its check before `current.json`, but can leave
+objects under the live `current.json` with no `pending.json`: no pass undoes them, every pass
+refuses, and its message names the repair, `auto_publish.py rollback --to <the live version>
+--execute` (the version `status` shows as live).
 
 ### /health
 

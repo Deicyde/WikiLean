@@ -613,12 +613,36 @@ def write_version(store: Store, journal: Journal, live: Live, version: Version, 
             wrong.append(key)
     if wrong:
         raise Refused(f"the store changed under this publish before current.json ({', '.join(wrong[:5])}); "
-                      "current.json was not written and the next pass undoes this one")
+                      "current.json was not written and " + what_undoes(store, journal))
     # 5. current.json, only if it is still the one this publish started from.
     check()
     store.put(CURRENT_KEY, version.writes[CURRENT_KEY], expect=live.etag(CURRENT_KEY))
     console.say(f"put       {CURRENT_KEY}  ok: version {n} is published")
     return finish(store, journal, console, lease)
+
+
+def what_undoes(store: Store, journal: Journal) -> str:
+    """For a publish stopped by its check before current.json: what undoes what it wrote. Its own
+    intent, if pending.json is still the one it last wrote; if not, another tool took it over (its
+    lease was broken: recover --force, clocks apart, a request landing late) and no pass will."""
+    data = store.get(PENDING_KEY)
+    if data is not None and md5_hex(data) == journal.pending_etag:
+        return "the next pass undoes this one"
+    latest = Journal.read(store).state.get("version")
+    latest = "<the live version>" if latest is None else latest
+    whose = "gone" if data is None else "no longer this publish's"
+    return (f"{PENDING_KEY} is {whose}: another tool took this "
+            "publish over, and no pass undoes what it wrote after that. Every pass refuses until the store is "
+            f"repaired: auto_publish.py rollback --to {latest} --execute (the live version)")
+
+
+def repair_hint(journal: Journal, live: Live) -> str:
+    """The repair for objects a publish whose lease was broken left under the live current.json."""
+    state = journal.state
+    n = state.get("version") if state.get("current_sha256") == live.current_sha else None
+    n = "<the live version>" if n is None else n
+    return (f". If no upload is under way, a publish whose lease was broken may have left objects behind: "
+            f"auto_publish.py rollback --to {n} --execute repairs that")
 
 
 def finish(store: Store, journal: Journal, console: us.Console, lease: Lease) -> dict:
@@ -967,7 +991,7 @@ def run_pass(store: Store, settings: Settings, console: us.Console, clock: Clock
         return {"outcome": "recovered", "how": recover(store, journal, live, console, lease, force=force)}
     if not consistent(live):
         raise Refused("the live manifest.json does not list the live current.json: a publish is under way "
-                      "(upload_store.py?) or stopped half-way; nothing was written")
+                      "(upload_store.py?) or stopped half-way; nothing was written" + repair_hint(journal, live))
     state = journal.state
     if state["current_sha256"] != live.current_sha:
         if not execute:
@@ -1054,7 +1078,8 @@ def run_pass(store: Store, settings: Settings, console: us.Console, clock: Clock
                             "would")
             problems = base_problems(live, base, clock.check if execute else None)
             if problems:
-                raise Refused("the live store is not its manifest: " + "; ".join(problems[:5]))
+                raise Refused("the live store is not its manifest: " + "; ".join(problems[:5])
+                              + repair_hint(journal, live))
             if not execute:
                 results.append({"outcome": "would_publish", "run": run, "set_id": version.record["set_id"],
                                 "pageids": version.record["pageids"], "replaces": replaces})

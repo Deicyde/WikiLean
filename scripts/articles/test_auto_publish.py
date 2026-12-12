@@ -1242,6 +1242,49 @@ class LeaseTests(PassCase):
         self.assertEqual(code, 0, text)
         self.assertEqual(self.store(), FIX.base)
 
+    def test_recover_force_on_a_live_publish_leaves_what_rollback_to_the_live_version_repairs(self):
+        """CHECK3.md's first attack: recover --execute --force while the Mac's publish writes, inside one
+        renewal period. The publisher never learns of it and writes on; its check before current.json
+        stops it with no intent left. It says so: no pass undoes it, rollback --to the live version does."""
+        self.done()
+        self.enroll("ext-t-1")
+        seen = {}
+        self.s3.on_put[self.first_store_key()] = lambda: seen.setdefault(
+            "recover", self.tool("recover", "--execute", "--force"))
+        code, text = self.mac_publish("--execute")
+        self.assertEqual(seen["recover"][0], 0, seen["recover"][1])
+        self.assertEqual(code, 2, text)
+        self.assertIn("pending.json is gone: another tool took this publish over, and no pass undoes", text)
+        self.assertIn("auto_publish.py rollback --to 0 --execute (the live version)", text)
+        self.assertNotIn("the next pass undoes this one", text)
+        self.assertNotIn(ap.PENDING_KEY, self.s3.objects)
+        self.assertNotEqual(self.store(), FIX.base, "the publisher's objects are left under the old current.json")
+        code, text = self.pass_()
+        self.assertEqual(code, 2, text)
+        self.assertIn("does not list the live current.json", text)
+        self.assertIn("auto_publish.py rollback --to 0 --execute repairs that", text)
+        code, text = self.tool("rollback", "--to", "0", "--execute")
+        self.assertEqual((code, self.store()), (0, FIX.base), text)
+        code, text = self.pass_()
+        self.assertEqual((code, self.store()), (0, self.published_tree()), text)
+        self.s3.refusals.clear()   # the publisher's 412s after the take-over
+
+    def test_an_object_not_in_the_live_manifest_is_refused_with_the_repair(self):
+        """What a request landing after a take-over leaves (CHECK3.md): an object under the live store
+        that its manifest does not list."""
+        code, text = self.pass_()   # nothing enrolled: the base is taken as version 0
+        self.assertEqual(code, 0, text)
+        key = self.first_store_key()
+        self.s3.put_object(key, self.published_tree()[key])
+        self.done()
+        self.enroll("ext-t-1")
+        code, text = self.pass_()
+        self.assertEqual(code, 2, text)
+        self.assertIn(f"the live store is not its manifest: unexpected: {key}", text)
+        self.assertIn("auto_publish.py rollback --to 0 --execute repairs that", text)
+        code, text = self.tool("rollback", "--to", "0", "--execute")
+        self.assertEqual((code, self.store()), (0, FIX.base), text)
+
     def test_the_container_lease_ends_inside_the_containers_kill(self):
         """pass.ts sets the pass's budget and kills it at PASS_KILL_SECONDS; the lease ends before."""
         text = (ROOT / "site" / "ops" / "intake-container" / "src" / "pass.ts").read_text()
@@ -1522,6 +1565,27 @@ class DropTests(PassCase):
         self.assertEqual(self.store(), self.tree_a)
         code, text = self.tool("rollback", "--to", "0", "--execute")
         self.assertEqual((code, self.store()), (0, self.golden), text)
+
+    def test_a_broken_lease_on_a_later_publish_is_repaired_by_rollback_to_the_live_version(self):
+        """As LeaseTests' recover --force on a live publish, with the live version 1: two sets that do
+        not conflict, the second's publish taken over as it writes."""
+        self.publish_one(self.a, "run-a")   # version 1; the golden base is 0
+        self.assertEqual(self.store(), self.tree_a)
+        new = sorted(k for k in self.tree_ab if k.startswith(PREFIX + "articles/") and k not in self.tree_a)
+        seen = {}
+        self.s3.on_put[new[0]] = lambda: seen.setdefault("recover", self.tool("recover", "--execute", "--force"))
+        with self.assertRaises(ap.Refused) as caught:
+            self.publish_one(self.b, "run-b")
+        self.assertEqual(seen["recover"][0], 0, seen["recover"][1])
+        self.assertIn("no pass undoes what it wrote", str(caught.exception))
+        self.assertIn("auto_publish.py rollback --to 1 --execute (the live version)", str(caught.exception))
+        self.assertNotIn(ap.PENDING_KEY, self.s3.objects)
+        self.assertNotEqual(self.store(), self.tree_a)
+        code, text = self.tool("rollback", "--to", "1", "--execute")
+        self.assertEqual((code, self.store()), (0, self.tree_a), text)
+        self.publish_one(self.b, "run-b")
+        self.assertEqual(self.store(), self.tree_ab)
+        self.s3.refusals.clear()   # the publisher's 412s after the take-over
 
     def test_the_publish_reads_no_replaced_object_again(self):
         """The first, stamping publish replaces every article and shard: their bytes are the ones
