@@ -1087,10 +1087,14 @@ def publish(store: Store, plan: Plan, bucket: Bucket, console: Console) -> tuple
                     etag = (bucket.put(key, data, if_match=plan.live_etag) if plan.live_etag is not None
                             else bucket.put(key, data, if_none_match=True))
                 except PreconditionFailed:
-                    raise Mismatch(f"{CURRENT_KEY} changed after this run listed it (another writer: an automatic "
-                                   f"publish?), so this run's {CURRENT_KEY} was NOT written; {len(written)} of its "
-                                   "other objects were. Read the bucket with a dry run and `auto_publish.py status` "
-                                   "before anything else.") from None
+                    # A retry whose first attempt landed and whose answer was lost finds these very
+                    # bytes there (auto_publish.Store.put reads back the same way).
+                    if bucket.get(key) != data:
+                        raise Mismatch(f"{CURRENT_KEY} changed after this run listed it (another writer: an "
+                                       f"automatic publish?), so this run's {CURRENT_KEY} was NOT written; "
+                                       f"{len(written)} of its other objects were. Read the bucket with a dry run "
+                                       "and `auto_publish.py status` before anything else.") from None
+                    etag = entry.md5
             else:
                 etag = bucket.put(key, data)
             if etag != entry.md5:
