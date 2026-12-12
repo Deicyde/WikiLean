@@ -885,6 +885,37 @@ class FailingRunTests(PassCase):
         self.assertEqual(code, 0, text)
         self.assertNotIn("ext-t-1", self.state().get("failures", {}))
 
+    def test_a_run_whose_fetch_hangs_is_tried_after_the_others(self):
+        """CHECK2.md SF3, on a fake clock: ext-t-1's fetch times out after 61 s of the 100 s budget,
+        leaving too little for ext-t-2 that pass; the next pass tries ext-t-2 first."""
+        self.done("ext-t-1")
+        self.done("ext-t-2")
+        self.enroll("ext-t-1", "ext-t-2")
+        now = [0.0]
+
+        class Fake(ap.Clock):
+            def __init__(self, budget, monotonic=None):
+                super().__init__(budget, lambda: now[0])
+        real = ap.fetch_candidate
+
+        def fetch(base_url, token, run, scratch):
+            if run == "ext-t-1":
+                now[0] += 61
+                raise ap.Transient("URLError: timed out")
+            return real(base_url, token, run, scratch)
+        with patch.object(ap, "fetch_candidate", fetch):
+            code, text = self.pass_(clock=Fake)
+            self.assertEqual(code, 3, text)
+            last = text.strip().splitlines()[-1]
+            self.assertIn("spent its time budget", last)
+            self.assertIn("fetching these runs failed this pass: ext-t-1 (1 in a row)", last)
+            code, text = self.pass_(clock=Fake)
+        self.assertEqual(code, 0, text)
+        self.assertNotIn("failed    ext-t-1", text, "ext-t-2, never failing, is tried first")
+        state = self.state()
+        self.assertEqual(state["runs"]["ext-t-2"]["state"], "published")
+        self.assertEqual(state["failures"]["ext-t-1"]["count"], 1)
+
     def test_a_count_is_reset_once_the_run_is_fetched(self):
         self.site.package("ext-t-1", FIX.envelope, state="open")
         self.enroll("ext-t-1")

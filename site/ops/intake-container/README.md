@@ -208,9 +208,12 @@ how many writes the publish made and how long they took (`written   <n> writes i
 
 **A run that fails.** When fetching one run fails (the claims API or the accepted body
 answering otherwise than it should), the pass counts it in `state.json` (`status` shows
-`FAILING, <n> pass(es) in a row`) and goes on to the next enrolled run, so one bad run never
-holds up the others. A pass in which a run failed and nothing was published exits 3, naming
-each failing run and its count; `forget` resets a count.
+`FAILING, <n> pass(es) in a row`) and goes on to the next enrolled run. Runs are tried in order
+of that count, then run id, so a failing run is tried after the others on the next pass. A
+run that fails fast never holds up the others. One whose fetch hangs until its timeout (60 s
+for a claims call) can use up the rest of that pass's budget, so the runs after it wait for
+the next pass, where they come first. A pass in which a run failed and nothing was published
+exits 3, naming each failing run and its count; `forget` resets a count.
 
 **The first publish runs from the Mac.** In the container a publish may replace at most
 `WIKILEAN_PUBLISH_MAX_REPLACED` existing store objects (a plain var, default **12**). A
