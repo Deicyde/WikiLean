@@ -1489,10 +1489,17 @@ def operator_recover(store: Store, journal: Journal, execute: bool, abandon: boo
     overwritten = live.current_sha == pending["new_current_sha256"] and any(
         key != CURRENT_KEY and (key not in live.listing or live.etag(key) != write["new_md5"])
         for key, write in pending["writes"].items())
-    if live.current_sha in (pending["new_current_sha256"], pending["base_current_sha256"]) and not overwritten:
+    # Its current.json never landed, and an object it wrote is neither what it found nor what it
+    # wrote (an upload_store.py run stopped before its own current.json): it cannot be undone.
+    foreign = [key for key, write in sorted(pending["writes"].items())
+               if key != CURRENT_KEY and key in live.listing
+               and live.etag(key) not in (write["old_md5"], write["new_md5"])]
+    stuck = live.current_sha == pending["base_current_sha256"] and bool(foreign)
+    if live.current_sha in (pending["new_current_sha256"], pending["base_current_sha256"]) \
+            and not overwritten and not stuck:
         if abandon:
-            raise Refused("--abandon is only for a publish another writer published over; this one can be "
-                          "finished or undone: run recover without --abandon")
+            raise Refused("--abandon is only for a publish no tool can finish or undo; this one can be finished or "
+                          "undone: run recover without --abandon")
         if live.current_sha == pending["new_current_sha256"]:
             console.say(f"recover   version {n}'s current.json is live: recover finishes it (reads it back, deletes "
                         "what it no longer lists, records it)")
@@ -1512,31 +1519,43 @@ def operator_recover(store: Store, journal: Journal, execute: bool, abandon: boo
         return EXIT_OK
     console.say(f"recover   {PENDING_KEY} names version {n}, and " + (
         "its current.json is live but other objects it wrote are not: another writer wrote over it"
-        if overwritten else f"current.json ({live.current_sha[:12]}) is neither the one it replaced nor the one it "
-                            "wrote: another writer published over it"))
+        if overwritten else
+        f"current.json is still the one it replaced, but {len(foreign)} object(s) it wrote are neither what it "
+        "found nor what it wrote: another writer (an upload_store.py run stopped before its own current.json?) "
+        "wrote over it" if stuck else
+        f"current.json ({live.current_sha[:12]}) is neither the one it replaced nor the one it wrote: another "
+        "writer published over it"))
     if not abandon:
         raise Refused("this publish can be neither finished nor undone. --abandon deletes pending.json and leaves "
                       "the store as the other writer left it (a dry run first, then --execute)")
     listed = set(json.loads(live.manifest).get("files", {})) | {MANIFEST_KEY}
     left = [key for key, write in sorted(pending["writes"].items())
             if key in live.listing and live.etag(key) == write["new_md5"]]
-    console.say(f"abandon   deleting {PENDING_KEY} (and version {n}'s {len(journal_files)} journal files, never a "
-                "published version) leaves behind:")
+    console.say(f"abandon   deleting {PENDING_KEY} leaves behind:")
     for key in left:
         console.say(f"  left    {key}: version {n}'s bytes"
                     + ("" if key in listed else ", and not in the live manifest (served by key until deleted)"))
-    if not left:
+    for key in foreign:
+        console.say(f"  left    {key}: another writer's bytes, neither version {n}'s nor what it found")
+    if not left and not foreign:
         console.say(f"  left    no object of version {n}'s under {PREFIX}")
-    console.say("  then    the live store is taken as the journal's new base version; `rollback --to <n>` then "
-                "restores any journaled version exactly, deleting what that version does not list")
+    console.say(f"  keeps   version {n}'s {len(journal_files)} journal files, never a published version: a rollback "
+                f"finds every copy it replaced there. The next publish takes number {n + 1}")
+    if stuck:
+        console.say("  then    the live store is no one build: finish the other writer's upload (run upload_store.py "
+                    "with --execute again) or roll back (`rollback --to <n>`); the next pass takes a finished upload "
+                    "as a new base")
+    else:
+        console.say("  then    the live store is taken as the journal's new base version; `rollback --to <n>` then "
+                    "restores any journaled version exactly, deleting what that version does not list")
     if not execute:
         console.say("dry run   nothing was written; add --execute")
         return EXIT_OK
     lease = Lease("the Mac's recover --abandon")
     lease.take(store, journal, pending, new=False)
     try:
-        for key in journal_files:
-            store.delete(key)
+        journal.state["next_version"] = max(journal.state["next_version"], n + 1)
+        journal.save(store)
         store.delete(PENDING_KEY)
     except LeaseLost:
         lease.release(end=False)

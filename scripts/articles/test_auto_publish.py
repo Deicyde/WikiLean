@@ -733,18 +733,21 @@ class RecoverTests(PassCase):
         self.assertEqual(self.s3.objects, before, "a dry run writes nothing")
         self.assertIn("leaves behind", text)
         self.assertIn("not in the live manifest", text)
+        left = self.journal_keys(1)
+        self.assertIn(f"keeps   version 1's {len(left)} journal files", text)
         code, text = self.tool("recover", "--abandon", "--execute")
         self.assertEqual(code, 0, text)
         self.assertNotIn(ap.PENDING_KEY, self.s3.objects)
+        self.assertEqual(self.journal_keys(1), left, "the abandoned attempt's journal files stay")
         state = self.state()
-        self.assertEqual([(v["version"], v["kind"]) for v in state["versions"]], [(0, "base"), (1, "base")])
+        self.assertEqual([(v["version"], v["kind"]) for v in state["versions"]], [(0, "base"), (2, "base")])
         self.assertEqual(state["current_sha256"], hashlib.sha256(manual[CURRENT]).hexdigest())
         code, text = self.tool("rollback", "--to", "0", "--execute")
         self.assertEqual(code, 0, text)
         self.assertEqual(self.store(), FIX.base, "exactly version 0, leftovers deleted")
-        code, text = self.tool("rollback", "--to", "1", "--execute")
+        code, text = self.tool("rollback", "--to", "2", "--execute")
         self.assertEqual(code, 0, text)
-        self.assertEqual(self.store(), manual, "exactly version 1, the manual build")
+        self.assertEqual(self.store(), manual, "exactly version 2, the manual build")
         code, text = self.tool("recover", "--abandon", "--execute")
         self.assertIn("nothing is unfinished", text)
 
@@ -792,9 +795,39 @@ class RecoverTests(PassCase):
         self.assertEqual(code, 2, text)
         self.assertIn("is neither live nor in the journal", text)
         self.assertEqual(self.store(), before)
-        code, text = self.tool("rollback", "--to", "1", "--execute")
+        code, text = self.tool("rollback", "--to", "2", "--execute")
         self.assertEqual(code, 0, text)
-        self.assertEqual(self.store(), manual, "exactly the manual build, version 1")
+        self.assertEqual(self.store(), manual, "exactly the manual build, version 2 (1 was abandoned)")
+
+
+    def test_deadlock_current_json_old_and_an_object_overwritten(self):
+        """CHECK2.md SF2: the pass stopped before current.json; an upload_store.py run already under way
+        wrote one of the same objects and stopped (Ctrl-C) before its own current.json. --abandon is
+        the way out, and then a rollback."""
+        self.done()
+        self.enroll("ext-t-1")
+        self.crash_before_current()
+        pending = json.loads(self.s3.objects[ap.PENDING_KEY])
+        key = next(k for k, w in sorted(pending["writes"].items())
+                   if k != CURRENT and k in self.s3.objects and ap.md5_hex(self.s3.objects[k]) == w["new_md5"])
+        self.s3.put_object(key, self.s3.objects[key] + b" ")   # their bytes
+        code, text = self.tool("recover", "--execute")
+        self.assertEqual(code, 2, text)
+        self.assertIn("--abandon", text)
+        before = dict(self.s3.objects)
+        code, text = self.tool("recover", "--abandon")
+        self.assertEqual((code, self.s3.objects), (0, before), text)
+        self.assertIn("current.json is still the one it replaced, but 1 object(s) it wrote are neither", text)
+        self.assertIn(f"left    {key}: another writer's bytes", text)
+        self.assertIn("finish the other writer's upload", text)
+        left = self.journal_keys(1)
+        code, text = self.tool("recover", "--abandon", "--execute")
+        self.assertEqual(code, 0, text)
+        self.assertNotIn(ap.PENDING_KEY, self.s3.objects)
+        self.assertEqual(self.journal_keys(1), left)
+        self.assertGreater(self.state()["next_version"], 1, "the abandoned number is never reused")
+        code, text = self.tool("rollback", "--to", "0", "--execute")
+        self.assertEqual((code, self.store()), (0, FIX.base), text)
 
 
 class StoreRefusalTests(PassCase):
@@ -1299,6 +1332,29 @@ class DropTests(PassCase):
             self.s3.fail_after = None
         self.assertIn(ap.PENDING_KEY, self.s3.objects)
         self.assertEqual(self.s3.objects[CURRENT], self.golden[CURRENT])
+
+    def test_abandon_keeps_the_copies_of_the_base_a_rollback_needs(self):
+        """CHECK2.md SF1: the stamping publish stopped mid-way; an upload_store.py run already under way
+        published tree_b over it (objects, current.json, deletes). Abandon, then roll back to 0: the
+        base's articles are held only in the abandoned attempt's journal."""
+        self.crash_transition(28)
+        self.lease_passes(ap.LEASE_SECONDS + 1)
+        for key, data in sorted(self.tree_b.items(), key=lambda kv: upload_store.upload_rank(kv[0])):
+            self.s3.put_object(key, data)
+        for key in list(self.store()):
+            if key not in self.tree_b:
+                del self.s3.objects[key]
+        article = sorted(k for k in self.golden if k.startswith(PREFIX + "articles/")
+                         and self.tree_b.get(k) != self.golden[k])[0]
+        self.assertEqual([k for k, v in self.s3.objects.items() if v == self.golden[article]],
+                         [ap.version_dir(1) + "replaced/" + article])
+        code, text = self.tool("recover", "--abandon")
+        self.assertEqual(code, 0, text)
+        self.assertIn("a rollback finds every copy it replaced there", text)
+        code, text = self.tool("recover", "--abandon", "--execute")
+        self.assertEqual(code, 0, text)
+        code, text = self.tool("rollback", "--to", "0", "--execute")
+        self.assertEqual((code, self.store()), (0, self.golden), text)
 
     def test_recover_while_the_stamping_publish_is_still_writing_is_refused(self):
         """CHECK2.md's stamping scenario: `recover --execute` in one terminal while the first publish

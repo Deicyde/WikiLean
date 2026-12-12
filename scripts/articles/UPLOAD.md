@@ -186,8 +186,10 @@ before a full build:
      --account-id <account-id> --credentials-file <file>
    ```
 
-   If it prints one, run `auto_publish.py recover` with the same arguments (a dry run), then
-   again with `--execute`. This script refuses to start while one is unfinished anyway.
+   If it prints one, and says its lease has ended, run `auto_publish.py recover` with the same
+   arguments (a dry run), then again with `--execute`. While the lease is current (`status` says
+   who holds it and until when) a publish may still be writing: wait, and read `status` again.
+   This script refuses to start while one is unfinished anyway.
 4. Write out the sealed sets the live store holds, and the tagging universe their packages name:
 
    ```bash
@@ -230,9 +232,15 @@ pass's publish is unfinished and never writes its `current.json` over another wr
 interleaving is still possible: your upload, started while a pass was running, can write its
 objects between that pass's last check and its `current.json`. Then the pass's `current.json`
 lands over your objects, the pass stops at its read-back and leaves `pending.json`, and your run
-stops at `current.json` (exit 1, its `current.json` not written). To get out: `auto_publish.py
-recover --abandon` (a dry run, then `--execute`) deletes the `pending.json`, and then you run your
-upload again. Waiting out the running pass (step 2) prevents all of this.
+stops at `current.json` (exit 1, its `current.json` not written). Or your run stops (Ctrl-C, a
+network failure) after overwriting one of the objects the pass wrote, before either
+`current.json`: then `recover` can neither undo the pass's publish nor finish it, and this
+script refuses while `pending.json` exists. To get out of either: `auto_publish.py recover
+--abandon` (a dry run, then `--execute`) prints what is left under `articles/v1/` (the pass's
+bytes and yours), deletes the `pending.json`, keeps the pass's journal files (so a rollback still
+finds every copy it replaced) and moves the journal's next version number past it. Then finish
+your upload (run it again with `--execute`) or roll back. Waiting out the running pass (step 2)
+prevents all of this.
 
 ## Tests
 
