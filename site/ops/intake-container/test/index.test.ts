@@ -181,7 +181,7 @@ describe("the publish pass", () => {
   it("passes the plain var WIKILEAN_PUBLISH_MAX_REPLACED through to the publish container", async () => {
     const h = harness({ publish: "on", maxReplaced: "30" });
     await cron(h);
-    expect(h.publish.container.starts[0].env.WIKILEAN_PUBLISH_MAX_REPLACED).toBe("30");
+    expect(h.publish.container.starts[0].env).toMatchObject({ WIKILEAN_PUBLISH_MAX_REPLACED: "30" });
   });
 
   it("runs in its own instance and container with its settings, beside an unchanged validation pass", async () => {
