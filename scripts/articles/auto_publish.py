@@ -147,6 +147,11 @@ MAC_BUDGET = 3600
 LEASE_SECONDS = 180
 LEASE_RENEW_SECONDS = 30
 LEASE_SLACK_SECONDS = 10
+# No publisher stamps a lease_until more than LEASE_SECONDS ahead of its own clock. One further
+# ahead than that and this margin, on the reader's clock, was stamped by a wrong clock (a day
+# ahead, say) and is not a live lease: recover, and the container pass, may act on it. The margin
+# allows for a reader's clock this far behind a live publisher's.
+LEASE_AHEAD_MARGIN_SECONDS = 60
 
 EXIT_OK, EXIT_MISMATCH, EXIT_REFUSED, EXIT_FAILED, EXIT_FIRST_PUBLISH, EXIT_MISCONFIGURED = 0, 1, 2, 3, 4, 78
 # The container's: a publish whose lease is current (another may still be writing), and a
@@ -273,11 +278,25 @@ def lease_end(pending: Mapping) -> float | None:
         return None
 
 
-def refuse_leased(pending: Mapping, force: bool) -> None:
-    """Refused while pending.json's lease is current, unless ``force`` (a lease known to be dead)."""
+def far_ahead(end: float | None, now: float) -> bool:
+    """A lease_until too far ahead of ``now`` to be a live lease (LEASE_AHEAD_MARGIN_SECONDS)."""
+    return end is not None and end - now > LEASE_SECONDS + LEASE_AHEAD_MARGIN_SECONDS
+
+
+def refuse_leased(pending: Mapping, force: bool, console: us.Console | None = None) -> None:
+    """Refused while pending.json's lease is current, unless ``force`` (a lease known to be dead).
+    A lease far ahead of this clock (far_ahead) is not current; ``console`` is told so."""
     end = lease_end(pending)
     now = wall()
     if end is None or now >= end or force:
+        return
+    if far_ahead(end, now):
+        if console is not None:
+            holder = pending.get("lease_holder", "its publisher")
+            console.say(f"lease     version {pending.get('version')}'s lease ({holder}) "
+                        f"runs until {iso_at(end)}, {end - now:.0f} s from now by this clock: more than any publisher "
+                        f"takes ({LEASE_SECONDS} s), so the clock that stamped it was wrong. It is not taken as a "
+                        "live lease")
         return
     raise Leased(f"version {pending.get('version')}'s publish may still be running: "
                  f"{pending.get('lease_holder', 'its publisher')} holds its lease until {iso_at(end)} "
@@ -688,7 +707,7 @@ def recover(store: Store, journal: Journal, live: Live, console: us.Console, lea
     Refused (Leased) while its lease is current, unless ``force``; otherwise this takes the lease
     over first, so that its publisher, if it still runs, stops at its next renewal."""
     assert journal.pending is not None
-    refuse_leased(journal.pending, force)
+    refuse_leased(journal.pending, force, console)
     lease.take(store, journal, journal.pending, new=False)
     try:
         how = recover_held(store, journal, live, console, lease)
@@ -1292,7 +1311,7 @@ def status(store: Store, journal: Journal, console: us.Console) -> None:
     if pending is not None:
         n, end, now = pending["version"], lease_end(pending), wall()
         holder = pending.get("lease_holder", "its publisher")
-        if end is not None and now < end:
+        if end is not None and now < end and not far_ahead(end, now):
             word = "being published"
             console.say(f"pending   version {n} is being published: {holder} may be writing, and holds its lease until "
                         f"{iso_at(end)} ({end - now:.0f} s from now). Leave it; if status still shows this line "
@@ -1300,7 +1319,9 @@ def status(store: Store, journal: Journal, console: us.Console) -> None:
         else:
             word = "unfinished"
             console.say(f"pending   version {n} is unfinished, and its lease ({holder}) "
-                        + (f"ended at {iso_at(end)}" if end is not None else "is not recorded")
+                        + (f"runs until {iso_at(end)}, {end - now:.0f} s from now by this clock: more than any publisher "
+                   "takes, so the clock that stamped it was wrong and it is not a live lease" if far_ahead(end, now)
+                   else f"ended at {iso_at(end)}" if end is not None else "is not recorded")
                         + ". To clear it: turn the switch on until status shows no pending line (a pass finishes or "
                         "undoes it), or run `auto_publish.py recover` from the Mac (a dry run until --execute)")
         publishing = {run: f"{word} (version {n})" for run in pending.get("runs", {})}
@@ -1506,7 +1527,7 @@ def operator_recover(store: Store, journal: Journal, execute: bool, abandon: boo
     if pending is None:
         console.say(f"recover   nothing is unfinished ({PENDING_KEY} is absent)")
         return EXIT_OK
-    refuse_leased(pending, force)
+    refuse_leased(pending, force, console)
     live = read_live(store)
     n = pending["version"]
     journal_files = sorted(store.list(version_dir(n)), key=lambda key: (not key.endswith("/version.json"), key))

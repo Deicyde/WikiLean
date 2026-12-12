@@ -274,7 +274,9 @@ one finds it passed. While a lease is current every tool leaves `pending.json` a
 exits 5 (`publish_running`), and `recover`, `publish`, `rollback`, `drop` and `upload_store.py`
 refuse, saying who holds the lease and until when. `status` says the same, and shows the run
 being published as `being published`. A publisher that stops on an error ends its own lease, so
-only a killed one makes the others wait.
+only a killed one makes the others wait. A `lease_until` more than 240 s (the lease and a 60 s
+margin) ahead of the reader's clock was stamped by a wrong clock and is not taken as a live lease:
+`recover`, and the container pass, act on it and say so, and `status` gives the `recover` command.
 
 If `status` still shows a `pending` line and says the lease has ended, a publish was cut short,
 and `rollback` and `drop` refuse until it is cleared. There are two ways out: turn the switch on

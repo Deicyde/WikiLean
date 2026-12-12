@@ -1336,6 +1336,42 @@ class LeaseTests(PassCase):
         self.assertEqual(self.store(), self.published_tree())
         self.assertNotIn(ap.PENDING_KEY, self.s3.objects)
 
+    def test_a_lease_far_ahead_of_the_readers_clock_is_not_a_live_lease(self):
+        """A publisher whose clock is a day ahead is killed mid-publish (CHECK3.md): its lease_until is a
+        day ahead on every other clock. No live publisher stamps one more than LEASE_SECONDS ahead, so
+        status gives the recover command, and the container pass undoes it, saying why."""
+        self.done()
+        self.enroll("ext-t-1")
+        self.now[0] += 86400
+        self.crash_before_current(lease_passes=False)
+        self.now[0] -= 86400
+        code, text = self.tool("status")
+        self.assertIn("so the clock that stamped it was wrong and it is not a live lease", text)
+        self.assertIn("auto_publish.py recover", text)
+        code, text = self.pass_()
+        self.assertEqual(code, 0, text)
+        self.assertIn("the clock that stamped it was wrong. It is not taken as a live lease", text)
+        self.assertIn('"how": "undone"', text)
+        self.assertEqual(self.store(), FIX.base)
+
+    def test_recover_acts_on_a_lease_only_beyond_the_margin(self):
+        self.done()
+        self.enroll("ext-t-1")
+        self.crash_before_current(lease_passes=False)
+        edge = self.now[0] + ap.LEASE_SECONDS + ap.LEASE_AHEAD_MARGIN_SECONDS
+
+        def lease_until(at: float) -> None:
+            pending = json.loads(self.s3.objects[ap.PENDING_KEY])
+            self.s3.put_object(ap.PENDING_KEY, ap.canonical({**pending, "lease_until": ap.iso_at(at)}))
+        lease_until(edge)
+        code, text = self.tool("recover", "--execute")
+        self.assertEqual(code, 2, text)
+        self.assertIn("may still be running", text)
+        lease_until(edge + 1)
+        code, text = self.tool("recover", "--execute")
+        self.assertEqual((code, self.store()), (0, FIX.base), text)
+        self.assertIn("It is not taken as a live lease", text)
+
     def test_recover_force_on_a_live_publish_leaves_what_rollback_to_the_live_version_repairs(self):
         """CHECK3.md's first attack: recover --execute --force while the Mac's publish writes, inside one
         renewal period. The publisher never learns of it and writes on; its check before current.json
