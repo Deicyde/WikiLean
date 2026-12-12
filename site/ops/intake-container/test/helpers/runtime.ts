@@ -70,11 +70,13 @@ export const BUCKET = "wikilean-articles";
 
 // Each named instance its own storage and container, as the runtime gives them: `intake`
 // (the validation pass) and `publish` (the publish pass).
-export function harness(opts: { token?: string | null; publish?: "on" | string | null; r2?: boolean; minutes?: string } = {}) {
+export function harness(opts: { token?: string | null; publish?: "on" | string | null; r2?: boolean; minutes?: string;
+  maxReplaced?: string } = {}) {
   const env = {
     WIKILEAN_BASE_URL: BASE, ...(opts.token === null ? {} : { PIPELINE_TOKEN: opts.token ?? TOKEN }),
     WIKILEAN_ARTICLES_ACCOUNT_ID: ACCOUNT, WIKILEAN_ARTICLES_BUCKET: BUCKET,
     ...(opts.minutes === undefined ? {} : { WIKILEAN_AUTO_PUBLISH_MINUTES: opts.minutes }),
+    ...(opts.maxReplaced === undefined ? {} : { WIKILEAN_PUBLISH_MAX_REPLACED: opts.maxReplaced }),
     ...(opts.publish == null ? {} : { WIKILEAN_AUTO_PUBLISH: opts.publish }),
     ...(opts.r2 === false ? {} : { WIKILEAN_ARTICLES_R2_ACCESS_KEY_ID: R2_KEY_ID, WIKILEAN_ARTICLES_R2_SECRET_ACCESS_KEY: R2_SECRET }),
   } as Env;

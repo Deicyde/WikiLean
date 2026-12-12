@@ -1233,6 +1233,94 @@ class LeaseTests(PassCase):
         self.assertLessEqual(140 + ap.LEASE_SLACK_SECONDS, kill, "the largest budget settings_from takes")
 
 
+class UncoveredBranchTests(PassCase):
+    """CHECK2.md SF4: a branch of the fix pass's code each, with a test that fails without it."""
+
+    def test_the_real_clock_rule_stops_writing_with_less_than_ten_seconds_left(self):
+        now = [0.0]
+        clock = ap.Clock(100, lambda: now[0])
+        now[0] = 100 - ap.WRITE_STOP_SECONDS - 1
+        clock.check_writing()
+        now[0] = 100 - ap.WRITE_STOP_SECONDS + 1
+        with self.assertRaises(ap.Transient):
+            clock.check_writing()
+
+    def test_a_pass_whose_clock_runs_short_while_writing_stops_before_current_json(self):
+        self.done()
+        self.enroll("ext-t-1")
+        now = [0.0]
+
+        class Ticking(ap.Clock):
+            def __init__(self, budget, monotonic=None):
+                super().__init__(budget, lambda: now[0])
+        first = sorted(k for k in FIX.expected.objects if k.startswith(PREFIX + "articles/") and k not in FIX.base)[0]
+        self.s3.on_put[first] = lambda: now.__setitem__(0, 95.0)
+        code, text = self.pass_(clock=Ticking)
+        self.assertEqual(code, 3, text)
+        self.assertIn("short of time", text)
+        self.assertEqual(self.s3.objects[CURRENT], FIX.base[CURRENT])
+
+    def test_the_macs_publish_has_no_limit_whatever_the_default(self):
+        self.done()
+        self.enroll("ext-t-1")
+        env = {k: v for k, v in self.env.items() if k != ap.TOKEN_VAR}
+        with patch.object(ap, "DEFAULT_MAX_REPLACED", 1), patch.object(ap, "prompt_secret", lambda _t: TOKEN):
+            code, text = self.tool("publish", "--execute", env=env)
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.store(), self.published_tree())
+
+    def test_a_publish_replacing_exactly_the_limit_is_published(self):
+        self.done()
+        self.enroll("ext-t-1")
+        code, text = self.pass_(env={**self.env, ap.MAX_REPLACED_VAR: "2"})
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.store(), self.published_tree())
+
+    def test_recover_refuses_a_version_both_unfinished_and_published(self):
+        self.done()
+        self.enroll("ext-t-1")
+        self.crash_before_current()
+        state = self.state()
+        state["versions"].append({**state["versions"][0], "version": 1})
+        self.s3.put_object(ap.STATE_KEY, bs.canonical(state))
+        before = self.journal_keys(1)
+        code, text = self.tool("recover", "--execute")
+        self.assertEqual(code, 2, text)
+        self.assertIn("version 1 is both unfinished and published", text)
+        self.assertEqual(self.journal_keys(1), before)
+        self.assertIn(ap.PENDING_KEY, self.s3.objects)
+
+    def test_abandon_is_refused_for_a_publish_recover_can_undo_or_finish(self):
+        self.done()
+        self.enroll("ext-t-1")
+        self.crash_before_current()
+        before = dict(self.s3.objects)
+        code, text = self.tool("recover", "--abandon", "--execute")
+        self.assertEqual(code, 2, text)
+        self.assertIn("--abandon is only for a publish no tool can finish or undo", text)
+        self.assertEqual(self.s3.objects, before)
+
+    def test_a_run_settled_after_failing_keeps_no_failure_count(self):
+        import collect_statement_sets as collect  # noqa: PLC0415
+        self.site.package("ext-t-1", FIX.envelope, state="open")
+        self.enroll("ext-t-1")
+        with patch.object(ap, "fetch_candidate", side_effect=ap.Transient("HTTP 503")):
+            self.assertEqual(self.pass_()[0], 3)
+        self.assertEqual(self.state()["failures"]["ext-t-1"]["count"], 1)
+        with patch.object(ap, "fetch_candidate", side_effect=collect.Refused("refused (test)")):
+            code, text = self.pass_()
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.state()["runs"]["ext-t-1"]["state"], "refused")
+        self.assertNotIn("ext-t-1", self.state().get("failures", {}))
+
+    def test_plan_names_each_run_not_done(self):
+        self.site.package("ext-t-1", FIX.envelope, state="open")
+        self.enroll("ext-t-1")
+        code, text = self.tool("plan")
+        self.assertEqual(code, 0, text)
+        self.assertIn("not done  ext-t-1", text)
+
+
 class ForgetTests(PassCase):
     def published(self):
         self.done()
