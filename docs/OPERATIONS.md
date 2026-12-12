@@ -82,8 +82,7 @@ a reviewed PR).
 
 **Re-pinning.** One PR changes `VALIDATOR_COMMIT` in both
 `.github/workflows/intake-validator.yml` and `site/ops/intake-container/VALIDATOR_COMMIT`
-(the container's `test/pin.test.ts` fails CI when they differ), moves the ffmain
-checkout while that cron exists, and, if the dependencies move, updates
+(the container's `test/pin.test.ts` fails CI when they differ) and, if the dependencies move, updates
 `.github/intake-validator/requirements.txt` and its byte-for-byte copy
 `site/ops/intake-container/requirements.txt`. The merge redeploys the Worker.
 

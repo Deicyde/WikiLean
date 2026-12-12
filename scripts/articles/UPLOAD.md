@@ -5,6 +5,16 @@ as `ARTICLES` (docs/ARTICLES.md, section 6). Publishing is an operator action: r
 machine, never from CI, a shared host or the nightly. The script uses Python's standard library
 only. For TLS it uses certifi's or truststore's CA store when either is installed.
 
+**One exception: accepted statement sets.** While its switch is on, the intake container adds each
+statement set intake accepts for an enrolled package to the live store by itself
+(`auto_publish.py`, below and `site/ops/intake-container/README.md`). It never runs the builder:
+it adds the set's articles to the store that is live, keeps every version under `auto-publish/`
+in the same bucket, and can be rolled back. Everything else on this page is still yours to run.
+
+> **Before a manual publish, read [Statement sets published automatically](#statement-sets-published-automatically).**
+> A full build that leaves out the sets the container added deletes them from the site when
+> `upload_store.py` publishes it.
+
 ## What you need
 
 - The articles reader's Worker and builder (`wiki/src/articles.ts` and `scripts/articles/build_store.py`
@@ -71,10 +81,13 @@ When the plan is what you expect, run the same command with `--execute`. It then
 
 1. verifies every file against `manifest.json` and runs the builder's `--check` on the store,
    refusing if the check fails;
-2. lists `articles/v1/` in the bucket and prints the plan (a dry run stops here);
+2. lists `articles/v1/` in the bucket, refuses while `auto-publish/pending.json` exists (an
+   automatic publish is unfinished; see below), and prints the plan (a dry run stops here);
 3. uploads every object except `current.json`: universes, records and reader pages first,
    then articles, index shards and `manifest.json`, each checked by its ETag;
-4. uploads `current.json`, which publishes the build;
+4. uploads `current.json`, which publishes the build, `If-Match` the `current.json` step 2
+   listed (`If-None-Match` when there was none): if another writer changed it meanwhile, the
+   run stops with exit 1 and its `current.json` is not written;
 5. deletes the objects under `articles/v1/` that the new manifest no longer lists, and nothing
    outside `articles/v1/`;
 6. lists `articles/v1/` again and checks every object against `manifest.json`: none missing,
@@ -143,17 +156,94 @@ above, then every other object under `articles/v1/` and nothing outside it, then
 again to check that nothing is left. It needs no store and runs no builder. To bring the articles
 back, publish a kept build.
 
+## Statement sets published automatically
+
+The intake container's publish pass (`scripts/articles/auto_publish.py pass`) adds one accepted
+statement set at a time to the live store, with `add_to_store.py`: the set's articles, the index
+shards their titles land in, `current.json` and `manifest.json` (and, the first time, the
+`checked: true` stamp the builder gives every located article of a build that holds a statement
+set). Its order is this script's, `current.json` last, and every write is conditional: a new key
+must not exist and a replaced object must still be the one it read, which R2 checks with the
+write. Before each version it copies every object it replaces to
+`auto-publish/versions/<n>/replaced/`, outside `articles/v1/`, which this script never deletes
+from. A publish that stops half-way is undone or finished by the next pass, or, with the switch
+off, by `auto_publish.py recover` from the Mac. While it is unfinished (`auto-publish/pending.json`
+exists) this script refuses to publish, roll back or unpublish, and says so.
+
+**A manual publish and the automatic sets.** Your full build is built from your inputs. If they
+do not include the sets the container added, publishing it removes those articles from the site:
+this script deletes every object under `articles/v1/` that the new manifest does not list. So,
+before a full build:
+
+1. Turn the switch off (`site/ops/intake-container/README.md`, "The switch"), and note the time.
+   A pass already running goes on for up to 150 s, and its lock lasts 180 s.
+2. Wait until no pass can still be running: `/health`'s `publish_last_run_at` is later than the
+   time you switched off, or 3 minutes have passed.
+3. Check that no publish is unfinished. `status` must print no `pending` line:
+
+   ```bash
+   "$WIKILEAN_PYTHON" scripts/articles/auto_publish.py status --bucket wikilean-articles \
+     --account-id <account-id> --credentials-file <file>
+   ```
+
+   If it prints one, and says its lease has ended, run `auto_publish.py recover` with the same
+   arguments (a dry run), then again with `--execute`. While the lease is current (`status` says
+   who holds it and until when) a publish may still be writing: wait, and read `status` again.
+   This script refuses to start while one is unfinished anyway.
+4. Write out the sealed sets the live store holds, and the tagging universe their packages name:
+
+   ```bash
+   "$WIKILEAN_PYTHON" scripts/articles/auto_publish.py rebuild-inputs --bucket wikilean-articles \
+     --account-id <account-id> --credentials-file <file> --out <dir>
+   ```
+
+   It prints the builder arguments to add (`--statement-set <dir>/sets/<set_id>` for each set and
+   `--tagging-universe <dir>/tagging-universe.json`). Each set is checked against the seal sha256
+   the live `current.json` names.
+5. Build with them (`docs/INTAKE.md`, "By hand": one `--tagging-universe`), check, and publish
+   with this script as above.
+6. Turn the switch back on. The next pass sees a store the journal did not write and takes it as
+   its new base (`auto_publish.py status` says so); sets added later go on top of your build.
+
+The automatic path has its own tools, each a dry run until `--execute`, with this script's
+credential rules: `status`, `plan`, `publish`, `recover`, `rollback --to <version>`, `drop --run
+<run>`, `rebuild-inputs`, `enroll`, `enrollment` and `forget` (`site/ops/intake-container/README.md`,
+"Operator tools"). Do not run this script's `--rollback-to` for an automatic version: `auto_publish.py
+rollback` restores any journaled version, the base included, and keeps the journal in step. It
+needs every object of that version to be live or in the journal. The journal holds what each
+automatic version replaced or wrote, and only `current.json` and `manifest.json` of a base. So
+after a manual publish that deleted objects of an earlier version (an article your build left
+out), a rollback to that version refuses, names the object, and writes nothing. The way back
+past your own publish is then this script's `--rollback-to` with the build you kept.
+
 ## Exit codes
 
 | Code | Meaning | What to do |
 |---|---|---|
 | 0 | Done and checked, or the dry run's plan printed | Nothing |
-| 1 | The bucket did not match after writing began: an upload's ETag, a store file that changed during the upload, the final check, or objects left after `--unpublish` | The message says what the bucket holds and what readers see. Run again with `--execute`, or roll back |
-| 2 | Refused before writing anything: the arguments, the credentials, the store, the builder's check, or a bucket listing the script will not act on | Fix what the message names |
+| 1 | The bucket did not match after writing began: an upload's ETag, a store file that changed during the upload, `current.json` changed by another writer after the listing (this run's was not written), the final check, or objects left after `--unpublish` | The message says what the bucket holds and what readers see. Run again with `--execute`, or roll back |
+| 2 | Refused before writing anything: the arguments, the credentials, the store, the builder's check, a bucket listing the script will not act on, or an unfinished automatic publish (`auto-publish/pending.json`) | Fix what the message names |
 | 3 | A request failed after three attempts, or an internal error | The message says what the bucket holds and what readers see, or that nothing was written. Run again |
 | 130 | Interrupted (Ctrl-C) | The message says what the bucket holds. Run again |
 
-Run one upload at a time.
+Run one upload at a time, and turn the intake container's publish switch off first, as the
+checklist above says. A pass's writes are conditional, and this script refuses to start while a
+pass's publish is unfinished and never writes its `current.json` over another writer's. One
+interleaving is still possible: your upload, started while a pass was running, can write its
+objects between that pass's last check and its `current.json`. Then the pass's `current.json`
+lands over your objects, the pass stops at its read-back and leaves `pending.json`, and your run
+stops at `current.json` (exit 1, its `current.json` not written). Or your run stops (Ctrl-C, a
+network failure) after overwriting one of the objects the pass wrote, before either
+`current.json`: then `recover` can neither undo the pass's publish nor finish it, and this
+script refuses while `pending.json` exists. To get out of either: `auto_publish.py recover
+--abandon` (a dry run, then `--execute`) prints what is left under `articles/v1/` (the pass's
+bytes and yours), deletes the `pending.json`, keeps the pass's journal files (so a rollback still
+finds every copy it replaced) and moves the journal's next version number past it. Then finish
+your upload (run it again with `--execute`) or roll back. Waiting out the running pass (step 2)
+prevents all of this. If a pass refuses because `manifest.json` does not list `current.json`, or
+because the store is not its manifest, and no upload is under way, a publish whose lease was broken
+(`recover --force` on a live one) left objects behind: `auto_publish.py rollback --to <the live
+version> --execute` repairs it.
 
 ## Tests
 
@@ -162,4 +252,5 @@ in-process fake S3 server. The server refuses any request whose SigV4 signature,
 Content-MD5 does not match. The tests cover the order of uploads and deletes, the dry run,
 credentials in output, a failing check, verification failures, retries, deletes confined to
 `articles/v1/`, listings the script must not act on, what each failure reports and a re-run after
-it, `--unpublish`, and rollback, including the printed rollback command.
+it, `--unpublish`, rollback, including the printed rollback command, the refusal while an
+automatic publish is unfinished, and a `current.json` another writer changed after the listing.

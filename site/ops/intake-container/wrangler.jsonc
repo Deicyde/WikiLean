@@ -3,8 +3,13 @@
 // site/ops/intake-container, deploy command `npx wrangler deploy`). Not the site's
 // Worker: wiki/wrangler.jsonc and its promoter are untouched by this one.
 //
-// Secret, set once and never written here (docs/SECRETS.md):
-//   PIPELINE_TOKEN   npx wrangler secret put PIPELINE_TOKEN --name wikilean-intake
+// Secrets, set at a prompt and never written here (docs/SECRETS.md). A var of the same name
+// here would replace the secret on the next deploy, so none of these is ever a var:
+//   PIPELINE_TOKEN                          npx wrangler secret put PIPELINE_TOKEN --name wikilean-intake
+//   WIKILEAN_AUTO_PUBLISH                   the publish switch: "on", or deleted (README.md)
+//   WIKILEAN_ARTICLES_R2_ACCESS_KEY_ID      the publish pass's R2 token, Object Read & Write on
+//   WIKILEAN_ARTICLES_R2_SECRET_ACCESS_KEY  wikilean-articles only
+// Two container instances: the validation pass's and the publish pass's, which may overlap.
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "wikilean-intake",
@@ -17,7 +22,7 @@
       "class_name": "IntakeValidator",
       "image": "./Dockerfile",
       "instance_type": "basic",
-      "max_instances": 1
+      "max_instances": 2
     }
   ],
   "durable_objects": {
@@ -25,5 +30,11 @@
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["IntakeValidator"] }],
   "observability": { "enabled": true },
-  "vars": { "WIKILEAN_BASE_URL": "https://wikilean.jackmccarthy.org" }
+  "vars": {
+    "WIKILEAN_BASE_URL": "https://wikilean.jackmccarthy.org",
+    "WIKILEAN_ARTICLES_ACCOUNT_ID": "02e868c47ebe2b175a0609df94e857e6",
+    "WIKILEAN_ARTICLES_BUCKET": "wikilean-articles",
+    "WIKILEAN_AUTO_PUBLISH_MINUTES": "5",
+    "WIKILEAN_PUBLISH_MAX_REPLACED": "12"
+  }
 }

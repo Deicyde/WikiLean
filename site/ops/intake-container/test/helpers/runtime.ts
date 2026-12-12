@@ -62,20 +62,48 @@ export function fakeState(container: FakeContainer) {
 
 export const TOKEN = "unit-test-pipeline-token-0123456789";
 export const BASE = "https://wikilean.example.invalid";
+// The publish pass's synthetic R2 token: it opens nothing.
+export const R2_KEY_ID = "unit-test-r2-key-id-0123456789";
+export const R2_SECRET = "unit-test-r2-secret-abcdefghijklmnopqrstuvwxyz";
+export const ACCOUNT = "0123456789abcdef0123456789abcdef";
+export const BUCKET = "wikilean-articles";
 
-export function harness(opts: { token?: string | null } = {}) {
-  const container = new FakeContainer();
-  const state = fakeState(container);
-  const env = { WIKILEAN_BASE_URL: BASE, ...(opts.token === null ? {} : { PIPELINE_TOKEN: opts.token ?? TOKEN }) } as Env;
+// Each named instance its own storage and container, as the runtime gives them: `intake`
+// (the validation pass) and `publish` (the publish pass).
+export function harness(opts: { token?: string | null; publish?: "on" | string | null; r2?: boolean; minutes?: string;
+  maxReplaced?: string } = {}) {
+  const env = {
+    WIKILEAN_BASE_URL: BASE, ...(opts.token === null ? {} : { PIPELINE_TOKEN: opts.token ?? TOKEN }),
+    WIKILEAN_ARTICLES_ACCOUNT_ID: ACCOUNT, WIKILEAN_ARTICLES_BUCKET: BUCKET,
+    ...(opts.minutes === undefined ? {} : { WIKILEAN_AUTO_PUBLISH_MINUTES: opts.minutes }),
+    ...(opts.maxReplaced === undefined ? {} : { WIKILEAN_PUBLISH_MAX_REPLACED: opts.maxReplaced }),
+    ...(opts.publish == null ? {} : { WIKILEAN_AUTO_PUBLISH: opts.publish }),
+    ...(opts.r2 === false ? {} : { WIKILEAN_ARTICLES_R2_ACCESS_KEY_ID: R2_KEY_ID, WIKILEAN_ARTICLES_R2_SECRET_ACCESS_KEY: R2_SECRET }),
+  } as Env;
   const names: string[] = [];
-  let instance: IntakeValidator | undefined;
+  const instances = new Map<string, { container: FakeContainer; state: ReturnType<typeof fakeState>; instance?: IntakeValidator }>();
+  const slot = (name: string) => {
+    let entry = instances.get(name);
+    if (!entry) {
+      const container = new FakeContainer();
+      entry = { container, state: fakeState(container) };
+      instances.set(name, entry);
+    }
+    return entry;
+  };
   env.VALIDATOR = {
     idFromName: (name: string) => { names.push(name); return { name }; },
-    get: () => {
-      instance ??= new IntakeValidator(state as never, env);
-      return instance;
+    get: (id: { name: string }) => {
+      const entry = slot(id.name);
+      entry.instance ??= new IntakeValidator(entry.state as never, env);
+      return entry.instance;
     },
   } as unknown as Env["VALIDATOR"];
+  const intake = slot("intake"), publish = slot("publish");
   const object = () => env.VALIDATOR.get(env.VALIDATOR.idFromName("intake")) as unknown as IntakeValidator;
-  return { env, container, state, names, object };
+  const publishObject = () => env.VALIDATOR.get(env.VALIDATOR.idFromName("publish")) as unknown as IntakeValidator;
+  return {
+    env, container: intake.container, state: intake.state, names, object,
+    publish: { container: publish.container, state: publish.state, object: publishObject },
+  };
 }

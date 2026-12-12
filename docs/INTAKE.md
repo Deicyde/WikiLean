@@ -63,9 +63,11 @@ transport. No submission command calls a model or spends a model budget.
 | `rejected` | The receipt names the failed format, seal, identity, licence or quote-cap check. Fix the set; do not retry unchanged bytes. |
 | `failed` | Validation stopped unexpectedly. This is an operational failure, not a mathematical rejection. |
 
-Every receipt says `published: false`. Community tags, the article store and Brain
-releases remain separate publication paths. Accepted sets are retained intact for
-review and promotion; human rows and tombstones are never changed by intake.
+Every receipt says `published: false`: intake itself publishes nothing. Community tags,
+the article store and Brain releases remain separate publication paths, and the article
+store's path for an accepted statement set may be automatic (below, "Statement sets into
+the store"). Accepted sets are retained intact for review and promotion; human rows and
+tombstones are never changed by intake.
 
 ## Transport contract
 
@@ -176,13 +178,52 @@ lets a claim be released `done`, or closes the package (docs/AGENT-CONTRIBUTIONS
 
 ### Statement sets into the store
 
-Accepted statement sets reach the reader as `not_checked` passages only through the
-store build, which the operator runs; nothing here publishes them. First collect them,
-as the pipeline bearer, reading only:
+Accepted statement sets reach the reader as `not_checked` passages by one of two paths.
+
+**Automatically** (the maintainer's decision of 2026-12-11: go live, and moderate if
+quality becomes an issue). While its switch is on, the intake container's publish pass
+(`scripts/articles/auto_publish.py`, `site/ops/intake-container/README.md`) looks every
+five minutes at the packages the operator **enrolled** (a wave's publish kit enrolls its
+runs; `auto-publish/runs/<wave>.json` in the articles bucket) and publishes at most one
+set a pass. It takes the set exactly as the manual collection below does
+(`collect_statement_sets.collect_one`: the set accepted for that package, on a claim
+released `done`, its bytes held to the receipt's sha256, `verify_statements.verify`
+accepting it again against the package), checks that the package names the live store's
+universe, and adds the set's articles to the live store (`add_to_store.py`): no store
+build, no site release, no D1 migration. An article already in the store is never
+replaced: such a set is recorded as a **conflict** for the maintainer. (The one change to
+existing articles: the first add to a store with no statement set rewrites every existing
+article and shard with the builder's `checked: true` stamp, and `check_add` proves nothing
+else changes. That first publish replaces too many objects for the container, so the
+operator runs it from the Mac, `auto_publish.py publish`.) A set refused again is recorded as
+**refused**. A run whose fetch fails is counted and the pass goes on to the next run. Every version is journaled with the set's sealed files
+and its `skim.md`, and can be rolled back; a set can be dropped later and its package
+re-opened. `auto_publish.py status` lists what is published, pending, refused and in
+conflict; `plan` shows what a pass would publish and writes nothing. Nobody skims a set
+before it goes live on this path. Skim the journal's `skim.md` after, and drop a set
+that should not be there:
 
 ```sh
-PIPELINE_TOKEN=... python3 scripts/articles/collect_statement_sets.py \
-    --base-url https://wikilean.jackmccarthy.org --wave <wave dir>/wave.json --out <dir>
+cd wiki && npx wrangler r2 object get wikilean-articles/auto-publish/versions/<n>/skim.md \
+    --file /tmp/skim-<n>.md --remote
+```
+
+(`<n>` is the version `auto_publish.py status` lists beside the run.)
+
+**By hand**, the operator's store build, as before. Turn the publish switch off first
+(`scripts/articles/UPLOAD.md`, "Statement sets published automatically", has the whole
+checklist). Take the sets the container already published **only** from `auto_publish.py
+rebuild-inputs`, or the full build's publish deletes them. Collect **only** the runs that
+`auto_publish.py status` shows as neither `published` nor `dropped`: `--wave` collects every
+done run, the auto-published ones included, so the same `set_id` would be given twice and the
+builder refuses, and it would also bring back a dropped set. So name those runs with `--run`.
+Collect them as the pipeline bearer, reading only, with the token read at a prompt:
+
+```sh
+read -rs PIPELINE_TOKEN; export PIPELINE_TOKEN
+"$WIKILEAN_PYTHON" scripts/articles/collect_statement_sets.py \
+    --base-url https://wikilean.jackmccarthy.org --run <run> [--run <run> ...] --out <dir>
+unset PIPELINE_TOKEN
 ```
 
 For each `done` extraction package it takes **only a set intake accepted for that
@@ -204,13 +245,18 @@ not the article's, and sets far thinner than their articles (intake cannot check
 so a lazy set passes it). Leave a set out by dropping its arguments, and re-open its
 package (`POST /api/packages/<run>/state {"state": "open"}`) to have it cut again.
 
-Then build, with the tagging universe byte-identical to the record sets' universe.json:
+Then build, with the tagging universe byte-identical to the record sets' universe.json, and
+with exactly one `--tagging-universe`: `rebuild-inputs` prints one too, so pass it once
+(they are the same bytes; drop the other):
 
 ```sh
-python3 scripts/articles/build_store.py --record-set <batch 1 sets> --record-set <batch 2 sets> \
-    <collected.json's build_store_args> --tagging-universe <u1 universe.json> \
-    --campaign <id> --out <store>
+"$WIKILEAN_PYTHON" scripts/articles/build_store.py --record-set <batch 1 sets> --record-set <batch 2 sets> \
+    <collected.json's build_store_args> <rebuild-inputs' --statement-set arguments> \
+    --tagging-universe <u1 universe.json> --campaign <id> --out <store>
 ```
+
+(`$WIKILEAN_PYTHON` is the operator's CPython 3.12.13 or a later 3.12, as in
+`site/ops/intake-container/README.md`, "Operator tools".)
 
 and upload the store with `upload_store.py` as before.
 

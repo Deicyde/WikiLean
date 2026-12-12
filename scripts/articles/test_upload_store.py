@@ -153,7 +153,8 @@ def error_xml(code: str, message: str, extra: str = "") -> bytes:
 
 
 class FakeS3:
-    """One bucket's S3 path-style API (ListObjectsV2, PUT, GET, DELETE) in memory, on 127.0.0.1."""
+    """One bucket's S3 path-style API (ListObjectsV2, PUT with If-Match and If-None-Match, GET,
+    DELETE) in memory, on 127.0.0.1."""
 
     def __init__(self, bucket: str = BUCKET, page_size: int = 1000) -> None:
         self.bucket, self.page_size = bucket, page_size
@@ -174,6 +175,8 @@ class FakeS3:
         self.after_put: dict[str, dict[str, bytes]] = {}  # once key is PUT, these objects appear (another writer)
         self.on_put: dict[str, object] = {}  # once key is PUT, call this (it changes something elsewhere)
         self.on_delete: dict[str, object] = {}  # once key is deleted, call this
+        self.lose_answer: set[str] = set()  # PUT keeps the object, then answers 500 once (a lost answer)
+        self.no_listing_etag: set[str] = set()  # a listing gives this key with no ETag
         # How a listing answers encoding-type=url: "echo" encodes the keys and says so (EncodingType url), as
         # S3 does; "silent" encodes them without saying so; "ignore" sends them as they are.
         self.encoding_reply = "echo"
@@ -275,6 +278,13 @@ class FakeS3:
             with self.lock:
                 self.refusals.append(f"PUT {key}: BadDigest")
             return self.reply(request, 400, error_xml("BadDigest", "The Content-MD5 you specified did not match."))
+        # If-Match and If-None-Match, evaluated with the write as R2 evaluates them.
+        none_match, match = request.headers.get("If-None-Match"), request.headers.get("If-Match")
+        with self.lock:
+            exists, current = key in self.objects, self.etags.get(key)
+        if (none_match == "*" and exists) or (match is not None and (not exists or match.strip('"') != current)):
+            return self.reply(request, 412, error_xml("PreconditionFailed", "At least one of the pre-conditions you "
+                                                      "specified did not hold."))
         etag = hashlib.md5(body).hexdigest()
         with self.lock:
             if not key.startswith(PREFIX):
@@ -285,8 +295,12 @@ class FakeS3:
             for other, data in self.after_put.pop(key, {}).items():
                 self.objects[other], self.etags[other] = data, hashlib.md5(data).hexdigest()
             callback = self.on_put.pop(key, None)
+            lost = key in self.lose_answer and key in self.objects
+            self.lose_answer.discard(key)
         if callback is not None:
             callback()
+        if lost:
+            return self.reply(request, 500, error_xml("InternalError", "the answer was lost"))
         answered = "0" * 32 if key in self.wrong_etag else etag
         return self.reply(request, 200, b"", {"ETag": f'"{answered}"'})
 
@@ -316,7 +330,8 @@ class FakeS3:
             parts.append(f"<NextContinuationToken>{next_token}</NextContinuationToken>")
         for key, size, etag in entries:
             parts.append(f"<Contents><Key>{encode(key)}</Key><LastModified>2026-11-01T00:00:00.000Z</LastModified>"
-                         f"<ETag>&quot;{etag}&quot;</ETag><Size>{size}</Size><StorageClass>STANDARD</StorageClass>"
+                         + ("" if key in self.no_listing_etag else f"<ETag>&quot;{etag}&quot;</ETag>")
+                         + f"<Size>{size}</Size><StorageClass>STANDARD</StorageClass>"
                          "</Contents>")
         body = ('<?xml version="1.0" encoding="UTF-8"?><ListBucketResult '
                 'xmlns="http://s3.amazonaws.com/doc/2006-03-01/">' + "".join(parts) + "</ListBucketResult>")
@@ -1163,6 +1178,71 @@ class ListingTrustTests(UploadTestCase):
                 self.assertIn("(the answer has no EncodingType, so keys are read as listed;", out)
                 self.assertIn(("DELETE", PREFIX + stale), self.writes())
                 self.assertEqual(self.s3.under_prefix(), store_tree(store))
+
+
+class AutoPublishTests(UploadTestCase):
+    """Beside auto_publish.py: no write while its publish is unfinished, and current.json written
+    only over the one this run listed."""
+
+    PENDING = "auto-publish/pending.json"
+
+    def test_publish_rollback_and_unpublish_refuse_while_an_automatic_publish_is_unfinished(self) -> None:
+        store_a, store_b = self.store("a", BUILD_A), self.store("b", BUILD_B)
+        self.seed(store_a)
+        self.s3.put_object(self.PENDING, b'{"schema":"wikilean.auto-publish.pending/1"}\n')
+        before = dict(self.s3.objects)
+        for name, run in (("publish", lambda: self.run_upload(store_b, "--execute")),
+                          ("rollback", lambda: self.run_upload(store_a, "--execute", rollback=True)),
+                          ("unpublish", lambda: self.run_unpublish("--execute")),
+                          ("dry run", lambda: self.run_upload(store_b))):
+            with self.subTest(name):
+                self.s3.log.clear()
+                code, out, err = run()
+                self.assertEqual(code, 2, out + err)
+                self.assertIn("auto-publish/pending.json exists", err)
+                self.assertIn("auto_publish.py recover", err)
+                self.assertEqual(self.writes(), [])
+                self.assertEqual(self.s3.objects, before)
+        del self.s3.objects[self.PENDING]
+        self.publish(store_b)
+
+    def test_current_json_changed_after_the_listing_is_never_overwritten(self) -> None:
+        self.seed(self.store("a", BUILD_A))
+        theirs = self.s3.objects[CURRENT].replace(b'"a"', b'"theirs"')
+        self.s3.on_put[MANIFEST] = lambda: self.s3.put_object(CURRENT, theirs)
+        code, _out, err = self.run_upload(self.store("b", BUILD_B), "--execute")
+        self.assertEqual(code, 1, err)
+        self.assertIn("current.json changed after this run listed it", err)
+        self.assertIn("was NOT written", err)
+        self.assertEqual(self.s3.objects[CURRENT], theirs)
+        self.assertNotIn("DELETE", [method for method, _ in self.writes()])
+
+    def test_a_listing_with_no_etag_for_current_json_is_refused_before_any_write(self) -> None:
+        self.seed(self.store("a", BUILD_A))
+        before = dict(self.s3.objects)
+        self.s3.no_listing_etag.add(CURRENT)
+        code, _out, err = self.run_upload(self.store("b", BUILD_B), "--execute")
+        self.assertEqual(code, 2, err)
+        self.assertIn("gives no ETag for articles/v1/current.json", err)
+        self.assertEqual(self.s3.objects, before)
+
+    def test_a_retry_after_a_lost_answer_on_current_json_is_written_not_refused(self) -> None:
+        """The conditional current.json lands, its answer is lost, and the retry gets 412: read back,
+        these very bytes are there, so the run goes on as written."""
+        self.seed(self.store("a", BUILD_A))
+        store_b = self.store("b", BUILD_B)
+        self.s3.lose_answer.add(CURRENT)
+        code, out, err = self.run_upload(store_b, "--execute")
+        self.assertEqual(code, 0, out + err)
+        self.assertNotIn("NOT written", err)
+        self.assertIn(b'"b"', self.s3.objects[CURRENT])
+
+    def test_a_first_publish_never_lands_over_a_current_json_written_meanwhile(self) -> None:
+        theirs = b'{"theirs":true}\n'
+        self.s3.on_put[MANIFEST] = lambda: self.s3.put_object(CURRENT, theirs)
+        code, _out, err = self.run_upload(self.store("b", BUILD_B), "--execute")
+        self.assertEqual(code, 1, err)
+        self.assertEqual(self.s3.objects[CURRENT], theirs)
 
 
 class UnpublishTests(UploadTestCase):

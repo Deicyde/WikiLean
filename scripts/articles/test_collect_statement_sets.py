@@ -116,7 +116,7 @@ class CollectTests(fixtures.ClaimedCase):
         self.assertIn("Each sprocket has finitely many parts.", skim)
         self.assertIn("Article 11", skim)
         self.assertEqual(summary["build_store_args"],
-                         ["--statement-set", record["set_dir"], "--producer", "ext-t-1.20261210T000000Z=u-1"])
+                         ["--statement-set", record["set_dir"]])
         self.assertEqual(json.loads((self.out / "collected.json").read_text())["collected"][0]["set_id"],
                          record["set_id"])
 

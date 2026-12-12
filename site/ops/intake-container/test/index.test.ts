@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as entry from "../src/index.js";
 import worker, { type IntakeValidator } from "../src/index.js";
 import { INSTANCE, PASS_KILL_SECONDS } from "../src/pass.js";
-import { BASE, TOKEN, harness } from "./helpers/runtime.js";
+import { ACCOUNT, BASE, BUCKET, R2_KEY_ID, R2_SECRET, TOKEN, harness } from "./helpers/runtime.js";
 
 const ctx = () => {
   const pending: Promise<unknown>[] = [];
@@ -43,8 +43,8 @@ beforeEach(() => {
   }
 });
 afterEach(() => {
-  // Whatever a test did, nothing it logged carries the token.
-  expect(lines.join("\n")).not.toContain(TOKEN);
+  // Whatever a test did, nothing it logged carries the token or the R2 token.
+  for (const secret of [TOKEN, R2_KEY_ID, R2_SECRET]) expect(lines.join("\n")).not.toContain(secret);
   vi.restoreAllMocks();
 });
 
@@ -157,5 +157,103 @@ describe("the Worker's routes", () => {
       expect(await res.text()).not.toContain(TOKEN);
     }
     expect(h.container.starts).toHaveLength(0);
+  });
+});
+
+async function publishExit(h: ReturnType<typeof harness>, code: number) {
+  h.publish.container.exit(code);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  await (h.publish.object() as IntakeValidator).alarm();
+}
+
+describe("the publish pass", () => {
+  it("is not woken while the switch is off: one instance, one pass, /health as it was", async () => {
+    for (const publish of [null, "off", "On", ""]) {
+      const h = harness({ publish });
+      await cron(h);
+      expect(h.names).toEqual([INSTANCE]);
+      expect(h.publish.container.starts).toHaveLength(0);
+      expect(h.container.starts).toEqual([{ enableInternet: true, env: { PIPELINE_TOKEN: TOKEN, WIKILEAN_BASE_URL: BASE } }]);
+      expect(Object.keys((await health(h)).body).sort()).toEqual(["last_ok_at", "last_outcome", "last_run_at"]);
+    }
+  });
+
+  it("passes the plain var WIKILEAN_PUBLISH_MAX_REPLACED through to the publish container", async () => {
+    const h = harness({ publish: "on", maxReplaced: "30" });
+    await cron(h);
+    expect(h.publish.container.starts[0].env).toMatchObject({ WIKILEAN_PUBLISH_MAX_REPLACED: "30" });
+  });
+
+  it("runs in its own instance and container with its settings, beside an unchanged validation pass", async () => {
+    const h = harness({ publish: "on" });
+    await cron(h);
+    expect(h.container.starts).toEqual([{ enableInternet: true, env: { PIPELINE_TOKEN: TOKEN, WIKILEAN_BASE_URL: BASE } }]);
+    expect(h.publish.container.starts).toHaveLength(1);
+    expect(h.publish.container.starts[0].env).toEqual({
+      WIKILEAN_PASS: "publish", WIKILEAN_AUTO_PUBLISH: "on", PIPELINE_TOKEN: TOKEN, WIKILEAN_BASE_URL: BASE,
+      WIKILEAN_ARTICLES_R2_ACCESS_KEY_ID: R2_KEY_ID, WIKILEAN_ARTICLES_R2_SECRET_ACCESS_KEY: R2_SECRET,
+      WIKILEAN_ARTICLES_ACCOUNT_ID: ACCOUNT, WIKILEAN_ARTICLES_BUCKET: BUCKET, WIKILEAN_PUBLISH_SECONDS: "100",
+      WIKILEAN_PUBLISH_MAX_REPLACED: "12",
+    });
+    expect(lines).toContain("intake: tick: started");
+    expect(lines).toContain("intake: publish tick: started");
+    // the validation pass ends and starts again every minute; the publish pass waits its interval
+    await exit(h, 0);
+    await publishExit(h, 0);
+    await cron(h);
+    expect(h.container.starts).toHaveLength(2);
+    expect(h.publish.container.starts).toHaveLength(1);
+    expect(lines).toContain("intake: publish tick: not_due");
+  });
+
+  it("records its own outcome: exit 78 (an image without the publisher) is misconfigured", async () => {
+    const h = harness({ publish: "on" });
+    await cron(h);
+    await publishExit(h, 78);
+    await exit(h, 0);
+    const { text, body } = await health(h);
+    expect(body).toMatchObject({ last_outcome: "ok", publish_switch: "on", publish_last_outcome: "misconfigured",
+      publish_last_ok_at: null });
+    expect(Object.keys(body).sort()).toEqual(["last_ok_at", "last_outcome", "last_run_at", "publish_last_ok_at",
+      "publish_last_outcome", "publish_last_run_at", "publish_switch"]);
+    for (const secret of [TOKEN, R2_KEY_ID, R2_SECRET, ACCOUNT]) expect(text).not.toContain(secret);
+  });
+
+  it("records exit 4 as first_publish_from_mac: the first, stamping publish runs from the Mac", async () => {
+    const h = harness({ publish: "on" });
+    await cron(h);
+    await publishExit(h, 4);
+    await exit(h, 0);
+    const { body } = await health(h);
+    expect(body).toMatchObject({ last_outcome: "ok", publish_last_outcome: "first_publish_from_mac", publish_last_ok_at: null });
+    expect(lines).toContain("intake: publish: pass finished: first_publish_from_mac");
+  });
+
+  it("starts nothing without the R2 token, and the validation pass runs regardless", async () => {
+    const h = harness({ publish: "on", r2: false });
+    await cron(h);
+    expect(h.publish.container.starts).toHaveLength(0);
+    expect(h.container.starts).toHaveLength(1);
+    expect((await health(h)).body.publish_last_outcome).toBe("misconfigured");
+  });
+
+  it("keeps its last record in /health after the switch goes off, and says off", async () => {
+    const on = harness({ publish: "on" });
+    await cron(on);
+    await publishExit(on, 0);
+    on.env.WIKILEAN_AUTO_PUBLISH = undefined;
+    await cron(on);
+    expect(on.publish.container.starts).toHaveLength(1);
+    expect((await health(on)).body).toMatchObject({ publish_switch: "off", publish_last_outcome: "ok" });
+  });
+
+  it("a timeout of the publish pass is the publish pass's", async () => {
+    const h = harness({ publish: "on" });
+    await cron(h);
+    await (h.publish.object() as IntakeValidator).onActivityExpired();
+    await (h.publish.object() as IntakeValidator).alarm();
+    const body = (await health(h)).body;
+    expect(body.publish_last_outcome).toBe("timeout");
+    expect(body.last_outcome).toBeNull();
   });
 });

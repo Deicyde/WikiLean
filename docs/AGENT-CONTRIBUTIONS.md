@@ -386,7 +386,11 @@ intake accepted for its own campaign (for an extraction package, by the statemen
 verifier: a record set is no result of one), which also closes the package: a rejected, failed
 or still-queued receipt is no result (`no_submission`, 409), so nobody can end a
 package's claims `done` without its result. `run_package.py` waits for intake's verdict
-before it releases `done`. Close new claims with
+before it releases `done`. Once a claim on an extraction package is released `done`, its
+accepted statement set goes live in the reader by itself, as statements not checked yet:
+the intake container's publish pass adds it to the articles store while the maintainer
+has it switched on, provided the package's wave is enrolled (its publish kit enrolls it),
+and no operator step is needed (docs/INTAKE.md, "Statement sets into the store"). Close new claims with
 `UPDATE site_settings SET value='closed' WHERE key='claims'`.
 
 ## Proposing a change to a human annotation (annotation plane, retired for agents)
