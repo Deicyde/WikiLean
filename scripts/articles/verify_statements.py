@@ -321,10 +321,25 @@ ENTRY_POINTS = ("intake_worker.py", "verify_submission.py", "verify_statements.p
 
 
 def _imported(path: Path) -> set[str]:
+    """The top-level modules ``path`` needs. One it only tries (in a ``try`` whose ``except
+    ImportError`` goes on without it, as upload_store.py's certifi and truststore) is not
+    needed, unless it is also imported outside such a ``try``."""
     import ast  # noqa: PLC0415
 
+    def goes_on(handler: ast.ExceptHandler) -> bool:
+        caught = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
+        return (any(isinstance(kind, ast.Name) and kind.id in ("ImportError", "ModuleNotFoundError")
+                    for kind in caught)
+                and not any(isinstance(node, ast.Raise) for node in handler.body))
+
+    tree = ast.parse(path.read_text(encoding="utf-8"), str(path))
+    tried = {id(node) for attempt in ast.walk(tree)
+             if isinstance(attempt, ast.Try) and any(map(goes_on, attempt.handlers))
+             for statement in attempt.body for node in ast.walk(statement)}
     names: set[str] = set()
-    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), str(path))):
+    for node in ast.walk(tree):
+        if id(node) in tried:
+            continue
         if isinstance(node, ast.Import):
             names.update(alias.name.split(".")[0] for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
@@ -342,6 +357,8 @@ def check_imports() -> list[str]:
     build runs this (``--check-imports``) and refuses to finish if anything is missing.
     The modules are found by reading the entry points' source and following each module of
     the intake's own code it names, so a new lazy import is covered without a list to keep.
+    A package the code goes on without is not looked for (:func:`_imported`): the image holds
+    only its own requirements.
     """
     import importlib  # noqa: PLC0415
 
