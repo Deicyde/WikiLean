@@ -19,7 +19,6 @@ Run: python3 scripts/pipeline/contribute/test_extract.py
 """
 from __future__ import annotations
 
-import ast
 import dataclasses
 import io
 import json
@@ -28,6 +27,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -732,85 +732,36 @@ class IntakeTests(ClaimedCase):
     def test_every_module_the_validator_reaches_imports(self):
         self.assertEqual(verify_statements.check_imports(), [])
 
-    def test_the_import_check_passes_with_only_the_intake_images_packages(self):
-        """The image installs site/ops/intake-container/requirements.txt and nothing else, while
-        CI and an operator's machine have more (certifi, truststore). So every other installed
-        package is hidden here: a module that needs one fails this test, not the image build."""
-        code = """if True:
-            import importlib.metadata as metadata, pathlib, re, sys
-            def norm(name):
+    def test_the_imports_need_only_the_packages_the_intake_image_installs(self):
+        """The image installs its requirements.txt and nothing else; CI and an operator's machine
+        have more. With every other installed package hidden, each module must still import, and
+        the publisher's TLS must go on without the optional ones."""
+        code = textwrap.dedent("""
+            import importlib.metadata, pathlib, re, sys
+
+            def canonical(name):
                 return re.sub(r"[-_.]+", "-", name).lower()
-            text = pathlib.Path("site/ops/intake-container/requirements.txt").read_text()
-            image = {norm(name) for name in re.findall(r"(?m)^([A-Za-z0-9._-]+)==", text)}
-            sys.path.insert(0, "scripts/articles")
-            import verify_statements as checked
-            hidden = {name for name, dists in metadata.packages_distributions().items()
-                      if not image & {norm(dist) for dist in dists}
-                      and not any((d / f"{name}.py").is_file() for d in checked.CODE_DIRS)}
-            class Hide:
+
+            class Hidden:
                 def find_spec(self, name, path=None, target=None):
-                    if name.split(".")[0] in hidden:
+                    if name.partition(".")[0] in hidden:
                         raise ModuleNotFoundError(f"No module named {name!r}", name=name)
-            assert "jsonschema" in metadata.packages_distributions() and "jsonschema" not in hidden
-            sys.meta_path.insert(0, Hide())
-            for name in [name for name in sys.modules if name.split(".")[0] in hidden]:
-                del sys.modules[name]
-            problems = checked.check_imports()
-            print(*problems, sep="\\n")
-            sys.exit(1 if problems else 0)
-        """
+
+            pins = pathlib.Path("site/ops/intake-container/requirements.txt").read_text(encoding="utf-8")
+            image = {canonical(name) for name in re.findall(r"(?m)^([\\w.-]+)==", pins)}
+            hidden = {module for module, owners in importlib.metadata.packages_distributions().items()
+                      if image.isdisjoint(map(canonical, owners))}
+            assert "jsonschema" in image
+            for module in hidden & set(sys.modules):  # setuptools' start-up hook, say
+                del sys.modules[module]
+            sys.meta_path.insert(0, Hidden())
+            sys.path.insert(0, "scripts/articles")
+            import upload_store, verify_statements
+            print(verify_statements.check_imports(), upload_store.tls_context()[1])
+        """)
         ran = subprocess.run([sys.executable, "-B", "-E", "-s", "-c", code],
                              cwd=verify_statements.CHECKOUT, capture_output=True, text=True, check=False)
-        self.assertEqual((ran.returncode, ran.stdout.strip()), (0, ""), ran.stdout + ran.stderr)
-
-    def test_only_an_import_the_code_goes_on_without_is_not_needed(self):
-        source = self.tmp / "imports.py"
-        source.write_text(
-            "import needed_at_the_top\n"
-            "def f():\n"
-            "    import needed_lazily\n"
-            "    try:\n"
-            "        import tried, tried_but_needed_below\n"
-            "    except ImportError:\n"
-            "        try:\n"
-            "            from tried_next import thing\n"
-            "        except (ValueError, ModuleNotFoundError):\n"
-            "            import needed_as_the_last_resort\n"
-            "    import tried_but_needed_below\n"
-            "    try:\n"
-            "        import needed_for_a_verdict\n"
-            "    except Exception:\n"
-            "        return None\n"
-            "    try:\n"
-            "        import needed_or_it_raises\n"
-            "    except ImportError as exc:\n"
-            "        raise SystemExit(3) from exc\n", encoding="utf-8")
-        self.assertEqual(verify_statements._imported(source), {
-            "needed_at_the_top", "needed_lazily", "needed_as_the_last_resort",
-            "tried_but_needed_below", "needed_for_a_verdict", "needed_or_it_raises"})
-
-    def test_no_module_of_the_intakes_own_is_one_the_code_goes_on_without(self):
-        """Else an image missing its file would pass the import check. Over the modules it reaches."""
-        own = {path.stem: path for d in reversed(verify_statements.CODE_DIRS) for path in d.glob("*.py")}
-        todo = [verify_statements.HERE / name for name in verify_statements.ENTRY_POINTS]
-        reached: set[Path] = set()
-        tried: dict[str, set[str]] = {}
-        while todo:
-            path = todo.pop()
-            if path in reached:
-                continue
-            reached.add(path)
-            named: set[str] = set()
-            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-                if isinstance(node, ast.Import):
-                    named.update(alias.name.split(".")[0] for alias in node.names)
-                elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-                    named.add(node.module.split(".")[0])
-            if without := named - verify_statements._imported(path):
-                tried[path.name] = without
-            todo.extend(own[name] for name in named if name in own)
-        self.assertGreater(len(reached), 25)
-        self.assertEqual(tried, {"upload_store.py": {"certifi", "truststore"}})
+        self.assertEqual(ran.stdout, "[] Python's platform default\n", ran.stderr)
 
     def test_an_image_missing_a_module_the_check_imports_lazily_fails_its_build(self):
         """The intake image runs --check-imports at build time: a pin whose files lack a

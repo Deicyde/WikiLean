@@ -318,28 +318,16 @@ CODE_DIRS = (HERE, PIPELINE, PIPELINE / "gate", PIPELINE / "contribute", CHECKOU
 #: The files the validator starts from, and the publisher the same image runs (auto_publish.py):
 #: every module they import, at the top or inside a function, is loaded by :func:`check_imports`.
 ENTRY_POINTS = ("intake_worker.py", "verify_submission.py", "verify_statements.py", "auto_publish.py")
+#: The packages that code tries and goes on without (upload_store.tls_context), which the image
+#: does not install. Every other module it names must import there.
+OPTIONAL_PACKAGES = frozenset({"certifi", "truststore"})
 
 
 def _imported(path: Path) -> set[str]:
-    """The top-level modules ``path`` needs. One it only tries (in a ``try`` whose ``except
-    ImportError`` goes on without it, as upload_store.py's certifi and truststore) is not
-    needed, unless it is also imported outside such a ``try``."""
     import ast  # noqa: PLC0415
 
-    def goes_on(handler: ast.ExceptHandler) -> bool:
-        caught = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
-        return (any(isinstance(kind, ast.Name) and kind.id in ("ImportError", "ModuleNotFoundError")
-                    for kind in caught)
-                and not any(isinstance(node, ast.Raise) for node in handler.body))
-
-    tree = ast.parse(path.read_text(encoding="utf-8"), str(path))
-    tried = {id(node) for attempt in ast.walk(tree)
-             if isinstance(attempt, ast.Try) and any(map(goes_on, attempt.handlers))
-             for statement in attempt.body for node in ast.walk(statement)}
     names: set[str] = set()
-    for node in ast.walk(tree):
-        if id(node) in tried:
-            continue
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), str(path))):
         if isinstance(node, ast.Import):
             names.update(alias.name.split(".")[0] for alias in node.names)
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
@@ -348,7 +336,7 @@ def _imported(path: Path) -> set[str]:
 
 
 def check_imports() -> list[str]:
-    """Import every module the validator can reach; return what it could not.
+    """Import every module the validator can reach, OPTIONAL_PACKAGES aside; return what it could not.
 
     Many are imported lazily, inside the function that needs them (the package reader, the
     renderer, the gate's rules), and ``intake_worker.judge`` turns a failed import into a
@@ -357,8 +345,6 @@ def check_imports() -> list[str]:
     build runs this (``--check-imports``) and refuses to finish if anything is missing.
     The modules are found by reading the entry points' source and following each module of
     the intake's own code it names, so a new lazy import is covered without a list to keep.
-    A package the code goes on without is not looked for (:func:`_imported`): the image holds
-    only its own requirements.
     """
     import importlib  # noqa: PLC0415
 
@@ -370,7 +356,7 @@ def check_imports() -> list[str]:
     problems: list[str] = []
     while todo:
         path = todo.pop()
-        for name in sorted(_imported(path) - seen):
+        for name in sorted(_imported(path) - OPTIONAL_PACKAGES - seen):
             seen.add(name)
             found = local(name)
             if found is not None:
