@@ -27,6 +27,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -730,6 +731,37 @@ class IntakeTests(ClaimedCase):
 
     def test_every_module_the_validator_reaches_imports(self):
         self.assertEqual(verify_statements.check_imports(), [])
+
+    def test_the_imports_need_only_the_packages_the_intake_image_installs(self):
+        """The image installs its requirements.txt and nothing else; CI and an operator's machine
+        have more. With every other installed package hidden, each module must still import, and
+        the publisher's TLS must go on without the optional ones."""
+        code = textwrap.dedent("""
+            import importlib.metadata, pathlib, re, sys
+
+            def canonical(name):
+                return re.sub(r"[-_.]+", "-", name).lower()
+
+            class Hidden:
+                def find_spec(self, name, path=None, target=None):
+                    if name.partition(".")[0] in hidden:
+                        raise ModuleNotFoundError(f"No module named {name!r}", name=name)
+
+            pins = pathlib.Path("site/ops/intake-container/requirements.txt").read_text(encoding="utf-8")
+            image = {canonical(name) for name in re.findall(r"(?m)^([\\w.-]+)==", pins)}
+            hidden = {module for module, owners in importlib.metadata.packages_distributions().items()
+                      if image.isdisjoint(map(canonical, owners))}
+            assert "jsonschema" in image
+            for module in hidden & set(sys.modules):  # setuptools' start-up hook, say
+                del sys.modules[module]
+            sys.meta_path.insert(0, Hidden())
+            sys.path.insert(0, "scripts/articles")
+            import upload_store, verify_statements
+            print(verify_statements.check_imports(), upload_store.tls_context()[1])
+        """)
+        ran = subprocess.run([sys.executable, "-B", "-E", "-s", "-c", code],
+                             cwd=verify_statements.CHECKOUT, capture_output=True, text=True, check=False)
+        self.assertEqual(ran.stdout, "[] Python's platform default\n", ran.stderr)
 
     def test_an_image_missing_a_module_the_check_imports_lazily_fails_its_build(self):
         """The intake image runs --check-imports at build time: a pin whose files lack a

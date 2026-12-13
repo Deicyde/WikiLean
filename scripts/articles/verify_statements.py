@@ -318,6 +318,9 @@ CODE_DIRS = (HERE, PIPELINE, PIPELINE / "gate", PIPELINE / "contribute", CHECKOU
 #: The files the validator starts from, and the publisher the same image runs (auto_publish.py):
 #: every module they import, at the top or inside a function, is loaded by :func:`check_imports`.
 ENTRY_POINTS = ("intake_worker.py", "verify_submission.py", "verify_statements.py", "auto_publish.py")
+#: The packages that code tries and goes on without (upload_store.tls_context), which the image
+#: does not install. Every other module it names must import there.
+OPTIONAL_PACKAGES = frozenset({"certifi", "truststore"})
 
 
 def _imported(path: Path) -> set[str]:
@@ -333,7 +336,7 @@ def _imported(path: Path) -> set[str]:
 
 
 def check_imports() -> list[str]:
-    """Import every module the validator can reach; return what it could not.
+    """Import every module the validator can reach, OPTIONAL_PACKAGES aside; return what it could not.
 
     Many are imported lazily, inside the function that needs them (the package reader, the
     renderer, the gate's rules), and ``intake_worker.judge`` turns a failed import into a
@@ -353,7 +356,7 @@ def check_imports() -> list[str]:
     problems: list[str] = []
     while todo:
         path = todo.pop()
-        for name in sorted(_imported(path) - seen):
+        for name in sorted(_imported(path) - OPTIONAL_PACKAGES - seen):
             seen.add(name)
             found = local(name)
             if found is not None:
