@@ -403,14 +403,20 @@ and `$WIKILEAN_PYTHON` the interpreter of "Operator tools".
      --bucket wikilean-articles --account-id <account-id> --credentials-file <file> --execute
    ```
 
-   Or with wrangler's login, as the publish kit does. Then read wrangler's message if the `get`
-   fails: only a key that does not exist means there is no enrollment yet, and on any other
-   failure stop here, or the `put` can shrink the enrollment:
+   Or with wrangler's login, as the publish kit does. Only a key that does not exist means there
+   is no enrollment yet. A failed `get` still leaves an empty `/tmp/w1-existing.json`, which
+   `enrollment --existing` refuses (exit 2), so the `case` below deletes it only when wrangler
+   says the key does not exist; `enrollment` reads a missing file as no enrollment yet. After
+   any other failure the empty file stays, `enrollment` refuses it, and you stop here, or the
+   `put` could shrink the enrollment:
 
    ```sh
    rm -f /tmp/w1-existing.json
-   (cd wiki && npx wrangler r2 object get wikilean-articles/auto-publish/runs/w1.json \
-     --file /tmp/w1-existing.json --remote) || echo "no enrollment of w1 yet, if wrangler said the key does not exist"
+   if ! got=$(cd wiki && npx wrangler r2 object get wikilean-articles/auto-publish/runs/w1.json \
+       --file /tmp/w1-existing.json --remote 2>&1); then
+     printf '%s\n' "$got"
+     case "$got" in *"does not exist"*|*NoSuchKey*) rm -f /tmp/w1-existing.json ;; esac
+   fi
    "$WIKILEAN_PYTHON" scripts/articles/auto_publish.py enrollment --wave-id w1 \
      $(for n in $(seq -w 1 20); do printf -- '--run ext-w1-0%s ' "$n"; done) \
      --existing /tmp/w1-existing.json --out /tmp/w1-enrollment.json
