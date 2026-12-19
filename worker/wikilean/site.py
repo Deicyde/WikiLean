@@ -16,6 +16,7 @@ What this module is responsible for, because nothing else in the CLI is:
 from __future__ import annotations
 
 import email.utils
+import http.client
 import json
 import time
 import urllib.error
@@ -168,16 +169,18 @@ class Site:
         request = urllib.request.Request(self.base_url + path, data=payload, headers=headers, method=method)
         self.requests += 1
         try:
-            raw = self._opener(request, self.timeout)
-        except urllib.error.HTTPError as exc:
-            raw = exc
-        except (OSError, urllib.error.URLError) as exc:
-            # Deliberately no request repr in the message: it carries a header.
+            try:
+                raw = self._opener(request, self.timeout)
+            except urllib.error.HTTPError as exc:
+                raw = exc
+            with raw:
+                status = int(getattr(raw, "status", 0) or getattr(raw, "code", 0))
+                headers_out = {k.lower(): v for k, v in dict(getattr(raw, "headers", {}) or {}).items()}
+                data = raw.read(MAX_BYTES + 1)
+        except (OSError, http.client.HTTPException) as exc:
+            # A connection can also fail midway through the body. Never include
+            # the request or the partial response in the error message.
             raise SiteError(f"cannot reach {self.base_url}: {type(exc).__name__}") from None
-        with raw:
-            status = int(getattr(raw, "status", 0) or getattr(raw, "code", 0))
-            headers_out = {k.lower(): v for k, v in dict(getattr(raw, "headers", {}) or {}).items()}
-            data = raw.read(MAX_BYTES + 1)
         if len(data) > MAX_BYTES:
             raise SiteError("the response is too large to be one of ours", status=status)
         parsed: Any

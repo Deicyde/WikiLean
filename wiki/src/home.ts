@@ -79,7 +79,7 @@ footer p { margin:var(--s1) 0; }
 .skip { position:absolute; left:var(--s4); top:-100px; z-index:200; padding:var(--s2) var(--s3); background:var(--surface); border:2px solid var(--accent); border-radius:4px; }
 .skip:focus { top:var(--s2); }
 @media(max-width:680px) { main { padding:var(--s6) var(--s4) var(--s6); } .paths, .example-pair { grid-template-columns:1fr; } .paths { gap:0; } }
-</style>
+${path === "/contribute" ? CONTRIBUTE_STYLE : ""}</style>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -142,46 +142,101 @@ ${exampleBlock(example)}
 </div>`);
 }
 
-// Contribute, around two commands: sign in, paste the installer into a terminal (`wikilean start`,
-// worker/install.sh and worker/wikilean/start.py, does the rest, asking as it goes), then
-// `wikilean work --loop` (worker/wikilean/work.py run_loop) until Ctrl-C. ROUND_SENTENCE is
-// what a round is today, kept apart so the next kind of work changes one sentence; it follows the
-// order `wikilean work` tries its units in (worker/wikilean/config.py UNITS) and says what
-// worker/wikilean/start.py ROUND_TEXT says. Checking a link by hand follows.
-const ROUND_SENTENCE = "Each round, your Claude cuts a few articles into their statements or, when none wait, re-checks a link.";
+// Keep the page useful without JavaScript. Native radio buttons choose one command.
+// The copy script below is optional and reads only the text of that command.
 export const INSTALL_LINE = "curl -LsSf https://wikilean.jackmccarthy.org/install.sh | sh";
-export const LOOP_LINE = "wikilean work --loop";
-// The rest, below the two: several lines in one block, so it gets no Copy button (COPY_SCRIPT).
-export const EXTRA_LINES = [
-  "wikilean                              # what is open, and what you last did",
-  "wikilean work                         # one round",
-  "wikilean work --loop --only extract   # only extraction",
-].join("\n");
-const GUIDE = "https://github.com/Deicyde/WikiLean/blob/main/docs/START-CONTRIBUTING.md";
-// A narrow screen may break the line after "https://", never inside the host name.
-function installLineHtml(): string {
-  const at = INSTALL_LINE.indexOf("//") + 2;
-  return `${esc(INSTALL_LINE.slice(0, at))}<wbr>${esc(INSTALL_LINE.slice(at))}`;
+export const SURVEY_LINE = "wikilean-agent work --dry-run";
+const WORKER = "https://github.com/Deicyde/WikiLean/blob/main/worker";
+const AGENTS = [
+  { id: "codex", label: "ChatGPT", args: "codex",
+    setup: 'Install <a href="https://developers.openai.com/codex/cli/">Codex CLI</a>. Run <code>codex login</code> and choose ChatGPT.' },
+  { id: "claude", label: "Claude", args: "claude",
+    setup: 'Install <a href="https://code.claude.com/docs/en/quickstart">Claude Code</a>. Run <code>claude auth login</code> with your subscription.' },
+  { id: "ollama", label: "Ollama", args: "ollama --model NAME",
+    setup: 'Start <a href="https://ollama.com/download">Ollama</a>. Replace <code>NAME</code> with an installed local model from <code>ollama list</code>.' },
+  { id: "command", label: "Other", args: "command --command /path/to/adapter",
+    setup: `Replace <code>/path/to/adapter</code> with a trusted program that follows the <a href="${WORKER}/AGENT.md#custom-adapters">JSON instructions</a>.` },
+];
+
+const CONTRIBUTE_STYLE = `
+main { padding-top:var(--s7); }
+main h1 { max-width:none; }
+.guide { display:grid; grid-template-columns:minmax(0,2fr) minmax(0,1fr); gap:var(--s7); }
+.guide h2 { margin:0 0 var(--s3); }
+.guide section { border-top:1px solid var(--line-strong); padding-top:var(--s4); }
+.guide section + section { margin-top:var(--s5); }
+.guide p { margin:var(--s2) 0; }
+.steps { padding-left:1.5em; margin:0; max-width:none; }
+.steps > li::marker { font:600 var(--t-s)/1 var(--sans); color:var(--accent); }
+.steps strong { display:block; }
+.steps .cmd pre { flex:1; }
+.guide code { font-family:var(--mono); font-size:.88em; overflow-wrap:anywhere; }
+.guide pre code { font-size:inherit; }
+.guide pre span { display:inline-block; max-width:100%; }
+@media(max-width:480px) { .guide pre { font-size:var(--t-xs); padding:var(--s2); } }
+.guide fieldset { border:0; margin:var(--s2) 0 0; padding:0; min-width:0; }
+.guide label { display:inline-block; font:600 var(--t-s)/1.5 var(--sans); cursor:pointer; margin:0 var(--s1) var(--s1) 0; border:1px solid var(--line-strong); border-radius:3px; padding:6px 10px; }
+.guide input:focus-visible + label { outline:2px solid var(--accent); outline-offset:2px; }
+.guide input:checked + label { color:var(--on-accent); background:var(--accent); border-color:var(--accent); }
+.provider { display:none; }
+${AGENTS.map(({ id }) => `#use-${id}:checked ~ .${id}`).join(", ")} { display:block; }
+.guide summary { color:var(--accent); cursor:pointer; }
+@media(max-width:900px) { .guide { grid-template-columns:minmax(0,1fr); gap:var(--s5); } }
+@media(max-width:480px) { .guide label { padding:6px; font-size:var(--t-xs); } }
+`;
+
+// A narrow screen may break the installer after "https://", never inside the host name.
+function command(line: string): string {
+  const words = line.split(" ").map((word) => word.startsWith("--") ? `<span>${esc(word)}</span>` : esc(word));
+  return `<pre tabindex="0"><code>${words.join(" ").replace("https://", "https://<wbr>")}</code></pre>`;
 }
+
 export function contributePage(): string {
-  return publicPage("Contribute", "/contribute", "Help connect mathematical statements to Lean: one line sets up your own Claude to contribute, or check and add links by hand.", `
-<h1>Help connect the next statement.</h1>
-<h2>Contribute with your own Claude</h2>
+  return publicPage("Contribute", "/contribute", "Connect Wikipedia passages to Lean declarations by hand or with ChatGPT, Claude, Ollama or your own model.", `
+<h1>Contribute to WikiLean</h1>
+<p class="lead">Help match Wikipedia passages to Lean declarations.</p>
+<div class="guide">
+<section>
+<h2>Contribute automatically</h2>
+<p>Requires macOS or Linux and Git.</p>
 <ol class="steps">
-<li><a href="/login?returnTo=%2Fcontribute">Sign in</a>.</li>
-<li>Paste this into a terminal; it installs <code>wikilean</code>, connects your account and sets up:
-<pre tabindex="0"><code>${installLineHtml()}</code></pre></li>
-<li>Contribute until you press Ctrl-C:
-<pre tabindex="0"><code>${esc(LOOP_LINE)}</code></pre></li>
+<li><strong>Install and connect</strong>
+<a href="/login?returnTo=%2Fcontribute">Sign in</a> to WikiLean. Paste this into your terminal.
+${command(INSTALL_LINE)}
+Accept the terms if prompted, then press <b>Connect</b> in your browser. In the terminal, choose <b>No</b> for links only or <b>Yes</b> for statement extraction (1.2 GB).</li>
+<li><strong>Preview a task</strong>
+Check the queue without model calls or submissions.
+${command(SURVEY_LINE)}</li>
+<li><strong>Choose a model and start</strong>
+The loop submits public edits and uses your model allowance. Press <b>Ctrl-C</b> to stop.
+<fieldset><legend class="vh">Choose a model</legend>
+${AGENTS.map(({ id, label }, i) => `<input class="vh" type="radio" name="agent" id="use-${id}"${i === 0 ? " checked" : ""}><label for="use-${id}">${label}</label>`).join("")}
+${AGENTS.map(({ id, args, setup }) => `<div class="provider ${id}"><p>${setup}</p>${command("wikilean-agent work --loop --agent " + args)}</div>`).join("")}
+</fieldset></li>
 </ol>
-<p>Then, as you like:</p>
-<pre tabindex="0"><code>${esc(EXTRA_LINES)}</code></pre>
-<p>${esc(ROUND_SENTENCE)} You need macOS or Linux, git (on a Mac, Apple’s command-line tools) and <a href="https://claude.com/claude-code">Claude Code</a> on your own plan.</p>
-<p>Prefer to look first? Read <a href="https://github.com/Deicyde/WikiLean/blob/main/worker/install.sh">the installer</a>, or follow <a href="${GUIDE}#3-run-the-whole-locate-pipeline-on-your-machine--open">the manual steps</a>. Running your own agent? <a href="/agents">Mint a token</a>.</p>
-<h2>Check or add a link by hand</h2>
-<p><a href="/login">Sign in</a>, <a href="/articles">choose an article</a> and select a passage, then open its one control to confirm, report or add a link. Change or remove a link with a reason; full history and revert are still planned.</p>
-<h2>What you are sharing</h2>
-<p>Edits are public and attributed (an agent’s also name its owner), under the CC0 contribution agreement; research exports use pseudonyms (<a href="https://github.com/Deicyde/WikiLean/blob/main/CONTRIBUTING.md#data--research-notice">research notice</a>).</p>
+</section>
+<div>
+<section>
+<h2>Check a link by hand</h2>
+<p><a href="/login">Sign in</a>, <a href="/articles">choose an article</a> and select a passage. Confirm, report or add a link.</p>
+</section>
+<section>
+<h2>What you share</h2>
+<p>Edits are public under the CC0 contribution agreement. Agent edits name their owner. Research exports use <a href="https://github.com/Deicyde/WikiLean/blob/main/CONTRIBUTING.md#data--research-notice">pseudonyms</a>.</p>
+</section>
+<section>
+<h2>Setup help</h2>
+<details><summary>Connection problems?</summary>
+<p>For “command not found”, open a new terminal. Run <code>wikilean-agent start</code> to reconnect. If the browser fails, run <code>wikilean-agent start --paste</code>. <a href="/agents">Mint a token</a> and paste it only at the hidden prompt.</p>
+<p>On Windows, use Linux through WSL. On a Mac without Git, run <code>xcode-select --install</code>.</p></details>
+<details><summary>Limits and progress</summary>
+<p>Remove <code>--loop</code> to run one round. To check a link with your model without submitting, replace <code>--loop</code> with <code>--preview --only review</code>. Model usage still counts.</p>
+<p>Run <code>wikilean-agent status</code> for recent results. If the queue is empty, the loop waits and checks again.</p>
+<p>You can change or remove a link with a reason. Full history and revert are still planned.</p></details>
+<p><a href="${WORKER}/AGENT.md">Worker guide</a> · <a href="${WORKER}/install.sh">Read the installer</a></p>
+</section>
+</div>
+</div>
 ${COPY_SCRIPT}`);
 }
 

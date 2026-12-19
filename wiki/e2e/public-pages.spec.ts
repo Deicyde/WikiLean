@@ -61,6 +61,7 @@ test("a new visitor can reach an article and find the contribution instructions"
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("Widget lemma");
   await page.locator("header").getByRole("link", { name: "Contribute", exact: true }).click();
   await expect(page.locator("main pre").first()).toHaveText("curl -LsSf https://wikilean.jackmccarthy.org/install.sh | sh");
+  await page.getByText("Connection problems?").click();
   await expect(page.getByRole("link", { name: "Mint a token", exact: true })).toHaveAttribute("href", "/agents");
   const signIn = page.getByRole("link", { name: "Sign in", exact: true });
   await expect(signIn).toHaveCount(2);
@@ -81,20 +82,28 @@ test("an owner can enable laptop contributions without editing an article", asyn
   await expect(page.getByRole("link", { name: "Submit pipeline results from your laptop" })).toBeVisible();
 });
 
-// Two commands (the maintainer: "make it really easy for anyone to start contributing", and "2/3 at
-// most"): sign in, paste the installer (`wikilean start` asks the rest), then `wikilean work --loop`;
-// the extras below. The page keeps its links and fits a phone.
-test("Contribute leads with sign-in and the two commands, keeps its links, and fits a phone", async ({ page }) => {
+// Everyone sees just the installer, the survey and one live command. The other
+// providers and troubleshooting details should not crowd out the first run.
+test("Contribute keeps three steps, setup help and a short path on a phone", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/contribute");
-  await expect(page.locator("main h2")).toHaveText(["Contribute with your own Claude", "Check or add a link by hand", "What you are sharing"]);
+  await expect(page.locator("main h2")).toHaveText(["Contribute automatically", "Check a link by hand", "What you share", "Setup help"]);
   await expect(page.locator("main ol.steps > li")).toHaveCount(3);
   await expect(page.locator("main ol.steps > li").first().getByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/login?returnTo=%2Fcontribute");
-  await expect(page.locator("main pre")).toHaveText(["curl -LsSf https://wikilean.jackmccarthy.org/install.sh | sh",
-    "wikilean work --loop", "wikilean                              # what is open, and what you last did\nwikilean work                         # one round\nwikilean work --loop --only extract   # only extraction"], { useInnerText: false });
-  await expect(page.locator("main ol.steps pre")).toHaveCount(2);
+  await expect(page.locator("main ol.steps pre:visible")).toHaveCount(3);
+  await expect(page.getByRole("radio", { name: "ChatGPT" })).toBeChecked();
+  // The 140-word budget applies to visible prose, excluding headings and commands.
+  let prose = await page.locator("main").innerText();
+  for (const text of await page.locator("main :is(h1,h2,pre,button):visible").allInnerTexts()) {
+    prose = prose.replace(text, " ");
+  }
+  expect(prose.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length).toBeLessThanOrEqual(140);
+  await page.getByText("Connection problems?").click();
+  await expect(page.getByText("wikilean-agent start --paste", { exact: true })).toBeVisible();
+  await page.getByText("Limits and progress").click();
+  await expect(page.getByText("wikilean-agent status", { exact: true })).toBeVisible();
   for (const href of ["/articles", "/login", "/agents", "https://github.com/Deicyde/WikiLean/blob/main/worker/install.sh",
-    "https://github.com/Deicyde/WikiLean/blob/main/docs/START-CONTRIBUTING.md#3-run-the-whole-locate-pipeline-on-your-machine--open",
+    "https://github.com/Deicyde/WikiLean/blob/main/worker/AGENT.md",
     "https://github.com/Deicyde/WikiLean/blob/main/CONTRIBUTING.md#data--research-notice"]) {
     expect(await page.locator(`main a[href="${href}"]`).count(), href).toBeGreaterThan(0);
   }
@@ -107,9 +116,7 @@ test("Contribute leads with sign-in and the two commands, keeps its links, and f
   }
 });
 
-// The one line wraps inside its box at any width (review N11 and S-C, 2026-12-10), and its Copy
-// button sits beside it and copies it whole. Each of the two commands has one; the block of
-// extras (several lines, which pasted whole would run in turn) has none.
+// A command's Copy button must copy it whole, even when the display wraps.
 test("Contribute's one line wraps at every width and copies whole with its Copy button", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   const line = "curl -LsSf https://wikilean.jackmccarthy.org/install.sh | sh";
@@ -117,9 +124,8 @@ test("Contribute's one line wraps at every width and copies whole with its Copy 
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: width > 600 ? 900 : 844 });
     await page.goto("/contribute");
-    await expect(page.locator("main pre")).toHaveCount(3);
-    await expect(page.locator("main .cmd .copy")).toHaveCount(2);
-    await expect(page.locator("main .cmd pre")).toHaveText([line, "wikilean work --loop"]);
+    await expect(page.locator("main .cmd .copy:visible")).toHaveCount(3);
+    await expect(page.locator("main .cmd pre:visible")).toHaveText([line, "wikilean-agent work --dry-run", "wikilean-agent work --loop --agent codex"]);
     const box = await block.evaluate((el) => {
       const pre = el as unknown as { scrollWidth: number; clientWidth: number; getBoundingClientRect(): { right: number }; nextElementSibling: { getBoundingClientRect(): { left: number } } | null };
       return { scroll: pre.scrollWidth, client: pre.clientWidth, right: pre.getBoundingClientRect().right, button: pre.nextElementSibling!.getBoundingClientRect().left };
@@ -136,4 +142,38 @@ test("Contribute's one line wraps at every width and copies whole with its Copy 
   await expect(page.getByRole("status")).toHaveText("Copied to the clipboard.");
   expect(await page.evaluate(() => (globalThis as unknown as { navigator: { clipboard: { readText(): Promise<string> } } }).navigator.clipboard.readText()))
     .toBe(line);
+});
+
+test("each model shows its own setup and copies only the selected live command", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.goto("/contribute");
+  for (const [label, setup, args] of [
+    ["ChatGPT", "codex login", "codex"],
+    ["Claude", "claude auth login", "claude"],
+    ["Ollama", "ollama list", "ollama --model NAME"],
+    ["Other", "JSON instructions", "command --command /path/to/adapter"],
+  ]) {
+    await page.locator("fieldset label").filter({ hasText: label }).click();
+    await expect(page.getByRole("radio", { name: label })).toBeChecked();
+    await expect(page.locator(".provider:visible")).toHaveCount(1);
+    await expect(page.locator(".provider:visible")).toContainText(setup);
+    const command = "wikilean-agent work --loop --agent " + args;
+    await page.getByRole("button", { name: "Copy: " + command, exact: true }).click();
+    await expect.poll(() => page.evaluate(() => (globalThis as unknown as { navigator: { clipboard: { readText(): Promise<string> } } }).navigator.clipboard.readText())).toBe(command);
+    expect(await page.locator("html").evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+    expect(await page.locator(".provider:visible pre").evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+  }
+});
+
+test("provider choice and commands still work without JavaScript", async ({ browser, baseURL }) => {
+  const page = await browser.newPage({ javaScriptEnabled: false, baseURL });
+  try {
+    await page.goto("/contribute");
+    await page.locator('label[for="use-claude"]').click();
+    await expect(page.locator("fieldset pre:visible")).toHaveText("wikilean-agent work --loop --agent claude");
+    await expect(page.locator("main button.copy")).toHaveCount(0);
+  } finally {
+    await page.close();
+  }
 });

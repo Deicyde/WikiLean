@@ -1,7 +1,7 @@
 // Public entry routes must stay usable without loading the graph or corpus.
 import { describe, it, expect, vi } from "vitest";
 import { setup, get, blockNetwork } from "./helpers/harness.js";
-import { EXTRA_LINES, INSTALL_LINE, LOOP_LINE } from "../src/home.js";
+import { INSTALL_LINE, SURVEY_LINE } from "../src/home.js";
 import { INSTALL_SCRIPT_URL } from "../src/index.js";
 
 blockNetwork();
@@ -59,47 +59,40 @@ describe("public entry pages", () => {
     const html = await (await get(setup().env, "/contribute")).text();
     for (const href of ["/login?returnTo=%2Fcontribute", "/login", "/agents", "/articles"]) expect(html).toContain(`href="${href}"`);
     expect(html).toContain("CC0 contribution agreement");
-    expect(html).toContain("full history and revert are still planned");
+    expect(html).toContain("Full history and revert are still planned");
     expect(html).toContain("CONTRIBUTING.md#data--research-notice");
     // The one line replaces the hand-run sequence; that sequence stays in the guide.
     for (const gone of ["uv tool install", "wikilean login", "--enable-locate"]) expect(html).not.toContain(gone);
   });
 
-  // "Make it really easy for anyone to start contributing" (the maintainer), and "a single command
-  // they can run? Or like 2/3 at most?": sign in, paste one line (`wikilean start`,
-  // worker/wikilean/start.py, asks the rest), then `wikilean work --loop`. The page stays short.
-  it("leads with sign-in and the two commands, then the extras and a few short facts", async () => {
+  it("connects, surveys and then shows a provider-specific live command", async () => {
     const html = await (await get(setup().env, "/contribute")).text();
     const main = html.slice(html.indexOf("<main"), html.indexOf("</main>"));
-    const headings = [...main.matchAll(/<h2>([^<]*)<\/h2>/g)].map((m) => m[1]);
-    expect(headings).toEqual(["Contribute with your own Claude", "Check or add a link by hand", "What you are sharing"]);
     const steps = main.slice(main.indexOf('<ol class="steps">'), main.indexOf("</ol>"));
     expect(steps.match(/<li>/g)).toHaveLength(3);
-    expect(steps).toContain('<li><a href="/login?returnTo=%2Fcontribute">Sign in</a>.</li>');
-    const commands = [...main.matchAll(/<pre tabindex="0"><code>([\s\S]*?)<\/code><\/pre>/g)].map((m) => m[1]);
-    expect(commands.map((c) => c.replace("<wbr>", ""))).toEqual([INSTALL_LINE, LOOP_LINE, EXTRA_LINES]);
-    expect(LOOP_LINE).toBe("wikilean work --loop");
-    expect(steps).toContain("<li>Contribute until you press Ctrl-C:");
-    // At 390 px the line may break after "https://" and nowhere inside the host name.
+    expect(steps).toContain('<a href="/login?returnTo=%2Fcontribute">Sign in</a>');
+    expect(steps).toContain("press <b>Connect</b>");
+    expect(steps).toContain("without model calls or submissions");
+    expect(steps).toContain("submits public edits");
+    expect(steps).toContain("Ctrl-C");
+    const commands = [...steps.matchAll(/<pre tabindex="0"><code>([\s\S]*?)<\/code><\/pre>/g)].map((m) => m[1]);
     expect(commands[0]).toContain("https://<wbr>wikilean.jackmccarthy.org");
     expect(INSTALL_LINE).toBe("curl -LsSf https://wikilean.jackmccarthy.org/install.sh | sh");
-    expect(main).toContain("Paste this into a terminal; it installs <code>wikilean</code>, connects your account and sets up:");
-    // The extras, below the two commands, in one block of several lines (so no Copy button).
-    expect(EXTRA_LINES.split("\n").map((line) => line.split("#")[0].trim())).toEqual(["wikilean", "wikilean work", "wikilean work --loop --only extract"]);
-    expect(main.indexOf("Then, as you like:")).toBeGreaterThan(main.indexOf("</ol>"));
-    expect(main).toContain("You need macOS or Linux, git (on a Mac, Apple’s command-line tools) and <a href=\"https://claude.com/claude-code\">Claude Code</a> on your own plan.");
-    // What a round is, in the order `wikilean work` tries its units: extraction when a package waits, then a link.
-    expect(main).toContain("Each round, your Claude cuts a few articles into their statements or, when none wait, re-checks a link.");
-    for (const href of ["https://github.com/Deicyde/WikiLean/blob/main/worker/install.sh",
-      "https://github.com/Deicyde/WikiLean/blob/main/docs/START-CONTRIBUTING.md#3-run-the-whole-locate-pipeline-on-your-machine--open"]) {
-      expect(main, href).toContain(`href="${href}"`);
+    expect(SURVEY_LINE).toBe("wikilean-agent work --dry-run");
+    expect(commands.map((c) => c.replace(/<[^>]+>/g, ""))).toEqual([
+      INSTALL_LINE, SURVEY_LINE,
+      "wikilean-agent work --loop --agent codex",
+      "wikilean-agent work --loop --agent claude",
+      "wikilean-agent work --loop --agent ollama --model NAME",
+      "wikilean-agent work --loop --agent command --command /path/to/adapter",
+    ]);
+    for (const text of ["codex login", "claude auth login", "ollama list", "wikilean-agent start --paste",
+      "wikilean-agent status", "--preview --only review", "select a passage", "Confirm, report or add a link"]) {
+      expect(main).toContain(text);
     }
-    expect(main).toContain("Prefer to look first?");
-    // By hand: a passage's one control, whatever it is called on that passage.
-    expect(main).toContain("select a passage, then open its one control to confirm, report or add a link.");
-    // At most the 156 visible words the agents-first page had; commands, headings and the copy script aside.
-    const words = main.replace(/<pre[^>]*>[\s\S]*?<\/pre>|<h[12]>[^<]*<\/h[12]>|<script>[\s\S]*?<\/script>/g, " ").replace(/<[^>]+>/g, " ").split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w));
-    expect(words.length).toBeLessThanOrEqual(140);
+    for (const file of ["install.sh", "AGENT.md", "AGENT.md#custom-adapters"]) {
+      expect(main).toContain(`href="https://github.com/Deicyde/WikiLean/blob/main/worker/${file}"`);
+    }
   });
 
   it("serves /install.sh as a redirect to the script on main", async () => {

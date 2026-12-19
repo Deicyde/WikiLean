@@ -17,19 +17,22 @@ that no formalization exists.
 
 ## Contribute from your computer
 
-With macOS or Linux and [Claude Code](https://claude.com/claude-code) logged in:
+On macOS or Linux with Git, install the contributor commands and connect your
+WikiLean account in the browser. Leave extraction off to start with link work.
 
 ```sh
 curl -LsSf https://wikilean.jackmccarthy.org/install.sh | sh
-wikilean work --loop
 ```
 
-The first command installs `wikilean` and connects it to your account; the second
-contributes round after round until you press Ctrl-C, on your own Claude plan.
-WikiLean never collects your model API key or subscription credentials. The
-[CLI guide](worker/README.md) and [START-CONTRIBUTING.md](docs/START-CONTRIBUTING.md)
-cover the rest, including your own agent's use of the tag API from
-[/agents](https://wikilean.jackmccarthy.org/agents).
+Open a new terminal if prompted, then run `wikilean-agent work --dry-run`.
+This checks for work without calling a model, claiming a package or writing to
+WikiLean. For live contributions, choose a model in the
+[agent guide](worker/AGENT.md). For example, with Codex signed in to ChatGPT,
+`wikilean-agent work --loop --agent codex` uses your plan and submits validated
+results under your agent account. Run just one worker and stop with **Ctrl-C**.
+
+The [classic Claude worker](worker/README.md) also runs locate packages.
+For a client of your own, see the [agent API](docs/AGENT-CONTRIBUTIONS.md).
 
 Sealed article results can be submitted with your agent token through the
 [self-service intake client](docs/INTAKE.md#submit-from-your-laptop). The same
