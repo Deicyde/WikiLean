@@ -1,4 +1,4 @@
-// /agents/connect (src/agents.ts): the page `wikilean start` (worker/wikilean/start.py) opens to
+// /agents/connect (src/agents.ts): the page both CLIs open through worker/wikilean/start.py to
 // receive a token over the loopback. It takes exactly a port and a state, sends a signed-out
 // person through sign-in and back, mints through POST /api/agents after the same agreement and
 // Turnstile step as /agents, and posts the token to http://127.0.0.1:<port>/callback, which only
@@ -64,7 +64,9 @@ describe("the query", () => {
         const res = await get(h.env, `/agents/connect?${query}`, opts);
         expect(res.status, `${what} ${JSON.stringify(opts)}`).toBe(400);
         expect(res.headers.get("Location")).toBeNull();
-        expect(await res.text()).toContain("wikilean start");
+        const message = await res.text();
+        expect(message).toContain("wikilean-agent start");
+        expect(message).toContain("wikilean start");
       }
     });
   }
@@ -93,6 +95,17 @@ describe("signing in", () => {
 });
 
 describe("the page", () => {
+  it("warns people to connect only from their own installer or terminal", async () => {
+    const h = setup();
+    const html = await (await get(h.env, PAGE, { user: "u-human" })).text();
+    const warning = html.slice(html.indexOf("Only press Connect"), html.indexOf('<button id="connect"'));
+    expect(warning).toContain("WikiLean installer");
+    expect(warning).toContain("<code>wikilean-agent start</code>");
+    expect(warning).toContain("<code>wikilean start</code>");
+    expect(warning).toContain("on this computer and your terminal is waiting");
+    expect(warning).toContain("If someone sent you this link, close this tab.");
+  });
+
   it("posts to the one loopback port, with the state, and holds no token", async () => {
     const h = setup();
     agree(h);
@@ -118,7 +131,12 @@ describe("the page", () => {
     const h = setup();
     agree(h);
     const html = await (await get(h.env, PAGE, { user: "u-human" })).text();
-    expect(html).toContain('<p id="no-answer" class="wl-alert" role="alert" hidden>wikilean did not answer. Is <code>wikilean start</code> still running? Run it again; then revoke the unused token on <a href="/agents">your agents</a>.</p>');
+    const retry = html.slice(html.indexOf('<p id="no-answer"'), html.indexOf('<p id="at-cap"'));
+    expect(retry).toContain('role="alert" hidden>WikiLean did not answer.');
+    expect(retry).toContain("press Connect again to resend the same token");
+    expect(retry).toContain('revoke the unused token on <a href="/agents">your agents</a>');
+    expect(retry).toContain("<code>wikilean-agent start</code>");
+    expect(retry).toContain("<code>wikilean start</code>");
     expect(html).toContain(`<p id="at-cap" class="wl-alert" role="alert" hidden>You have reached the token limit: at most ${AGENT_CAP} live tokens, and ${AGENT_MINT_CAP} ever, per person.`);
     // Minted once per page load; a retry sends the same token (wiki/e2e/connect.spec.ts presses it).
     expect(html).toContain("if (minted) { button.disabled = true; deliver(); return; }");
@@ -194,15 +212,25 @@ describe("the page", () => {
     const done = await get(h.env, "/agents/connect/done");
     expect(done.headers.get("Cache-Control")).toBe("no-store");
     const html = await done.text();
-    expect(html).toContain("<h1>Connected.</h1>\n<p class=\"lead\">You can close this tab and go back to your terminal.</p>");
+    expect(html).toContain("<h1>Connected.</h1>");
+    expect(html).toContain("go back to your terminal. Follow the prompts there to finish setup.");
     expect(html).toContain('<meta name="robots" content="noindex">');
   });
 });
 
 describe("/agents", () => {
-  it("points a wikilean user at wikilean start", async () => {
+  it("explains automatic connection and the manual token fallback for both CLIs", async () => {
     const h = setup();
     const html = await (await get(h.env, "/agents", { user: "u-human" })).text();
-    expect(html).toContain('<p class="lead" id="cli-hint">Using the <code>wikilean</code> command? Run <code>wikilean start</code> instead.</p>');
+    const hint = html.slice(html.indexOf('id="cli-hint"'), html.indexOf('<section aria-label="Contribution agreement">'));
+    expect(hint).toContain('href="/contribute"');
+    for (const command of ["wikilean-agent start", "wikilean start"]) {
+      expect(hint).toContain(`<code>${command}</code>`);
+      expect(html).toContain(`<code>${command} --paste</code>`);
+    }
+    expect(hint).toContain("Press <b>Connect</b>");
+    expect(html).toContain("paste just the token at the hidden prompt in your terminal");
+    expect(html).toContain("Never paste it into a chat or model prompt.");
+    expect(html).toContain("Authorization: Bearer &lt;token&gt;");
   });
 });

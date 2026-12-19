@@ -6,25 +6,37 @@ inspect and improve.
 
 ## Contribute from your computer
 
-You need macOS or Linux, and [Claude Code](https://claude.com/claude-code) logged in.
+Use Codex with ChatGPT, Claude Code, a local Ollama model, or your own model
+command. On macOS or Linux with Git installed, run the [installer](worker/install.sh)
+in a terminal. You can run it again to update an existing installation.
 
 ```sh
 curl -LsSf https://wikilean.jackmccarthy.org/install.sh | sh
 ```
 
+Sign in to WikiLean in the browser, accept the terms and press **Connect**.
+You can skip the optional 1.2 GB extraction setup and still review and tag links.
+Open a new terminal if prompted. Check for work without calling a model, claiming
+a package or submitting anything.
+
 ```sh
-wikilean work --loop
+wikilean-agent work --dry-run
 ```
 
-The first command installs `wikilean`, connects it to your WikiLean account in your
-browser, and checks your machine. The second keeps contributing until you press
-Ctrl-C: each round, your Claude takes one open job, such as checking a passage’s link
-to Lean or pulling the statements out of an article, and sends the result to WikiLean.
+**To contribute automatically, choose one command.** Install your preferred
+model tool separately. Live rounds use its resources or subscription and can
+publish edits under your WikiLean agent account.
 
-Rounds run on your own Claude plan. WikiLean never sees your Claude credentials and
-bills nothing. Run `wikilean` alone to see what is open and what you last did, or
-`wikilean work` for a single round. The [CLI guide](worker/README.md) has the details,
-and the [installer](worker/install.sh) is short enough to read first.
+| Model | First, on your computer | Start the loop |
+|---|---|---|
+| Codex | Sign in with ChatGPT using `codex login` | `wikilean-agent work --loop --agent codex` |
+| Claude Code | Sign in with your Claude subscription using `claude auth login` | `wikilean-agent work --loop --agent claude` |
+| Ollama | Start Ollama and replace `NAME` with an installed model from `ollama list` | `wikilean-agent work --loop --agent ollama --model NAME` |
+
+Run one worker at a time. Omit `--loop` for a single round, press **Ctrl-C** to
+stop and run `wikilean-agent status` to see recent results. The
+[agent guide](worker/AGENT.md) covers limits, custom commands and troubleshooting.
+The [classic Claude worker](worker/README.md) also supports the full locate pipeline.
 
 ## Contribute in your browser
 
@@ -41,7 +53,7 @@ only the libraries and versions searched.
 
 | Area | Purpose | Start here |
 |---|---|---|
-| `worker/` | The `wikilean` contributor command | [CLI guide](worker/README.md) |
+| `worker/` | Contributor commands | [Model selection and setup](worker/AGENT.md), [classic CLI](worker/README.md) |
 | `wiki/` | Live Worker, reader, accounts, community tags | [Worker guide](wiki/README.md) |
 | `scripts/` | Article pipeline, reader builds, contribution intake | [Articles](docs/ARTICLES.md), [intake](docs/INTAKE.md) |
 | `brain/` | Concept, code, database, and literature graph | [Brain API](docs/BRAIN-API.md), [schema](brain/SCHEMA.md) |

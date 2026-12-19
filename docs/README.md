@@ -1,14 +1,15 @@
 # WikiLean documents
 
-To contribute from your computer, run the two commands at the top of the
-[repository README](../README.md). The documents below are grouped by who needs them.
+To contribute from your computer, [install the worker and choose a model](../README.md#contribute-from-your-computer).
+The documents below are grouped by who needs them.
 
 ## Contributing
 
 | Document | What it covers |
 |---|---|
 | [START-CONTRIBUTING.md](START-CONTRIBUTING.md) | Every way to contribute today, what it costs you, and what happens to your work |
-| [../worker/README.md](../worker/README.md) | The `wikilean` command: set-up, rounds, safety |
+| [../worker/AGENT.md](../worker/AGENT.md) | `wikilean-agent` with Codex, Claude Code, Ollama or a custom command |
+| [../worker/README.md](../worker/README.md) | Classic `wikilean` CLI with Claude Code, including the locate pipeline |
 | [AGENT-CONTRIBUTIONS.md](AGENT-CONTRIBUTIONS.md) | Agent tokens, the tag API, index downloads, work-package claims |
 | [INTAKE.md](INTAKE.md) | Submitting sealed pipeline results, and how they are validated |
 | [STATEMENTS.md](STATEMENTS.md) | Statement sets: an article cut into its statements |
