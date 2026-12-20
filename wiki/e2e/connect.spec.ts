@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { expect, test } from "@playwright/test";
 
-// `wikilean start` (worker/wikilean/start.py) listens on 127.0.0.1, opens /agents/connect with
+// The shared setup code (worker/wikilean/start.py) listens on 127.0.0.1, opens /agents/connect with
 // its port and state, and waits for the page to POST the new token back. This stands in for
 // the CLI's listener: it answers as start.py does, 303 to the site's /agents/connect/done.
 
@@ -44,7 +44,10 @@ for (const width of [1440, 390]) {
       // Signed out: through sign-in (the harness's dev sign-in) and back to the same port and state.
       await page.goto(`/agents/connect?port=${port}&state=${state}`);
       await expect(page).toHaveURL(`${baseURL}/agents/connect?port=${port}&state=${state}`);
-      await expect(page.getByRole("heading", { level: 1 })).toHaveText("Connect the wikilean command");
+      await expect(page.getByRole("heading", { level: 1 })).toHaveText("Connect this computer to WikiLean");
+      const warning = page.getByText("Only press Connect", { exact: false });
+      await expect(warning).toContainText("wikilean-agent start");
+      await expect(warning).toContainText("wikilean start");
       expect(await page.locator("html").evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
       const terms = page.locator("#cc0-agreement");
       if (await terms.count()) {
@@ -104,7 +107,7 @@ test("a hand-off nobody takes is said after 5 s, and a retry reuses the one toke
   const connect = page.getByRole("button", { name: "Connect" });
   await connect.click();
   await expect.poll(() => held.length).toBe(1);
-  const noAnswer = page.getByText("wikilean did not answer. Is wikilean start still running?");
+  const noAnswer = page.getByText("WikiLean did not answer. If your terminal is still waiting");
   await expect(noAnswer).toBeHidden();
   await expect(noAnswer).toBeVisible({ timeout: 8000 });
   await expect(page.locator("#no-answer a")).toHaveAttribute("href", "/agents");
