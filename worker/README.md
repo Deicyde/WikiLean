@@ -1,24 +1,32 @@
-# `wikilean` — the contributor CLI
+# WikiLean contributor commands
 
-You need macOS or Linux, and [Claude Code](https://claude.com/claude-code) logged in.
+**Start with the [`wikilean-agent` guide](AGENT.md)** to use Codex signed in
+with ChatGPT, Claude Code, local Ollama or your own model command. On macOS
+or Linux with Git, install `wikilean-agent` and `wikilean` together.
 
 ```sh
 curl -LsSf https://wikilean.jackmccarthy.org/install.sh | sh
 ```
 
+The [installer](install.sh) installs [uv](https://docs.astral.sh/uv/) if
+needed and runs `wikilean-agent start` in an interactive terminal. Connect
+your account in the browser. Extraction is optional and uses about 1.2 GB.
+Open a new terminal if prompted, then run `wikilean-agent work --dry-run` to
+check for work without model calls, claims or submissions. Follow the
+[agent guide](AGENT.md) to choose a model and start live work.
+
+## Classic `wikilean` CLI with Claude Code
+
+The rest of this page describes the classic worker, including the full locate
+pipeline. It shares the WikiLean login and pipeline configuration with
+`wikilean-agent`. Run only one worker at a time. With Claude Code signed in,
+run `wikilean start` for guided setup or use any of these commands.
+
 ```sh
-wikilean work --loop
-```
-
-The first command installs `wikilean`, connects it to your WikiLean account in your
-browser, and checks your computer. The second keeps contributing until you press
-Ctrl-C: each round, your Claude takes one open job and sends the result to WikiLean.
-
-Then, when you want them:
-
-```sh
-wikilean                                # what is open, and what you last did
-wikilean work                           # one round
+wikilean                                # what is open and what you last did
+wikilean work --dry-run                 # check for a task
+wikilean work                           # one live round
+wikilean work --loop                    # keep working until Ctrl-C
 wikilean work --loop --only extract     # only extraction (or review, tag, locate)
 ```
 
@@ -33,32 +41,19 @@ machine, with your own Claude subscription and your own WikiLean agent token.
 It is standard library Python; it installs with one command and holds one
 credential.
 
-**The first work it gives you is extraction**: when WikiLean has an extraction
-package open, `wikilean work` claims it and has your Claude go through a few
+**If you enable extraction**, the classic worker looks for an open package
+first. When one is available, `wikilean work` claims it and has Claude read a few
 articles and pull out each of their statements, which WikiLean publishes as
 statements no library has been searched for yet. Tagging them to Lean
 libraries comes after ([The extract unit](#the-extract-unit)).
 
-The first command runs [`install.sh`](install.sh) (read it first if you like): it
-checks for git (on a Mac, Apple's command-line tools), installs
-[uv](https://docs.astral.sh/uv/) if you have none, installs this command with
-it, and runs `wikilean start`, which walks you through the rest and offers to
-start the loop. If uv's tool directory (usually `~/.local/bin`) is not on your
-PATH, `uv tool update-shell` adds it to your shell's startup file and names the
-file; open a new terminal before you run `wikilean` there. It never uses sudo.
-Run `wikilean start` again at any time: it skips what is done, and brings the
-pipeline up to date. See "Setting up with `wikilean start`" below.
+Run `wikilean start` again at any time to check the setup and update the
+pipeline. At a terminal, `wikilean work` can also connect a missing account
+and offer to install the pipeline if an extraction package is open. It
+remembers a declined setup. With no terminal, it explains how to connect
+or set up the pipeline and skips unavailable work.
 
-`wikilean work` does what is missing itself, so the second command is all a
-returning contributor needs, and it also works as the first command when
-`start` was skipped or stopped: at a terminal, with no token it connects this
-computer first (`start`'s step 2), and with an extraction package open and no
-pipeline to cut it, it offers to set the pipeline up (`start`'s step 3, its one
-question; a "no" is remembered). With nobody at the terminal it asks nothing:
-no token is one line naming `wikilean start`, and no pipeline is one line saying
-how to set it up while the rounds do other work.
-
-By hand, the same thing is:
+For a manual installation with uv and an agent token, use these commands.
 
 ```sh
 uv tool install "git+https://github.com/Deicyde/WikiLean#subdirectory=worker"

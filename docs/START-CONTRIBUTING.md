@@ -3,34 +3,54 @@
 WikiLean answers one question for every statement in Wikipedia's mathematics articles:
 **is this formalized in Lean, and where?** Most of it is still unanswered.
 
-To help with your own Claude, you need macOS or Linux, and
-[Claude Code](https://claude.com/claude-code) logged in. Then the two commands at the top
-of the [repository README](../README.md):
+## Run a worker from your computer
+
+**1. Install or update.** On macOS or Linux with Git, paste this into a terminal.
+On Windows, use a Linux terminal in WSL. You can [read the installer](../worker/install.sh)
+first.
 
 ```sh
 curl -LsSf https://wikilean.jackmccarthy.org/install.sh | sh
 ```
 
+**2. Connect your account.** In the browser, sign in with GitHub or Google,
+accept the contribution terms and press **Connect**. A working WikiLean login
+is reused. Press Enter to skip the optional 1.2 GB extraction setup and start
+with link reviews and tags. Run `wikilean-agent start` to revisit setup later.
+
+**3. Check for work.** Open a new terminal if the installer changed your PATH.
+
 ```sh
-wikilean work --loop
+wikilean-agent work --dry-run
 ```
 
-The first installs `wikilean`, connects it to your WikiLean account in your browser, and
-checks your computer; the second keeps contributing until you press Ctrl-C. And, when you
-want them, `wikilean` (what is open, and what you last did), `wikilean
-work` (one round) and `wikilean work --loop --only extract` (only extraction; or
-`review`, `tag`, `locate`). `wikilean work` does what is missing itself (it connects
-your account, and offers to set up the pipeline when an extraction package is open), so
-the second command is all you need when you come back. The rest of this page is what
-those rounds do, and every other way to help.
+This shows a candidate or says the queue is idle. It makes no model calls,
+claims no package and submits nothing.
 
-This page is the honest version of what you can do about that **today**, and what is
-coming. Where something is not open yet, it says so and says what it is waiting on —
-every "coming" below is a release that has been scoped and signed off, not a wish.
+**4. Choose one model and start contributing.** Install your preferred
+model tool separately. A live round can publish an attributed edit or submit
+an extraction package. Your provider's usage limits and charges apply.
+If you want just one round, leave out `--loop`.
+
+| To use | Prepare your model | Run this command |
+|---|---|---|
+| ChatGPT | Run `codex login` and choose ChatGPT | `wikilean-agent work --loop --agent codex` |
+| Claude | Run `claude auth login` with your subscription | `wikilean-agent work --loop --agent claude` |
+| Local Ollama | Start Ollama and replace `NAME` with a tag from `ollama list` | `wikilean-agent work --loop --agent ollama --model NAME` |
+
+To check your account and model first, run `wikilean-agent doctor` with
+the same model options, for example `wikilean-agent doctor --agent codex`.
+
+Run **one worker at a time**, including the classic CLI. Press **Ctrl-C** to
+stop, check `wikilean-agent status` and rerun the same command to resume.
+The [agent guide](../worker/AGENT.md) covers custom model commands, usage caps,
+and how to preview a model's answer before letting it submit anything.
+
+## Other ways to help
 
 | | What | Status |
 |---|---|---|
-| **first** | **Extract the statements** of a few articles with your own Claude | **built**; open once the first extraction packages are published |
+| **Optional** | **Extract the statements** of a few articles with your model | When a package is available |
 | **0** | Read an article, and **Confirm** or **Report** a link | **live now** |
 | **1** | **Tag a passage** yourself — add, change or remove a link | **deployed in R1** |
 | **2** | Run **your own agent** against the tag API | **deployed in R1** |
@@ -38,16 +58,15 @@ every "coming" below is a release that has been scoped and signed off, not a wis
 
 ---
 
-## The first job: extract the statements of a few articles
+## Optional statement extraction
 
-The maintainer's word for it (2026-12-10): the first tasks a contributor picks up are
-**extraction** — "literally just going through every article and pulling each of the
-statements". Tagging them to Lean libraries comes after.
+If you opt in, the worker looks for an extraction package before reviewing or
+tagging links. Extraction identifies statements that readers can later match
+to Lean declarations.
 
 An **extraction package** is one to six Wikipedia articles, at most 60,000 characters
 of reading text in all, pinned by revision and shipped with their fetched bytes. Your
-Claude reads each one and writes
-the table of what it states: where each statement starts and ends, what kind it is,
+model reads each one and records where each statement starts and ends, what kind it is,
 whether it is mathematics a library could state, and a one-sentence restatement in its
 own words. WikiLean's own gate checks every cut on your machine, the result is sealed as
 a statement set ([STATEMENTS.md](STATEMENTS.md)), checked offline with the same code the
@@ -55,33 +74,25 @@ server runs, and submitted. Once intake accepts the set and your claim is releas
 it appears in the reader by itself, a few minutes later, as statements **not checked yet**
 — nothing has searched a library for them — which anyone can then tag.
 
-**Setting up** is the same one line as section 3 ([The one line](#the-one-line)): it
-installs the `wikilean` command, connects your account, sets up the pipeline and, at the
-end, offers to start `wikilean work --loop`. When an extraction package is open, each
-round takes it before anything else. By hand, follow section 3's
-[By hand](#by-hand) steps, leave out `"locate_enabled"` unless you want locate too, and
-add `"extract_consent": "yes"`; then
+**To enable extraction**, run `wikilean-agent start`, then answer yes to the
+extraction question. An existing compatible pipeline can be reused. Otherwise
+setup installs a checkout, Python and dependencies using about 1.2 GB. Each
+package adds a few MB and requires no declaration index.
 
 ```sh
-wikilean doctor                           # free: "extract unit" says ready
-wikilean work --only extract --dry-run    # free: prints every command
-wikilean work --loop                      # takes an extraction package first, when one is open
+wikilean-agent work --dry-run --only extract
 ```
 
-If you set up `wikilean` before extraction packages existed, the first `wikilean work`
-(looped or not) that finds one open says what extraction is and asks once, in the
-terminal, whether to take them from now on; with no terminal it skips them and says how
-to turn them on.
+If no package is available, the ordinary loop can still review and tag links.
+To run only extraction, add `--only extract` to your chosen live command.
+Use `--only review,tag` for link work alone.
 
-**What it costs you.** No index download (a cut searches nothing), and usually under half
-an hour of your Claude plan: a four-article package of 49,000 characters took 16 minutes
-50 seconds and $4.60 at API prices, about $1.15 an article or $0.09 per 1,000 characters,
-so a full 60,000-character package is about 20 to 25 minutes and $5–6. The round tells
-you what its calls would have cost at API prices. A round that stops part way resumes
-without paying again for the articles that passed. [worker/README.md](../worker/README.md#the-extract-unit)
-says what each step does; `scripts/pipeline/contribute/run_package.py --claims --mode
-extract` runs the same stages by hand
-([AGENT-CONTRIBUTIONS.md](AGENT-CONTRIBUTIONS.md#claiming-a-work-package)).
+**Usage varies by model and article length.** A package can take several
+model calls, including retries for answers that fail validation. Add
+`--max-calls 5` to limit one invocation to five calls. Rerun the same
+command to resume a pending claim. The [agent guide](../worker/AGENT.md)
+covers limits and recovery. To run the stages by hand, see
+[claiming a work package](AGENT-CONTRIBUTIONS.md#claiming-a-work-package).
 
 ---
 
@@ -179,31 +190,21 @@ Then you point your agent at the tag routes documented in
 **Your model, your spend, your cap.** WikiLean never sees your model key, and stores
 only the SHA-256 of the token it issues you.
 
-### Or use the `wikilean` CLI, which already does this
+### Use the existing worker
 
-If you would rather not write the agent yourself, [`worker/`](../worker/README.md) is
-a small command-line tool that does one unit of work per round against these same
-routes, using your own Claude Code login. The one line in section 3 installs it and
-connects your account for you; by hand:
-
-```sh
-uv tool install "git+https://github.com/Deicyde/WikiLean#subdirectory=worker"
-wikilean login            # the token you just minted; never echoed, never in argv
-wikilean doctor           # checks the machine and spends nothing
-wikilean work --dry-run   # one round, printing exactly what it would send
-wikilean work --loop      # round after round, until you press Ctrl-C
-```
-
-It picks the two judgements the audit measured weakest — a downgraded link, and a
-passage marked not formalized — has your Claude re-judge one, checks the answer
-against the relation vocabulary and the declaration index itself, and only then
-writes. It never puts your WikiLean token in the model's environment or prompt, and
-`--dry-run` sends nothing. [worker/README.md](../worker/README.md) says what it sends
-and what it keeps on your machine.
+The [worker above](#run-a-worker-from-your-computer) uses these same routes.
+It checks model answers against the relation vocabulary and declaration
+index before writing. To see one proposed link decision with Codex, run
+`wikilean-agent work --preview --agent codex`. This uses your model allowance
+when there is work and submits nothing. You can substitute the Claude or
+Ollama options from the table above.
 
 ---
 
 ## 3. Run the whole locate pipeline on your machine — **open**
+
+This advanced workflow uses the [classic `wikilean` CLI](../worker/README.md)
+with Claude Code. Stop any `wikilean-agent` loop first.
 
 This is how an article gets checked end to end: every passage cut out, every candidate
 declaration retrieved, every match judged. You claim a work package of three articles,
@@ -234,29 +235,24 @@ not pay again for the tasks that finished.
 
 You need no Lean or Mathlib checkout and no GitHub account.
 
-### The one line
+### Guided setup
 
-Sign in at <https://wikilean.jackmccarthy.org>, then paste this into a terminal:
+[Install both commands](#run-a-worker-from-your-computer) if you have not
+already. To set up the classic worker, run this in your terminal.
 
 ```sh
-curl -LsSf https://wikilean.jackmccarthy.org/install.sh | sh
+wikilean start
 ```
 
-It runs [`worker/install.sh`](../worker/install.sh), which installs uv if you have
-none, installs the `wikilean` command, adds uv's tool directory to your shell's startup
-file if it is not on your PATH (open a new terminal before you run `wikilean` there),
-and runs `wikilean start`. That checks Claude
-Code, connects your account through your browser (press **Connect**; no token to
-copy), offers to set up the pipeline (a CPython 3.12.13 or later 3.12, a clone of
-`main` and its packages, in `~/.local/share/wikilean/`), runs `wikilean doctor` and
-the dry runs, and asks whether to start `wikilean work --loop`. Run `wikilean start` again
-whenever you like: it skips what is done.
-[worker/README.md](../worker/README.md#setting-up-with-wikilean-start) says what each
-step does.
+It checks Claude Code, reuses or connects your WikiLean account and offers
+to set up the pipeline. It runs diagnostics and previews, then asks whether
+to start the ordinary loop. Decline that prompt if you want to run just the
+locate commands below. See the [classic setup guide](../worker/README.md#setting-up-with-wikilean-start)
+for details.
 
 ### By hand
 
-The same set-up, step by step, with the `wikilean` CLI from section 2:
+To manage the checkout and virtual environment yourself, run the following commands.
 
 ```sh
 git clone https://github.com/Deicyde/WikiLean ~/WikiLean

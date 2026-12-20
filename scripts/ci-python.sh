@@ -178,6 +178,13 @@ run_check "Contributor CLI: the locate opt-ins and the read-only commands" "$PYT
 run_check "Contributor CLI: wikilean start, its steps and the loopback hand-off" "$PYTHON_BIN" worker/tests/test_start.py
 run_check "Contributor CLI: the extract unit, first whenever an extraction package is open" "$PYTHON_BIN" worker/tests/test_extract_unit.py
 run_check "Contributor CLI: two commands, start ending in work --loop and work doing what is missing" "$PYTHON_BIN" worker/tests/test_two_commands.py
+run_check "WikiLean agent: selection, budgets and resumable loops" "$PYTHON_BIN" worker/tests/test_agent_cli.py
+run_check "WikiLean agent: Codex subscription boundary" "$PYTHON_BIN" worker/tests/test_agent_codex.py
+run_check "WikiLean agent: Claude and external command boundaries" "$PYTHON_BIN" worker/tests/test_agent_other.py
+run_check "WikiLean agent: local Ollama adapter" "$PYTHON_BIN" worker/tests/test_agent_ollama.py
+run_check "WikiLean agent: review and tag validation, versioned writes" "$PYTHON_BIN" worker/tests/test_agent_links.py
+run_check "WikiLean agent: offline extraction through the real gates" "$PYTHON_BIN" worker/tests/test_agent_extraction.py
+run_check "WikiLean agent: provider-independent account setup" "$PYTHON_BIN" worker/tests/test_agent_onboarding.py
 run_check "Workflow credential handling and backup Wrangler pin" "$PYTHON_BIN" scripts/test_workflow_credentials.py
 run_check "Leaked GitHub token revocation never shows a token" "$PYTHON_BIN" scripts/test_revoke_github_tokens.py
 run_check "Tau Ceti plans: text rules" "$PYTHON_BIN" scripts/tauceti_plans/test_parse.py

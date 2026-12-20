@@ -4,22 +4,23 @@ build-backend = "hatchling.build"
 
 [project]
 name = "wikilean"
-version = "0.2.0"
-description = "Contributor CLI for WikiLean: review, tag and locate work on your own machine, with your own Claude"
+version = "0.3.0"
+description = "Contribute to WikiLean from your computer with a subscription CLI, local model or custom adapter"
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "MIT" }
 # Deliberately empty. The CLI is standard library only: urllib for the site,
-# subprocess for `claude` and `security`, json/argparse/getpass for the rest.
+# subprocess for external tools, json/argparse/getpass for the rest.
 # Nothing here is installed on a contributor's machine beyond Python itself.
 dependencies = []
 
 [project.scripts]
 wikilean = "wikilean.cli:main"
+wikilean-agent = "wlc.cli:main"
 
 [project.urls]
 Homepage = "https://wikilean.jackmccarthy.org"
 Source = "https://github.com/Deicyde/WikiLean"
 
 [tool.hatch.build.targets.wheel]
-packages = ["wikilean"]
+packages = ["wikilean", "wlc"]

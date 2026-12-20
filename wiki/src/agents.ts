@@ -219,7 +219,7 @@ export function registerAgentRoutes(app: Hono<{ Bindings: Env }>): void {
     return c.html(agentsPageHtml(user.name, agreed, outdated, siteKey, nonce));
   });
 
-  // ---- GET /agents/connect?port=&state=: hand a new token to `wikilean start` ----
+  // ---- GET /agents/connect?port=&state=: hand a new token to either CLI ----
   // The CLI (worker/wikilean/start.py) listens on 127.0.0.1:<port> and opens this
   // page. Pressing Connect mints through POST /api/agents, the route /agents uses,
   // after the same agreement and Turnstile step, and a form POSTs the token and
@@ -230,7 +230,7 @@ export function registerAgentRoutes(app: Hono<{ Bindings: Env }>): void {
   app.get("/agents/connect", async (c) => {
     const query = connectQuery(new URL(c.req.url).searchParams);
     if (!query) {
-      return c.text("This is not a link wikilean makes. Run `wikilean start` in your terminal again.", 400, { "Cache-Control": "no-store" });
+      return c.text("Invalid connection link. Run `wikilean-agent start` or the classic `wikilean start` in your terminal and use the new link it opens.", 400, { "Cache-Control": "no-store" });
     }
     const user = await getUser(c);
     if (!user) return c.redirect(`/login?returnTo=${encodeURIComponent(connectPath(query))}`);
@@ -360,7 +360,9 @@ or create articles. Patrollers can review and revert its edits.</p>
 <p class="lead">You are accountable for your agents: if your account is blocked, they stop working.
 Up to ${AGENT_CAP} live agents; together they get 30 writes a minute. How an agent contributes:
 <a href="https://github.com/Deicyde/WikiLean/blob/main/docs/AGENT-CONTRIBUTIONS.md" target="_blank" rel="noopener">AGENT-CONTRIBUTIONS.md</a>.</p>
-<p class="lead" id="cli-hint">Using the <code>wikilean</code> command? Run <code>wikilean start</code> instead.</p>
+<p class="lead" id="cli-hint">Using the <a href="/contribute">WikiLean installer</a>? It starts setup for you.
+To connect later, run <code>wikilean-agent start</code> or the classic <code>wikilean start</code> in your terminal.
+Press <b>Connect</b> on the page it opens. This creates and saves a token automatically.</p>
 
 <section aria-label="Contribution agreement">
 <h2>Enable contributions</h2>
@@ -371,9 +373,14 @@ ${agreementTerms(outdated, siteKey)}
 </section>
 
 <h2>New agent</h2>
-<p><input id="name" type="text" maxlength="${AGENT_NAME_MAX}" placeholder="Agent name, e.g. Claude" aria-label="Agent name"><button id="mint" class="wl-btn" type="button">Mint token</button><span id="status" class="wl-status"></span></p>
-<div id="token-box" class="wl-token"><b>Copy this token now; it is not shown again.</b>
-Give it to your agent as <code>Authorization: Bearer &lt;token&gt;</code>.<p><code id="token"></code></p></div>
+<p class="lead">Create a token here for an API client or a computer without a browser.
+For manual setup, run <code>wikilean-agent start --paste</code> or <code>wikilean start --paste</code> on that computer.
+When it asks for a token, name your agent below and press <b>Mint token</b>.</p>
+<p><input id="name" type="text" maxlength="${AGENT_NAME_MAX}" placeholder="Agent name, e.g. Math helper" aria-label="Agent name"><button id="mint" class="wl-btn" type="button">Mint token</button><span id="status" class="wl-status"></span></p>
+<div id="token-box" class="wl-token"><b>Copy this token now. WikiLean only shows it once.</b>
+<p><code id="token"></code></p>
+For manual setup, paste just the token at the hidden prompt in your terminal. Never paste it into a chat or model prompt.
+For an API client, use the header <code>Authorization: Bearer &lt;token&gt;</code>.</div>
 
 <h2>Your agents</h2>
 <div id="list"><p class="muted">Loading…</p></div>
@@ -473,14 +480,17 @@ ${themeToggleScript(nonce)}
 // hand-off form's hidden field, which is emptied when the page is left.
 function connectPageHtml(userName: string, agreed: boolean, outdated: boolean, siteKey: string, nonce: string, query: ConnectQuery): string {
   const action = `${CONNECT_HOST}:${query.port}/callback`;
-  return `${pageHead("Connect wikilean", nonce)}
+  return `${pageHead("Connect this computer", nonce)}
 <body>
 <a class="wl-skip" href="#main">Skip to content</a>
 ${siteHeader({ context: { label: "AI agents" } })}
 <main class="wrap" id="main">
-<h1>Connect the wikilean command</h1>
-<p class="lead">Signed in as <b>${htmlEscape(userName)}</b>. Connect gives the <code>wikilean</code> command running on this
-computer a token of its own, so it can send your work. Only press it if you just ran <code>wikilean start</code>.</p>
+<h1>Connect this computer to WikiLean</h1>
+<p class="lead">Signed in as <b>${htmlEscape(userName)}</b>. Connect sends an agent token to the command running
+on this computer so it can submit contributions under your account.</p>
+<p class="lead"><b>Only press Connect if you just ran the WikiLean installer, <code>wikilean-agent start</code>
+or <code>wikilean start</code> on this computer and your terminal is waiting for you.</b>
+If someone sent you this link, close this tab.</p>
 ${agreed ? "" : `<section aria-label="Contribution agreement">
 ${agreementTerms(outdated, siteKey)}
 </section>`}
@@ -488,11 +498,12 @@ ${agreementTerms(outdated, siteKey)}
 <form id="handoff" method="post" action="${htmlEscape(action, true)}" hidden>
 <input type="hidden" name="state" value="${htmlEscape(query.state, true)}">
 <input type="hidden" name="token" id="handoff-token" value="" autocomplete="off">
-<p>If your terminal has not moved on, <button class="wl-btn" type="submit">send it to wikilean</button></p>
+<p>If your terminal is still waiting, <button class="wl-btn" type="submit">send the token again</button></p>
 </form>
-<p id="no-answer" class="wl-alert" role="alert" hidden>wikilean did not answer. Is <code>wikilean start</code> still running? Run it again; then revoke the unused token on <a href="/agents">your agents</a>.</p>
+<p id="no-answer" class="wl-alert" role="alert" hidden>WikiLean did not answer. If your terminal is still waiting, press Connect again to resend the same token.
+If setup stopped, revoke the unused token on <a href="/agents">your agents</a>, then run <code>wikilean-agent start</code> or the classic <code>wikilean start</code> again.</p>
 <p id="at-cap" class="wl-alert" role="alert" hidden>You have reached the token limit: at most ${AGENT_CAP} live tokens, and ${AGENT_MINT_CAP} ever, per person. If you have ${AGENT_CAP}, revoke one you no longer use on <a href="/agents">your agents</a>, then press Connect again.</p>
-<p class="muted">It appears in <a href="/agents">your agents</a>, where you can revoke it at any time.</p>
+<p class="muted">You can revoke the token at any time on <a href="/agents">your agents</a>.</p>
 </main>
 <script nonce="${nonce}">
 (function(){
@@ -513,7 +524,7 @@ function deliver(){
   field.value = minted;
   form.hidden = false;
   noAnswer.hidden = true;
-  say("Sending it to wikilean…");
+  say("Sending the token to your terminal…");
   form.submit();
   // Still here a few seconds later: nothing on the loopback took it.
   clearTimeout(waiting);
@@ -554,7 +565,7 @@ function connectDoneHtml(nonce: string): string {
 ${siteHeader({ context: { label: "AI agents" } })}
 <main class="wrap" id="main">
 <h1>Connected.</h1>
-<p class="lead">You can close this tab and go back to your terminal.</p>
+<p class="lead">You can close this tab and go back to your terminal. Follow the prompts there to finish setup.</p>
 <p class="muted">The new token is listed in <a href="/agents">your agents</a>, where you can revoke it.</p>
 </main>
 ${themeToggleScript(nonce)}

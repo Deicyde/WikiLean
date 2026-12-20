@@ -1,15 +1,15 @@
 #!/bin/sh
-# Install the wikilean command, then set it up:
+# Install both WikiLean commands and connect this computer:
 #
 #   curl -LsSf https://wikilean.jackmccarthy.org/install.sh | sh
 #
 # In order: it stops on Windows; checks for git; installs uv with astral.sh's own
-# installer if uv is missing; installs (or upgrades) the wikilean command with uv;
+# installer if uv is missing; installs (or upgrades) both WikiLean commands with uv;
 # adds uv's tool directory to your shell's startup file if it is not on your PATH
 # (uv tool update-shell, which names the file it changed); and runs
-# `wikilean start`, which asks before it does anything else. It never uses sudo
+# `wikilean-agent start` to connect and offer extraction. It never uses sudo
 # and writes only under your home directory. To do it by hand instead, see
-# worker/README.md.
+# worker/AGENT.md.
 #
 # Everything is in main, called on the last line, so a download cut short runs nothing.
 set -eu
@@ -48,7 +48,7 @@ main() {
   fi
   uv=$(command -v uv)
 
-  say "Installing the wikilean command."
+  say "Installing wikilean-agent and wikilean."
   # --reinstall: the version number does not change with every commit, and this is tiny.
   # --no-cache: otherwise uv keeps a full copy of the repository in its cache (about 700 MB).
   "$uv" tool install --quiet --reinstall --no-cache --python 3.12 "$source"
@@ -83,18 +83,18 @@ main() {
   # By its full path: this shell's PATH may not have it, and your terminal's does not yet.
   if (: < /dev/tty) 2> /dev/null; then
     status=0
-    "$bin/wikilean" start < /dev/tty || status=$?
+    "$bin/wikilean-agent" start < /dev/tty || status=$?
     if [ "$added" = yes ]; then
       say ""
-      say "Open a new terminal before you run wikilean there: uv has only just put it on your PATH."
+      say "Open a new terminal before you run wikilean-agent there: uv has only just put it on your PATH."
     fi
     exit "$status"
   fi
   if [ "$added" = yes ]; then
-    say "Installed. Open a new terminal, run \`wikilean start\` to set it up, then contribute with: wikilean work --loop"
-  else
-    say "Installed. In a terminal, run \`wikilean start\` to set it up, then contribute with: wikilean work --loop"
+    say "Open a new terminal before running the commands below."
   fi
+  say "Run wikilean-agent start to connect your account."
+  say "Then run wikilean-agent work --dry-run to see a task without submitting it."
 }
 
 main "$@"
