@@ -11,7 +11,6 @@ import { writeBrake } from "./site-settings.js";
 
 type Ctx = Context<{ Bindings: Env }>;
 export const SUBMISSION_MAX_BYTES = MAX_JSON_BODY_BYTES.submission;
-export const SUBMISSION_DAILY_COUNT = 20;
 export const SUBMISSION_DAILY_BYTES = 32 * 1024 * 1024;
 export const SUBMISSION_PENDING_PER_OWNER = 10;
 export const SUBMISSION_PENDING_GLOBAL = 100;
@@ -142,7 +141,6 @@ export function registerSubmissionRoutes(app: Hono<{ Bindings: Env }>): void {
       // re-acceptance does not shut an owner's agents out mid-run.
       `AND a.role='agent' AND o.role!='blocked' AND g.cc0_version IN (${CC0_ACCEPTED_VERSIONS.map(() => "?").join(",")})) ` +
       "AND (SELECT value FROM site_settings WHERE key='site_write_mode')='open' " +
-      "AND (SELECT COUNT(*) FROM pipeline_submissions WHERE owner_id=? AND received_at>=?) < ? " +
       "AND (SELECT COALESCE(SUM(body_bytes),0) FROM pipeline_submissions WHERE owner_id=? AND received_at>=?) + ? <= ? " +
       "AND (SELECT COUNT(*) FROM pipeline_submissions WHERE owner_id=? AND state IN ('queued','validating')) < ? " +
       "AND (SELECT COUNT(*) FROM pipeline_submissions WHERE state IN ('queued','validating')) < ? " +
@@ -151,7 +149,7 @@ export function registerSubmissionRoutes(app: Hono<{ Bindings: Env }>): void {
       "ON CONFLICT(agent_id,seal_sha256) DO NOTHING",
     ).bind(id, user.id, user.ownerId, key, digest, bytes.length, now, now,
       user.id, user.ownerId, ...CC0_ACCEPTED_VERSIONS,
-      user.ownerId, day, SUBMISSION_DAILY_COUNT, user.ownerId, day, bytes.length, SUBMISSION_DAILY_BYTES,
+      user.ownerId, day, bytes.length, SUBMISSION_DAILY_BYTES,
       user.ownerId, SUBMISSION_PENDING_PER_OWNER, SUBMISSION_PENDING_GLOBAL,
       user.ownerId, bytes.length, SUBMISSION_RETAINED_OWNER_BYTES, bytes.length, SUBMISSION_RETAINED_GLOBAL_BYTES);
     const writes = [insert];
@@ -171,10 +169,9 @@ export function registerSubmissionRoutes(app: Hono<{ Bindings: Env }>): void {
         return refuse(c, "access_changed", "contributor access changed during the upload", 403);
       }
       const { results: usage } = await c.env.DB.prepare(
-        "SELECT COUNT(CASE WHEN received_at>=? THEN 1 END) AS today, " +
-        "COALESCE(SUM(CASE WHEN received_at>=? THEN body_bytes ELSE 0 END),0) AS day_bytes," +
+        "SELECT COALESCE(SUM(CASE WHEN received_at>=? THEN body_bytes ELSE 0 END),0) AS day_bytes," +
         "COALESCE(SUM(body_bytes),0) AS retained FROM pipeline_submissions WHERE owner_id=?",
-      ).bind(day, day, user.ownerId).all<{ today: number; day_bytes: number; retained: number }>();
+      ).bind(day, user.ownerId).all<{ day_bytes: number; retained: number }>();
       if (usage[0].retained + bytes.length > SUBMISSION_RETAINED_OWNER_BYTES) {
         return refuse(c, "storage_quota", "retained submissions reached 128 MiB; a maintainer must archive them before more can be uploaded", 503);
       }
@@ -183,8 +180,7 @@ export function registerSubmissionRoutes(app: Hono<{ Bindings: Env }>): void {
       if (total[0].retained + bytes.length > SUBMISSION_RETAINED_GLOBAL_BYTES) {
         return refuse(c, "storage_quota", "submission storage is full; a maintainer must archive retained evidence before more can be uploaded", 503);
       }
-      const code = usage[0].today >= SUBMISSION_DAILY_COUNT ? "quota_submissions" :
-        usage[0].day_bytes + bytes.length > SUBMISSION_DAILY_BYTES ? "quota_bytes" : "queue_capacity";
+      const code = usage[0].day_bytes + bytes.length > SUBMISSION_DAILY_BYTES ? "quota_bytes" : "queue_capacity";
       c.header("Retry-After", code === "queue_capacity" ? "60" : String(Math.max(60, Math.ceil((day + 86400000 - now) / 1000))));
       return refuse(c, code, "submission quota or server capacity reached; retain this sealed set and try again after the indicated delay", 429);
     }
