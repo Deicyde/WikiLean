@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { describe, it, expect, vi } from "vitest";
 import { app } from "../src/index.js";
 import { CC0_AGREEMENT_VERSION } from "../src/articles-overlay.js";
-import { SUBMISSION_DAILY_COUNT, SUBMISSION_PENDING_PER_OWNER, SUBMISSION_MAX_BYTES, SUBMISSION_DAILY_BYTES,
+import { SUBMISSION_PENDING_PER_OWNER, SUBMISSION_MAX_BYTES, SUBMISSION_DAILY_BYTES,
   SUBMISSION_RETAINED_OWNER_BYTES, SUBMISSION_RETAINED_GLOBAL_BYTES } from "../src/submissions.js";
 import { setup, post, get, blockNetwork, PIPELINE_TOKEN, type Harness } from "./helpers/harness.js";
 
@@ -238,20 +238,20 @@ describe("self-service submission transport", () => {
     expect(count(h, "pipeline_submission_chunks")).toBe(0);
   });
 
-  it("shares durable pending and daily quotas between an owner's agents, including concurrent posts", async () => {
+  it("shares the pending limit across agents but allows more than 20 submissions in a day", async () => {
     const h = setup(), a = await agent(h), b = await agent(h);
     const sent = await Promise.all(Array.from({ length: SUBMISSION_PENDING_PER_OWNER + 1 }, (_, i) => send(h, i % 2 ? a.token : b.token, upload(i + 1))));
     expect(sent.filter(r => r.status === 202)).toHaveLength(SUBMISSION_PENDING_PER_OWNER);
     expect(sent.filter(r => r.status === 429)).toHaveLength(1);
     expect(sent.find(r => r.status === 429)!.headers.get("Retry-After")).toBe("60");
     h.db.prepare("UPDATE pipeline_submissions SET state='accepted'").run();
-    for (let i = SUBMISSION_PENDING_PER_OWNER; i < SUBMISSION_DAILY_COUNT; i++) {
+    for (let i = SUBMISSION_PENDING_PER_OWNER; i < 20; i++) {
       expect((await send(h, a.token, upload(i + 20))).status).toBe(202);
       h.db.prepare("UPDATE pipeline_submissions SET state='accepted'").run();
     }
-    expect((await send(h, b.token, upload(100))).status).toBe(429);
-    expect(count(h)).toBe(SUBMISSION_DAILY_COUNT);
-    expect((await send(h, b.token, upload(1))).status).toBe(200);
+    expect((await send(h, b.token, upload(100))).status).toBe(202);
+    expect((await send(h, b.token, upload(100))).status).toBe(200);
+    expect(count(h)).toBe(21);
   });
 
   it("rolls back metadata if a chunk fails", async () => {
