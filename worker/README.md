@@ -178,14 +178,14 @@ The model call itself still runs, so your Claude may still search and fetch
 unless you add `--no-web`. `--loop` keeps going, waiting between rounds and
 backing off when the site says to. It never stops because nothing is open: it
 says so in one line and looks again, after the interval and then twice as long
-each time, up to 15 minutes. It stops on its own, saying when to start it
-again, only when a cap or limit says no round can run before then: Claude's
-usage limit for your plan, or (with `--only extract`) the site's daily claim cap
-or extraction held after a cut that failed; without `--only`, the cap sets
-extraction aside until the next UTC day, a failed cut for an hour, and the rounds
-do review and tag work meanwhile. It also stops when the site refuses
-this agent's writes, or when the kind of work `--only` names cannot run on this
-machine as it is set up. A passage that gets no usable answer twice
+each time, up to 15 minutes. WikiLean allows two active packages
+per owner across all agents. You can claim and submit packages throughout the
+day as long as you stay within the [upload and queue limits](../docs/INTAKE.md).
+The loop tells you when to restart if Claude reaches your plan's usage limit
+or if a cut fails with `--only extract`. Without `--only`, a failed cut pauses
+extraction for an hour while review and tag work continues. The loop also stops
+when the site refuses this agent's writes or the machine cannot run the work
+selected with `--only`. A passage that gets no usable answer twice
 (the call times out, or the reply is not the agreed JSON) is set aside like a
 judged one, so a loop never spends every round on it.
 

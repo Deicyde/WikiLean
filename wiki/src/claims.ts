@@ -23,8 +23,8 @@
 //
 // A claim is a lease of CLAIM_LEASE_MS that the client renews as it works, for at most
 // CLAIM_MAX_LIFE_MS from the claim. One live claim per package (a partial unique index), and
-// per owner, all of their agents together, CLAIMS_LIVE_PER_OWNER live and
-// CLAIMS_DAILY_PER_OWNER new a UTC day. Expiry is lazy: every claim first ends the claims
+// at most CLAIMS_LIVE_PER_OWNER live claims across all of an owner's agents.
+// Expiry is lazy: every claim first ends the claims
 // whose lease lapsed or whose agent lost access. Controls that need no deploy: the claims
 // lever (migration 0023 seeds it 'closed'), the brake, a package's state, revoking the token
 // at /agents (which ends its claims) or blocking its owner. The Worker never writes the
@@ -36,7 +36,7 @@ import { editLimitKey } from "./agents.js";
 import { agreementStands, CC0_ACCEPTED_VERSIONS, loadAgreement } from "./articles-overlay.js";
 import { checkOrigin, readJsonCapped, MAX_JSON_BODY_BYTES } from "./security.js";
 import { leverOpen, writeBrake } from "./site-settings.js";
-import { refuse, requirePipeline, SUBMISSION_DAILY_COUNT } from "./submissions.js";
+import { refuse, requirePipeline } from "./submissions.js";
 
 type Ctx = Context<{ Bindings: Env }>;
 type Agent = AuthUser & { ownerId: string };
@@ -46,14 +46,12 @@ export const PACKAGE_MAX_BYTES = 64 * 1024 * 1024;
 export const CLAIM_LEASE_MS = 24 * 3600 * 1000;
 export const CLAIM_MAX_LIFE_MS = 7 * 24 * 3600 * 1000;
 export const CLAIMS_LIVE_PER_OWNER = 2;
-export const CLAIMS_DAILY_PER_OWNER = 10;
-// A claim's receipts: as many as intake takes from one owner in a day.
-export const CLAIM_LINKS_MAX = SUBMISSION_DAILY_COUNT;
+// Limit the receipts linked to an individual claim.
+export const CLAIM_LINKS_MAX = 20;
 export const RELEASE_REASONS: readonly string[] = ["done", "sources_mismatch", "gave_up", "other"];
 const PACKAGE_STATES: readonly string[] = ["open", "done", "retired"];
 const PACKAGES_LISTED = 500;
 const NOTE_MAX = 500;
-const DAY_MS = 86400000;
 const SHA = /^[0-9a-f]{64}$/;
 const CLAIM_ID = /^clm-[0-9a-f]{32}$/;
 const REQUEST_KEY = /^[0-9a-f]{32}$/;
@@ -300,11 +298,10 @@ export function registerClaimRoutes(app: Hono<{ Bindings: Env }>): void {
     const earlier = await byKey();
     if (earlier) return replay(c, earlier, run, now);
 
-    const day = Math.floor(now / DAY_MS) * DAY_MS;
     const id = "clm-" + Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
     // One transaction: end lapsed claims and those whose agent lost access, then take the
     // oldest open package nobody holds, re-checking the caller's access, the brake, the
-    // lever and the owner's caps inside the insert.
+    // lever and the owner's live claim count inside the insert.
     const [expired, lost] = await c.env.DB.batch([
       c.env.DB.prepare(
         `UPDATE contrib_claims SET state='expired', ended_at=?, end_reason='expired' WHERE state='live' AND lease_until<=? AND ${BRAKE_OPEN}`,
@@ -322,11 +319,10 @@ export function registerClaimRoutes(app: Hono<{ Bindings: Env }>): void {
         `AND a.role='agent' AND o.role!='blocked' AND g.cc0_version IN (${CC0_ACCEPTED_VERSIONS.map(() => "?").join(",")})) ` +
         `AND ${BRAKE_OPEN} AND (SELECT value FROM site_settings WHERE key=?)='open' ` +
         "AND (SELECT COUNT(*) FROM contrib_claims WHERE owner_id=? AND state='live') < ? " +
-        "AND (SELECT COUNT(*) FROM contrib_claims WHERE owner_id=? AND claimed_at>=?) < ? " +
         "ORDER BY p.published_at, p.run_id LIMIT 1 ON CONFLICT DO NOTHING",
       ).bind(id, user.id, user.ownerId, key, now, now, now + CLAIM_LEASE_MS, run, run, mode, mode,
         user.id, user.ownerId, ...CC0_ACCEPTED_VERSIONS, CLAIMS_LEVER,
-        user.ownerId, CLAIMS_LIVE_PER_OWNER, user.ownerId, day, CLAIMS_DAILY_PER_OWNER),
+        user.ownerId, CLAIMS_LIVE_PER_OWNER),
     ]);
     if (expired.meta.changes || lost.meta.changes) {
       console.log(JSON.stringify({ event: "claims-swept", expired: expired.meta.changes, access_lost: lost.meta.changes }));
@@ -353,15 +349,10 @@ export function registerClaimRoutes(app: Hono<{ Bindings: Env }>): void {
         return refuse(c, "claimed", "another agent holds that package; claim another, or wait for its lease to end", 409);
       }
     }
-    const usage = (await first<{ live: number; today: number }>(c,
-      "SELECT COUNT(CASE WHEN state='live' THEN 1 END) AS live, COUNT(CASE WHEN claimed_at>=? THEN 1 END) AS today " +
-      "FROM contrib_claims WHERE owner_id=?", day, user.ownerId))!;
+    const usage = (await first<{ live: number }>(c,
+      "SELECT COUNT(*) AS live FROM contrib_claims WHERE owner_id=? AND state='live'", user.ownerId))!;
     if (usage.live >= CLAIMS_LIVE_PER_OWNER) {
       return refuse(c, "claim_limit", `this account holds ${CLAIMS_LIVE_PER_OWNER} live claims; finish or release one first`, 409);
-    }
-    if (usage.today >= CLAIMS_DAILY_PER_OWNER) {
-      c.header("Retry-After", String(Math.max(60, Math.ceil((day + DAY_MS - now) / 1000))));
-      return refuse(c, "claim_quota", `this account made ${CLAIMS_DAILY_PER_OWNER} claims today; claim again after the indicated delay`, 429);
     }
     return c.json({ ok: true, claim: null });
   });

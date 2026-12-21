@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { describe, it, expect } from "vitest";
 import { app } from "../src/index.js";
 import { CC0_AGREEMENT_VERSION } from "../src/articles-overlay.js";
-import { CLAIM_LEASE_MS, CLAIM_LINKS_MAX, CLAIM_MAX_LIFE_MS, CLAIMS_DAILY_PER_OWNER } from "../src/claims.js";
+import { CLAIM_LEASE_MS, CLAIM_LINKS_MAX, CLAIM_MAX_LIFE_MS } from "../src/claims.js";
 import { setup, post, get, blockNetwork, PIPELINE_TOKEN, type Harness } from "./helpers/harness.js";
 
 blockNetwork();
@@ -290,7 +290,7 @@ describe("claiming", () => {
     expect(h.db.prepare("SELECT COUNT(*) AS n FROM contrib_claims").get()).toEqual({ n: 0 });
   });
 
-  it("caps each owner's live and daily claims, all their agents together", async () => {
+  it("limits each owner to two live packages across agents, even after many releases", async () => {
     const { h, bucket } = world();
     for (const run of ["loc-1", "loc-2", "loc-3"]) await publish(h, bucket, run);
     const a = await agent(h), second = await agent(h);
@@ -302,18 +302,19 @@ describe("claiming", () => {
     // Another owner's agents have their own.
     const other = await agent(h, "u-admin");
     expect((await claim(h, other.token)).body.claim?.run_id).toBe("loc-3");
-    // The day's count includes the claims that ended.
+    // Keep loc-2 live while cycling the other slot past the old ten-claim daily cap.
     expect((await act(h, a.token, one.id, "release", { reason: "gave_up" })).status).toBe(200);
-    const now = Date.now();
-    const insert = h.db.prepare("INSERT INTO contrib_claims (id,run_id,agent_id,owner_id,request_key,state,claimed_at," +
-      "renewed_at,lease_until,ended_at,end_reason) VALUES (?,'loc-1',?,'u-human',?,'released',?,?,?,?,'gave_up')");
-    for (let i = 0; i < CLAIMS_DAILY_PER_OWNER - 2; i += 1) {
-      insert.run("clm-" + String(i).padStart(32, "0"), a.agent.id, requestKey(), now, now, now, now);
+    for (let i = 0; i < 10; i += 1) {
+      const next = await claim(h, a.token);
+      expect(next.res.status).toBe(201);
+      expect(next.body.claim?.run_id).toBe("loc-1");
+      expect((await act(h, a.token, next.body.claim!.id, "release", { reason: "gave_up" })).status).toBe(200);
     }
-    const quota = await claim(h, a.token);
-    expect(quota.res.status).toBe(429);
-    expect(quota.body.code).toBe("claim_quota");
-    expect(Number(quota.res.headers.get("Retry-After"))).toBeGreaterThanOrEqual(60);
+    // Two free packages, one free slot. Only one concurrent request may take it.
+    await publish(h, bucket, "loc-4");
+    const race = await Promise.all([claim(h, a.token), claim(h, second.token)]);
+    expect(race.map(r => r.res.status).sort()).toEqual([201, 409]);
+    expect(race.find(r => r.res.status === 409)?.body.code).toBe("claim_limit");
   });
 
   it("first ends lapsed claims, and claims whose agent lost access", async () => {
