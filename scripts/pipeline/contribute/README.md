@@ -137,6 +137,11 @@ python3 scripts/pipeline/contribute/collect_results.py --run-id loc-7 \
     --repo <clone> --out <dir> --fetch
 ```
 
+An extraction package's articles can be cut at the same time: `--stage run --execute
+--parallel N` (1 to 6, default 1) runs up to N tasks at once, each `run/task.py` in a
+process group of its own (`run/side_by_side.py` says what stops them). Renewal, the log
+and the harvest stay in the one calling process, and any other package ignores the flag.
+
 ## Staging: the contributor builds its own working directories
 
 A planned root carries `work/<task-id>/` — the manifest, the article's rendered views,

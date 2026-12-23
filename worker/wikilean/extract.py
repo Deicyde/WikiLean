@@ -208,6 +208,18 @@ def preconditions(config: Config, *, sdk: bool = True) -> list[Missing]:
     return missing
 
 
+def parallel_of(config: Config) -> int:
+    """How many articles the run step cuts at once: ``extract_parallel``, or 1 for a
+    checkout whose run_package.py is from before ``--parallel`` and would refuse it."""
+    if config.extract_parallel <= 1:
+        return 1
+    try:
+        script = (Path(checkout_of(config)) / RUN_PACKAGE).read_text(encoding="utf-8")
+    except OSError:
+        return 1
+    return config.extract_parallel if '"--parallel"' in script else 1
+
+
 def _package(config: Config, workdir: str) -> list[str]:
     return [python_of(config), f"{checkout_of(config)}/{RUN_PACKAGE}", "--claims", "--workdir", workdir,
             "--base-url", config.base_url]
@@ -235,6 +247,7 @@ def steps(config: Config, workdir: str | None = None, seal: dict | None = None, 
     seal = seal or {"set_id": "<run id>.<created>", "created": "<created>",
                     "producer_commit": "<the checkout's HEAD>"}
     package = _package(config, workdir)
+    parallel = parallel_of(config)
     which = ["--package", run_id] if run_id else []
     return [
         Step("claim-preview", "see which extraction package would be claimed (preview)",
@@ -243,8 +256,9 @@ def steps(config: Config, workdir: str | None = None, seal: dict | None = None, 
              [*package, "--stage", "claim", "--mode", MODE, *which, "--execute"]),
         Step("run-preview", "render its articles, stage every task and check every prompt "
                             "(free, calls no model)", [*package, "--stage", "run"]),
-        Step("run", "the cut: one model call per article, gated", [*package, "--stage", "run",
-                                                                    "--execute"]),
+        Step("run", "the cut: one model call per article, gated", [
+            *package, "--stage", "run", "--execute",
+            *(["--parallel", str(parallel)] if parallel > 1 else [])]),
         Step("seal", "seal the cut as a statement set and check it as intake will",
              [*package, "--stage", "seal", "--set-id", seal["set_id"], "--created",
               seal["created"], "--producer-commit", seal["producer_commit"]]),
@@ -904,8 +918,13 @@ def _run_extract(config: Config, checkout: str, top: Path, *, log=print):
                 log("  the cut was started by an earlier round: carrying on (articles the gate "
                     "passed are not paid for again)")
             else:
-                log(f"  cutting {len(titles) or 'the'} article(s) with your Claude, one at a "
-                    "time; the gate checks each cut (usually under half an hour)")
+                parallel = parallel_of(config)
+                pace = f"up to {parallel} at once" if parallel > 1 else "one at a time"
+                log(f"  cutting {len(titles) or 'the'} article(s) with your Claude, {pace}; "
+                    "the gate checks each cut (usually under half an hour)")
+                if parallel < config.extract_parallel:
+                    say_once(log, f"  (extract_parallel is {config.extract_parallel}, but "
+                                  f"{checkout} is from before it: update that checkout)")
             progress["started"] = "run"
             save_progress(top, progress)
         code = run(step)

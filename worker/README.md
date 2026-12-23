@@ -327,7 +327,8 @@ It is local. Nothing uploads it. Tokens are redacted on the way in.
   "locate_checkout": "",
   "locate_workdir": "",
   "locate_python": "",
-  "locate_keep_anthropic_env": false
+  "locate_keep_anthropic_env": false,
+  "extract_parallel": 1
 }
 ```
 
@@ -346,6 +347,16 @@ key set, a Claude *subscription* call fails silently, reporting success and
 spending nothing (CLAUDE.md's "Max-auth gotcha";
 `scripts/pipeline/contribute/bridge.sh` guards the same way). Turn it on only
 if you really are paying by API key.
+
+`extract_parallel` is how many of a package's articles an extraction round cuts at
+once, 1 (the default) to 6. An article is nearly all waiting on one model call, so a
+package then takes about as long as its longest article; a package of one article (a
+long one is planned alone) gains nothing. It costs the same and uses your plan's limit
+up sooner; the round still holds one claim. It needs a `locate_checkout` that
+has `run_package.py --parallel`; with an older one the round says so and cuts one at
+a time. At the plan's usage limit no further article starts and those running finish;
+Ctrl-C ends every running call within about 15 seconds; either way the next round
+pays only for the articles that had not passed.
 
 ## The extract unit
 

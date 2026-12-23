@@ -112,6 +112,7 @@ run_check "Pipeline task runner: a stub worker through gate and harvest" "$PYTHO
 run_check "Pipeline contribute transport, claim and sandbox" "$PYTHON_BIN" scripts/pipeline/contribute/test_contribute.py
 run_check "Pipeline contribute claims mode (run_package --claims)" "$PYTHON_BIN" scripts/pipeline/contribute/test_claims.py
 run_check "Pipeline extraction packages: plan, export check, seal, intake, waves" "$PYTHON_BIN" scripts/pipeline/contribute/test_extract.py
+run_check "Pipeline extraction packages: articles cut side by side, stopped and resumed" "$PYTHON_BIN" scripts/pipeline/contribute/test_side_by_side.py
 run_check "An extraction round on loopback: claim, cut, seal, intake, release" "$PYTHON_BIN" scripts/articles/test_extract_loopback.py
 run_check "Statement sets for the store build: the accepted set of each done package, verified again" "$PYTHON_BIN" scripts/articles/test_collect_statement_sets.py
 run_check "Statement sets added to a built store equal a full build" "$PYTHON_BIN" scripts/articles/test_add_to_store.py

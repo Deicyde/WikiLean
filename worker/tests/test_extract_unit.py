@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fakes
 from test_locate_and_cli import TOKEN, FakeRunPackage, LocateCase
 from wikilean import doctor, extract, locate, secrets, start, work
-from wikilean.config import UNITS, Config
+from wikilean.config import UNITS, Config, config_path
 from wikilean.site import Site
 from wikilean.work import EX_FAILED, EX_NOTHING, EX_OK, EX_WAIT, Options
 
@@ -112,6 +112,29 @@ class StepsTest(ExtractCase):
         for step in extract.steps(self.ready_config()):
             self.assertNotIn(TOKEN, " ".join(step.argv))
             self.assertIn("--claims", step.argv)
+
+    def test_articles_are_cut_at_once_only_when_asked_and_the_checkout_can(self):
+        config = self.ready_config()
+        script = Path(config.locate_checkout) / extract.RUN_PACKAGE
+
+        def asked() -> dict[str, str]:
+            return {step.key: step.argv[step.argv.index("--parallel") + 1]
+                    for step in extract.steps(config) if "--parallel" in step.argv}
+
+        script.write_text('parser.add_argument("--parallel")\n', encoding="utf-8")
+        self.assertEqual(asked(), {}, "the default is one at a time")
+        config.extract_parallel = 3
+        self.assertEqual(asked(), {"run": "3"})
+        script.write_text("# from before the flag\n", encoding="utf-8")
+        self.assertEqual(asked(), {}, "an older run_package.py would refuse the flag")
+
+    def test_extract_parallel_is_read_as_a_whole_number_in_range(self):
+        path = config_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        for value, read in ((3, 3), (0, 1), (99, 6), (True, 1), ("4", 1), (2.5, 1)):
+            with self.subTest(value=value):
+                path.write_text(json.dumps({"extract_parallel": value}), encoding="utf-8")
+                self.assertEqual(Config.load().extract_parallel, read)
 
     def test_the_unit_is_first_in_the_order_and_its_own_directory(self):
         self.assertEqual(UNITS[0], "extract")

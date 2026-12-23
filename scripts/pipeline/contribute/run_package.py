@@ -100,6 +100,7 @@ import extract as extract_mod  # noqa: E402
 import package as package_mod  # noqa: E402
 import results as results_mod  # noqa: E402
 import seal as seal_mod  # noqa: E402
+import side_by_side  # noqa: E402
 import task as task_mod  # noqa: E402
 import work as work_mod  # noqa: E402
 import workdir as workdir_mod  # noqa: E402
@@ -391,23 +392,28 @@ def run_stage(*, repo: Path, workdir: Path, package: str, worker_command: str = 
               execute: bool = False, model: str | None = None,
               max_cost: float | None = None, reviewer: bool = True,
               max_attempts: int | None = None, after_task=None, resume: bool = False,
-              log=print) -> dict:
+              parallel: int = 1, log=print) -> dict:
     """``--stage run``: the middle (:mod:`work`). A dry run unless ``--execute``.
 
     A dry run materialises the package, stages every task's working directory, says
     which inputs are missing, checks that every path the prompts name is staged, and
     calls no model and writes no document — so a contributor sees the shape of the run,
     and its defects, before paying for one.
+
+    ``parallel`` is an extraction package's alone: any other runs one task at a time.
     """
     manifest = package_mod.read(package_mod.package_dir(repo, package))
     log(f"package {package}: {manifest['mode']}, {len(manifest['tasks'])} task(s)")
+    if parallel > 1 and manifest["mode"] != extract_mod.MODE:
+        log("  parallel : --parallel is for extraction packages; one task at a time")
+        parallel = 1
     extra = {} if max_attempts is None else {"max_attempts": max_attempts}
     return work_mod.run_middle(
         package_dir=package_mod.package_dir(repo, package), workdir=Path(workdir),
         run_id=str(manifest.get("run_id") or package), worker_command=worker_command,
         execute=execute, model=model, reviewer=reviewer,
         max_cost=manifest.get("max_cost") if max_cost is None else max_cost, log=log,
-        after_task=after_task, resume=resume, **extra)
+        after_task=after_task, resume=resume, parallel=parallel, **extra)
 
 
 def seal_stage(*, repo: Path, workdir: Path, package: str, set_id: str, campaign: str,
@@ -786,7 +792,7 @@ def claims_run(args, *, workdir: Path, base: str, token: str, package: str,
                      worker_command=args.worker_command or "", execute=args.execute,
                      model=args.model, reviewer=not args.no_reviewer,
                      max_attempts=args.max_attempts, max_cost=args.max_cost,
-                     after_task=after_task, resume=True)
+                     after_task=after_task, resume=True, parallel=args.parallel)
     # git mode's run stops and says so; here a stopped run is a failure, so that
     # nothing driving these stages takes it for a run and goes on to seal it
     unready = [task for task, got in (done.get("prompts") or {}).items()
@@ -889,6 +895,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-attempts", type=int, default=None,
                         help="with --stage run: worker calls per task; 2 (the default) "
                              "is the first call and one retry on a gate refusal")
+    parser.add_argument("--parallel", type=int, default=1, metavar="N",
+                        help="with --stage run --execute and an extraction package: cut up "
+                             f"to N articles at once (1 to {side_by_side.MOST}, default 1); "
+                             "it costs the same and reaches the plan's usage limit sooner")
     parser.add_argument("--set-id", default=None, help="with --stage seal: the set's id")
     parser.add_argument("--campaign", default=None,
                         help="with --stage seal: the campaign token the set is sealed "
@@ -945,6 +955,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"--stage {args.stage} is claims mode's (--claims)")
     if not 0 <= args.wait <= 300:
         parser.error("--wait must be between 0 and 300 seconds")
+    if not 1 <= args.parallel <= side_by_side.MOST:
+        parser.error(f"--parallel must be between 1 and {side_by_side.MOST}")
     if args.stage == "release" and not args.reason:
         parser.error("--stage release needs --reason")
     stages = (args.stage,) if args.stage else (CLAIMS_STAGES if args.claims
@@ -994,7 +1006,7 @@ def main(argv: list[str] | None = None) -> int:
                              execute=args.execute, model=args.model,
                              reviewer=not args.no_reviewer,
                              max_attempts=args.max_attempts,
-                             max_cost=args.max_cost)
+                             max_cost=args.max_cost, parallel=args.parallel)
             if documents is None and done["receipt"]["actual"]["count"]:
                 documents = Path(args.workdir) / work_mod.CORPUS_DIR / done["receipt"]["run_id"]
         if "seal" in stages:

@@ -63,6 +63,7 @@ import harvest as harvest_mod  # noqa: E402
 import keys  # noqa: E402
 import package as package_mod  # noqa: E402
 import render_web  # noqa: E402
+import side_by_side  # noqa: E402
 import task as task_mod  # noqa: E402
 import workdir as workdir_mod  # noqa: E402
 
@@ -440,7 +441,7 @@ def run_tasks(root: Path, *, tasks: Iterable[str] | None = None,
               model: str | None = None, reviewer: bool = True,
               max_attempts: int = task_mod.MAX_ATTEMPTS, log=print,
               after_task: Callable[[dict], bool] | None = None,
-              resume: bool = False) -> list[dict]:
+              resume: bool = False, parallel: int = 1) -> list[dict]:
     """One ``run/task.py`` task per task: call, gate, retry, promote. Returns the records.
 
     ``after_task``, when given, is called with each task's record once it is done; a
@@ -453,6 +454,10 @@ def run_tasks(root: Path, *, tasks: Iterable[str] | None = None,
     seals the same set one uninterrupted run would have. The promoted documents of a
     task that runs again are cleared first, so none of an earlier attempt's is harvested
     beside the new ones.
+
+    ``parallel`` above 1 runs that many tasks at once, each in a process of its own
+    (``run/side_by_side.py``, which says what stops them); the records come back in the
+    tasks' order either way. A dry run waits on nothing, so it stays one at a time.
     """
     root = Path(root)
     if not (root / "prompts" / "worker.md").is_file():
@@ -461,18 +466,39 @@ def run_tasks(root: Path, *, tasks: Iterable[str] | None = None,
             "worker. A published package carries stage 9's rendered prompts; a root "
             "planned without them cannot be run, only inspected")
     use_candidates, use_search = hands_out(root)
-    out = []
-    for task in (list(tasks) if tasks is not None else tasks_of(root)):
+    names = list(tasks) if tasks is not None else tasks_of(root)
+
+    def finished(task: str) -> dict | None:
+        """The record an earlier run left, or None once the task is cleared to run."""
         done = finished_task(root, task) if resume else None
         if done is not None:
             log(f"  {task}: finished by an earlier run (its gate passed and its "
                 f"{len(done['promoted'])} document(s) are promoted); not run again")
-            out.append(done)
-            continue
-        if resume:
+        elif resume:
             promoted = root / workdir_mod.FINDINGS / task
             if promoted.is_dir() and not promoted.is_symlink():
                 shutil.rmtree(promoted)
+        return done
+
+    if parallel > 1 and (execute or worker_command):
+        kept = {task: done for task in names if (done := finished(task)) is not None}
+        options = ["--sources", str(sources_dir(root)), f"--max-attempts={max_attempts}",
+                   *(["--candidates", str(candidates_dir(root))] if use_candidates else []),
+                   *(["--search", str(search_dir(root))] if use_search else []),
+                   *([f"--model={model}"] if model else []),
+                   *([] if reviewer else ["--no-reviewer"]),
+                   *([f"--worker-command={worker_command}"] if worker_command else []),
+                   *(["--execute"] if execute else [])]
+        ran = side_by_side.run_tasks(root, [task for task in names if task not in kept],
+                                     options, parallel=parallel, log=log,
+                                     after_task=after_task)
+        return [{**kept, **ran}[task] for task in names if task in kept or task in ran]
+    out = []
+    for task in names:
+        done = finished(task)
+        if done is not None:
+            out.append(done)
+            continue
         record = task_mod.run_task(
             root=root, task_id=task, sources=sources_dir(root),
             candidates=candidates_dir(root) if use_candidates else None,
@@ -552,7 +578,7 @@ def run_middle(*, package_dir: Path, workdir: Path, run_id: str, worker_command:
                max_cost: float | None = None, reviewer: bool = True,
                max_attempts: int = task_mod.MAX_ATTEMPTS, log=print,
                after_task: Callable[[dict], bool] | None = None,
-               resume: bool = False) -> dict:
+               resume: bool = False, parallel: int = 1) -> dict:
     """materialise, stage, check, run, harvest — and say what came of each.
 
     Returns ``{"root", "tasks", "staged", "prompts", "records", "passed", "rejected",
@@ -619,7 +645,8 @@ def run_middle(*, package_dir: Path, workdir: Path, run_id: str, worker_command:
             records = run_tasks(root, tasks=tasks, worker_command=worker_command,
                                 execute=execute, model=model, reviewer=reviewer,
                                 max_attempts=max_attempts, log=log,
-                                after_task=after_task, resume=resume)
+                                after_task=after_task, resume=resume,
+                                parallel=parallel)
             passed = [r["task_id"] for r in records if (r.get("gate") or {}).get("ok")]
             rejected = [r["task_id"] for r in records
                         if not (r.get("gate") or {}).get("ok")]
