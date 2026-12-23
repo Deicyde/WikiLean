@@ -184,8 +184,8 @@ Accepted statement sets reach the reader as `not_checked` passages by one of two
 quality becomes an issue). While its switch is on, the intake container's publish pass
 (`scripts/articles/auto_publish.py`, `site/ops/intake-container/README.md`) looks every
 five minutes at the packages the operator **enrolled** (a wave's publish kit enrolls its
-runs; `auto-publish/runs/<wave>.json` in the articles bucket) and publishes at most one
-set a pass. It takes the set exactly as the manual collection below does
+runs; `auto-publish/runs/<wave>.json` in the articles bucket) and publishes a few sets
+a pass, each its own version. It takes each set exactly as the manual collection below does
 (`collect_statement_sets.collect_one`: the set accepted for that package, on a claim
 released `done`, its bytes held to the receipt's sha256, `verify_statements.verify`
 accepting it again against the package), checks that the package names the live store's

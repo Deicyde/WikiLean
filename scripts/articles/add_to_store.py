@@ -124,12 +124,18 @@ class Base:
         entry = self.files.get(key)
         if not isinstance(entry, dict):
             raise BaseRefused(f"{key} is not listed in the base's {MANIFEST_KEY}")
-        data = self._read(key)
+        data = self.check(key, self._read(key))
+        self._cache[key] = data
+        return data
+
+    def check(self, key: str, data: bytes | None) -> bytes:
+        """``data``, read as ``key``, held to the manifest's entry for it (bytes and sha256). Reads
+        ``files`` and nothing else of this object, so several threads may call it."""
+        entry = self.files[key]
         if data is None:
             raise BaseRefused(f"{key} is listed in the base's {MANIFEST_KEY} but missing")
         if len(data) != entry.get("bytes") or bs.sha256_hex(data) != entry.get("sha256"):
             raise BaseRefused(f"{key} is not the object the base's {MANIFEST_KEY} lists (bytes or sha256 differ)")
-        self._cache[key] = data
         return data
 
     def held(self) -> dict[str, bytes]:

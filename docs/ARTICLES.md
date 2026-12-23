@@ -1467,7 +1467,7 @@ is a remote write, and only the maintainer runs it, from the operator Mac (secti
 **One path publishes without the operator** (the maintainer's decision of 2026-12-11): while its
 switch is on, the intake container's publish pass (`scripts/articles/auto_publish.py`,
 `site/ops/intake-container/README.md`) adds each statement set intake accepts for an enrolled
-extraction package to the live store, at most one set a pass. It needs no store build, no site
+extraction package to the live store, a few sets a pass, each its own version. It needs no store build, no site
 release and no D1 migration.
 
 **Adding to a store** (`scripts/articles/add_to_store.py`). The builder takes every input at

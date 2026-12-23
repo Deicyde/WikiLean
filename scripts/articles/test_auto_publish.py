@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""auto_publish.py: accepted statement sets published to the live store, one a pass, and undone.
+"""auto_publish.py: accepted statement sets published to the live store, a few a pass, and undone.
 
 Offline. The bucket is test_upload_store.FakeS3 (SigV4 checked on every request, and If-Match
 and If-None-Match on PUT honoured as R2 does); the site is
@@ -19,8 +19,11 @@ import re
 import shutil
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from collections.abc import Callable
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from unittest.mock import patch
 
@@ -346,11 +349,12 @@ class PublishTests(PassCase):
         self.assertEqual((code, self.site_calls), (0, []))
         self.assertEqual(self.store(), FIX.base)
 
-    def test_at_most_one_set_a_pass(self):
+    def test_at_most_sets_per_pass_sets_a_pass(self):
         self.done("ext-t-1")
         self.done("ext-t-2")
         self.enroll("ext-t-1", "ext-t-2")
-        self.pass_()
+        with patch.object(ap, "SETS_PER_PASS", 1):
+            self.pass_()
         state = self.state()
         self.assertEqual(sorted(state["runs"]), ["ext-t-1"])
         self.assertEqual(self.store(), self.published_tree())
@@ -1759,6 +1763,419 @@ class DropTests(PassCase):
         code, text = self.tool("status")
         self.assertIn("run-a            dropped", text)
         self.assertIn("run-b            published, NOT LIVE", text)
+
+
+class ParallelTests(unittest.TestCase):
+    def test_every_item_is_answered_once_by_at_most_that_many_threads_each_with_its_own_client(self):
+        lock, now, most, clients = threading.Lock(), [0], [0], []
+
+        @contextmanager
+        def client():
+            mine = object()
+            clients.append(mine)
+
+            def ask(item):
+                with lock:
+                    now[0] += 1
+                    most[0] = max(most[0], now[0])
+                time.sleep(0.002)
+                with lock:
+                    now[0] -= 1
+                if item == 7:
+                    raise ValueError("seven")
+                return item * 2
+            yield ask
+        got = list(ap.in_parallel(range(40), client, 4))
+        self.assertEqual(sorted(item for item, _a, _e in got), list(range(40)))
+        self.assertTrue(all(answer == item * 2 for item, answer, error in got if error is None))
+        self.assertEqual([item for item, _a, error in got if error is not None], [7])
+        self.assertEqual((most[0] <= 4, len(clients)), (True, 4))
+
+    def test_a_read_that_hangs_holds_up_nothing_past_the_grace(self):
+        release = threading.Event()
+        self.addCleanup(release.set)
+        seen = []
+
+        def ask(item):
+            if item == 0:
+                release.wait(30)
+            return item
+        started = time.monotonic()
+        for item, _answer, _error in ap.in_parallel(range(1000), lambda: nullcontext(ask), 3,
+                                                    more=lambda: len(seen) < 10, grace=0.1):
+            seen.append(item)
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertNotIn(0, seen)
+        self.assertGreaterEqual(len(seen), 10)
+
+    def test_a_deadline_that_raises_stops_it(self):
+        asked = []
+
+        def more():
+            if len(asked) > 5:
+                raise ap.OutOfTime("late (test)")
+            return True
+
+        def ask(item):
+            asked.append(item)
+            time.sleep(0.005)
+        with self.assertRaises(ap.OutOfTime):
+            list(ap.in_parallel(range(10_000), lambda: nullcontext(ask), 4, more=more))
+        time.sleep(0.05)
+        self.assertLess(len(asked), 50)
+
+
+class ManyCase(PassCase):
+    """Many enrolled runs, a base of many objects, and sets of distinct articles."""
+
+    def pad_base(self, count: int, size: int = 2000) -> list[str]:
+        """``count`` more objects in the live store, listed in its manifest: what an add never reads."""
+        manifest = json.loads(self.s3.objects[MANIFEST])
+        keys = [f"{PREFIX}records/pad-{n:05d}.jsonl" for n in range(count)]
+        for key in keys:
+            data = hashlib.sha256(key.encode()).hexdigest().encode() * (size // 64)
+            self.s3.put_object(key, data)
+            manifest["files"][key] = {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+        manifest["files"] = dict(sorted(manifest["files"].items()))
+        self.s3.put_object(MANIFEST, bs.canonical(manifest))
+        return keys
+
+    def open_runs(self, count: int, wave: str = "w1", first: int = 1) -> list[str]:
+        runs = [f"ext-o-{n:03d}" for n in range(first, first + count)]
+        for run in runs:
+            self.site.package(run, FIX.envelope, state="open")
+        self.enroll(*runs, wave=wave)
+        return runs
+
+    def done_sets(self, count: int) -> list[str]:
+        """``count`` done runs ext-s-<n>, each a set of one article of its own; fetch_candidate
+        gives the set as collect_one would, after the claims API says the run is done."""
+        tmp = Path(tempfile.mkdtemp(prefix="wikilean-autopub-many-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        self.sets = {}
+        for n in range(1, count + 1):
+            run = f"ext-s-{n}"
+            self.site.package(run, FIX.envelope)
+            self.sets[run] = renamed_set(tmp, f"{run}.set", [(700000 + n, f"Many article {n}")])
+        real = ap.fetch_candidate
+
+        def fetch(base_url, token, run, scratch):
+            if run not in self.sets:
+                return real(base_url, token, run, scratch)
+            directory = self.sets[run]
+            seal = (directory / "SEAL.json").read_bytes()
+            record = {"set_id": json.loads(seal)["set_id"], "seal_sha256": hashlib.sha256(seal).hexdigest(),
+                      "submission_id": "sub", "body_sha256": "b", "claim_id": "c", "agent_id": "a", "owner_id": "o",
+                      "statements": 1}
+            return ap.Candidate(run, record, directory, FIX.universe, "# skim")
+        patcher = patch.object(ap, "fetch_candidate", fetch)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.enroll(*self.sets, wave="sets")
+        return list(self.sets)
+
+    def tree_with(self, before: dict[str, bytes], runs) -> dict[str, bytes]:
+        """``before`` with each run's set added, one add after another."""
+        for run in runs:
+            base = add_to_store.Base(before.get)
+            before = add_to_store.add(base, [self.sets[run]]).tree(base)
+        return before
+
+    def moving(self) -> tuple[list[float], type]:
+        now = [0.0]
+
+        class Moving(ap.Clock):
+            def __init__(self, budget, monotonic=None):
+                super().__init__(budget, lambda: now[0])
+        return now, Moving
+
+
+class BaseReadTests(ManyCase):
+    def test_every_base_object_is_read_back_before_the_first_write_to_the_store(self):
+        self.done()
+        self.enroll("ext-t-1")
+        self.pad_base(60)
+        files = set(json.loads(self.s3.objects[MANIFEST])["files"])
+        code, text = self.pass_()
+        self.assertEqual(code, 0, text)
+        intent = self.s3.log.index(("PUT", ap.PENDING_KEY))
+        before = [k for m, k in self.s3.log[:intent] if m == "GET"]
+        self.assertEqual(files - set(before), set())
+        for key in files:
+            self.assertEqual(before.count(key), 1, key)
+
+    def test_one_wrong_object_of_many_is_refused_before_any_write(self):
+        self.done()
+        self.enroll("ext-t-1")
+        keys = self.pad_base(60)
+        for spoil, fragment in (
+                (lambda k: self.s3.put_object(k, b"x" + self.s3.objects[k][1:]), "sha256: "),
+                (lambda k: self.s3.put_object(k, self.s3.objects[k] + b"x"), "size: "),
+                (lambda k: self.s3.objects.pop(k), "missing: ")):
+            with self.subTest(fragment):
+                good = self.s3.objects[keys[41]]
+                spoil(keys[41])
+                code, text = self.pass_()
+                self.assertEqual(code, 2, text)
+                self.assertIn(f"not its manifest: {fragment}{keys[41]}", text)
+                self.assertNotIn(ap.PENDING_KEY, self.s3.objects)
+                self.assertEqual(self.s3.objects[CURRENT], FIX.base[CURRENT])
+                self.s3.put_object(keys[41], good)
+
+    def test_a_base_object_the_bucket_will_not_give_stops_the_pass_before_any_write(self):
+        self.done()
+        self.enroll("ext-t-1")
+        keys = self.pad_base(60)
+        self.s3.fail[("GET", keys[30])] = [500] * upload_store.ATTEMPTS
+        code, text = self.pass_()
+        self.assertEqual(code, 3, text)
+        self.assertNotIn(ap.PENDING_KEY, self.s3.objects)
+        self.assertEqual(self.pass_()[0], 0)
+
+    def test_an_object_no_thread_read_is_never_taken_as_verified(self):
+        self.done()
+        self.enroll("ext-t-1")
+        self.pad_base(20)
+        with patch.object(upload_store.Bucket, "reader", side_effect=RuntimeError("no reader (test)")), \
+                patch.object(threading, "excepthook", lambda _args: None):
+            code, text = self.pass_()
+        self.assertEqual(code, 3, text)
+        self.assertIn("base objects were not read back", text)
+        self.assertNotIn(ap.PENDING_KEY, self.s3.objects)
+
+    def test_a_wrong_object_is_said_though_the_time_ran_out_as_it_was_found(self):
+        self.done()
+        self.enroll("ext-t-1")
+        self.pad_base(5)
+        now, clock = self.moving()
+        real = ap.base_problems
+
+        def slow(*args):
+            real(*args)
+            now[0] = 61.0
+            return ["sha256: wrong (test)"]
+        with patch.object(ap, "base_problems", slow):
+            code, text = self.pass_(clock=clock)
+        self.assertEqual(code, 2, text)
+        self.assertIn("not its manifest: sha256: wrong (test)", text)
+
+    def test_the_time_budget_stops_the_read_back(self):
+        self.done()
+        self.enroll("ext-t-1")
+        keys = self.pad_base(300)
+        now, clock = self.moving()
+        real = ConditionalS3.handle
+
+        def handle(s3, request):
+            if keys[40] in request.path:
+                now[0] = 61.0
+            return real(s3, request)
+        with patch.object(ConditionalS3, "handle", handle):
+            code, text = self.pass_(clock=clock)
+        self.assertEqual(code, 3, text)
+        self.assertIn("time budget", text)
+        self.assertLess(len([k for _m, k in self.s3.log if k in set(keys)]), 200)
+        self.assertNotIn(ap.PENDING_KEY, self.s3.objects)
+
+
+class SeveralSetsTests(ManyCase):
+    def test_a_pass_publishes_several_sets_each_a_version_and_reads_an_unchanged_object_once(self):
+        runs = self.done_sets(3)
+        pads = self.pad_base(40)
+        base = self.store()
+        code, text = self.pass_()
+        self.assertEqual(code, 0, text)
+        result = json.loads(text.strip().splitlines()[-1])
+        self.assertEqual((result["outcome"], [s["run"] for s in result["sets"]]), ("published", runs))
+        self.assertEqual(self.store(), self.tree_with(base, runs))
+        state = self.state()
+        self.assertEqual([(v["version"], v["kind"]) for v in state["versions"]],
+                         [(0, "base"), (1, "add"), (2, "add"), (3, "add")])
+        self.assertNotIn(ap.PENDING_KEY, self.s3.objects)
+        gets = [k for m, k in self.s3.log if m == "GET"]
+        self.assertEqual({gets.count(k) for k in pads}, {1})
+        # every version can still be restored
+        code, text = self.tool("rollback", "--to", "1", "--execute")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.store(), self.tree_with(base, runs[:1]))
+
+    def test_an_object_changed_between_two_sets_is_read_again_and_refused(self):
+        self.done_sets(2)
+        key = self.pad_base(40)[7]
+        changed = b"x" + self.s3.objects[key][1:]
+        # after version 1 is recorded, before the store is listed for version 2
+        self.s3.on_delete[ap.PENDING_KEY] = lambda: self.s3.put_object(key, changed)
+        code, text = self.pass_()
+        self.assertEqual(code, 2, text)
+        self.assertIn(f"not its manifest: sha256: {key}", text)
+        self.assertEqual(sorted(self.state()["runs"]), ["ext-s-1"])
+        self.assertNotIn(ap.PENDING_KEY, self.s3.objects)
+        self.assertEqual(self.journal_keys(2), [])
+
+    def test_another_writers_publish_between_two_sets_stops_the_pass(self):
+        self.done_sets(2)
+        # Another tool puts the version before back, whole, once version 1 is recorded.
+        self.s3.on_delete[ap.PENDING_KEY] = lambda: [self.s3.put_object(k, FIX.base[k]) for k in (MANIFEST, CURRENT)]
+        code, text = self.pass_()
+        self.assertEqual(code, 2, text)
+        self.assertIn("another writer", text)
+        self.assertEqual(sorted(self.state()["runs"]), ["ext-s-1"])
+
+    def test_a_pass_with_no_time_for_another_set_ends_ok_and_the_next_goes_on(self):
+        self.done_sets(2)
+        now, clock = self.moving()
+        self.s3.on_delete[ap.PENDING_KEY] = lambda: now.__setitem__(0, 61.0)
+        code, text = self.pass_(clock=clock)
+        self.assertEqual(code, 0, text)
+        self.assertIn('"run": "ext-s-1"', text)
+        self.assertEqual(sorted(self.state()["runs"]), ["ext-s-1"])
+        self.assertNotIn(ap.PENDING_KEY, self.s3.objects)
+        self.assertEqual(self.pass_()[0], 0)
+        self.assertEqual(sorted(self.state()["runs"]), ["ext-s-1", "ext-s-2"])
+
+    def test_the_macs_publish_handles_one_set(self):
+        self.done_sets(3)
+        env = {k: v for k, v in self.env.items() if k != ap.TOKEN_VAR}
+        with patch.object(ap, "prompt_secret", lambda _t: TOKEN):
+            code, text = self.tool("publish", "--execute", env=env)
+        self.assertEqual(code, 0, text)
+        self.assertEqual(sorted(self.state()["runs"]), ["ext-s-1"])
+
+
+class LookUpTests(ManyCase):
+    def test_runs_not_done_are_asked_about_once_a_few_at_a_time_and_nothing_is_written(self):
+        runs = self.open_runs(40)
+        self.assertEqual(self.pass_()[0], 0)     # the base is taken
+        self.site_calls.clear()
+        writes, lock, now, most = len(self.s3.writes()), threading.Lock(), [0], [0]
+        real = contrib_transport.call
+
+        def call(*args):
+            with lock:
+                now[0] += 1
+                most[0] = max(most[0], now[0])
+            time.sleep(0.002)
+            with lock:
+                now[0] -= 1
+            return real(*args)
+        with patch.object(contrib_transport, "call", call):
+            code, text = self.pass_()
+        self.assertEqual(code, 0, text)
+        self.assertIn('"outcome": "idle"', text)
+        self.assertEqual(sorted(self.site_calls), [f"/api/packages/{run}/claims" for run in runs])
+        self.assertLessEqual(most[0], ap.LOOKUPS)
+        self.assertEqual(len(self.s3.writes()), writes)
+
+    def test_a_pass_out_of_time_for_asking_goes_on_there_next_time_and_reaches_every_run(self):
+        """Each question takes 1 s of the fake clock, so a pass asks about 30 of the 100 runs (and
+        those already on their way); the one done run is the last."""
+        self.open_runs(99)
+        self.done()
+        now, clock = self.moving()
+        real = contrib_transport.call
+
+        def call(*args):
+            now[0] += 1
+            return real(*args)
+        asked = []
+        with patch.object(contrib_transport, "call", call):
+            for _ in range(4):
+                now[0] = 0.0
+                self.enroll("ext-t-1", wave="last")
+                self.site_calls.clear()
+                code, text = self.pass_(clock=clock)
+                self.assertEqual(code, 0, text)
+                asked.append(set(self.site_calls))
+                if "ext-t-1" in self.state()["runs"]:
+                    break
+                self.assertIn('"not_asked"', text)
+        self.assertEqual(self.state()["runs"]["ext-t-1"]["state"], "published")
+        self.assertFalse(asked[0] & asked[1], "the second pass asks about others")
+        self.assertEqual(self.store(), self.published_tree())
+
+    def test_a_done_run_found_too_late_to_publish_is_the_next_passs_first_question(self):
+        self.open_runs(80)
+        self.done()                               # ext-t-1 sorts after every ext-o-<n>
+        self.enroll("ext-t-1", wave="last")
+        self.open_runs(10, wave="after", first=900)
+        now, clock = self.moving()
+        journal = ap.empty_state()
+        journal["looked_to"] = "ext-o-075"
+        self.s3.put_object(ap.STATE_KEY, ap.canonical(journal))
+        real = contrib_transport.call
+
+        def call(base, path, *args):
+            now[0] += 1
+            if "ext-t-1" in path:
+                now[0] = 61.0                     # past the time to ask, and too late to write
+            return real(base, path, *args)
+        with patch.object(contrib_transport, "call", call), patch.object(ap, "LOOKUPS", 1):
+            code, text = self.pass_(clock=clock)
+        self.assertEqual(code, 3, text)
+        self.assertIn("time budget", text)
+        now[0] = 0.0
+        self.site_calls.clear()
+        with patch.object(ap, "LOOKUPS", 1):
+            code, text = self.pass_(clock=clock)
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.site_calls[0], "/api/packages/ext-t-1/claims")
+        self.assertEqual(self.state()["runs"]["ext-t-1"]["state"], "published")
+
+    def test_one_run_whose_question_hangs_holds_up_no_other(self):
+        self.open_runs(5)
+        self.done()
+        self.enroll("ext-t-1", wave="last")
+        release = threading.Event()
+        self.addCleanup(release.set)
+        real = contrib_transport.call
+
+        def call(base, path, *args):
+            if "ext-o-001" in path:
+                release.wait(30)
+            return real(base, path, *args)
+        with patch.object(contrib_transport, "call", call), patch.object(ap, "LOOKUP_GRACE_SECONDS", 0.2), \
+                patch.object(ap, "SETS_PER_PASS", 1):
+            code, text = self.pass_()
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.state()["runs"]["ext-t-1"]["state"], "published")
+
+
+class SpeedTests(ManyCase):
+    READ_SECONDS, ASK_SECONDS = 0.004, 0.02
+
+    def timed(self, readers: int, lookups: int) -> float:
+        real_call, real_handle = contrib_transport.call, ConditionalS3.handle
+
+        def call(*args):
+            time.sleep(self.ASK_SECONDS)
+            return real_call(*args)
+
+        def handle(s3, request):
+            if request.command == "GET":
+                time.sleep(self.READ_SECONDS)
+            return real_handle(s3, request)
+        started = time.monotonic()
+        with patch.object(contrib_transport, "call", call), patch.object(ConditionalS3, "handle", handle), \
+                patch.object(ap, "READERS", readers), patch.object(ap, "LOOKUPS", lookups):
+            code, text = self.pass_()
+        took = time.monotonic() - started
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.state()["runs"]["ext-t-1"]["state"], "published")
+        return took
+
+    def test_a_pass_over_a_large_store_and_many_waiting_runs_is_several_times_faster(self):
+        """400 base objects at 4 ms a read and 60 runs not done at 20 ms a question: one at a time,
+        as before, and then READERS and LOOKUPS at a time."""
+        self.open_runs(60)
+        self.done()
+        self.enroll("ext-t-1", wave="last")
+        self.pad_base(400)
+        objects, etags = dict(self.s3.objects), dict(self.s3.etags)
+        one = self.timed(1, 1)
+        self.s3.objects, self.s3.etags = objects, etags
+        many = self.timed(ap.READERS, ap.LOOKUPS)
+        print(f"\n  one read at a time {one:.2f} s; {ap.READERS} reads and {ap.LOOKUPS} questions at a time {many:.2f} s")
+        self.assertGreater(one, 2 * many)
 
 
 class BoundaryTests(unittest.TestCase):

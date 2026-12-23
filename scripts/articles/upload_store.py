@@ -715,6 +715,12 @@ class Bucket:
         # Called before every attempt of every PUT and DELETE (auto_publish.py's lease check), or None.
         self.before_write: Callable[[], None] | None = None
 
+    def reader(self) -> "Bucket":
+        """The same bucket over a connection of its own, for one other thread to read with: a Bucket
+        holds one HTTP connection, so two threads may never share one. It has no before_write, so
+        nothing may write through it."""
+        return Bucket(self.endpoint, self.name, self._credentials, sleep=self._sleep, tls=self._tls)
+
     def close(self) -> None:
         if self._connection is not None:
             self._connection.close()
