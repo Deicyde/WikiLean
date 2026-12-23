@@ -31,6 +31,10 @@ UNITS: tuple[str, ...] = ("extract", "review", "tag", "locate")
 # minute, so there is no setting of `interval` for which no gap is right.
 MIN_INTERVAL = 5.0
 
+# The most articles an extraction package holds, so the most worth cutting at once
+# (scripts/pipeline/run/side_by_side.py MOST).
+MAX_PARALLEL = 6
+
 
 def _xdg(variable: str, default: str) -> Path:
     value = os.environ.get(variable, "").strip()
@@ -122,6 +126,10 @@ class Config:
     # extraction round asks once and records the answer; `wikilean start` records "yes"
     # for a set-up it makes, whose list says extraction comes with it.
     extract_consent: str = ""
+    # How many of a package's articles an extraction round cuts at once, 1 to
+    # MAX_PARALLEL. More finishes a claim sooner, costs the same, and reaches the plan's
+    # usage limit sooner; it never holds more than the one claim.
+    extract_parallel: int = 1
     # Articles the contributor does not want to be given.
     skip_pageids: list[int] = field(default_factory=list)
 
@@ -147,6 +155,8 @@ class Config:
             current = getattr(out, name)
             if isinstance(current, bool) and isinstance(value, bool):
                 setattr(out, name, value)
+            elif type(current) is int and type(value) is int:
+                setattr(out, name, value)
             elif isinstance(current, float) and isinstance(value, (int, float)) and not isinstance(value, bool):
                 setattr(out, name, float(value))
             elif isinstance(current, str) and isinstance(value, str):
@@ -155,6 +165,7 @@ class Config:
                 setattr(out, name, [v for v in value if isinstance(v, int)])
         out.base_url = (os.environ.get("WIKILEAN_BASE_URL") or out.base_url).rstrip("/")
         out.interval = max(out.interval, MIN_INTERVAL)
+        out.extract_parallel = min(max(out.extract_parallel, 1), MAX_PARALLEL)
         return out
 
     def save(self, path: Path | None = None) -> None:

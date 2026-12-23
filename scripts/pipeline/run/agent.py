@@ -44,9 +44,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any, Mapping
@@ -77,6 +79,11 @@ def tools_for(role: str) -> tuple[str, ...]:
 MAX_TURNS = 60
 
 
+#: Set once this process was told to stop (``task.hold_lifeline``). A cancelled call can end
+#: in an error of its own instead of the KeyboardInterrupt, and no call may follow it.
+STOPPING = threading.Event()
+
+
 class AgentProblem(ValueError):
     """A call that cannot be made as asked, named rather than made another way."""
 
@@ -103,6 +110,22 @@ def unpriced(elapsed: float, why: str) -> dict:
     """The record of a call that left no priced envelope: its seconds, never nothing."""
     return {"total_cost_usd": None, "is_error": True,
             "agent_call": {"elapsed_s": round(max(0.0, elapsed), 3), "why": why}}
+
+
+#: How Claude Code says the plan's usage limit is reached: the contributor CLI's own pattern
+#: (worker/wikilean/model.py ``_LIMIT``), which decides that the claim is kept. The two are
+#: held equal by test_side_by_side.py, so the runner stops for exactly what the CLI waits for.
+USAGE_LIMIT = re.compile(r"usage limit reached|hit your (?:usage |session |weekly )?limit|"
+                         r"(?:5-hour|session|weekly|usage) limit reached", re.IGNORECASE)
+
+
+def usage_limited(envelope: Mapping[str, Any]) -> bool:
+    """Whether a failed call's envelope says the plan's usage limit is reached."""
+    if not envelope.get("is_error"):
+        return False
+    call_ = envelope.get("agent_call")
+    why = call_.get("why") if isinstance(call_, Mapping) else ""
+    return bool(USAGE_LIMIT.search(f"{envelope.get('result') or ''}\n{why or ''}"))
 
 
 def options(*, model: str | None, system_prompt: str, cwd: Path,
@@ -153,6 +176,8 @@ def call(*, root: Path, task_id: str, role: str, prompt: str, system: str = "",
     * neither — a dry run: the call is described and nothing is spent. This is the
       default, so no command line can start a paid run by omission.
     """
+    if STOPPING.is_set():
+        raise KeyboardInterrupt
     root = Path(root)
     workdir = root / "work" / task_id
     workdir.mkdir(parents=True, exist_ok=True)
@@ -162,8 +187,20 @@ def call(*, root: Path, task_id: str, role: str, prompt: str, system: str = "",
     if write_dir is not None:
         write_dir.mkdir(parents=True, exist_ok=True)
     path = envelope_path(root, task_id, role, step=step)
+    started = time.monotonic()
+
+    def interrupted() -> None:
+        """A call stopped part-way may have been billed, so it leaves its seconds too."""
+        write_envelope(path, {**unpriced(time.monotonic() - started,
+                                         "interrupted before the call returned"),
+                              "task_id": task_id, "role": role})
+
     if worker_command:
-        code, output, elapsed = run_command(worker_command, cwd=workdir, timeout=timeout)
+        try:
+            code, output, elapsed = run_command(worker_command, cwd=workdir, timeout=timeout)
+        except KeyboardInterrupt:
+            interrupted()
+            raise
         envelope = {**unpriced(elapsed, f"a local command stood in for the model (exit "
                                         f"{code})"),
                     "is_error": code != 0,
@@ -180,13 +217,15 @@ def call(*, root: Path, task_id: str, role: str, prompt: str, system: str = "",
                                    "model": model, "prompt_chars": len(prompt)}}
         write_envelope(path, envelope)
         return envelope
-    started = time.monotonic()
     try:
         envelope = _execute(prompt=prompt, system=system, model=model, workdir=workdir,
                             tools=tools_for(role), write_dir=write_dir, timeout=timeout)
     except Exception as exc:  # noqa: BLE001 — any failure is still a call that spent time
         envelope = unpriced(time.monotonic() - started,
                             f"{exc.__class__.__name__}: {exc}")
+    except KeyboardInterrupt:
+        interrupted()
+        raise
     envelope.setdefault("task_id", task_id)
     envelope.setdefault("role", role)
     write_envelope(path, envelope)

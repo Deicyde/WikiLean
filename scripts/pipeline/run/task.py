@@ -49,8 +49,10 @@ import argparse
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -257,6 +259,8 @@ def run_task(*, root: Path, task_id: str, sources: Path, candidates: Path | None
                       "cost_usd": envelope.get("total_cost_usd"),
                       "is_error": bool(envelope.get("is_error")),
                       "documents": [p.name for p in workdir_mod.documents(root, task_id)]}
+        if agent_mod.usage_limited(envelope):
+            step["usage_limit"] = True
         if not step["documents"]:
             step["gate"] = {"exit": None, "ok": False,
                             "output": "the worker wrote no document"}
@@ -314,6 +318,48 @@ def describe(record: dict) -> str:
                if record["wrote_outside"] else ""))
 
 
+# ---- one task as a process of its own (run/side_by_side.py) --------------------------
+
+
+#: Seconds a stopped task has to close its model call before its process group is killed.
+#: The Agent SDK gives ``claude`` 5 s to leave after its stdin closes and 5 s after SIGTERM.
+STOP_GRACE = 15.0
+
+
+def hold_lifeline(grace: float = STOP_GRACE) -> None:
+    """Stop this task, and everything it started, once stdin closes.
+
+    ``side_by_side`` runs each task in a process group of its own and holds the other end
+    of this process's stdin, writing nothing to it. The pipe closes when that parent asks
+    for a stop and when it dies, however it dies (the contributor CLI's ``subprocess.run``
+    kills it a quarter of a second after a Ctrl-C), so no task outlives it. A stop is the
+    main thread's KeyboardInterrupt, which cancels the model call as Ctrl-C does; what has
+    not ended ``grace`` seconds later is killed with the whole group.
+    """
+    if os.getpgrp() != os.getpid():
+        os.setpgid(0, 0)      # killpg below must reach this task's processes and no others
+    lifeline = os.dup(0)      # not inherited, so nothing this task starts reads or holds it
+    null = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(null, 0)
+    os.close(null)
+    # a parent started in the background may hand SIGINT down ignored
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    main_thread = threading.main_thread().ident
+
+    def watch() -> None:
+        try:
+            while os.read(lifeline, 1):
+                pass
+        except OSError:
+            pass
+        agent_mod.STOPPING.set()
+        signal.pthread_kill(main_thread, signal.SIGINT)
+        time.sleep(grace)
+        os.killpg(0, signal.SIGKILL)
+
+    threading.Thread(target=watch, daemon=True, name="lifeline").start()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", required=True, type=Path)
@@ -330,11 +376,16 @@ def main(argv: list[str] | None = None) -> int:
                         help="a local command that stands in for the model")
     parser.add_argument("--execute", action="store_true",
                         help="make the real calls; without it nothing is spent")
+    parser.add_argument("--lifeline", action="store_true",
+                        help="stop the task and all it started when stdin closes "
+                             "(run/side_by_side.py passes it)")
     args = parser.parse_args(argv)
     if args.execute and args.worker_command:
         print("task: --execute and --worker-command name two different runs",
               file=sys.stderr)
         return 2
+    if args.lifeline:
+        hold_lifeline()
     try:
         record = run_task(root=args.root, task_id=args.task, sources=args.sources,
                           candidates=args.candidates, search=args.search,
@@ -345,6 +396,11 @@ def main(argv: list[str] | None = None) -> int:
     except (TaskProblem, workdir_mod.WorkdirProblem, OSError, ValueError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
+    except KeyboardInterrupt:
+        if args.lifeline:
+            # the call was cancelled and its envelope written; nothing in the group stays
+            os.killpg(0, signal.SIGKILL)
+        raise
     print(describe(record))
     if record["wrote_outside"]:
         return 3
