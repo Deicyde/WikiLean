@@ -199,16 +199,28 @@ statement set intake accepts for an enrolled extraction package by adding its ar
 the live articles store (`docs/INTAKE.md`, "Statement sets into the store";
 `docs/ARTICLES.md` section 6, "Automatic publishing of accepted statement sets"). A pass
 reads the bucket, finishes or undoes an unfinished publish if there is one, asks the claims
-API about each enrolled run it has not yet published, refused or found in conflict, and
-publishes **at most one set**, journaled under `auto-publish/` in `wikilean-articles`. It is
+API which enrolled runs it has not yet published, refused or found in conflict are done, and
+publishes **at most five sets** (`SETS_PER_PASS`), one after another, each a version of its own
+journaled under `auto-publish/` in `wikilean-articles`; its clock usually stops it sooner. It is
 bounded at 100 s (`WIKILEAN_PUBLISH_SECONDS`) and starts writing only with at least 40 s of
 that left; once writing, it stops before `current.json` if less than 10 s are left (the next
 pass undoes what it wrote). The container's 150 s kill is the hard bound. Its log line says
 how many writes the publish made and how long they took (`written   <n> writes in <s> s`).
 
+**Many runs, and a large store.** The pass asks the claims API about 6 runs at a time
+(`LOOKUPS`), for at most 30% of its budget, half that once it has found a done run. If it runs
+out of that time it records where it got to (`looked_to` in `state.json`) and the next pass goes
+on from there, so a run is reached however many are waiting; the pass's log line counts them
+(`asked     <n> not done, <n> to fetch, <n> left for a later pass`). Such a pass that found
+nothing done ends `ok`, with `not_asked` in its JSON line. Before each publish it reads back every
+object of the live store and holds it to the manifest by sha256, 8 at a time (`READERS`), each
+thread over a connection of its own. For the second and later sets of one pass it lists the store
+again, and does not read again an object it has read back in that pass whose ETag is still the MD5
+of the bytes it read. Every write is still made one at a time.
+
 **A run that fails.** When fetching one run fails (the claims API or the accepted body
 answering otherwise than it should), the pass counts it in `state.json` (`status` shows
-`FAILING, <n> pass(es) in a row`) and goes on to the next enrolled run. Runs are tried in order
+`FAILING, <n> pass(es) in a row`) and goes on to the next done run. Done runs are tried in order
 of that count, then run id, so a failing run is tried after the others on the next pass. A
 run that fails fast never holds up the others. One whose fetch hangs until its timeout (60 s
 for a claims call) can use up the rest of that pass's budget, so the runs after it wait for
@@ -233,9 +245,9 @@ not wake the `publish` instance and nothing starts its container; `GET /health` 
 instance's record, which wakes its Durable Object but not its container. The validation pass
 is the pass it always was. The container gets the switch, `PIPELINE_TOKEN`, the base URL, the
 R2 token, the account id, the bucket, the budget and the replace limit as environment
-variables, never on a command line. Outcomes: `ok` (exit 0: published one set, recorded one
+variables, never on a command line. Outcomes: `ok` (exit 0: published a set or several, recorded one
 as refused or in conflict, or had nothing to do; the log line `{"ok": true, "outcome": …}`
-says which), `first_publish_from_mac` (exit 4, above), `publish_running` (exit 5: an
+says which, with a `sets` list when it handled several), `first_publish_from_mac` (exit 4, above), `publish_running` (exit 5: an
 unfinished publish whose lease is current, below, which the pass leaves alone and writes
 nothing), `over_replace_limit` (exit 6, below), `misconfigured` (a setting missing;
 exit 78, which is also what an image whose pinned files have no `auto_publish.py` gives),
@@ -318,7 +330,7 @@ takes no bucket arguments; every other subcommand takes `--bucket wikilean-artic
 |---|---|
 | `status` | the live version, every journaled version, each run published (and whether still live), pending, failing, refused, in conflict or dropped, and any unfinished publish |
 | `plan` | a whole pass against the live bucket and site (`PIPELINE_TOKEN` from the environment) that judges every done run, names each run not done yet, says when a publish must run from the Mac, and writes nothing; use it before switching on |
-| `publish [--run <run>]` | one pass from the Mac with no container clock and no replace limit: the first, stamping publish (step 5b). With `--run`, that run's set or none. `PIPELINE_TOKEN` is read at a hidden prompt. A dry run until `--execute`; refused while another publish's lease is current |
+| `publish [--run <run>]` | one pass, of one set, from the Mac with no container clock and no replace limit: the first, stamping publish (step 5b). With `--run`, that run's set or none. `PIPELINE_TOKEN` is read at a hidden prompt. A dry run until `--execute`; refused while another publish's lease is current |
 | `recover` | an unfinished publish (`pending.json`) whose lease has passed: finished when its `current.json` is live, undone when the old one is, exactly as a pass would. An undone attempt's journal files stay until the next publish takes its number. With `--abandon`, for a publish no tool can finish or undo, it prints what deleting `pending.json` leaves behind, then (with `--execute`) deletes it. `--force` acts on a lease known to be dead |
 | `rollback --to <n>` | restore journaled version `n` exactly, the base (version 0, `tierA-b1`) included: its objects from the bucket or the journal, `current.json` last, then delete only the `articles/v1/` objects its manifest does not list; the journal is kept |
 | `drop --run <run>` | a new version without that run's set (the other sets added since the base and still live kept), then prints, without running it, the bearer command that re-opens the package |

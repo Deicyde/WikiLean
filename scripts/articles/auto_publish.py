@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Publish accepted statement sets to the live articles store, one set a pass, and the tools around it.
+"""Publish accepted statement sets to the live articles store, a few sets a pass, and the tools around it.
 
 New code (docs/ARTICLES.md section 6, "Automatic publishing"; site/ops/intake-container/README.md).
 The intake container runs ``auto_publish.py pass`` every few minutes while the switch is on. One
@@ -9,14 +9,19 @@ pass, in order:
      if a credential is missing it logs one line and exits 78 (the Worker records misconfigured).
   2. It reads the bucket: the live current.json and manifest.json, the journal's state and any
      unfinished publish (pending.json), which it finishes or undoes first, and nothing else.
-  3. It reads the enrolled runs (auto-publish/runs/<wave>.json) and asks the claims API about each
-     one it has not yet published, refused or found in conflict, until one is done.
-  4. It handles at most that one set: fetched and verified exactly as collect_statement_sets.py
+  3. It reads the enrolled runs (auto-publish/runs/<wave>.json) and asks the claims API which of
+     those it has not yet published, refused or found in conflict are done: LOOKUPS at a time, for
+     at most LOOKUP_SHARE of its time, until it has found as many as it may handle. A pass that
+     runs out of that time records where it got to, and the next one asks from there.
+  4. It handles those sets one after another, each a version of its own, at most SETS_PER_PASS and
+     only while there is time to write: fetched and verified exactly as collect_statement_sets.py
      does (collect_one: the set accepted for that package, on a claim released done, its bytes
      held to their sha256, verify_statements.verify accepting it again against the package), its
      package's universe held to the store's, then added to the live store (add_to_store.add),
-     checked (every base object read back against the live manifest by sha256, and
-     add_to_store.check_add), published and journaled.
+     checked (every base object read back against the live manifest by sha256, READERS at a time,
+     and add_to_store.check_add), published and journaled. For a later set of the same pass the
+     store is listed again, and an object the pass has already read back is not read again while
+     its ETag is still the MD5 of the bytes read and its manifest entry still their sha256.
 
 Publishing keeps upload_store.py's order (objects first, then index shards and manifest.json,
 current.json last) and makes every write conditional, which R2 evaluates atomically with the write:
@@ -62,11 +67,11 @@ The container never publishes the first set onto a store with none, which stamps
 article checked: the pass refuses it before writing, settles nothing and exits 4, and that first
 publish runs from the Mac (`publish`). It also refuses (exit 6) a publish that replaces more than
 WIKILEAN_PUBLISH_MAX_REPLACED (12) existing objects. A run whose fetch fails is counted in
-state.json and the pass goes on to the next; runs are tried in order of that count.
+state.json and the pass goes on to the next; done runs are tried in order of that count.
 
 The operator's tools run from the Mac with upload_store.py's credential rules, each a dry run
 until --execute: status, plan (a whole pass against the live bucket and site that writes
-nothing), publish (one pass with no container clock or replace limit), recover [--abandon],
+nothing), publish (one pass, of one set, with no container clock or replace limit), recover [--abandon],
 rollback --to <version>, drop --run <run>, rebuild-inputs, enroll, enrollment and forget.
 
 Exit codes: 0 done (or nothing to do, or the dry run printed); 1 the bucket did not match after
@@ -82,15 +87,18 @@ import getpass
 import hashlib
 import json
 import os
+import queue
 import re
 import shlex
 import sys
 import tempfile
+import threading
 import time
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Mapping, Sequence, TextIO
+from typing import Callable, ContextManager, Iterable, Iterator, Mapping, Sequence, TextIO
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
@@ -134,6 +142,17 @@ WRITE_STOP_SECONDS = 10
 # publish`), never in the container.
 DEFAULT_MAX_REPLACED = 12
 MAX_RUNS = 1000
+# Reads made at a time, each thread with a connection of its own: the base objects of the bucket, and
+# the claims API's (the site's own Worker and D1, so few). Every write is made one at a time.
+READERS = 8
+LOOKUPS = 6
+# The most of its budget a pass spends asking which runs are done; the rest is for publishing.
+LOOKUP_SHARE = 0.3
+# How long a pass that has stopped asking waits for the answers still on their way.
+LOOKUP_GRACE_SECONDS = 5
+# The most sets one pass in the container handles (each a version of its own); its clock usually
+# stops it sooner. The Mac's publish handles one: the set its dry run named.
+SETS_PER_PASS = 5
 # The Mac's publish has no container kill; this only bounds a pass that hangs.
 MAC_BUDGET = 3600
 # The lease on a publish (pending.json's lease_until, on the publisher's clock). The publisher
@@ -172,6 +191,10 @@ class Misconfigured(Exception):
 
 class Transient(Exception):
     """The site or the bucket failed this time; the next pass tries again (exit 3)."""
+
+
+class OutOfTime(Transient):
+    """Too little of the pass's budget is left to start writing; nothing of this set was written."""
 
 
 class FirstPublish(Exception):
@@ -228,6 +251,62 @@ def parse(data: bytes | None, what: str) -> dict | None:
     return value
 
 
+# ---- reads made at the same time -----------------------------------------------------------
+
+
+def in_parallel(items: Iterable, client: Callable[[], ContextManager[Callable]], workers: int, *,
+                more: Callable[[], bool] = lambda: True, grace: float = 0.0) -> Iterator[tuple]:
+    """(item, answer, error) for each of ``items`` as it is answered, by up to ``workers`` threads.
+
+    Reads only. Each thread enters its own ``client()`` and calls what it gives with one item at a
+    time; items are handed out in order. ``more`` is asked in this thread, at least twice a second:
+    once it is false nothing more is handed out, and the answers still on their way are waited for
+    ``grace`` seconds; if it raises, the reading stops there. The threads are daemons, so a read
+    that hangs holds up neither the caller nor the process's exit."""
+    waiting, lock, stopped = iter(items), threading.Lock(), threading.Event()
+    answers: queue.SimpleQueue = queue.SimpleQueue()
+    ended = object()
+
+    def read() -> None:
+        try:
+            with client() as ask:
+                while True:
+                    with lock:
+                        item = ended if stopped.is_set() else next(waiting, ended)
+                    if item is ended:
+                        return
+                    try:
+                        answer = (item, ask(item), None)
+                    except Exception as exc:  # noqa: BLE001 - the caller's to judge
+                        answer = (item, None, exc)
+                    answers.put(answer)
+        finally:
+            answers.put(ended)
+
+    alive, until = workers, None
+    try:
+        for _ in range(workers):
+            threading.Thread(target=read, daemon=True).start()
+        while alive:
+            if until is None and not more():
+                with lock:
+                    stopped.set()
+                until = time.monotonic() + grace
+            wait = 0.5 if until is None else until - time.monotonic()
+            if wait <= 0 and answers.empty():
+                return
+            try:
+                got = answers.get(timeout=max(0.0, min(wait, 0.5)))
+            except queue.Empty:
+                continue
+            if got is ended:
+                alive -= 1
+            else:
+                yield got
+    finally:
+        stopped.set()
+
+
 # ---- the bucket ----------------------------------------------------------------------------
 
 
@@ -243,6 +322,15 @@ class Store:
 
     def list(self, prefix: str) -> dict[str, us.RemoteObject]:
         return self.bucket.list(prefix)
+
+    @contextmanager
+    def reading(self) -> Iterator[Callable[[str], bytes | None]]:
+        """``get`` over a connection of its own, for one thread of in_parallel."""
+        reader = self.bucket.reader()
+        try:
+            yield reader.get
+        finally:
+            reader.close()
 
     def put(self, key: str, data: bytes, *, expect: str | None) -> None:
         """Write ``key``: ``expect`` None means it must not exist, else its ETag must be ``expect``.
@@ -497,24 +585,49 @@ def consistent(live: Live) -> bool:
         return False
 
 
-def base_problems(live: Live, base: add_to_store.Base, deadline: Callable[[], None] | None = None) -> list[str]:
+def base_problems(live: Live, base: add_to_store.Base, deadline: Callable[[], None] | None = None,
+                  verified: dict[str, tuple[str, str]] | None = None) -> list[str]:
     """Every base object the live manifest lists, read back and held to it by sha256; and nothing
-    else under articles/v1/. An empty list means the live store is exactly its manifest."""
-    problems = []
+    else under articles/v1/. An empty list means the live store is exactly its manifest.
+
+    The objects are read READERS at a time and not kept. ``deadline`` is called throughout, and
+    raises to stop. ``verified``: what this pass has read back so far, key -> (ETag, sha256),
+    filled here with each object whose ETag is the MD5 of the bytes read. One listed under that
+    ETag still, and in this manifest under that sha256, holds those bytes and is not read again."""
+    verified = {} if verified is None else verified
+    wrong: dict[str, str] = {}
+    unread = []
+    held = base.held()                  # read by the add, and held to the manifest then
     for key, entry in sorted(base.files.items()):
         found = live.listing.get(key)
         if found is None:
-            problems.append(f"missing: {key}")
-            continue
-        if found.size != entry.get("bytes"):
-            problems.append(f"size: {key} is {found.size} bytes, the manifest says {entry.get('bytes')}")
-            continue
+            wrong[key] = f"missing: {key}"
+        elif found.size != entry.get("bytes"):
+            wrong[key] = f"size: {key} is {found.size} bytes, the manifest says {entry.get('bytes')}"
+        elif key not in held and verified.get(key) != (found.etag, entry.get("sha256")):
+            unread.append(key)
+
+    @contextmanager
+    def checking() -> Iterator[Callable[[str], str]]:
+        with live.store.reading() as get:
+            yield lambda key: md5_hex(base.check(key, get(key)))
+
+    def in_time() -> bool:
         if deadline is not None:
             deadline()
-        try:
-            base.get(key)
-        except add_to_store.Refused as exc:
-            problems.append(f"sha256: {exc}")
+        return True
+    answered = set()
+    for key, md5, error in in_parallel(unread, checking, min(READERS, len(unread)), more=in_time):
+        answered.add(key)
+        if isinstance(error, add_to_store.Refused):
+            wrong[key] = f"sha256: {error}"
+        elif error is not None:
+            raise error
+        elif md5 == live.etag(key):
+            verified[key] = (md5, base.files[key]["sha256"])
+    if answered != set(unread):         # never taken as verified without having been read
+        raise Transient(f"{len(set(unread) - answered)} base objects were not read back")
+    problems = [wrong[key] for key in sorted(wrong)]
     for key in sorted(set(live.listing) - set(base.files) - {MANIFEST_KEY}):
         problems.append(f"unexpected: {key} is under {PREFIX} and not in the live manifest")
     return problems
@@ -848,6 +961,59 @@ def grows(existing: bytes | None, data: bytes, where: str) -> None:
                       "only grows")
 
 
+def look_up(settings: Settings, journal: Journal, todo: Sequence[str], clock: Clock, *,
+            enough: int | None) -> tuple[list[str], list[str], list[str]]:
+    """Which runs of ``todo`` are worth fetching: (to fetch, not done, not answered for).
+
+    Asks the claims API about LOOKUPS runs at a time, and only leaves out a run whose package is an
+    extraction package not done yet: whatever else it answers, an error included, fetch_candidate
+    then judges as it always has. It stops at ``enough`` done runs that did not fail last pass, or
+    when LOOKUP_SHARE of the pass's time is spent. Runs are asked about in order of run id, from
+    the one after ``looked_to`` in state.json (where the last pass that ran out of time got to), so
+    each is reached however many are waiting. To fetch: in order of failed passes, those the API
+    answered for first, then run id."""
+    import contrib_transport  # noqa: PLC0415
+
+    failures = journal.state.get("failures", {})
+    after = journal.state.get("looked_to") or ""
+    asked: list[str] = []
+    done: list[str] = []
+    not_done: list[str] = []
+    unclear: list[str] = []
+
+    def in_time() -> bool:                # half as long once there is a set to publish
+        share = LOOKUP_SHARE / 2 if any(run not in failures for run in list(done)) else LOOKUP_SHARE
+        return clock.spent() < share * clock.budget
+
+    def in_turn() -> Iterator[str]:
+        for run in sorted(todo, key=lambda run: (run <= after, run)):
+            if not in_time():
+                return
+            asked.append(run)
+            yield run
+
+    def ask(run: str) -> bool:
+        view = contrib_transport.call(settings.base_url, f"/api/packages/{run}/claims", settings.token)
+        package = view.get("package") if isinstance(view.get("package"), dict) else {}
+        return package.get("mode") != "extract" or package.get("state") == "done"
+
+    def more() -> bool:
+        return in_time() and (enough is None or sum(run not in failures for run in done) < enough)
+    for run, is_done, error in in_parallel(in_turn(), lambda: nullcontext(ask), min(LOOKUPS, len(todo)),
+                                           more=more, grace=LOOKUP_GRACE_SECONDS):
+        (unclear if error is not None else done if is_done else not_done).append(run)
+    fetch = sorted(done + unclear, key=lambda run: (failures.get(run, {}).get("count", 0), run in unclear, run))
+    left = sorted(set(todo) - set(fetch) - set(not_done))
+    # Where the next pass goes on from, when time, not enough done runs, stopped this one: after the
+    # last run asked about or, so that a done run this pass has no time to publish is the next
+    # one's first question, just before the first done run found.
+    if left and asked and not in_time():
+        found = [n for n, run in enumerate(asked) if run in done and run not in failures]
+        if not found or found[0] > 0:
+            journal.state["looked_to"] = asked[found[0] - 1 if found else -1]
+    return fetch, sorted(not_done), left
+
+
 @dataclass
 class Candidate:
     run: str
@@ -937,6 +1103,8 @@ class Settings:
     budget: float
     # The most existing objects a publish may replace (the container's); None for no limit (the Mac's).
     max_replaced: int | None = None
+    # The most sets one pass handles.
+    sets: int = 1
 
 
 def settings_from(environ: Mapping[str, str], endpoint: str | None) -> Settings:
@@ -961,19 +1129,22 @@ def settings_from(environ: Mapping[str, str], endpoint: str | None) -> Settings:
     if not max_replaced.isdigit() or not 1 <= int(max_replaced) <= 99:
         raise Misconfigured(f"{MAX_REPLACED_VAR} must be a whole number from 1 to 99")
     return Settings(environ[TOKEN_VAR].strip(), environ[BASE_URL_VAR].strip(), bucket, where, credentials,
-                    float(budget), int(max_replaced))
+                    float(budget), int(max_replaced), SETS_PER_PASS)
 
 
 class Clock:
     def __init__(self, budget: float, monotonic: Callable[[], float] = time.monotonic):
         self.monotonic, self.started, self.budget = monotonic, monotonic(), budget
 
+    def spent(self) -> float:
+        return self.monotonic() - self.started
+
     def left(self) -> float:
-        return self.budget - (self.monotonic() - self.started)
+        return self.budget - self.spent()
 
     def check(self) -> None:
         if self.left() < WRITE_RESERVE_SECONDS:
-            raise Transient(f"the pass has spent its time budget ({self.budget:.0f} s) before writing; "
+            raise OutOfTime(f"the pass has spent its time budget ({self.budget:.0f} s) before writing; "
                             "nothing was written and the next pass starts again")
 
     def check_writing(self) -> None:
@@ -993,10 +1164,15 @@ def run_pass(store: Store, settings: Settings, console: us.Console, clock: Clock
     current is refused (Leased) unless ``force``. ``only``: the one run to try (the Mac's publish
     --run).
 
+    With several runs waiting it first asks which are done (look_up), then handles at most
+    ``settings.sets`` of them one after another, each on the store as the one before left it: it
+    is read again and checked again (base_problems) before each. It starts none without the time
+    to write it.
+
     A run whose fetch fails (the claims API or the accepted body answering otherwise than it
-    should) keeps a count of consecutive failed passes in state.json; runs are tried in order of
-    that count, then run id, so a run that keeps failing is tried after the others. A pass in which
-    one failed and none was published exits 3, naming each."""
+    should) keeps a count of consecutive failed passes in state.json; done runs are tried in order
+    of that count, then run id, so a run that keeps failing is tried after the others. A pass in
+    which one failed and no set was handled exits 3, naming each."""
     import collect_statement_sets as collect  # noqa: PLC0415
 
     lease = lease or Lease("a publish pass")
@@ -1028,12 +1204,32 @@ def run_pass(store: Store, settings: Settings, console: us.Console, clock: Clock
             raise Refused(f"--run {only} is not an enrolled run the journal has not yet published, refused or "
                           "found in conflict (see `status`)")
         todo = [only]
-    results, failed = [], []
+    results, failed, left = [], [], []
+    if len(todo) > 1:
+        if execute:
+            clock.check()
+        before = json.dumps(state, sort_keys=True)
+        todo, not_done, left = look_up(settings, journal, todo, clock, enough=settings.sets if execute else None)
+        for run in not_done:
+            state.get("failures", {}).pop(run, None)
+            if not execute:
+                console.say(f"not done  {run}")
+        console.say(f"asked     {len(not_done)} not done, {len(todo)} to fetch, {len(left)} left for a later pass")
+        if execute and json.dumps(state, sort_keys=True) != before:
+            journal.save(store)
+    failed_before = set(state.get("failures", {}))
+    verified: dict[str, tuple[str, str]] = {}
+    stale = False                         # a set was published since ``live`` was read
     for run in todo:
         if execute:
+            # A run that failed last pass is not tried once a set is handled: its fetch may hang.
+            if len(results) >= settings.sets or (results and run in failed_before):
+                break
             try:
                 clock.check()
-            except Transient as exc:
+            except OutOfTime as exc:
+                if results:
+                    break
                 if failed:
                     raise Transient(f"{exc}; fetching these runs failed this pass: "
                                     + "; ".join(f"{f['run']} ({f['failures']} in a row)" for f in failed)) from None
@@ -1043,8 +1239,6 @@ def run_pass(store: Store, settings: Settings, console: us.Console, clock: Clock
                 candidate = fetch_candidate(settings.base_url, settings.token, run, Path(scratch))
             except collect.Refused as exc:
                 results.append(settle(store, journal, run, "refused", str(exc), console, execute))
-                if execute:
-                    return results[-1]
                 continue
             except Transient as exc:
                 failed.append(fail(store, journal, run, str(exc), console, execute))
@@ -1054,12 +1248,16 @@ def run_pass(store: Store, settings: Settings, console: us.Console, clock: Clock
                 if not execute:
                     console.say(f"not done  {run}")
                 continue
+            if stale:
+                live = read_live(store)
+                if not consistent(live) or state["current_sha256"] != live.current_sha:
+                    raise Refused("the live store is no longer the version this pass published: another writer; "
+                                  "nothing more was written")
+                stale = False
             base = live.base()
             problem = universe_problem(candidate, base)
             if problem:
                 results.append(settle(store, journal, run, "refused", problem, console, execute))
-                if execute:
-                    return results[-1]
                 continue
             try:
                 version = add_version(live, base, candidate)
@@ -1067,13 +1265,9 @@ def run_pass(store: Store, settings: Settings, console: us.Console, clock: Clock
                 raise Refused(f"the live store is not as an add needs it: {exc}") from None
             except add_to_store.Conflict as exc:
                 results.append(settle(store, journal, run, "conflict", str(exc), console, execute))
-                if execute:
-                    return results[-1]
                 continue
             except add_to_store.Refused as exc:
                 results.append(settle(store, journal, run, "refused", str(exc), console, execute))
-                if execute:
-                    return results[-1]
                 continue
             describe(version, console)
             replaces = len(replaced_keys(live, version))
@@ -1095,7 +1289,14 @@ def run_pass(store: Store, settings: Settings, console: us.Console, clock: Clock
                                        f"it from the Mac (auto_publish.py publish --run {run}), or raise the limit")
                 console.say(f"limit     {run}: {too_many}; the container would not publish it, the Mac's publish "
                             "would")
-            problems = base_problems(live, base, clock.check if execute else None)
+            try:
+                problems = base_problems(live, base, clock.check if execute else None, verified)
+                if execute and not problems:       # a wrong store is said, whatever the time
+                    clock.check()
+            except OutOfTime:
+                if results:
+                    break
+                raise
             if problems:
                 raise Refused("the live store is not its manifest: " + "; ".join(problems[:5])
                               + repair_hint(journal, live))
@@ -1105,22 +1306,28 @@ def run_pass(store: Store, settings: Settings, console: us.Console, clock: Clock
                 if every:
                     continue
                 return results[-1]
-            clock.check()
             started, writes = time.monotonic(), store.writes
             try:
                 record = publish(store, journal, live, version, console, held=base.held(),
                                  deadline=clock.check_writing, lease=lease)
             finally:
                 console.say(f"written   {store.writes - writes} writes in {time.monotonic() - started:.1f} s")
-            return {"outcome": "published", "run": run, "set_id": record["set_id"], "version": record["version"],
-                    "pageids": record["pageids"], "replaced": replaces,
-                    "write_seconds": round(time.monotonic() - started, 1), "failed": failed}
+            stale = True
+            results.append({"outcome": "published", "run": run, "set_id": record["set_id"], "version": record["version"],
+                            "pageids": record["pageids"], "replaced": replaces,
+                            "write_seconds": round(time.monotonic() - started, 1)})
     if not execute and every:
         return {"outcome": "plan", "runs": results, "failed": failed}
+    if results:
+        published = [result for result in results if result["outcome"] == "published"]
+        said = {"failed": failed} if failed or published else {}
+        # One set handled is said as it always was; several, as a list.
+        return {**results[0], **said} if len(results) == 1 else {
+            "outcome": "published" if published else results[-1]["outcome"], "sets": results, **said}
     if failed and execute:
         raise Transient("no set was published, and fetching these runs failed (each is counted, and the next "
                         "pass asks again): " + "; ".join(f"{f['run']} ({f['failures']} in a row)" for f in failed))
-    return {"outcome": "idle", "failed": failed} if failed else {"outcome": "idle"}
+    return {"outcome": "idle", **({"failed": failed} if failed else {}), **({"not_asked": len(left)} if left else {})}
 
 
 def settle(store: Store, journal: Journal, run: str, state: str, reason: str, console: us.Console,
