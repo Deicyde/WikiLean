@@ -35,6 +35,11 @@ MIN_INTERVAL = 5.0
 # (scripts/pipeline/run/side_by_side.py MOST).
 MAX_PARALLEL = 6
 
+# The fewest and the most model calls an extraction round may spend cutting one article:
+# the first call and one retry (scripts/pipeline/run/task.py MAX_ATTEMPTS), up to 6.
+MIN_ATTEMPTS = 2
+MAX_ATTEMPTS = 6
+
 
 def _xdg(variable: str, default: str) -> Path:
     value = os.environ.get(variable, "").strip()
@@ -130,6 +135,12 @@ class Config:
     # MAX_PARALLEL. More finishes a claim sooner, costs the same, and reaches the plan's
     # usage limit sooner; it never holds more than the one claim.
     extract_parallel: int = 1
+    # How many calls an extraction round may spend on one article, MIN_ATTEMPTS to
+    # MAX_ATTEMPTS. Each retry corrects the document before it from what refused it; the
+    # next round starts the article over. An article that passes sooner costs no more.
+    extract_attempts: int = MIN_ATTEMPTS
+    # Claim the free package with the most articles, not the first the site lists.
+    extract_most_first: bool = False
     # Articles the contributor does not want to be given.
     skip_pageids: list[int] = field(default_factory=list)
 
@@ -166,6 +177,7 @@ class Config:
         out.base_url = (os.environ.get("WIKILEAN_BASE_URL") or out.base_url).rstrip("/")
         out.interval = max(out.interval, MIN_INTERVAL)
         out.extract_parallel = min(max(out.extract_parallel, 1), MAX_PARALLEL)
+        out.extract_attempts = min(max(out.extract_attempts, MIN_ATTEMPTS), MAX_ATTEMPTS)
         return out
 
     def save(self, path: Path | None = None) -> None:

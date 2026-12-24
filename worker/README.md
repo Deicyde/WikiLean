@@ -328,7 +328,9 @@ It is local. Nothing uploads it. Tokens are redacted on the way in.
   "locate_workdir": "",
   "locate_python": "",
   "locate_keep_anthropic_env": false,
-  "extract_parallel": 1
+  "extract_parallel": 1,
+  "extract_attempts": 2,
+  "extract_most_first": false
 }
 ```
 
@@ -357,6 +359,17 @@ has `run_package.py --parallel`; with an older one the round says so and cuts on
 a time. At the plan's usage limit no further article starts and those running finish;
 Ctrl-C ends every running call within about 15 seconds; either way the next round
 pays only for the articles that had not passed.
+
+`extract_attempts` is how many model calls an extraction round may spend cutting one
+article, 2 (the default: the first call and one retry) to 6. A retry corrects the
+document before it from what refused it, while the next round starts the article over.
+The statement set's own rules are checked only once the gate passes, so an article can
+meet them for the first time on its last call; a third or fourth call lets it answer
+them. An article that passes sooner costs no more.
+
+`extract_most_first` claims the free package with the most articles instead of the first
+the site lists. Packages are planned to be about the same size, so one with more articles
+holds shorter ones; with `extract_parallel` they are cut together.
 
 ## The extract unit
 
