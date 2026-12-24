@@ -42,7 +42,7 @@ Its safety is the locate unit's, and reuses its code (``locate.py``):
   holds extraction for ``UNSPENT_HOLD`` so the next round does not claim another package
   only to fail the same way. A claim with spend on it is kept, but never retried for
   ever: ``GIVE_UP_AFTER`` failures of one step in a row with the same exit, or runs whose
-  gate still refused some article (``unfinished``; each one a first call and a retry),
+  gate still refused some article (``unfinished``; each one a first call and its retries),
   or ``MAX_FAILED_ROUNDS`` failing rounds in all, release it as ``gave_up``. A give-up
   holds extraction for ``GAVE_UP_HOLD`` too, and this machine records the package
   (``state.gave_up``) and claims another one, or none, for a week: a failure that repeats
@@ -69,7 +69,7 @@ import time
 from pathlib import Path
 
 from . import journal, state
-from .config import Config, config_path
+from .config import MIN_ATTEMPTS, Config, config_path
 from .locate import (CLAIM_JSON, GIVE_UP_AFTER, RETRY_WAIT, RP_NOT_RUN, RP_RETRY, Missing,
                      Step, checkout_problem, child_environment, deadline, head_commit,
                      interpreter_problem, live_claim, new_claim_dir, ours, plain_interpreter_problem,
@@ -213,11 +213,24 @@ def parallel_of(config: Config) -> int:
     checkout whose run_package.py is from before ``--parallel`` and would refuse it."""
     if config.extract_parallel <= 1:
         return 1
+    return config.extract_parallel if _takes(config, "--parallel") else 1
+
+
+def attempts_of(config: Config) -> int:
+    """How many calls the run step may spend on one article: ``extract_attempts``, or the
+    pipeline's own two for a checkout whose run_package.py has no ``--max-attempts``."""
+    if config.extract_attempts <= MIN_ATTEMPTS:
+        return MIN_ATTEMPTS
+    return config.extract_attempts if _takes(config, "--max-attempts") else MIN_ATTEMPTS
+
+
+def _takes(config: Config, flag: str) -> bool:
+    """Whether the checkout's run_package.py declares ``flag``."""
     try:
         script = (Path(checkout_of(config)) / RUN_PACKAGE).read_text(encoding="utf-8")
     except OSError:
-        return 1
-    return config.extract_parallel if '"--parallel"' in script else 1
+        return False
+    return f'"{flag}"' in script
 
 
 def _package(config: Config, workdir: str) -> list[str]:
@@ -248,6 +261,7 @@ def steps(config: Config, workdir: str | None = None, seal: dict | None = None, 
                     "producer_commit": "<the checkout's HEAD>"}
     package = _package(config, workdir)
     parallel = parallel_of(config)
+    attempts = attempts_of(config)
     which = ["--package", run_id] if run_id else []
     return [
         Step("claim-preview", "see which extraction package would be claimed (preview)",
@@ -258,7 +272,8 @@ def steps(config: Config, workdir: str | None = None, seal: dict | None = None, 
                             "(free, calls no model)", [*package, "--stage", "run"]),
         Step("run", "the cut: one model call per article, gated", [
             *package, "--stage", "run", "--execute",
-            *(["--parallel", str(parallel)] if parallel > 1 else [])]),
+            *(["--parallel", str(parallel)] if parallel > 1 else []),
+            *(["--max-attempts", str(attempts)] if attempts > MIN_ATTEMPTS else [])]),
         Step("seal", "seal the cut as a statement set and check it as intake will",
              [*package, "--stage", "seal", "--set-id", seal["set_id"], "--created",
               seal["created"], "--producer-commit", seal["producer_commit"]]),
@@ -530,10 +545,12 @@ def describe_cut(record: dict, titles: dict[str, str]) -> str:
             "tries this article again")
 
 
-def open_package(site, *, skip: set[str] | frozenset[str] = frozenset(), log=None) -> dict | None:
+def open_package(site, *, skip: set[str] | frozenset[str] = frozenset(), log=None,
+                 most_first: bool = False) -> dict | None:
     """The first free extraction package the site lists and ``skip`` does not name (the
     packages this machine gave up), or None (any error is None). With ``log``, a free
-    package skipped is said, once."""
+    package skipped is said, once. ``most_first`` takes the one with the most articles
+    instead, the first listed among equals."""
     try:
         listed = site.packages()
     except Exception:  # noqa: BLE001 — a listing that fails just means "not this round"
@@ -543,7 +560,16 @@ def open_package(site, *, skip: set[str] | frozenset[str] = frozenset(), log=Non
     passed = [str(row.get("run_id")) for row in free if row.get("run_id") in skip]
     if passed and log is not None:
         say_once(log, skipped(passed))
-    return next((row for row in free if row.get("run_id") not in skip), None)
+    left = [row for row in free if row.get("run_id") not in skip]
+    if most_first:
+        return max(left, key=articles_in, default=None)
+    return left[0] if left else None
+
+
+def articles_in(row: dict) -> int:
+    """How many articles a listed package holds: its tasks, one each; 0 when not said."""
+    count = row.get("tasks")
+    return count if type(count) is int else 0
 
 
 def skipped(run_ids: list[str]) -> str:
@@ -865,19 +891,20 @@ def _run_extract(config: Config, checkout: str, top: Path, *, log=print):
             return Outcome(EX_FAILED, unit="extract", summary=f"nothing was claimed: {problem}")
         pick = None
         given = state.gave_up()
-        if given and not claim:
-            # a package this machine gave up is not claimed again: the claim names another
+        if (given or config.extract_most_first) and not claim:
+            # a package this machine gave up is not claimed again, and the fullest one is
+            # not always the first: the claim names the package it wants
             from .site import Site
 
             row = open_package(Site(config.base_url, stored.token if stored else None),
-                               skip=given, log=log)
-            if row is None:
+                               skip=given, log=log, most_first=config.extract_most_first)
+            if row is None and given:
                 journal.write("round", ok=True, unit="extract", result="no package free",
                               skipped=sorted(given))
                 return Outcome(EX_NOTHING, unit="extract",
                                summary="no extraction package is free to claim but one this "
                                        "computer gave up")
-            pick = str(row["run_id"])
+            pick = str(row["run_id"]) if row else None
         reuse = bool(progress and current and current.is_dir()
                      and (claim or progress.get("claim_id") is None))
         failures = dict(progress.get("failures") or {}) if reuse else {}

@@ -136,6 +136,46 @@ class StepsTest(ExtractCase):
                 path.write_text(json.dumps({"extract_parallel": value}), encoding="utf-8")
                 self.assertEqual(Config.load().extract_parallel, read)
 
+    def test_the_fullest_package_is_taken_only_when_asked(self):
+        rows = [{"run_id": "ext-1", "mode": "extract", "available": True, "tasks": 1},
+                {"run_id": "ext-2", "mode": "extract", "available": True, "tasks": 4},
+                {"run_id": "ext-3", "mode": "extract", "available": True, "tasks": 4},
+                {"run_id": "ext-4", "mode": "extract", "available": False, "tasks": 6},
+                {"run_id": "loc-1", "mode": "locate", "available": True, "tasks": 6},
+                {"run_id": "ext-5", "mode": "extract", "available": True}]
+        site = mock.Mock(packages=mock.Mock(return_value={"packages": rows}))
+
+        def taken(**options):
+            return (extract.open_package(site, **options) or {}).get("run_id")
+
+        self.assertEqual(taken(), "ext-1")
+        self.assertEqual(taken(most_first=True), "ext-2", "the first listed among equals")
+        self.assertEqual(taken(most_first=True, skip={"ext-2"}), "ext-3")
+        self.assertIsNone(taken(most_first=True, skip={"ext-1", "ext-2", "ext-3", "ext-5"}))
+
+    def test_an_article_gets_more_calls_only_when_asked_and_the_checkout_can(self):
+        config = self.ready_config()
+        script = Path(config.locate_checkout) / extract.RUN_PACKAGE
+
+        def asked() -> dict[str, str]:
+            return {step.key: step.argv[step.argv.index("--max-attempts") + 1]
+                    for step in extract.steps(config) if "--max-attempts" in step.argv}
+
+        script.write_text('parser.add_argument("--max-attempts")\n', encoding="utf-8")
+        self.assertEqual(asked(), {}, "the default is the pipeline's own two")
+        config.extract_attempts = 4
+        self.assertEqual(asked(), {"run": "4"})
+        script.write_text("# from before the flag\n", encoding="utf-8")
+        self.assertEqual(asked(), {}, "an older run_package.py would refuse the flag")
+
+    def test_extract_attempts_is_read_as_a_whole_number_in_range(self):
+        path = config_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        for value, read in ((4, 4), (0, 2), (1, 2), (99, 6), (True, 2), ("4", 2), (2.5, 2)):
+            with self.subTest(value=value):
+                path.write_text(json.dumps({"extract_attempts": value}), encoding="utf-8")
+                self.assertEqual(Config.load().extract_attempts, read)
+
     def test_the_unit_is_first_in_the_order_and_its_own_directory(self):
         self.assertEqual(UNITS[0], "extract")
         self.assertEqual(work.units_wanted(Options(), Config())[:3], ["extract", "review", "tag"])
@@ -611,6 +651,24 @@ class GiveUpTest(RoundCase):
             outcome = self.round(fake)
         self.assertEqual(outcome.code, EX_NOTHING)
         self.assertEqual([call for call in fake.calls if call != "interpreter"], [])
+
+    def test_a_round_asked_for_the_fullest_package_names_it_in_its_claim(self):
+        self.config.extract_most_first = True
+        listed = listing("ext-1", "ext-2")
+        listed["packages"][1]["tasks"] = 4
+        fake = FakeExtractPackage()
+        with mock.patch("wikilean.site.Site.packages", return_value=listed):
+            outcome = self.round(fake)
+        self.assertEqual(outcome.code, EX_OK, outcome.summary)
+        self.assertEqual([argv[argv.index("--package") + 1] for argv in fake.argvs if "--mode" in argv],
+                         ["ext-2", "ext-2"])
+        # nothing listed: the claim is left to the site, as without the setting
+        fake = FakeExtractPackage()
+        with mock.patch("wikilean.site.Site.packages", return_value={"packages": []}):
+            self.round(fake)
+        claims = [argv for argv in fake.argvs if "--mode" in argv]
+        self.assertTrue(claims)
+        self.assertFalse(any("--package" in argv for argv in claims))
 
     def test_a_give_up_whose_release_fails_tries_only_the_release_again(self):
         outcome, _ = self.give_up(**{"give-up": 1})
