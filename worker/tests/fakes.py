@@ -69,6 +69,8 @@ PAGEID = 4242
 # FIRST: a round must still prefer the review work in the article behind it.
 SECOND_PAGEID = 4243
 SECOND_PASSAGE = sha("second-untagged")
+# The first of the articles ``FakeWikiLean(absences=n)`` puts before both.
+ABSENCE_PAGEIDS = 5000
 
 
 def universe() -> dict:
@@ -186,6 +188,15 @@ def second_article() -> dict:
     return out
 
 
+def absence_article(pageid: int) -> dict:
+    """Review work with nothing to send if it holds up: one checked absence, and no link."""
+    out = article()
+    out["pageid"] = pageid
+    out["title"] = f"Fixture absence {pageid}"
+    out["passages"] = [p for p in out["passages"] if p["item"] == "absence"]
+    return out
+
+
 def current() -> dict:
     return {
         "schema": "wikilean.articles.current/1",
@@ -202,11 +213,14 @@ def current() -> dict:
     }
 
 
-def index_shard(*, second: bool = False) -> dict:
+def index_shard(*, second: bool = False, absences: int = 0) -> dict:
     rows = [["Fixture monoid", PAGEID, 101, 4, 1, 0, 1, 2, 0, "high", ["mathlib"]]]
     if second:
         # More unsettled passages, so article_order puts it first.
         rows.insert(0, ["Fixture semigroup", SECOND_PAGEID, 101, 9, 0, 0, 0, 9, 0, "top", []])
+    # Articles that hold only a checked absence, ordered before every other.
+    rows += [[f"Fixture absence {pageid}", pageid, 101, 20, 0, 0, 0, 20, 0, "top", []]
+             for pageid in range(ABSENCE_PAGEIDS, ABSENCE_PAGEIDS + absences)]
     return {
         "schema": "wikilean.articles.index/1",
         "shard": "0",
@@ -224,12 +238,13 @@ class FakeWikiLean:
     """
 
     def __init__(self, *, declarations: dict[str, str] | None = None, overlay: list[dict] | None = None,
-                 second: bool = False):
+                 second: bool = False, absences: int = 0):
         self.calls: list[dict] = []
         # declaration -> module, as GET /decl/<name> answers it.
         self.declarations = dict(KNOWN_DECLS) if declarations is None else dict(declarations)
         self.overlay_rows = overlay or []
         self.second = second
+        self.absences = absences
         # The next write only; `write_answer` is what every write after that
         # gets, which is how a permanent refusal is modelled.
         self.next_write: tuple[int, dict, dict] | None = None
@@ -272,11 +287,13 @@ class FakeWikiLean:
                 if path == "/api/articles/current":
                     return self._send(200, current())
                 if path.startswith("/api/articles/index/"):
-                    return self._send(200, index_shard(second=outer.second))
+                    return self._send(200, index_shard(second=outer.second, absences=outer.absences))
                 if path == f"/api/articles/article/{PAGEID}":
                     return self._send(200, article())
                 if path == f"/api/articles/article/{SECOND_PAGEID}":
                     return self._send(200, second_article())
+                if path.startswith("/api/articles/article/5"):
+                    return self._send(200, absence_article(int(path.rsplit("/", 1)[1])))
                 if path.startswith("/api/articles/overlay/"):
                     pageid = int(path.rsplit("/", 1)[1])
                     rows = [row for row in outer.overlay_rows if row.get("pageid", pageid) == pageid]

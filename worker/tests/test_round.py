@@ -23,10 +23,10 @@ import fakes
 from wikilean import journal, model, state
 from wikilean.config import MIN_INTERVAL, Config
 from wikilean.site import Limited, Site, SiteError, retry_after_seconds
-from wikilean.store import (Overlay, article_order, open_work,
+from wikilean.store import (Overlay, article_order, has_checked_passages, open_work,
                             review_candidates, tag_candidates)
-from wikilean.work import (EX_FAILED, EX_NOTHING, EX_OK, EX_WAIT, Options,
-                           run_loop, run_round)
+from wikilean.work import (EX_FAILED, EX_NOTHING, EX_OK, EX_WAIT,
+                           MAX_ARTICLES_PER_ROUND, Options, run_loop, run_round)
 
 TOKEN = "wla_" + "D" * 43
 
@@ -584,6 +584,129 @@ class RoundTest(unittest.TestCase):
         self.assertLess(looked.index(f"/api/articles/article/{fakes.SECOND_PAGEID}"),
                         looked.index(f"/api/articles/article/{fakes.PAGEID}"))
         self.assertEqual(both.writes[0]["body"]["pageid"], fakes.PAGEID)
+
+    # ---- a verdict that can be sent comes first, across articles ----------------
+
+    def _with_absences(self, absences: int, **settings):
+        """A site whose first ``absences`` articles hold only a checked absence; returns it and
+        a function that runs one review round on it."""
+        server = fakes.FakeWikiLean(absences=absences)
+        self.addCleanup(server.close)
+        site, config = Site(server.base_url, TOKEN), Config(base_url=server.base_url, **settings)
+
+        def one(**kwargs):
+            server.calls.clear()
+            return run_round(site, config, Options(verbose=False, **kwargs), log=lambda *_: None)
+        return server, one
+
+    @staticmethod
+    def _read(server) -> list[int]:
+        prefix = "/api/articles/article/"
+        return [int(call["path"][len(prefix):]) for call in server.calls
+                if call["path"].startswith(prefix)]
+
+    def test_a_downgraded_link_beats_an_absence_in_an_earlier_article(self):
+        server, one = self._with_absences(3)
+        self.reply({"verdict": "agree"})
+        outcome = one()
+        self.assertEqual((outcome.candidate.reason, outcome.candidate.pageid), ("downgraded", fakes.PAGEID))
+        self.assertEqual(self._read(server), [5000, 5001, 5002, fakes.PAGEID])
+        # None is left now, so the absences come, at one article a round.
+        self.reply({"verdict": "unsure"})
+        outcome = one()
+        self.assertEqual(outcome.candidate.reason, "absence")
+        self.assertEqual(self._read(server), [fakes.PAGEID])
+
+    def test_a_round_reads_no_more_articles_and_the_next_goes_on_from_there(self):
+        server, one = self._with_absences(MAX_ARTICLES_PER_ROUND + 2)
+        first = one()
+        self.assertEqual((first.code, first.candidate), (EX_OK, None))
+        self.assertIn("3 left", first.summary)
+        looked = self._read(server)
+        self.assertEqual(looked, list(range(5000, 5000 + MAX_ARTICLES_PER_ROUND)))
+        self.assertEqual(state.seen_keys(), set(), "no absence was judged or written off")
+        second = one()
+        self.assertEqual(second.candidate.reason, "downgraded")
+        self.assertEqual(self._read(server), [5008, 5009, fakes.PAGEID])
+
+    def test_the_loop_does_not_back_off_while_articles_are_left_to_look_at(self):
+        server, _ = self._with_absences(MAX_ARTICLES_PER_ROUND + 2)
+        waits = []
+        run_loop(Site(server.base_url, TOKEN), Config(base_url=server.base_url, interval=0.0),
+                 Options(verbose=False, unit="review"), log=lambda *_: None, sleep=waits.append, rounds=2)
+        self.assertEqual(waits, [MIN_INTERVAL])
+
+    def test_an_article_is_looked_at_again_for_a_downgraded_link_after_a_day(self):
+        now = time.time()
+        state.mark_without_downgraded(7, now=now)
+        state.mark_without_downgraded(7, now=now + 60)     # the first look counts
+        self.assertEqual(state.without_downgraded(), {7: int(now)})
+        state.mark_without_downgraded(7, now=now + state.WITHOUT_DOWNGRADED_TTL)
+        self.assertEqual(state.without_downgraded(), {7: int(now + state.WITHOUT_DOWNGRADED_TTL)})
+
+    def test_one_round_a_day_still_gets_to_the_absences(self):
+        server, one = self._with_absences(MAX_ARTICLES_PER_ROUND + 2)
+        self.reply({"verdict": "unsure"})
+        start, reasons, read = time.time(), [], []
+        for day in range(5):
+            with mock.patch.object(state.time, "time", return_value=start + day * (state.WITHOUT_DOWNGRADED_TTL + 60)):
+                outcome = one()
+            reasons.append(outcome.candidate and outcome.candidate.reason)
+            read.append(set(self._read(server)))
+            self.assertLessEqual(len(read[-1]), MAX_ARTICLES_PER_ROUND)
+        self.assertEqual(reasons, [None, "downgraded", "absence", "absence", "absence"])
+        self.assertEqual(len(read[2] | read[3]), MAX_ARTICLES_PER_ROUND + 3,
+                         "the second looks go round every article")
+
+    def test_a_second_look_comes_before_the_articles_looked_at_today(self):
+        server, one = self._with_absences(MAX_ARTICLES_PER_ROUND + 2)
+        now = time.time()
+        for pageid in range(5000, 5000 + MAX_ARTICLES_PER_ROUND + 2):
+            state.mark_without_downgraded(pageid, now=now)
+        state.mark_without_downgraded(fakes.PAGEID, now=now - state.WITHOUT_DOWNGRADED_TTL)
+        self.assertEqual(one().candidate.reason, "downgraded")
+        self.assertEqual(self._read(server), [fakes.PAGEID])
+
+    def test_a_dry_run_leaves_its_passage_to_the_next_round(self):
+        """More articles are due a second look than one round reads."""
+        server, one = self._with_absences(MAX_ARTICLES_PER_ROUND + 2)
+        due = time.time() - state.WITHOUT_DOWNGRADED_TTL - 60
+        for n, pageid in enumerate([*range(5000, 5000 + MAX_ARTICLES_PER_ROUND + 2), fakes.PAGEID]):
+            state.mark_without_downgraded(pageid, now=due + n)
+        self.reply({"verdict": "unsure"})
+        shown, taken = one(dry_run=True).candidate, one().candidate
+        self.assertEqual((shown.reason, shown.pageid), ("absence", 5000))
+        self.assertEqual((taken.reason, taken.pageid), ("absence", 5000))
+
+    def test_dry_runs_alone_get_to_the_absences(self):
+        server, one = self._with_absences(MAX_ARTICLES_PER_ROUND + 2, skip_pageids=[fakes.PAGEID])
+        self.assertIn("2 left", one(dry_run=True).summary)
+        self.reply({"verdict": "unsure"})
+        self.assertEqual(one(dry_run=True).candidate.reason, "absence")
+
+    def test_an_article_that_cannot_be_read_does_not_hold_back_the_absences(self):
+        server, one = self._with_absences(1)
+        real = Site.article
+
+        def article(site, pageid):
+            if pageid == fakes.PAGEID:
+                raise SiteError("cannot reach the site")
+            return real(site, pageid)
+
+        with mock.patch.object(Site, "article", article):
+            self.assertEqual(one().candidate.reason, "absence")
+        self.assertEqual(set(state.without_downgraded()), {5000}, "it is still to be looked at")
+        self.assertEqual(one().candidate.reason, "downgraded")
+
+    def test_an_article_nothing_was_searched_for_is_not_read(self):
+        rows = [{"pageid": 1, "passages": 9, "not_checked": 9, "formalized": 0, "statement_only": 0,
+                 "partial": 0, "not_formalized": 0, "unresolved": 0, "libraries": []}]
+        self.assertFalse(has_checked_passages(rows[0]))
+        # `libraries` is empty here too, and the article may still hold a related link.
+        self.assertTrue(has_checked_passages({**rows[0], "not_checked": 8, "not_formalized": 1}))
+        state.cache_index(rows)
+        self.assertEqual(self.run_one().code, EX_NOTHING)
+        self.assertEqual(self.site_server.calls, [])
 
     # ---- one write a round, and backing off -------------------------------------
 

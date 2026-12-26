@@ -38,9 +38,9 @@ from .judge import (Action, Rejected, Unverifiable, check_exists, plan_review,
                     plan_tag, read_review, read_tag, review_prompt, tag_prompt)
 from .model import ModelError, ask
 from .site import Limited, Site, SiteError
-from .store import (Candidate, Overlay, article_order, index_entries,
-                    libraries_of, library_roots, review_candidates,
-                    tag_candidates, vouched_declarations)
+from .store import (Candidate, Overlay, article_order, has_checked_passages,
+                    index_entries, libraries_of, library_roots,
+                    review_candidates, tag_candidates, vouched_declarations)
 
 # How many articles one round will open looking for a candidate. Each is two
 # small public reads; a higher number makes a round slower, not better.
@@ -130,14 +130,30 @@ class Found:
     vouched: dict[str, set[str]] = field(default_factory=dict)
 
 
-def find_candidate(site: Site, config: Config, wanted: list[str], *,
-                   log=lambda _m: None) -> Found | None:
+@dataclass
+class StillLooking:
+    """A round that met no downgraded link, with articles left that were never looked at."""
+
+    looked: int
+    left: int
+
+
+def find_candidate(site: Site, config: Config, wanted: list[str], *, dry_run: bool = False,
+                   log=lambda _m: None) -> Found | StillLooking | None:
     """Walk the article index from the cursor and return one candidate.
 
-    The unit order is global, not per article: a review candidate in the
-    eighth article still beats a tag candidate in the first. Review work short
-    -circuits the walk as soon as it is found; a tag candidate is remembered
-    and only used when the whole walk turned up no review work.
+    The order is global, not per article: a downgraded link in any article beats
+    every checked absence, and a review candidate beats a tag candidate. A
+    downgraded link's verdict can be sent, while an absence that holds up sends
+    nothing. So review first visits the articles never looked at for one (state.py
+    remembers those that held none), and offers an absence only when none of them
+    is left. When this round's articles run out before that, it says how many are
+    left, and the next round goes on from there. The articles last looked at more
+    than a day ago come next, the oldest look first, but an absence need not wait
+    for them: at a few rounds a day they would never all be recent.
+
+    A dry run that shows a candidate remembers no article as looked at: the next
+    real round would start with others and offer another passage.
     """
     entries = state.cached_index()
     if entries is None:
@@ -145,18 +161,24 @@ def find_candidate(site: Site, config: Config, wanted: list[str], *,
         shards = [s for s in (current.get("index") or {}).get("shards", []) if isinstance(s, str)]
         entries = index_entries(site.index_shard(shard) for shard in shards)
         state.cache_index(entries, campaign=str(current.get("campaign") or ""))
-    ordered = article_order(entries, skip=config.skip_pageids)
+    ordered = article_order(filter(has_checked_passages, entries), skip=config.skip_pageids)
     if not ordered:
         return None
     seen = state.seen_keys()
     start = state.cursor() % len(ordered)
-    fallback: tuple[int, Candidate, dict, Overlay] | None = None
-    for step in range(min(MAX_ARTICLES_PER_ROUND, len(ordered))):
-        position = (start + step) % len(ordered)
+    walk = [(start + step) % len(ordered) for step in range(len(ordered))]
+    never = due = 0   # articles never looked at for a downgraded link, and last looked at too long ago
+    if "review" in wanted:
+        without, day_ago = state.without_downgraded(), time.time() - state.WITHOUT_DOWNGRADED_TTL
+        last = [without.get(int(entry["pageid"]), 0) for entry in ordered]
+        walk.sort(key=lambda position: min(last[position], day_ago))   # stable
+        never, due = last.count(0), sum(0 < when <= day_ago for when in last)
+    looked = 0
+    unmarked: list[int] = []
+    fallback: dict[str, tuple[int, Candidate, dict, Overlay]] = {}
+    for step, position in enumerate(walk[:MAX_ARTICLES_PER_ROUND], start=1):
         entry = ordered[position]
-        pageid = int(entry.get("pageid") or 0)
-        if pageid <= 0:
-            continue
+        pageid = int(entry["pageid"])
         log(f"  looking at {entry.get('title')} ({pageid})")
         try:
             article = site.article(pageid)
@@ -165,25 +187,35 @@ def find_candidate(site: Site, config: Config, wanted: list[str], *,
             if isinstance(exc, Limited):
                 raise
             log(f"  skipping {pageid}: {exc}")
-            continue
-        unseen = {
-            unit: [c for c in finder(article, overlay) if _seen_key(c) not in seen]
-            for unit, finder in (("review", review_candidates), ("tag", tag_candidates))
-            if unit in wanted
-        }
-        if unseen.get("review"):
-            state.set_cursor(position)
-            return _found(site, unseen["review"][0], article, overlay)
-        if unseen.get("tag") and fallback is None:
-            fallback = (position, unseen["tag"][0], article, overlay)
-        # Nothing to review here; move the cursor past it so the next round
-        # starts further on.
+        else:
+            looked += 1
+            for unit, finder in (("review", review_candidates), ("tag", tag_candidates)):
+                if unit not in wanted:
+                    continue
+                first = next((c for c in finder(article, overlay) if _seen_key(c) not in seen), None)
+                if first is not None and first.reason == "downgraded":
+                    state.set_cursor(position)
+                    return _found(site, first, article, overlay)
+                if first is not None:
+                    fallback.setdefault(unit, (position, first, article, overlay))
+            if "review" in wanted and dry_run:
+                unmarked.append(pageid)
+            elif "review" in wanted:
+                state.mark_without_downgraded(pageid)
+        # Move the cursor past it so the next round starts further on.
         state.set_cursor(position + 1)
-    if fallback is not None:
-        position, candidate, article, overlay = fallback
-        state.set_cursor(position)
-        return _found(site, candidate, article, overlay)
-    return None
+        if step >= never + due and "review" in fallback:
+            break
+    if never > MAX_ARTICLES_PER_ROUND and looked:
+        for pageid in unmarked:     # nothing was shown, and the next dry run must get further
+            state.mark_without_downgraded(pageid)
+        return StillLooking(looked, never - looked)
+    chosen = fallback.get("review") or fallback.get("tag")
+    if chosen is None:
+        return None
+    position, candidate, article, overlay = chosen
+    state.set_cursor(position)
+    return _found(site, candidate, article, overlay)
 
 
 def _found(site: Site, candidate: Candidate, article: dict, overlay: Overlay) -> Found:
@@ -229,7 +261,8 @@ def run_round(site: Site, config: Config, options: Options, *, log=print) -> Out
 
     run_id = "wikilean-cli-" + uuid.uuid4().hex[:12]
     try:
-        found = find_candidate(site, config, wanted, log=lambda m: log(m) if options.verbose else None)
+        found = find_candidate(site, config, wanted, dry_run=options.dry_run,
+                               log=lambda m: log(m) if options.verbose else None)
     except Limited as limited:
         journal.write("round", ok=False, stage="find", status=limited.status,
                       retry_after=limited.retry_after, error=str(limited), run_id=run_id)
@@ -245,6 +278,12 @@ def run_round(site: Site, config: Config, options: Options, *, log=print) -> Out
             return run_locate(config, options, log=log)
         journal.write("round", ok=True, unit=None, result="no eligible work")
         return Outcome(EX_NOTHING, summary="no eligible review or tag work in the articles looked at")
+
+    if isinstance(found, StillLooking):
+        summary = (f"no downgraded link in the {found.looked} article(s) looked at; the next round "
+                   f"goes on with the {found.left} left, before any checked absence")
+        journal.write("round", ok=True, unit="review", result=summary, sent=False, run_id=run_id)
+        return Outcome(EX_OK, unit="review", summary=summary)
 
     candidate, libraries = found.candidate, found.libraries
     web = config.web and options.web
