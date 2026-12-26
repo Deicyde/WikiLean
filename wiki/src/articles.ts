@@ -42,6 +42,7 @@ import {
   articlesMessagePage,
   articlesReaderPage,
   articlesUniversePage,
+  foldTitle,
   hasRecords,
   pageNeedsTurnstile,
   plainHead,
@@ -920,22 +921,21 @@ export async function wikileanSlugFor(env: Pick<Env, "DB">, title: string, now =
   return slug;
 }
 
-function foldForSearch(s: string): string {
-  return s.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
-}
-
 // Sort and search keys, computed once per cached index entry.
 const ENTRY_KEYS = new WeakMap<IndexEntry, { key: string; folded: string }>();
 function entryKeys(entry: IndexEntry): { key: string; folded: string } {
   let keys = ENTRY_KEYS.get(entry);
   if (!keys) {
-    keys = { key: titleKey(entry.title), folded: foldForSearch(entry.title) };
+    keys = { key: titleKey(entry.title), folded: foldTitle(entry.title) };
     ENTRY_KEYS.set(entry, keys);
   }
   return keys;
 }
 
-const MAX_DASHBOARD_ROWS = 200;
+// Every article is on the one page, so sorting and filtering act on all of them. The cap only
+// bounds the page should the store far outgrow what was measured: 2,000 rows are 1.7 MB, 140 KB
+// compressed. The page says so when it cuts the list. articles.js LIMIT is the same number.
+export const MAX_DASHBOARD_ROWS = 3000;
 
 // The anonymous read budget /api/brain/* and /mcp use: per IP (an IPv6 client by
 // its /64, limiterIp), MCP_LIMITER when bound, else BRAIN_API_LIMITER (120/min),
@@ -1329,11 +1329,13 @@ export function registerArticlesRoutes(app: Hono<{ Bindings: Env }>): void {
     let rows: IndexEntry[] = loaded.flatMap((entries) => entries ?? []);
     const total = rows.length;
     if (q) {
-      const needle = foldForSearch(q);
+      const needle = foldTitle(q);
       rows = rows.filter((row) => entryKeys(row).folded.includes(needle));
     }
-    const keyed = rows.map((row) => ({ row, key: entryKeys(row).key }));
-    keyed.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.row.pageid - b.row.pageid));
+    // By the folded title, as articles.js sorts: "Möbius" is before "Multiplicative" without the script too.
+    const keyed = rows.map((row) => ({ row, ...entryKeys(row) }));
+    keyed.sort((a, b) => (a.folded < b.folded ? -1 : a.folded > b.folded ? 1
+      : a.key < b.key ? -1 : a.key > b.key ? 1 : a.row.pageid - b.row.pageid));
     const shown: DashboardRow[] = keyed.slice(0, MAX_DASHBOARD_ROWS)
       .map(({ row }) => ({ ...row, href: articlesHref(row.pageid, row.title) }));
     return articlesHtml(c, articlesDashboardPage({ current, universe, q, rows: shown, matched: keyed.length, total, shards }));

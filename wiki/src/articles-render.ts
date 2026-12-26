@@ -59,7 +59,7 @@ import type { MergedArticle, MergedBundle, MergedLocation } from "./articles-ove
 
 // Asset versions: bump with any change to site/assets/articles.{css,js}.
 export const ARTICLES_CSS = "/assets/articles.css?v=33";
-export const ARTICLES_JS = "/assets/articles.js?v=36";
+export const ARTICLES_JS = "/assets/articles.js?v=37";
 // The article reader (articlesReaderPage) and the view switch on its card list: bump with any
 // change to site/assets/articles-reader.{css,js}.
 export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=26";
@@ -2849,9 +2849,13 @@ function passagesShown(passages: unknown, unresolved: unknown): number {
   return Math.max(0, count(passages) - count(unresolved));
 }
 
-// A title folded for the script's search: the shape articles.js folds a typed query to.
-function foldTitle(title: string): string {
-  return String(title).normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase();
+// A title, or a typed search, folded to what a keyboard types: no accents or case, any dash a
+// hyphen, a curly apostrophe a straight one, ♯ a #, and the letters NFKD leaves whole (ł, ø, ß)
+// spelled plainly. The list is searched and sorted by it; articles.js `fold` is the same function.
+export function foldTitle(title: string): string {
+  return String(title).normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+    .replace(/[\u2010-\u2015\u2212]/g, "-").replace(/[\u2018\u2019\u02bc]/g, "'").replace(/\u266f/g, "#")
+    .replace(/\u0142/g, "l").replace(/\u00f8/g, "o").replace(/\u00df/g, "ss");
 }
 
 // The article list's columns: a name, a bar of its statuses, how many passages were

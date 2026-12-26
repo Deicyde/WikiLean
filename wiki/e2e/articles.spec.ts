@@ -589,6 +589,40 @@ test("a row rebuilt from the index shards is the row the server sent: one figure
   expect(errors).toEqual([]);
 });
 
+// Clearing a search shows the whole list again: a searched page holds only its matches, so the
+// script builds the rest from the shards, as many rows as the server would send, and sorts them all.
+test("clearing a search lists every article, and a sort orders all of them", async ({ page }) => {
+  const errors = collectPageErrors(page);
+  let added = false;
+  await page.route("**/api/articles/index/*", async (route) => {
+    const response = await route.fetch();
+    const shard = await response.json() as { fields: string[]; articles: unknown[][] };
+    if (!added) {
+      added = true;
+      const row = (title: string, pageid: number, formalized: number) => shard.fields.map((name) =>
+        name === "title" ? title : name === "pageid" ? pageid : name === "passages" ? 1 : name === "formalized" ? formalized
+          : name === "not_formalized" ? 1 - formalized : name === "libraries" ? [] : name === "importance" ? null : 0);
+      for (let i = 0; i < 300; i++) shard.articles.push(row(`Lemma ${1000 + i}`, 5000 + i, 0));
+      shard.articles.push(row("Zorn", 6000, 1), row("Łoś–Tarski theorem", 6001, 0));
+    }
+    await route.fulfill({ response, json: shard });
+  });
+  await page.goto("/articles?q=zzzz");
+  await page.getByLabel("Search covered articles").fill("");
+  await expect(page.locator("#articles-count")).toHaveText("304 articles.");
+  await expect(page.locator("#articles-list tbody tr")).toHaveCount(304);
+  // In title order Ł is with L, and a typed hyphen finds the title's en dash.
+  await expect(page.locator("#articles-list tbody tr").nth(301)).toContainText("Łoś–Tarski theorem");
+  await page.getByLabel("Search covered articles").fill("los-tarski");
+  await expect(page.locator("#articles-count")).toHaveText("1 of 304 articles match.");
+  await page.getByLabel("Search covered articles").fill("");
+  await expect(page.locator("#articles-list tbody tr")).toHaveCount(304);
+  // The last title, wholly formalized: it comes up beside the Gadget, the fixture's one other.
+  await page.locator('#articles-list th[data-sort="formalized"] .articles-sort').click();
+  await expect(page.locator("#articles-list tbody tr").nth(1)).toContainText("Zorn");
+  expect(errors).toEqual([]);
+});
+
 // The rebuilt row's tail: a row with checked passages AND statements waiting names them after
 // its four counts, in the bar's name and in its tip, as the server's row does
 // (test/articles.test.ts). No fixture store has such a row, so the shard is rewritten in flight,
