@@ -96,8 +96,9 @@ export const EXIT_PUBLISH_RUNNING = 5;
 export const EXIT_REPLACE_LIMIT = 6;
 // The default of that limit when the plain var is unset (auto_publish.py's own default too).
 export const PUBLISH_MAX_REPLACED = "12";
-// auto_publish.py's own bound on a pass, inside PASS_KILL_SECONDS.
-export const PUBLISH_SECONDS = "100";
+// auto_publish.py's own bound on a pass: the most it takes (more, and it exits misconfigured).
+// Its lease ends at most 10 s after that (LEASE_SLACK_SECONDS), inside PASS_KILL_SECONDS.
+export const PUBLISH_SECONDS = "140";
 
 export const PUBLISH: PassKind = {
   label: "intake: publish",
@@ -138,10 +139,14 @@ export function publishEveryMs(raw: string | undefined): number {
 }
 
 // The entrypoint stops taking jobs after 45 s; one job in flight then can still spend
-// up to three 30 s requests. The container's own inactivity timeout (index.ts,
-// sleepAfter) kills a pass at PASS_KILL_SECONDS; a lock older than PASS_DEADLINE_MS is
-// stale whatever the runtime says.
-export const PASS_KILL_SECONDS = 150;
+// up to three 30 s requests. The publish pass's lease ends at most 150 s after its publisher
+// starts, which is a few seconds after the container does. The container's own inactivity
+// timeout (index.ts, sleepAfter) kills a pass of either kind at PASS_KILL_SECONDS, about 12 s
+// after that; a lock older than PASS_DEADLINE_MS, 15 s later again (the lock is taken before the
+// container starts), is stale whatever the runtime says. Neither is near a limit of
+// Cloudflare's: a container has no maximum runtime, and a Durable Object's alarm, in which the
+// library waits for the timeout, may run for 15 minutes.
+export const PASS_KILL_SECONDS = 165;
 // The one Durable Object instance every tick and every health read goes to. (Not
 // exported from index.ts: workerd takes every export of the entry module for a handler.)
 export const INSTANCE = "intake";
