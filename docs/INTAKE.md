@@ -190,8 +190,8 @@ a pass, each its own version. It takes each set exactly as the manual collection
 released `done`, its bytes held to the receipt's sha256, `verify_statements.verify`
 accepting it again against the package), checks that the package names the live store's
 universe, and adds the set's articles to the live store (`add_to_store.py`): no store
-build, no site release, no D1 migration. An article already in the store is never
-replaced: such a set is recorded as a **conflict** for the maintainer. (The one change to
+build, no site release, no D1 migration. The pass never replaces an article already in the
+store: such a set is recorded as a **conflict** for the maintainer. (The one change it makes to
 existing articles: the first add to a store with no statement set rewrites every existing
 article and shard with the builder's `checked: true` stamp, and `check_add` proves nothing
 else changes. That first publish replaces too many objects for the container, so the
@@ -209,6 +209,14 @@ cd wiki && npx wrangler r2 object get wikilean-articles/auto-publish/versions/<n
 ```
 
 (`<n>` is the version `auto_publish.py status` lists beside the run.)
+
+**Their results, later.** When a locate run has searched the libraries for a published set's
+statements, the operator puts its sealed record set in the statement set's place from the Mac:
+`auto_publish.py locate --record-set <dir>`, and `unlocate --run <run>` to undo it. This is the one
+case in which an article already in the store is replaced: by the record set made from its own
+statement set, with the same statements, every one of them. A second check (a challenge run) may have
+changed a statement's prominence, and the page then shows the new one; nothing else about a statement
+may differ (`docs/ARTICLES.md` section 6, "The one replacement").
 
 **By hand**, the operator's store build, as before. Turn the publish switch off first
 (`scripts/articles/UPLOAD.md`, "Statement sets published automatically", has the whole
@@ -251,12 +259,14 @@ with exactly one `--tagging-universe`: `rebuild-inputs` prints one too, so pass 
 
 ```sh
 "$WIKILEAN_PYTHON" scripts/articles/build_store.py --record-set <batch 1 sets> --record-set <batch 2 sets> \
-    <collected.json's build_store_args> <rebuild-inputs' --statement-set arguments> \
+    <collected.json's build_store_args> <rebuild-inputs' --statement-set and --record-set arguments> \
     --tagging-universe <u1 universe.json> --campaign <id> --out <store>
 ```
 
 (`$WIKILEAN_PYTHON` is the operator's CPython 3.12.13 or a later 3.12, as in
-`site/ops/intake-container/README.md`, "Operator tools".)
+`site/ops/intake-container/README.md`, "Operator tools".) With a `--record-set` from `rebuild-inputs`
+this is refused if `--provenance` or `--audit-summary` is given too and does not describe that set:
+`scripts/articles/UPLOAD.md`, step 4, says what to do.
 
 and upload the store with `upload_store.py` as before.
 

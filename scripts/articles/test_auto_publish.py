@@ -1619,11 +1619,13 @@ class DropTests(PassCase):
                 live = ap.read_live(store)
             base = live.base()
             added = add_to_store.add(base, [set_dir])
-            set_id = json.loads((set_dir / "SEAL.json").read_text())["set_id"]
+            seal = (set_dir / "SEAL.json").read_bytes()
+            set_id = json.loads(seal)["set_id"]
             files = {f"set/{rel}": data for rel, data in ap.set_files(set_dir).items()}
             files["set/universe.json"] = (test_add_to_store.RECORDSET / "universe.json").read_bytes()
             version = ap.Version("add", writes=added.objects, deletes=[], files=files,
-                                 record={"run": run, "set_id": set_id, "pageids": added.sets[0]["pageids"]},
+                                 record={"run": run, "set_id": set_id, "pageids": added.sets[0]["pageids"],
+                                         "seal_sha256": hashlib.sha256(seal).hexdigest()},
                                  runs={run: {"state": "published", "set_id": set_id,
                                              "pageids": added.sets[0]["pageids"]}})
             ap.publish(store, journal, live, version, store.console, held=base.held())

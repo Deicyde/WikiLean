@@ -116,7 +116,9 @@ run_check "Pipeline extraction packages: articles cut side by side, stopped and 
 run_check "An extraction round on loopback: claim, cut, seal, intake, release" "$PYTHON_BIN" scripts/articles/test_extract_loopback.py
 run_check "Statement sets for the store build: the accepted set of each done package, verified again" "$PYTHON_BIN" scripts/articles/test_collect_statement_sets.py
 run_check "Statement sets added to a built store equal a full build" "$PYTHON_BIN" scripts/articles/test_add_to_store.py
+run_check "A record set in place of its statement set equals a full build" "$PYTHON_BIN" scripts/articles/test_located.py
 run_check "Accepted statement sets published automatically: a few a pass, journaled, undone" "$PYTHON_BIN" scripts/articles/test_auto_publish.py
+run_check "Record sets put in place of published statement sets, undone, beside a second publisher" "$PYTHON_BIN" scripts/articles/test_auto_locate.py
 run_check "Mac client fixture safety (no client or model)" "$PYTHON_BIN" scripts/pipeline/contribute/test_mac_client_harness.py
 run_check "Brain fold finalization tests" "$PYTHON_BIN" brain/test_fold_proposals.py
 run_check "Sealed proposal fold adapter tests" "$PYTHON_BIN" brain/test_proposal_fold_adapter.py
