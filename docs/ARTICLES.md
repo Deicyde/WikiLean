@@ -1486,10 +1486,50 @@ article's `supplements` identity onto the new articles, as the builder would, an
 (which judged locate links) is neither asked to list a statement set nor cited by one. Its
 `literature_links` stays the base's: no record was validated by the add.
 
-**The policy.** An article already in the store, by page id or by title key, is never replaced:
-a set naming one is recorded as a conflict for the maintainer and not published. The tagging
-universe is the store's own: a set whose package names another universe is refused. A store
-built from one set (its campaign a run's) takes no add.
+**The policy.** An article already in the store, by page id or by title key, is never replaced,
+with one exception (below): a set naming one is recorded as a conflict for the maintainer and not
+published. The tagging universe is the store's own: a set whose package names another universe is
+refused. A store built from one set (its campaign a run's) takes no add.
+
+**The one replacement: a statement set by the record set made from it.** Once a locate run has
+searched the libraries for a published statement set's statements, the operator puts its sealed
+record set in the statement set's place with `auto_publish.py locate --record-set <dir>` (a dry run
+until `--execute`; the pass never does this). Each of its "not checked" statements then shows what
+was found. `add_to_store.py` refuses it unless:
+
+- the statement set is the one the live store names, by its seal's sha256, and each of its articles is
+  still byte for byte what that set built;
+- the record set covers all of that set's articles and no other (an article whose cut published no
+  statement has nothing to locate and is in no record set. It gets no page today; where an older build
+  made one, the page stays as it is and its statement set stays listed beside the record set);
+- each article has the same revision and the same passages, in the same order, with the same spans,
+  quotes, kinds and sections: none missing, none added;
+- its universe, schema and status rule are those of the record sets already there.
+
+**A second check may change a statement's prominence.** A challenge run judges prominence too, and may
+move a passage between "subject", "central" and "supporting". So a record set that was challenged (its
+campaign is `run:<run>+<challenge run>`) may state another prominence than the statement set did, and
+the page and the counts then show the new one. In a record set nothing challenged, another prominence
+is refused like any other difference.
+
+For a store built with no side files, the result is byte for byte the store a full build gives with the
+record set instead of the statement set (`scripts/articles/test_located.py`), except when an article stays
+behind with its statement set: `build_store.py` refuses two sets of one page, so no full build holds that
+store yet. What an article loses is what only a cut has: each passage's one-sentence `statement`, its
+`conjuncts` and its `shape`.
+
+**The live store was built with side files, so a full build that names a located record set is refused**
+for as long as `--provenance` and `--audit-summary` describe batch 1 alone: each must describe every record
+set of the build. (Without those two it builds, but `--signatures` then gives the new links their Lean
+types, which `locate` never does.) `scripts/articles/UPLOAD.md`, step 4, has the way round it: rebuild from
+the statement sets, then `locate` again. That needs the sealed record sets, so keep them.
+
+One run has one record set live at a time. To replace it, by the one a second check gave for example, run
+`unlocate --run <run>` first; `locate` says so, and refuses two record sets of one run in one command.
+The journal keeps the statement set, so `auto_publish.py unlocate --run <run>` can put it back alone and
+leave everything published since as it is. One thing else goes, with an `unlocate` as with a `drop`:
+the pages that hold no statement, of every run, since both build the store again and the builder makes
+no such page any more, and a statement set left with no page. The dry run names each.
 
 **Publishing a version** follows `upload_store.py`'s order (objects, then shards and
 `manifest.json`, `current.json` last), with every write conditional (`If-None-Match` for a new
@@ -1503,8 +1543,8 @@ land between the pass's check and the pass's `current.json`. So the operator swi
 for the running pass to end before a manual publish (`scripts/articles/UPLOAD.md`), and `auto_publish.py
 recover --abandon` clears an intent such a run leaves behind. Before touching the store a
 publish journals the version under `auto-publish/versions/<n>/` in the same bucket (outside
-`articles/v1/`, where only `upload_store.py` and `auto_publish.py`'s publishes, rollbacks and drops
-delete): every object it replaces, every object it writes, the set's sealed files and its
+`articles/v1/`, where only `upload_store.py` and `auto_publish.py`'s own versions delete): every
+object it replaces, every object it writes, the set's sealed files and its
 `skim.md`. The intent carries a lease (about 180 s, renewed while the publisher writes, and
 checked before each of its writes), and while the lease is current no tool acts on the intent.
 Once it has passed, the next pass, or `auto_publish.py recover` from the Mac, finishes a publish
@@ -1516,9 +1556,17 @@ shard checked: the pass refuses it before writing and the operator runs it from 
 `WIKILEAN_PUBLISH_MAX_REPLACED` (12) existing objects; a steady-state add replaces
 `current.json`, `manifest.json` and a few shards. The operator's tools, from the Mac and
 each a dry run until `--execute`: `status`, `plan`, `publish`, `recover`, `rollback --to
-<version>` (the base included), `drop --run <run>`, `rebuild-inputs` (the sealed sets a later
-full build must include: a manual publish of a build without them deletes them,
-`scripts/articles/UPLOAD.md`), `enroll` and `forget`.
+<version>` (the base included), `drop --run <run>`, `locate --record-set <dir>`, `unlocate --run
+<run>`, `rebuild-inputs` (the sealed sets a later full build must include: a manual publish of a
+build without them deletes them, `scripts/articles/UPLOAD.md`), `enroll` and `forget`.
+
+**Two publishers.** The intent holds a second publisher off only while it exists. So a publisher looks
+again, once it holds the intent, at `state.json` and `current.json`, and backs out if another version
+was published after it read them; and a pass takes a store it does not know as a new base only if
+`state.json` is still as it read it and there is no intent. A tool from before `locate` has neither
+check, and its `drop` takes out the located articles of other runs without saying so: once a record set
+is live, run `drop`, `forget`, `status` and `rebuild-inputs` only from a checkout that has `locate`, and
+keep the switch off during a `locate` until `VALIDATOR_COMMIT` has it too.
 
 **After a rollback or a drop**, each Worker isolate keeps what it read of `current.json` and the
 index shards for up to 60 seconds. So for up to a minute an isolate can still list an article the
