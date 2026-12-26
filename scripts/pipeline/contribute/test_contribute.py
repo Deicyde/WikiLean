@@ -1859,5 +1859,195 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(self.record.read_text(encoding="utf-8").strip(), "key=[]")
 
 
+class CollectApiTests(unittest.TestCase):
+    """collect_results.py --api against a stand-in of the coordinator's claims view."""
+
+    BASE = "https://wikilean.example"
+    TOKEN = "pipeline-test-token"
+    ACCEPTED = "sub-" + "a" * 64
+    REJECTED = "sub-" + "b" * 64
+
+    def setUp(self):
+        import submission_transport  # noqa: PLC0415 — results.py put scripts/articles on sys.path
+
+        self.st = submission_transport
+        self.tmp = Path(tempfile.mkdtemp(prefix="collect-api-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.body, self.seal_sha = submission_transport.prepare(FIXTURE_SET,
+                                                                received_at=RECEIVED_AT)
+        seal = json.loads((FIXTURE_SET / "SEAL.json").read_text(encoding="utf-8"))
+        self.package = {"run_id": "loc-7", "campaign": seal["campaign"],
+                        "universe_sha256": seal["universe"]["universe_sha256"],
+                        "state": "done", "envelope_sha256": "e" * 64}
+        received = int(collect_results._dt.datetime(2026, 11, 6, tzinfo=collect_results._dt.timezone.utc)
+                       .timestamp() * 1000)
+        self.subs = [
+            {"id": self.ACCEPTED, "state": "accepted", "body_sha256": self.st.sha(self.body),
+             "seal_sha256": self.seal_sha, "received_at": received, "linked_at": received,
+             "verdict": {"code": "verified"}},
+            {"id": self.REJECTED, "state": "rejected", "body_sha256": "c" * 64,
+             "seal_sha256": "d" * 64, "received_at": received, "linked_at": received,
+             "verdict": {"code": "schema"}},
+        ]
+        self.calls: list[str] = []
+        self.agent = "agent-" + "1" * 12
+        self.refuse_view = False
+        self.served = self.body
+
+    # the claims view (contrib_transport.call) and the body route (submission_transport.request)
+    class Refusal(ValueError):
+        pass
+
+    def call(self, base, path, token, payload=None):
+        assert (base, token, payload) == (self.BASE, self.TOKEN, None)
+        self.calls.append(path)
+        if self.refuse_view:
+            raise self.Refusal("HTTP 404 (not_found): no package has that run id")
+        return {"ok": True, "package": self.package, "claims": [{
+            "id": "clm-" + "1" * 32, "agent_id": self.agent, "owner_id": "usr-1",
+            "state": "completed", "submissions": self.subs}]}
+
+    def request(self, base, path, token, *, body=None, headers=None, timeout=30):
+        assert (base, token, body) == (self.BASE, self.TOKEN, None)
+        self.calls.append(path)
+        return 200, self.served
+
+    def collect(self, out=None):
+        from types import SimpleNamespace  # noqa: PLC0415
+
+        client = SimpleNamespace(call=self.call, Refusal=self.Refusal)
+        transport = SimpleNamespace(
+            intake=self.st.intake, MAX_BYTES=self.st.MAX_BYTES, sha=self.st.sha,
+            unpack=self.st.unpack, response_json=self.st.response_json,
+            TransportError=self.st.TransportError, request=self.request)
+        return collect_results.collect_api(base_url=self.BASE, token=self.TOKEN, run_id="loc-7",
+                                           out=out or self.tmp / "out", log=lambda *_: None,
+                                           client=client, transport=transport)
+
+    def test_an_accepted_set_is_verified_again_and_laid_out(self):
+        receipt = self.collect()
+        out = self.tmp / "out"
+        landed = out / results_mod.RECORD_SET / self.ACCEPTED
+        self.assertTrue((landed / "SEAL.json").is_file())
+        # the bytes are the set the contributor sealed, file for file
+        self.assertEqual(sorted(p.relative_to(landed).as_posix() for p in landed.rglob("*") if p.is_file()),
+                         sorted(p.relative_to(FIXTURE_SET).as_posix() for p in FIXTURE_SET.rglob("*")
+                                if p.is_file()))
+        row = receipt["submissions"][self.ACCEPTED]
+        self.assertEqual((row["agent_id"], row["seal_sha256"], row["received_at"]),
+                         (self.agent, self.seal_sha, RECEIVED_AT))
+        self.assertEqual(receipt["skipped"], {self.REJECTED: {"claim_id": "clm-" + "1" * 32,
+                                                              "state": "rejected"}})
+        # only the accepted body is asked for
+        self.assertEqual(self.calls, ["/api/packages/loc-7/claims",
+                                      f"/api/submissions/{self.ACCEPTED}/body"])
+        written = json.loads((out / collect_results.COLLECTED_JSON).read_text(encoding="utf-8"))
+        self.assertEqual(written["schema"], collect_results.API_COLLECTED_SCHEMA)
+        self.assertFalse((out / collect_results.INCOMING).exists())
+        # collecting again replaces the set in place
+        self.collect()
+        self.assertTrue((landed / "SEAL.json").is_file())
+
+    def test_a_body_that_does_not_match_intakes_digest_is_refused(self):
+        self.served = self.body + b" "
+        with self.assertRaises(collect_results.CollectProblem) as caught:
+            self.collect()
+        self.assertIn("does not match the digest", str(caught.exception))
+        self.assertFalse((self.tmp / "out" / results_mod.RECORD_SET).exists())
+
+    def test_a_set_outside_the_packages_scope_is_refused(self):
+        for key, value in (("campaign", "run:another"), ("universe_sha256", "f" * 64)):
+            with self.subTest(key=key):
+                original = self.package[key]
+                self.package[key] = value
+                with self.assertRaises(collect_results.CollectProblem) as caught:
+                    self.collect()
+                self.package[key] = original
+                self.assertIn("refused by the intake contract", str(caught.exception))
+                self.assertFalse((self.tmp / "out" / results_mod.RECORD_SET).exists())
+
+    def test_a_run_with_nothing_accepted_says_what_it_saw(self):
+        self.subs = self.subs[1:] + [{"id": "sub-" + "e" * 64, "state": None}]
+        with self.assertRaises(collect_results.CollectProblem) as caught:
+            self.collect()
+        self.assertIn("no accepted submission", str(caught.exception))
+        self.assertIn("None, rejected", str(caught.exception))
+        self.assertEqual(self.calls, ["/api/packages/loc-7/claims"])
+
+    def test_a_malformed_listing_is_refused_before_any_download(self):
+        original = self.subs[0]
+        for change, words in (({"body_sha256": "../x"}, "without its digests"),
+                              ({"id": "sub-../../x"}, "malformed submission id"),
+                              ({"received_at": 10 ** 30}, "receipt time"),
+                              ({"received_at": True}, "receipt time")):
+            with self.subTest(change=change):
+                self.subs[0] = {**original, **change}
+                with self.assertRaises(collect_results.CollectProblem) as caught:
+                    self.collect()
+                self.assertIn(words, str(caught.exception))
+        self.subs[0] = original
+        self.agent = "agent-1 $(touch pwned)"
+        with self.assertRaises(collect_results.CollectProblem):
+            self.collect()
+        self.assertEqual(self.calls, ["/api/packages/loc-7/claims"] * 5)
+
+    def test_a_view_without_the_packages_scope_is_refused(self):
+        full = dict(self.package)
+        for change in ({"campaign": None}, {"campaign": ""}, {"universe_sha256": None},
+                       {"run_id": "loc-8"}, {"universe_sha256": "F" * 64}):
+            with self.subTest(change=change):
+                self.package = {**full, **change}
+                with self.assertRaises(collect_results.CollectProblem) as caught:
+                    self.collect()
+                self.assertIn("campaign and universe", str(caught.exception))
+        self.package = None
+        with self.assertRaises(collect_results.CollectProblem):
+            self.collect()
+        # nothing was downloaded under a scope that narrows nothing
+        self.assertNotIn(f"/api/submissions/{self.ACCEPTED}/body", self.calls)
+
+    def test_an_out_directory_holding_another_runs_collection_is_refused(self):
+        out = self.tmp / "out"
+        out.mkdir()
+        (out / collect_results.COLLECTED_JSON).write_text('{"run_id": "loc-6"}', encoding="utf-8")
+        with self.assertRaises(collect_results.CollectProblem) as caught:
+            self.collect()
+        self.assertIn("fresh --out", str(caught.exception))
+
+    def test_a_checker_crash_is_a_collect_problem(self):
+        def boom(*_args, **_kwargs):
+            raise TypeError("a hostile body")
+        with patch.object(self.st.intake, "verify", boom), \
+                self.assertRaises(collect_results.CollectProblem) as caught:
+            self.collect()
+        self.assertIn("checker failed", str(caught.exception))
+        self.assertFalse((self.tmp / "out" / results_mod.RECORD_SET).exists())
+
+    def test_a_refused_view_is_a_collect_problem(self):
+        self.refuse_view = True
+        with self.assertRaises(collect_results.CollectProblem) as caught:
+            self.collect()
+        self.assertIn("not_found", str(caught.exception))
+
+    def test_the_command_line(self):
+        out = str(self.tmp / "out")
+        for argv in (["--api", "--run-id", "loc-7", "--out", out, "--repo", out],
+                     ["--api", "--run-id", "loc-7", "--out", out, "--fetch"],
+                     ["--run-id", "loc-7", "--out", out],
+                     ["--run-id", "loc-7", "--out", out, "--repo", out, "--base-url", self.BASE]):
+            with self.subTest(argv=argv), redirect_stdout(io.StringIO()), \
+                    patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit) as caught:
+                collect_results.main(argv)
+            self.assertEqual(caught.exception.code, 2)
+        env = {k: v for k, v in os.environ.items() if k != collect_results.TOKEN_ENV}
+        stderr = io.StringIO()
+        with patch.dict(os.environ, env, clear=True), \
+                patch.object(self.st.intake.build_store, "interpreter_problem", lambda: None), \
+                patch("sys.stderr", stderr):
+            code = collect_results.main(["--api", "--run-id", "loc-7", "--out", out])
+        self.assertEqual(code, 3)
+        self.assertIn("PIPELINE_TOKEN is required", stderr.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
