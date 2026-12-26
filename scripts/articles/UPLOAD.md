@@ -164,7 +164,12 @@ shards their titles land in, `current.json` and `manifest.json` (and, the first 
 `checked: true` stamp the builder gives every located article of a build that holds a statement
 set). Its order is this script's, `current.json` last, and every write is conditional: a new key
 must not exist and a replaced object must still be the one it read, which R2 checks with the
-write. Before each version it copies every object it replaces to
+write. Writes that do not need each other (the journal's files, the new articles, the index
+shards) go up several at a time, each kind only once the one before is all there. Before each
+version it checks that the live store is its manifest, reading back what changed since an earlier
+pass read it: `auto-publish/verified.json` keeps the ETag and sha256 of each object read. (A manual
+publish needs no care for that file: an object you replace has another ETag, and is read again.)
+Then it copies every object it replaces to
 `auto-publish/versions/<n>/replaced/`, outside `articles/v1/`, which this script never deletes
 from. A publish that stops half-way is undone or finished by the next pass, or, with the switch
 off, by `auto_publish.py recover` from the Mac. While it is unfinished (`auto-publish/pending.json`
