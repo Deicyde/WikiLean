@@ -148,6 +148,7 @@ INDEX_FIELDS = ["title", "pageid", "revision", "passages", "formalized", "statem
 STATEMENT_SET_SCHEMA = "wikilean.statement-set/1"
 STATEMENT_SEAL_KEYS = ("schema", "set_id", "campaign", "sourceset", "producer_commit",
                        "created", "cut_rules", "files")
+STATEMENT_SEAL_OPTIONAL = ("omitted",)
 STATEMENT_CUT_RULE_KEYS = ("span_end_rule", "statement_cut_rule")
 STATEMENT_KEYS = ("item", "passage_key", "span", "span_sha256", "head_words", "quote",
                   "section", "fragment", "passage_kind", "prominence", "scope",
@@ -668,9 +669,10 @@ def sealed_files(set_dir: Path, listed: dict, problems: Problems) -> dict[str, b
 def read_statement_set(set_dir: Path) -> tuple[dict, str, dict[str, bytes]]:
     """Read a sealed statement set's SEAL.json and every file it lists (docs/STATEMENTS.md).
 
-    Eight keys exactly, and four a record set's seal has that this one has not: `universe`
-    (nothing was searched), `status_rule` (nothing was derived), `byte_budget` (no receipts
-    to budget) and `skill_commit`, whose job `producer_commit` does.
+    Eight keys, and `omitted` when the cut left an article out (no page is built for one).
+    Four a record set's seal has that this one has not: `universe` (nothing was searched),
+    `status_rule` (nothing was derived), `byte_budget` (no receipts to budget) and
+    `skill_commit`, whose job `producer_commit` does.
     """
     problems = Problems()
     if not set_dir.is_dir():
@@ -685,7 +687,7 @@ def read_statement_set(set_dir: Path) -> tuple[dict, str, dict[str, bytes]]:
         raise ArticlesError(f"SEAL.json: not valid JSON ({exc})") from exc
     if not isinstance(seal, dict):
         raise ArticlesError("SEAL.json: not an object")
-    for message in key_problems(seal, STATEMENT_SEAL_KEYS):
+    for message in key_problems(seal, STATEMENT_SEAL_KEYS, STATEMENT_SEAL_OPTIONAL):
         problems.add("SEAL.json", message)
     if "schema" in seal and seal["schema"] != STATEMENT_SET_SCHEMA:
         problems.add("SEAL.json", f"schema must be {STATEMENT_SET_SCHEMA!r}")
@@ -724,6 +726,13 @@ def read_statement_set(set_dir: Path) -> tuple[dict, str, dict[str, bytes]]:
     if not isinstance(listed, dict) or not listed:
         problems.add("SEAL.json", "files must map each relative path to its sha256")
         listed = {}
+    omitted = seal.get("omitted")
+    if "omitted" in seal and not (isinstance(omitted, list) and omitted
+                                  and all(isinstance(sid, str) and SOURCE_ID_RE.match(sid) for sid in omitted)
+                                  and omitted == sorted(set(omitted))
+                                  and not any(f"statements/{sid}.jsonl" in listed for sid in omitted)):
+        problems.add("SEAL.json", "omitted must list the source ids of the articles the set holds no "
+                                  "statement of, sorted, each once, and is absent when there is none")
     problems.raise_if_any()
     files = sealed_files(set_dir, listed, problems)
     problems.raise_if_any()
@@ -2296,7 +2305,9 @@ def build_statement_set(set_dir: Path, universe: dict, universe_bytes: bytes) ->
             reduced = classify_statement(row, source, at, problems)
             if reduced is not None:
                 classified.append(reduced)
-        built.append((source, statement_passages(classified, source, problems), classified))
+        passages = statement_passages(classified, source, problems)
+        if passages:        # an article whose every statement is expository or non_math gets no page
+            built.append((source, passages, classified))
     # Every check has run: a refused set never reaches the view code, which assumes the contract.
     problems.raise_if_any()
     articles = [(article_view(source, passages, universe, seal, seal_sha, None,
@@ -2462,7 +2473,8 @@ def statement_passages(classified: list[dict], source: dict, problems: Problems)
 
     **Only `formal_math` statements are published.** A locate run searches those and no
     others, so publishing them and only them is what makes "0 of 89 checked" the same 89
-    phase 2 will answer for. The rest stay in the sealed set.
+    phase 2 will answer for. The rest stay in the sealed set, and so does an article that has
+    no other: a page of it would hold nothing.
     """
     at = f"statements/{source['source_id']}.jsonl"
     seen_items: set[str] = set()

@@ -298,7 +298,9 @@ python3 $R --claims --workdir "$W" --stage release --reason done --execute
 
 `--stage index` has nothing to do for one. The run stage fails, and runs only what is
 missing next time, until the gate has passed every article's cut: a statement set
-covers its package's articles whole. Each cut is also held to the statement set's own
+covers its package's articles whole. An article with no mathematics at all gets an empty
+cut that says why; the set then names it as left out and delivers the others. The gate
+refuses an empty cut of an article that shows mathematics. Each cut is also held to the statement set's own
 rules before it is kept, so the seal never drops a passage. The seal checks the set
 with `scripts/articles/verify_statements.py` before anything is sent, as the intake
 validator will. A locate package:

@@ -166,6 +166,32 @@ class PropertyTests(AddCase):
                 self.assertEqual(set(view["supplements"]), {"reader_html"})
                 self.assertIs(view["checked"], False)
 
+    def test_an_article_with_no_formal_math_statement_gets_no_page(self):
+        """Its set is added, a set of nothing else included, and neither road writes a page for it."""
+        source_id = json.loads((STATEMENTSET / "sources.jsonl").read_text().splitlines()[0])["source_id"]
+        prose = one_article_of(STATEMENTSET, source_id, self.tmp / "prose")
+        path = prose / "statements" / f"{source_id}.jsonl"
+        rows = []
+        for line in path.read_text().splitlines():
+            row = {**json.loads(line), "scope": "non_math", "prominence": "supporting"}
+            rows.append({key: value for key, value in row.items() if key not in ("conjuncts", "shape")})
+        path.write_bytes(b"".join(bs.canonical(row).rstrip(b"\n") + b"\n" for row in rows))
+        seal = json.loads((prose / "SEAL.json").read_text())
+        seal["files"][f"statements/{source_id}.jsonl"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        (prose / "SEAL.json").write_bytes(bs.canonical(seal))
+        base = base_of(tree_of(MIXED_STORE))
+        current = base.current
+        added = add_to_store.add(base, [prose])
+        self.assertEqual(added.sets[0]["pageids"], [])
+        self.assertEqual([key for key in added.new if key.startswith(PREFIX + "articles/")], [])
+        after = json.loads(added.objects[PREFIX + "current.json"])
+        self.assertEqual((after["counts"], after["index"]), (current["counts"], current["index"]))
+        self.assertEqual(add_to_store.check_add(base, [prose], added.objects), [])
+        base = base_of(tree_of(STORE))
+        self.assertSameTree(add_to_store.add(base, [prose]).tree(base),
+                            self.full([prose], campaign=base.current["campaign"],
+                                      built_at=base.current["built_at"]))
+
     def test_with_an_audit_the_full_build_keeps_it_and_the_add_agrees(self):
         """build_store: an audit describes the record sets, so a build that adds a statement set keeps
         it, and the statement articles cite none."""

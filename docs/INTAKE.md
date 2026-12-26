@@ -155,7 +155,11 @@ never judged. Then, in order:
   of Wikipedia's MathML text (U+2060–U+2064) and the soft hyphen, which the export takes
   out. It is the export's own rule (`statements.text_problem`), so the runner's export
   check hands a refusal back to the worker during the cut, as it does the gate's;
-- `coverage` — exactly the package's articles, each row the package's own;
+- `coverage` — exactly the package's articles, each row the package's own. An article with
+  no mathematical statement is named in the seal's `omitted` instead, and is accepted
+  there only where the package's own bytes show no formula, no theorem box and no
+  word of mathematics (STATEMENTS.md section 2); one that is in neither place is
+  refused as missing. The verdict's `submission.omitted` repeats the list;
 - `spans` — every span, quote and key against the package's own bytes, rendered by the
   frozen renderer, and the restatements held to the quote cap against that layer;
 - `cut_rules` — the head rule's ids recomputed and statement-cut rule 10 (disjoint
@@ -195,8 +199,8 @@ replaced: such a set is recorded as a **conflict** for the maintainer. (The one 
 existing articles: the first add to a store with no statement set rewrites every existing
 article and shard with the builder's `checked: true` stamp, and `check_add` proves nothing
 else changes. That first publish replaces too many objects for the container, so the
-operator runs it from the Mac, `auto_publish.py publish`.) A set refused again is recorded as
-**refused**. A run whose fetch fails is counted and the pass goes on to the next run. Every version is journaled with the set's sealed files
+operator runs it from the Mac, `auto_publish.py publish`.) A set refused again, or with no
+`formal_math` statement and so no page to publish, is recorded as **refused**. A run whose fetch fails is counted and the pass goes on to the next run. Every version is journaled with the set's sealed files
 and its `skim.md`, and can be rolled back; a set can be dropped later and its package
 re-opened. `auto_publish.py status` lists what is published, pending, refused and in
 conflict; `plan` shows what a pass would publish and writes nothing. Nobody skims a set
@@ -237,7 +241,8 @@ several claims released `done` (a re-opened package), are refused until
 `--take <run>=<submission id>` names one of them; two sets with one `set_id` are both
 refused. It writes `<dir>/sets/<set_id>/`, `<dir>/collected.json`
 (what was collected and refused, and the store builder's arguments) and
-`<dir>/skim.md`, every statement by article.
+`<dir>/skim.md`, every statement by article, after the articles the set left out; an
+article with no `formal_math` statement is marked as not published.
 
 **Then the maintainer skims `skim.md` before the store is built.** An accepted set goes
 live as text no library has been checked against; look for spam, statements that are

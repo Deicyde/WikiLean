@@ -55,7 +55,9 @@ Three things differ from a locate package:
   sealed set with a hole in it is not one anybody can mend without paying again.
 * **The whole package or nothing.** The run stage fails until the gate has passed every
   article's cut (the next run pays only for the rest), because a statement set covers
-  its package's articles exactly.
+  its package's articles exactly. An article with no mathematics passes with an empty
+  cut that says why; the seal's `omitted` names it and the set holds the others
+  (docs/STATEMENTS.md section 2).
 * **The seal is a statement set** (`extract.seal`), from the harvested cut, the package's
   `sources.jsonl` rows, its seal block (campaign `run:<run>`, sourceset, cut rules) and
   this machine's rendering of the shipped bytes; then

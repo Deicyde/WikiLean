@@ -968,7 +968,7 @@ since there is no record.
 **Only `formal_math` statements are published.** A locate run searches those and no
 others, so publishing them and only them is what makes "0 of 89 checked" the same 89
 phase 2 will answer for. A set's `expository` and `non_math` statements stay in the
-sealed set.
+sealed set, and an article with no `formal_math` statement gets no page, index row or count.
 
 **Per article** (`articles/v1/articles/<pageid>.json`):
 

@@ -198,15 +198,21 @@ def collect_one(base: str, token: str, run: str, out: Path, take: str | None,
 def skim_lines(run: str, set_dir: Path, package_dir: Path) -> list[str]:
     """The statements of one set as the maintainer reads them, by article."""
     titles = {}
-    for line in (set_dir / "sources.jsonl").read_text(encoding="utf-8").splitlines():
+    # the package's rows, not the set's: they name the articles the set leaves out too
+    for line in (package_dir / "sources.jsonl").read_text(encoding="utf-8").splitlines():
         if line.strip():
             row = json.loads(line)
             titles[row.get("source_id")] = row.get("title")
     lines = [f"## {run}", ""]
+    for sid in json.loads((set_dir / "SEAL.json").read_text(encoding="utf-8")).get("omitted") or []:
+        lines += [f"**Left out, not published**: {titles.get(sid, sid)} ({sid}), as an article "
+                  "with no mathematical statement", ""]
     for path in sorted((set_dir / "statements").glob("*.jsonl")):
         rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
         lines.append(f"### {titles.get(path.stem, path.stem)} ({path.stem}, {len(rows)} statements)")
         lines.append("")
+        if not any(row.get("scope") == "formal_math" for row in rows):
+            lines += ["**Not published**: no statement of it is formal_math", ""]
         for row in rows:
             text = row.get("statement") or "(no restatement)"
             lines.append(f"- `{row.get('item')}` {row.get('passage_kind')}/{row.get('scope')}: {text}")
