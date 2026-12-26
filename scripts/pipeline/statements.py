@@ -112,12 +112,13 @@ def _seal_problems(seal: Any) -> list[str]:
         found.append(f"SEAL.json: schema {seal.get('schema')!r} is not "
                      f"{vocab.STATEMENT_SET_SCHEMA!r}")
     missing = [key for key in vocab.STATEMENT_SEAL_KEYS if key not in seal]
-    stray = sorted(set(seal) - set(vocab.STATEMENT_SEAL_KEYS))
+    stray = sorted(set(seal) - {*vocab.STATEMENT_SEAL_KEYS, *vocab.STATEMENT_SEAL_OPTIONAL})
     if missing:
         found.append(f"SEAL.json: no {', '.join(missing)}")
     if stray:
         found.append(f"SEAL.json: a statement set's seal carries {len(vocab.STATEMENT_SEAL_KEYS)} "
-                     f"keys and no more ({', '.join(stray)})")
+                     f"keys, {' and '.join(vocab.STATEMENT_SEAL_OPTIONAL)} when it leaves an article "
+                     f"out, and no more ({', '.join(stray)})")
     if "set_id" in seal and not (isinstance(seal["set_id"], str)
                                  and vocab.TOKEN_RE.match(seal["set_id"])):
         found.append(f"SEAL.json: set_id is {vocab.TOKEN_RULE}")
@@ -150,6 +151,14 @@ def _seal_problems(seal: Any) -> list[str]:
                 if type(rules[name]) is not int or rules[name] < 1:
                     found.append(f"SEAL.json: cut_rules.{name} is the rule number the cut ran "
                                  f"under, an integer of 1 or more, not {rules[name]!r}")
+    if "omitted" in seal:
+        omitted, files = seal["omitted"], seal.get("files")
+        if not (isinstance(omitted, list) and omitted
+                and all(isinstance(sid, str) and vocab.SOURCE_ID_RE.match(sid) for sid in omitted)
+                and omitted == sorted(set(omitted))
+                and not any(f"statements/{sid}.jsonl" in (files or {}) for sid in omitted)):
+            found.append("SEAL.json: omitted lists the source ids of the articles the set holds "
+                         "no statement of, sorted, each once, and is absent when there is none")
     if "files" in seal and (not isinstance(seal["files"], dict) or not seal["files"]):
         found.append("SEAL.json: files maps each relative path to its sha256")
     return found

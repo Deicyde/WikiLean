@@ -137,7 +137,10 @@ target.write_text(json.dumps({{
     "schema": {schema!r}, "mode": "locate-inventory", "run_id": manifest["run_id"],
     "task_id": manifest["task_id"], "source_id": source_id,
     "source_sha": document["source_sha"], "layer_sha256": document["layer_sha256"],
-    "renderer": document["renderer"], "passages": passages, "skips": [],
+    "renderer": document["renderer"], "passages": passages,
+    "skips": [] if passages else [{{"span": f["span"], "reason": "no mathematics"}}
+                                  for f in document["finders"]],
+    **({{}} if passages else {{"unresolved": {{"reason": "no mathematics", "by": "worker"}}}}),
     "notes": "a stub worker"}}, sort_keys=True), encoding="utf-8")
 """
 
@@ -889,6 +892,167 @@ class IntakeTests(ClaimedCase):
                                                  body_sha256=transport.sha(mixed),
                                                  seal_sha256=seal, package=self.package_dir).code,
                          "envelope")
+
+
+#: An article with no mathematics, whose cut is empty, and one with a single formula in the
+#: MathML Wikipedia writes today (no alttext, so ``formulas.json`` does not list it).
+#: The third is mathematics with no formula at all, as "Loop (graph theory)" is.
+PITCHER, VALVE, LOOP = sid(55, 66), sid(77, 88), sid(99, 110)
+MORE_ARTICLES = {
+    (55, 66): ('<div class="mw-parser-output">\n<p>A <b>pitcher</b> is a container with a spout for '
+               'pouring liquids.</p>\n<h2><span class="mw-headline" id="Design">Design</span></h2>\n'
+               '<p>Potters copy the geometric patterns of older vessels.</p>\n</div>'),
+    (77, 88): ('<div class="mw-parser-output">\n<p>A <b>valve</b> is a fitting that satisfies '
+               '<math class="mwe-math-element" xmlns="http://www.w3.org/1998/Math/MathML"><mi>p</mi>'
+               '<mo>=</mo><mi>q</mi></math> when open.</p>\n</div>'),
+    (99, 110): ('<div class="mw-parser-output">\n<p>In graph theory, a <b>loop</b> is an edge that '
+                'joins a vertex to itself.</p>\n</div>')}
+VALVE_CUT = [{"quote": {"exact": "A valve is a fitting", "prefix": "", "suffix": ""},
+              "section": [], "fragment": None, "passage_kind": "definition", "prominence": "subject",
+              "scope": "formal_math", "statement": "Valves are the fittings with p equal to q.",
+              "concept": None, "finder": "bold_definition"}]
+LOOP_CUT = [{**VALVE_CUT[0], "quote": {"exact": "In graph theory, a loop", "prefix": "", "suffix": ""},
+             "statement": "Loops are the edges with a single end vertex."}]
+
+
+class EmptyCutTests(ClaimedCase):
+    """An article with no mathematics is named in the set as left out, and costs its package
+    nothing; one with mathematics cannot be left out."""
+
+    def setUp(self):
+        for patcher in (patch.dict(ARTICLES, MORE_ARTICLES),
+                        patch.dict(CUTS, {PITCHER: [], VALVE: VALVE_CUT, LOOP: LOOP_CUT})):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        super().setUp()
+
+    def sealed(self) -> Path:
+        self.cut()
+        code, out, err = self.seal()
+        self.assertEqual(code, 0, out + err)
+        self.assertIn(f"left out : {PITCHER}", out)
+        return self.workdir / "set"
+
+    def verify(self, set_dir: Path):
+        return verify_statements.verify(set_dir, package_dir=self.workdir / "packages" / "ext-t-1",
+                                        received_at=CREATED, machine_id="agt-1")
+
+    def edited(self, set_dir: Path, omitted: list[str], drop: str | None = None) -> Path:
+        """A copy whose seal omits ``omitted``, with the article ``drop`` taken out of it."""
+        copy = Path(tempfile.mkdtemp(dir=self.tmp)) / "set"
+        shutil.copytree(set_dir, copy)
+        seal = json.loads((copy / "SEAL.json").read_text(encoding="utf-8"))
+        if drop:
+            (copy / "statements" / f"{drop}.jsonl").unlink()
+            del seal["files"][f"statements/{drop}.jsonl"]
+            listed = copy / "sources.jsonl"
+            listed.write_text("".join(line for line in listed.read_text(encoding="utf-8")
+                                      .splitlines(keepends=True) if drop not in line),
+                              encoding="utf-8")
+            seal["files"]["sources.jsonl"] = keys.sha256_file(listed)
+        seal["omitted"] = omitted
+        if not omitted:
+            del seal["omitted"]
+        (copy / "SEAL.json").write_text(keys.canonical_line(seal), encoding="utf-8")
+        return copy
+
+    def run_one(self, source: str, *, unresolved: bool = True, old_gate: bool = False) -> dict:
+        """The runner over ``source`` alone, whose worker writes an empty cut every time."""
+        root = Path(tempfile.mkdtemp(dir=self.tmp)) / "root"
+        extract_mod.plan(run_id="ext-t-1", out=root, sourceset_dir=self.sourceset,
+                         source_ids=[source], universe=self.universe)
+        shutil.copytree(self.sourceset / "sources", root / "sources")
+        if old_gate:                 # a package published before the gate had the rule
+            gate = root / "gate" / "verify_locate.py"
+            text = gate.read_text(encoding="utf-8")
+            self.assertIn('if not doc.get("passages"):', text)
+            gate.write_text(text.replace('if not doc.get("passages"):', "if False:"),
+                            encoding="utf-8")
+        with patch.dict(CUTS, {source: []}):
+            stub = self.stub()
+        if not unresolved:
+            script = Path(stub.split()[-1])
+            script.write_text(script.read_text(encoding="utf-8").replace('"unresolved"', '"_"'),
+                              encoding="utf-8")
+        return task_mod.run_task(root=root, task_id=f"inv-{source}", worker_command=stub,
+                                 sources=root / "sources", reviewer=False)
+
+    def test_the_package_delivers_its_other_articles_and_the_store_never_gets_the_empty_one(self):
+        import build_store  # noqa: PLC0415
+        import collect_statement_sets  # noqa: PLC0415
+
+        out = self.sealed()
+        seal = json.loads((out / "SEAL.json").read_text(encoding="utf-8"))
+        self.assertEqual(seal["omitted"], [PITCHER])
+        self.assertNotIn(f"statements/{PITCHER}.jsonl", seal["files"])
+        accepted = self.verify(out)
+        self.assertIsInstance(accepted, verify_statements.Accepted, accepted)
+        self.assertEqual((accepted.submission["sources"], accepted.submission["omitted"]),
+                         (4, [PITCHER]))
+        package_dir = self.workdir / "packages" / "ext-t-1"
+        built = build_store.build_statement_set(out, *build_store.read_tagging_universe(
+            package_dir / "universe.json"))
+        self.assertEqual(sorted(view["pageid"] for view, _ in built.articles), [11, 33, 77, 99])
+        self.assertIn(f"**Left out, not published**: Article 55 ({PITCHER})",
+                      "\n".join(collect_statement_sets.skim_lines("ext-t-1", out, package_dir)))
+        code, _out, err = self.main("--stage", "results")
+        self.assertEqual(code, 0, err)
+
+    def test_a_set_that_lost_an_article_or_leaves_out_one_with_mathematics_is_refused(self):
+        out = self.sealed()
+        for omitted, drop, code, why in (
+                ([], None, "coverage", f"missing {PITCHER}"),
+                ([PITCHER], VALVE, "coverage", f"missing {VALVE}"),
+                ([PITCHER, VALVE], VALVE, "coverage", "it has 1 formula(s)"),
+                ([PITCHER, LOOP], LOOP, "coverage", "it has a text that says 'graph theory'"),
+                ([PITCHER, sid(8, 9)], None, "coverage", "not in the package"),
+                ([PITCHER, VALVE], None, "seal", "holds no statement of")):
+            with self.subTest(omitted=omitted, drop=drop):
+                refused = self.verify(self.edited(out, omitted, drop))
+                self.assertIsInstance(refused, verify_statements.Refusal)
+                self.assertEqual(refused.code, code, refused.reason)
+                self.assertIn(why, refused.reason)
+
+    def test_an_empty_cut_of_an_article_with_mathematics_goes_back_to_the_worker(self):
+        for old_gate in (False, True):
+            with self.subTest(old_gate=old_gate):
+                record = self.run_one(VALVE, old_gate=old_gate)
+                self.assertEqual((len(record["attempts"]), record["promoted"]), (2, []))
+                self.assertEqual("export" in record["attempts"][0], old_gate)
+                self.assertIn("passages is empty, and the article has 1 formula(s)",
+                              record["attempts"][0]["gate"]["output"])
+
+    def test_an_empty_cut_of_mathematics_without_a_formula_goes_back_too(self):
+        record = self.run_one(LOOP)
+        self.assertEqual((len(record["attempts"]), record["promoted"]), (2, []))
+        self.assertIn("the article has a text that says 'graph theory'", record["gate"]["output"])
+
+    def test_an_article_with_no_formal_math_passage_is_delivered_and_never_published(self):
+        """What a worker that finds nothing to state in an article showing a formula writes."""
+        import build_store  # noqa: PLC0415
+        import collect_statement_sets  # noqa: PLC0415
+
+        prose = {**VALVE_CUT[0], "passage_kind": "other", "prominence": "supporting",
+                 "scope": "non_math", "statement": "", "finder": "model"}
+        with patch.dict(CUTS, {VALVE: [prose]}):
+            out = self.sealed()
+        self.assertEqual(json.loads((out / "SEAL.json").read_text(encoding="utf-8"))["omitted"],
+                         [PITCHER])
+        accepted = self.verify(out)
+        self.assertIsInstance(accepted, verify_statements.Accepted, accepted)
+        package_dir = self.workdir / "packages" / "ext-t-1"
+        built = build_store.build_statement_set(out, *build_store.read_tagging_universe(
+            package_dir / "universe.json"))
+        self.assertEqual(sorted(view["pageid"] for view, _ in built.articles), [11, 33, 99])
+        self.assertEqual(sorted(built.statement_rows), [11, 33, 99])
+        skim = "\n".join(collect_statement_sets.skim_lines("ext-t-1", out, package_dir))
+        self.assertEqual(skim.count("**Not published**"), 1)
+
+    def test_an_empty_cut_says_why_it_is_empty(self):
+        self.assertEqual(self.run_one(PITCHER)["promoted"], [f"{PITCHER}.json"])
+        record = self.run_one(PITCHER, unresolved=False)
+        self.assertEqual(record["promoted"], [])
+        self.assertIn("unresolved.reason", record["gate"]["output"])
 
 
 class FetchPackageTests(ClaimedCase):

@@ -387,6 +387,38 @@ class SealTests(Temp):
                 found = "\n".join(statements_mod._seal_problems({**self.seal(), **change}))
                 self.assertIn(expected, found)
 
+    def test_a_cut_with_no_passage_is_named_in_the_seal_and_any_other_loss_is_not(self):
+        """Without one the bytes are those of a set from before ``omitted``, which older
+        readers take."""
+        rows = inventory()
+        rows[FIRST] = []
+        out = self.root / "set"
+        self.assertEqual(write_set(out, inventory_rows=rows)["omitted"], [FIRST])
+        read = statements_mod.read_set(out)
+        self.assertEqual(read.seal["omitted"], [FIRST])
+        self.assertNotIn(FIRST, read.sources)
+        rows[FIRST] = [{**row, "passage_kind": "lemma"} for row in inventory()[FIRST]]
+        report = write_set(self.root / "refused", inventory_rows=rows)
+        self.assertEqual((report["omitted"], bool(report["refused"])), ([], True))
+        self.assertNotIn("omitted", self.seal())
+
+    def test_an_omitted_list_that_is_not_one_is_refused_by_both_readers(self):
+        sys.path.append(str(HERE.parent / "articles"))
+        import build_store  # noqa: PLC0415
+
+        for omitted in ([], None, "enwiki-5-6", ["x"], [5], ["enwiki-5-6", "enwiki-5-6"],
+                        ["enwiki-7-8", "enwiki-5-6"], [FIRST]):
+            with self.subTest(omitted=omitted):
+                seal = {**self.seal(), "omitted": omitted}
+                self.assertIn("SEAL.json: omitted lists",
+                              "\n".join(statements_mod._seal_problems(seal)))
+                out = Path(tempfile.mkdtemp(dir=self.root)) / "set"
+                shutil.copytree(FIXTURE, out)
+                (out / "SEAL.json").write_text(keys.canonical_line(seal), encoding="utf-8")
+                with self.assertRaises(build_store.ArticlesError) as caught:
+                    build_store.read_statement_set(out)
+                self.assertIn("omitted must list", str(caught.exception))
+
     def test_a_seal_missing_a_key_is_refused(self):
         seal = {key: value for key, value in self.seal().items() if key != "created"}
         self.assertIn("no created", "\n".join(statements_mod._seal_problems(seal)))

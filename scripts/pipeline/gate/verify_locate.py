@@ -44,7 +44,9 @@ names its rule:
    for the sources its manifest names, and nothing else;
 8. an inventory drops no deterministic-finder passage of its task without a skip covering
    its span, every ``math`` paragraph is covered by a passage or a skip, and no skip holds
-   the whole span of a passage the inventory keeps;
+   the whole span of a passage the inventory keeps; an inventory with no passage says why
+   (``unresolved.reason``), of an article that shows no mathematics
+   (:func:`empty_cut_problem`);
 9. the judgment rules, for a run whose ``gate.json`` names ``judgment_rules``: a counting
    location names the clause ids it states and a ``relatedMatch`` names none; a
    ``closeMatch`` names its convention from the closed list and no other relation carries
@@ -143,6 +145,22 @@ CLAUSE_GAP_PHRASES = ("does not state", "do not state", "not stated", "not part 
 #: never a convention. A trailing ``*`` matches any ending of its last word.
 GENERALITY_PHRASES = ("stronger", "strengthen*", "weaker", "weaken*", "more general*",
                       "generali*", "special case", "particular case", "broader", "narrower")
+
+
+#: A formula in an article's canonical HTML. ``formulas.json`` misses those of Wikipedia's
+#: present MathML, which carries no alttext: it lists none for "Banach algebra", whose HTML
+#: holds 143. So an empty cut is judged on the HTML the layer was rendered from.
+FORMULA_RE = re.compile(r"""<math[\s>]|class=["'][^"'>]*\btexhtml\b""")
+#: A word of mathematics, looked for in the whole text, references included: what is left to
+#: tell a mathematical article that shows no formula ("Loop (graph theory)", "Multiple
+#: edges"). Broad on purpose. An article it stops wrongly is still delivered, its prose cut as
+#: expository or non_math, and one it lets by wrongly is lost. A geometric design or pattern is
+#: decoration ("Pitcher (container)").
+MATH_WORD_RE = re.compile(
+    r"(?i)\b(?:mathemati|theorem|lemma|corollar|axiom|conjectur|algebra|arithmetic|calculus|"
+    r"geometr(?!ic(?:al)? (?:design|pattern|motif))|topolog|combinatori|probabilit|statistic|"
+    r"computation|computer science|computing|algorithm|logic\b|equation|integer|polynomial|"
+    r"vertices|(?:set|graph|number|group|category|order|game|knot|measure|information) theor)\w*")
 
 
 class GateBroken(Exception):
@@ -893,6 +911,47 @@ def rule8_coverage(doc: dict, where: str, view: SourceView, placed: dict,
                                    "passage nor by a skip")
 
 
+def mathematics_in(source_dir: pathlib.Path) -> str | None:
+    """What says a rendered source has mathematics to cut, or None when nothing does.
+
+    A formula in its HTML, a theorem box, or a word of mathematics anywhere in its text
+    (:data:`MATH_WORD_RE`). The ``math`` flag of a paragraph is no sign: a bolded term sets it, on
+    "Pitcher (container)" too. One function, run by the gate, by the runner's export check
+    and by ``scripts/articles/verify_statements.py``, so an article is left out of a
+    statement set only where all three find nothing.
+    """
+    source_dir = pathlib.Path(source_dir)
+    try:
+        formulas = len(FORMULA_RE.findall((source_dir / "body.html").read_text(encoding="utf-8")))
+        layer = (source_dir / "layer.txt").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise GateBroken(f"{source_dir.name}: an empty cut is judged on the rendered source, "
+                         f"which cannot be read ({exc})") from None
+    if formulas:
+        return f"{formulas} formula(s)"
+    paragraphs = read_json(source_dir / "paragraphs.json", "the paragraphs")
+    if any(para["block"] == "theorem_box" for para in paragraphs):
+        return "a theorem box"
+    named = MATH_WORD_RE.search(layer)
+    return f"a text that says {named.group(0)!r}" if named else None
+
+
+def empty_cut_problem(doc: dict, source_dir: pathlib.Path) -> str | None:
+    """Why a cut with no passage is refused, or None: an honest one says why it is empty,
+    and its article shows no mathematics (:func:`mathematics_in`)."""
+    signs = mathematics_in(source_dir)
+    if signs:
+        return (f"passages is empty, and the article has {signs}: write its cut. Every definition, "
+                "theorem, equation and declarative statement is a passage, one about a physical "
+                "quantity included; prose that states no mathematics is a passage scoped "
+                "expository or non_math")
+    unresolved = doc.get("unresolved")
+    if not isinstance(unresolved, dict) or not _nonempty(unresolved.get("reason")):
+        return ("passages is empty and unresolved.reason does not say why: an article is left out "
+                "only by a document that says it has no mathematics")
+    return None
+
+
 # ---- rule 9: the judgment rules -----------------------------------------------------------------
 
 
@@ -1509,6 +1568,10 @@ def check_document(rel: str, doc: Any, cfg: GateConfig, ctx: Context, problems: 
     if mode == vocab.MODE_INVENTORY:
         rule4_inventory(doc, where, ctx, problems, source_id, cfg)
         rule8_coverage(doc, where, view, placed, problems)
+        if not doc.get("passages"):
+            empty = empty_cut_problem(doc, view.dir)
+            if empty:
+                problems.add(8, where, empty)
         rule10_cut(doc, where, cfg, view, placed, problems)
         return
 

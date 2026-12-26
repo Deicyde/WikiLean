@@ -40,6 +40,9 @@ STATEMENT_SET_SCHEMA = "wikilean.statement-set/1"
 #: had (docs/PIPELINE.md question Q2) and can be right here because nothing shared reads it.
 STATEMENT_SEAL_KEYS = ("schema", "set_id", "campaign", "sourceset", "producer_commit",
                        "created", "cut_rules", "files")
+#: And one key only when it has something to say: ``omitted``, the source ids of the cut's
+#: articles that have no statement (an empty cut), sorted. A seal without it omits none.
+STATEMENT_SEAL_OPTIONAL = ("omitted",)
 #: The rules the cut ran under, which the seal records so a re-cut can be compared.
 STATEMENT_CUT_RULE_KEYS = ("span_end_rule", "statement_cut_rule")
 #: What a sealed statement carries, exactly: ``run.plan``'s :data:`LOCATE_PASSAGE_KEYS`

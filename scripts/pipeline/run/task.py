@@ -191,8 +191,12 @@ def export_refusals(root: Path, task_id: str, sources: Path) -> list[str]:
     whole. The gate already holds the cut's rules; what this adds is the statement
     set's own, which the gate does not run on a cut: chiefly a restatement or a
     conjunct that carries more of the article verbatim than the quote cap allows.
+
+    An empty cut is held to the gate's own rule here too: a package published before that
+    rule carries a gate without it, and this checkout's code judges the cut either way.
     """
     import export_statements  # noqa: PLC0415 — only a cut sealed as a statement set needs it
+    import verify_locate  # noqa: PLC0415 — this checkout's rules, not the package's gate
 
     out: list[str] = []
     for path in workdir_mod.documents(root, task_id):
@@ -207,6 +211,11 @@ def export_refusals(root: Path, task_id: str, sources: Path) -> list[str]:
         layer_path = Path(sources) / source_id / "layer.txt"
         if len(parts) != 3 or not parts[1].isdigit() or not layer_path.is_file():
             out.append(f"{path.name}: no rendered layer for source {source_id!r}")
+            continue
+        if not document.get("passages"):
+            empty = verify_locate.empty_cut_problem(document, layer_path.parent)
+            if empty:
+                out.append(f"{path.name}: {empty}")
             continue
         layer = layer_path.read_text(encoding="utf-8")
         _kept, refused = export_statements.source_statements(

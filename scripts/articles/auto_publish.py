@@ -1137,6 +1137,8 @@ def set_files(set_dir: Path) -> dict[str, bytes]:
 def add_version(live: Live, base: add_to_store.Base, candidate: Candidate) -> Version:
     """The version adding one candidate's set: built, checked, and its journal files."""
     added = add_to_store.add(base, [candidate.set_dir])
+    if not added.sets[0]["pageids"]:        # the store would list a set no page of it names
+        raise add_to_store.Refused("no article of it has a formal_math statement: there is no page to publish")
     problems = add_to_store.check_add(base, [candidate.set_dir], added.objects)
     if problems:
         raise Refused("the add does not check: " + "; ".join(problems[:5]))

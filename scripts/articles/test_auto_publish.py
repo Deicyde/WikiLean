@@ -401,6 +401,22 @@ class RefusalTests(PassCase):
         self.enroll("ext-t-1")
         self.assertSettled("refused", "refuses it again: content")
 
+    def test_a_set_with_no_formal_math_statement(self):
+        """The builder makes no page for it, so the store would list a set that shows nothing."""
+        files = dict(FIX.files)
+        seal = json.loads(files["SEAL.json"])
+        for path in [p for p in files if p.startswith("statements/")]:
+            rows = [{**json.loads(line), "scope": "non_math", "prominence": "supporting", "statement": ""}
+                    for line in files[path].splitlines()]
+            files[path] = "".join(json.dumps({k: v for k, v in row.items() if k not in ("conjuncts", "shape")},
+                                             ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"
+                                  for row in rows).encode()
+            seal["files"][path] = hashlib.sha256(files[path]).hexdigest()
+        files["SEAL.json"] = bs.canonical(seal)
+        self.done(files=files)
+        self.enroll("ext-t-1")
+        self.assertSettled("refused", "no page to publish")
+
     def test_a_set_on_no_claim_released_done_or_rejected(self):
         self.done(claim_state="released")
         self.enroll("ext-t-1")
