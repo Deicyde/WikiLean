@@ -270,7 +270,8 @@ article text, which is CC BY-SA, is not here at all.
 
 **`actor_type`** is `human` when a live overlay row by a person is the standing claim
 (its own, or its confirmation or correction of a sealed location) and `ai` otherwise — a
-locate run is a model run, challenged and audited, and the store records both.
+locate run is a model run. The store records whether a challenge run re-checked it, and the
+figures of an audit cover only the record sets the audit read.
 `confidence` follows: `high` for a person, `medium` for an AI. The fold caps a row with
 no skeptic verdict at `medium` whatever it says, so `high` is a statement about the
 evidence and not a way round the cap.

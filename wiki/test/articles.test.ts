@@ -1394,7 +1394,10 @@ describe("articles pages with the fixture store", () => {
     const h = bound();
     const missing = await get(h.env, "/articles/9999");
     expect(missing.status).toBe(404);
-    expect(await missing.text()).toContain("There is no formalization entry for Wikipedia page id 9999.");
+    const said = await missing.text();
+    expect(said).toContain("There is no formalization entry for Wikipedia page id 9999.");
+    // Statement sets have pages too, so it does not say that only a locate run gives one.
+    expect(said).toContain("WikiLean has no page for this article yet.");
     expect((await get(h.env, "/articles/0123")).status).toBe(404);
     expect((await get(h.env, "/articles/abc")).status).toBe(404);
     expect((await get(h.env, "/articles/universe/" + "a".repeat(64))).status).toBe(404);
