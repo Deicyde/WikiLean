@@ -1420,13 +1420,19 @@ class LeaseTests(PassCase):
         self.assertEqual((code, self.store()), (0, FIX.base), text)
 
     def test_the_container_lease_ends_inside_the_containers_kill(self):
-        """pass.ts sets the pass's budget and kills it at PASS_KILL_SECONDS; the lease ends before."""
+        """pass.ts sets the pass's budget, kills it at PASS_KILL_SECONDS and calls its lock stale at
+        PASS_DEADLINE_MS. The lease ends before the kill, and the kill comes before the deadline, each
+        by 10 s or more: the publisher starts some seconds after its container, and the container
+        some seconds after the lock is taken."""
         text = (ROOT / "site" / "ops" / "intake-container" / "src" / "pass.ts").read_text()
         budget = int(re.search(r'PUBLISH_SECONDS = "(\d+)"', text)[1])
         kill = int(re.search(r"PASS_KILL_SECONDS = (\d+)", text)[1])
-        self.assertEqual(budget, ap.DEFAULT_BUDGET)
-        self.assertLess(budget + ap.LEASE_SLACK_SECONDS, kill)
+        deadline = int(re.search(r"PASS_DEADLINE_MS = ([\d_]+)", text)[1]) / 1000
+        settings = ap.settings_from({**self.env, ap.BUDGET_VAR: str(budget)}, self.s3.endpoint)
+        self.assertEqual(settings.budget, budget, "a budget the publisher takes")
+        self.assertLessEqual(budget + ap.LEASE_SLACK_SECONDS + 10, kill)
         self.assertLessEqual(140 + ap.LEASE_SLACK_SECONDS, kill, "the largest budget settings_from takes")
+        self.assertLessEqual(kill + 10, deadline)
 
 
 class UncoveredBranchTests(PassCase):

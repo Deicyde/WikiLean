@@ -161,8 +161,8 @@ MAC_BUDGET = 3600
 # alone until it has passed (or is given --force). A renewal leaves at least LEASE_SECONDS -
 # LEASE_RENEW_SECONDS (150 s) before the next is due, more than one bucket request needs unless
 # it hangs. In the container the lease never outlasts the pass: it ends at most
-# LEASE_SLACK_SECONDS after the pass's own budget (100 s, pass.ts), inside the container's kill
-# (150 s) and the publish lock's deadline (180 s), so the next pass finds it passed.
+# LEASE_SLACK_SECONDS after the pass's own budget (140 s, pass.ts), inside the container's kill
+# (165 s) and the publish lock's deadline (180 s), so the next pass finds it passed.
 LEASE_SECONDS = 180
 LEASE_RENEW_SECONDS = 30
 LEASE_SLACK_SECONDS = 10
@@ -1662,7 +1662,7 @@ def operator(args: argparse.Namespace, environ: Mapping[str, str], console: us.C
             started = time.monotonic()
             result = run_pass(store, settings, console, Clock(10_000), execute=False, every=True)
             console.say(json.dumps({"ok": True, **result}, sort_keys=True))
-            # A pass in the container has DEFAULT_BUDGET seconds, writes included; this is the reading.
+            # A pass in the container has pass.ts's PUBLISH_SECONDS, writes included; this is the reading.
             console.say(f"dry run   nothing was written ({store.writes} writes); the reading took "
                         f"{time.monotonic() - started:.0f} s from here, for every done run")
             return EXIT_OK

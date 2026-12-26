@@ -176,7 +176,7 @@ this script deletes every object under `articles/v1/` that the new manifest does
 before a full build:
 
 1. Turn the switch off (`site/ops/intake-container/README.md`, "The switch"), and note the time.
-   A pass already running goes on for up to 150 s, and its lock lasts 180 s.
+   A pass already running goes on for up to 165 s, and its lock lasts 180 s.
 2. Wait until no pass can still be running: `/health`'s `publish_last_run_at` is later than the
    time you switched off, or 3 minutes have passed.
 3. Check that no publish is unfinished. `status` must print no `pending` line:
