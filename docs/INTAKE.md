@@ -200,7 +200,12 @@ existing articles: the first add to a store with no statement set rewrites every
 article and shard with the builder's `checked: true` stamp, and `check_add` proves nothing
 else changes. That first publish replaces too many objects for the container, so the
 operator runs it from the Mac, `auto_publish.py publish`.) A set refused again, or with no
-`formal_math` statement and so no page to publish, is recorded as **refused**. A run whose fetch fails is counted and the pass goes on to the next run. Every version is journaled with the set's sealed files
+`formal_math` statement and so no page to publish, is recorded as **refused**. A run whose
+fetch fails is counted and the pass goes on to the next run; one whose publish ran out of time
+and was undone is counted too, and tried after the others. A pass takes about as long whatever
+the size of the store: it reads back what changed since an earlier pass read it and 64 objects
+more, and makes the writes that do not need each other several at a time. Every version is
+journaled with the set's sealed files
 and its `skim.md`, and can be rolled back; a set can be dropped later and its package
 re-opened. `auto_publish.py status` lists what is published, pending, refused and in
 conflict; `plan` shows what a pass would publish and writes nothing. Nobody skims a set

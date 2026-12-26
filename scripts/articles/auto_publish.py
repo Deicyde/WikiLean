@@ -18,13 +18,20 @@ pass, in order:
      does (collect_one: the set accepted for that package, on a claim released done, its bytes
      held to their sha256, verify_statements.verify accepting it again against the package), its
      package's universe held to the store's, then added to the live store (add_to_store.add),
-     checked (every base object read back against the live manifest by sha256, READERS at a time,
-     and add_to_store.check_add), published and journaled. For a later set of the same pass the
-     store is listed again, and an object the pass has already read back is not read again while
-     its ETag is still the MD5 of the bytes read and its manifest entry still their sha256.
+     checked (every base object held to the live manifest by sha256, and add_to_store.check_add),
+     published and journaled. The base objects are read back READERS at a time, but for those this
+     pass or an earlier one has read already (verified.json): an object is not read again while
+     its ETag is still the MD5 of the bytes read and its manifest entry still their sha256. So a
+     pass reads what changed since the last one, and RECHECKED of the others in turn, however
+     large the store is. One that has not the time to read all it must keeps what it has checked,
+     exits 3, and the next pass goes on from there.
 
 Publishing keeps upload_store.py's order (objects first, then index shards and manifest.json,
-current.json last) and makes every write conditional, which R2 evaluates atomically with the write:
+current.json last). Writes that do not need each other are made WRITERS at a time (write_together):
+the journal's files, then the new articles, then the index shards. Each of these groups is begun
+only once every write of the one before is answered, and nothing is written meanwhile but the
+renewed lease (pending.json, from the Mac only). Every write of a publish is conditional, which R2
+evaluates atomically with the write:
 a new key must not exist (If-None-Match), a replaced one must still be the object read
 (If-Match), and current.json must still be the one the pass started from. Just before current.json
 it lists the store again and refuses if anything is not as planned. A second pass is held off by
@@ -42,6 +49,8 @@ can be restored:
                                                conflict or dropped
     auto-publish/pending.json                  a publish under way: written before the store is
                                                touched, removed when it is done
+    auto-publish/verified.json                 what passes have read back of the live store: a cache,
+                                               which may be deleted at any time
     auto-publish/runs/<wave>.json              the runs the operator enrolled
     auto-publish/versions/<n>/version.json     what version n replaced and wrote, by sha256
     auto-publish/versions/<n>/replaced/<key>   every object it replaced, as it was
@@ -54,7 +63,8 @@ can be restored:
 
 pending.json carries a lease (lease_until, about LEASE_SECONDS ahead), which its publisher renews
 while it writes, If-Match the pending.json it last wrote, and checks against its own clock before
-every write; a renewal refused, or a lease passed, stops it at once. A crash at any step leaves
+every write; a renewal refused, or a lease passed, stops it at once. A publisher that stops ends
+its lease, once every write it sent is answered. A crash at any step leaves
 the old current.json live. Once the lease has passed, the next pass (or `recover` from the Mac)
 takes the lease over and, when current.json is still the old one, puts back every object the
 publish replaced and deletes every object it added; the next publish takes the same version number
@@ -67,7 +77,9 @@ The container never publishes the first set onto a store with none, which stamps
 article checked: the pass refuses it before writing, settles nothing and exits 4, and that first
 publish runs from the Mac (`publish`). It also refuses (exit 6) a publish that replaces more than
 WIKILEAN_PUBLISH_MAX_REPLACED (12) existing objects. A run whose fetch fails is counted in
-state.json and the pass goes on to the next; done runs are tried in order of that count.
+state.json and the pass goes on to the next; so is one whose publish was undone (it ran out of
+time while writing, or was killed), by the pass that undoes it. Done runs are tried in order of
+that count, so neither holds up the others.
 
 The operator's tools run from the Mac with upload_store.py's credential rules, each a dry run
 until --execute: status, plan (a whole pass against the live bucket and site that writes
@@ -95,6 +107,7 @@ import argparse
 import getpass
 import hashlib
 import json
+import math
 import os
 import queue
 import re
@@ -106,6 +119,7 @@ import time
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from itertools import groupby
 from pathlib import Path
 from typing import Callable, ContextManager, Iterable, Iterator, Mapping, Sequence, TextIO
 
@@ -122,6 +136,7 @@ CURRENT_KEY, MANIFEST_KEY = us.CURRENT_KEY, us.MANIFEST_KEY
 JOURNAL = "auto-publish/"
 STATE_KEY = JOURNAL + "state.json"
 PENDING_KEY = JOURNAL + "pending.json"
+VERIFIED_KEY = JOURNAL + "verified.json"
 RUNS_PREFIX = JOURNAL + "runs/"
 VERSIONS_PREFIX = JOURNAL + "versions/"
 
@@ -129,6 +144,7 @@ STATE_SCHEMA = "wikilean.auto-publish.state/1"
 PENDING_SCHEMA = "wikilean.auto-publish.pending/1"
 RUNS_SCHEMA = "wikilean.auto-publish.runs/1"
 VERSION_SCHEMA = "wikilean.auto-publish.version/1"
+VERIFIED_SCHEMA = "wikilean.auto-publish.verified/1"
 
 SWITCH_VAR = "WIKILEAN_AUTO_PUBLISH"
 TOKEN_VAR = "PIPELINE_TOKEN"
@@ -140,7 +156,7 @@ MAX_REPLACED_VAR = "WIKILEAN_PUBLISH_MAX_REPLACED"
 DEFAULT_BUCKET = "wikilean-articles"
 DEFAULT_BUDGET = 100
 # Writes start only with this much of the budget left; a pass that has spent more stops before
-# writing anything, and the next pass starts again.
+# publishing anything, and the next pass goes on from what it read back (verified.json).
 WRITE_RESERVE_SECONDS = 40
 # Once writing, a pass with less than this left stops before current.json; the next pass undoes it.
 WRITE_STOP_SECONDS = 10
@@ -152,9 +168,14 @@ WRITE_STOP_SECONDS = 10
 DEFAULT_MAX_REPLACED = 12
 MAX_RUNS = 1000
 # Reads made at a time, each thread with a connection of its own: the base objects of the bucket, and
-# the claims API's (the site's own Worker and D1, so few). Every write is made one at a time.
+# the claims API's (the site's own Worker and D1, so few).
 READERS = 8
 LOOKUPS = 6
+# Writes made at a time, those of a publish whose order does not matter (write_version).
+WRITERS = 8
+# How many of the objects earlier passes read back (verified.json) a pass reads again all the same,
+# those read longest ago first: so every object is still read again from time to time.
+RECHECKED = 64
 # The most of its budget a pass spends asking which runs are done; the rest is for publishing.
 LOOKUP_SHARE = 0.3
 # How long a pass that has stopped asking waits for the answers still on their way.
@@ -188,6 +209,7 @@ EXIT_PUBLISH_RUNNING, EXIT_REPLACE_LIMIT = 5, 6
 
 RUN_RE = re.compile(rf"^{bs.RUN_ID}\Z")
 WAVE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
+MD5_RE = re.compile(r"^[0-9a-f]{32}\Z")
 
 
 class Refused(Exception):
@@ -267,11 +289,12 @@ def in_parallel(items: Iterable, client: Callable[[], ContextManager[Callable]],
                 more: Callable[[], bool] = lambda: True, grace: float = 0.0) -> Iterator[tuple]:
     """(item, answer, error) for each of ``items`` as it is answered, by up to ``workers`` threads.
 
-    Reads only. Each thread enters its own ``client()`` and calls what it gives with one item at a
-    time; items are handed out in order. ``more`` is asked in this thread, at least twice a second:
-    once it is false nothing more is handed out, and the answers still on their way are waited for
-    ``grace`` seconds; if it raises, the reading stops there. The threads are daemons, so a read
-    that hangs holds up neither the caller nor the process's exit."""
+    For reads; writes go through write_together, which waits for every answer. Each thread enters
+    its own ``client()`` and calls what it gives with one item at a time; items are handed out in
+    order. ``more`` is asked in this thread, at least twice a second: once it is false nothing more
+    is handed out, and the answers still on their way are waited for ``grace`` seconds; if it
+    raises, the reading stops there. The threads are daemons, so a read that hangs holds up neither
+    the caller nor the process's exit."""
     waiting, lock, stopped = iter(items), threading.Lock(), threading.Event()
     answers: queue.SimpleQueue = queue.SimpleQueue()
     ended = object()
@@ -325,6 +348,7 @@ class Store:
     def __init__(self, bucket: us.Bucket, console: us.Console):
         self.bucket, self.console = bucket, console
         self.writes = 0
+        self._counting = threading.Lock()
 
     def get(self, key: str) -> bytes | None:
         return self.bucket.get(key)
@@ -341,6 +365,20 @@ class Store:
         finally:
             reader.close()
 
+    @contextmanager
+    def writing(self, check: Callable[[], None]) -> Iterator["Store"]:
+        """This store over a connection of its own, for one thread of write_together: ``check`` is
+        called before every attempt of each write, and its writes are counted here once it ends."""
+        bucket = self.bucket.reader()
+        bucket.before_write = check
+        own = Store(bucket, self.console)
+        try:
+            yield own
+        finally:
+            bucket.close()
+            with self._counting:
+                self.writes += own.writes
+
     def put(self, key: str, data: bytes, *, expect: str | None) -> None:
         """Write ``key``: ``expect`` None means it must not exist, else its ETag must be ``expect``.
 
@@ -354,7 +392,7 @@ class Store:
         except us.PreconditionFailed:
             if self.bucket.get(key) == data:
                 return
-            raise Refused(f"{key} changed under this publish (another writer?); nothing more was written") from None
+            raise Refused(f"{key} changed under this publish (another writer?); it stopped there") from None
         if etag != md5_hex(data):
             raise us.Mismatch(f"PUT {key}: the bucket answered ETag {etag or '(none)'}, not the MD5 of the bytes")
 
@@ -403,11 +441,16 @@ def refuse_leased(pending: Mapping, force: bool, console: us.Console | None = No
 
 class Lease:
     """This publisher's lease on journal.pending: taken with the intent (or over a passed one), renewed
-    while it writes, checked before every attempt of every write, and released when it stops."""
+    while it writes, checked before every attempt of every write, and released when it stops.
+
+    Only the publisher's own thread takes, renews and releases it. The threads write_together
+    writes with ask ``held`` instead, which goes by the last lease_until known to be in the bucket."""
 
     def __init__(self, holder: str, cap: float | None = None):
         self.holder, self.cap = holder, cap
         self.until = self.renewed = 0.0
+        self.held_until = 0.0              # the lease_until the bucket holds: set once its write is answered
+        self.unanswered = False            # write_together's writes may still be on their way
         self.store: Store | None = None
         self.journal: Journal | None = None
         self._writing = False
@@ -429,6 +472,7 @@ class Lease:
             raise Refused(f"{PENDING_KEY} changed as this tool took it over (another tool, or its publisher "
                           "renewing its lease); nothing was written") from None
         journal.pending, journal.pending_etag = json.loads(data), md5_hex(data)
+        self.held_until = self.until
         self.store, self.journal = store, journal
         store.bucket.before_write = self.check
 
@@ -438,11 +482,23 @@ class Lease:
             return
         now = wall()
         if now >= self.until:
-            raise LeaseLost(f"this publish's lease ended at {iso_at(self.until)} (by this computer's clock: did it "
-                            "sleep?) before its next write; it stopped, and wrote nothing more. Read `auto_publish.py "
-                            "status`")
+            raise self._ended(self.until)
         if now - self.renewed >= LEASE_RENEW_SECONDS and (self.cap is None or self.until < self.cap):
             self._write(self.stamped(self.journal.pending), "renewing")
+
+    def held(self) -> None:
+        """Before each attempt of a write made beside the publisher's thread: stop if the lease was
+        lost or released, or has passed. It never renews it (write_together's caller does)."""
+        if self.store is None:
+            raise LeaseLost("this publish no longer holds its lease; it stopped, and wrote nothing more")
+        if wall() >= self.held_until:
+            raise self._ended(self.held_until)
+
+    @staticmethod
+    def _ended(until: float) -> LeaseLost:
+        return LeaseLost(f"this publish's lease ended at {iso_at(until)} (by this computer's clock: did it "
+                         "sleep?) before its next write; it stopped, and wrote nothing more. Read `auto_publish.py "
+                         "status`")
 
     def _write(self, pending: dict, what: str) -> None:
         data = canonical(pending)
@@ -460,15 +516,17 @@ class Lease:
         finally:
             self._writing = False
         self.journal.pending, self.journal.pending_etag = pending, md5_hex(data)
+        self.held_until = self.until
 
     def release(self, *, end: bool = True) -> None:
         """Stop holding it. ``end``: first write lease_until as now, so that recovery need not wait
-        (best effort: a publisher that cannot write leaves its lease to pass)."""
+        (best effort: a publisher that cannot write leaves its lease to pass). Never while a write
+        may still be on its way (a Ctrl-C among several): it could land after the recovery."""
         store, self.store = self.store, None
         if store is None:
             return
         store.bucket.before_write = None
-        if end and self.journal is not None and self.journal.pending is not None:
+        if end and not self.unanswered and self.journal is not None and self.journal.pending is not None:
             self.store = store
             try:
                 self._write(self.stamped(self.journal.pending, until=wall()), "ending")
@@ -477,6 +535,79 @@ class Lease:
             finally:
                 self.store = None
                 store.bucket.before_write = None
+
+
+def write_together(store: Store, lease: Lease, check: Callable[[], None],
+                   writes: Sequence[tuple[str, bytes | None, str | None]],
+                   done: Callable[[str], None] = lambda key: None) -> None:
+    """Make every one of ``writes`` ((key, bytes, ``expect`` as Store.put's), or (key, None, None) to
+    delete), WRITERS at a time, in no order: only for writes none of which needs another's.
+
+    ``check`` is called before each is begun, and the lease checked before every attempt of each and
+    renewed here. The first that fails, or a ``check`` that raises, begins no more, and no further
+    attempt of those begun; the attempts already sent are waited for, so that nothing of this publish lands after its caller has stopped (and
+    ended the lease), and then that error is raised. ``done`` is told each key written."""
+    if min(WRITERS, len(writes)) <= 1:      # one after another, by this thread
+        for key, data, expect in writes:
+            check()
+            store.delete(key) if data is None else store.put(key, data, expect=expect)
+            done(key)
+        return
+    failed: list[Exception] = []
+
+    def in_turn() -> Iterator[tuple]:
+        for write in writes:
+            try:
+                if not failed:
+                    check()
+            except Exception as exc:  # noqa: BLE001 - raised below, by the publisher's thread
+                failed.append(exc)
+            if failed:
+                return
+            yield write
+
+    def attempt() -> None:
+        """Before every attempt of every write, by its thread: stop if another write failed, for nobody
+        renews the lease after that. A lease that is renewed (from the Mac) is waited for while it has
+        less left than one attempt may take, so that no write lands after it has ended."""
+        while (not failed and lease.cap is None and lease.store is not None
+               and lease.held_until - us.TIMEOUT_SECONDS <= wall() < lease.held_until):
+            time.sleep(0.05)
+        if failed:
+            raise Transient("another write of this publish failed, so this one was not tried again")
+        lease.held()
+
+    @contextmanager
+    def writer() -> Iterator[Callable[[tuple], None]]:
+        with store.writing(attempt) as own:
+            def write(item: tuple) -> None:
+                key, data, expect = item
+                try:
+                    own.delete(key) if data is None else own.put(key, data, expect=expect)
+                except Exception as exc:
+                    failed.append(exc)
+                    raise
+            yield write
+
+    def going_on() -> bool:
+        try:
+            if not failed:
+                lease.check()
+        except Exception as exc:  # noqa: BLE001 - raised below, once every write sent is answered
+            failed.append(exc)
+        return not failed
+    written = 0
+    lease.unanswered = True
+    for (key, _data, _expect), _answer, error in in_parallel(in_turn(), writer, min(WRITERS, len(writes)),
+                                                             more=going_on, grace=math.inf):
+        if error is None:
+            written += 1
+            done(key)
+    lease.unanswered = False
+    if failed:
+        raise next((exc for exc in failed if isinstance(exc, LeaseLost)), failed[0])
+    if written != len(writes):              # never taken as written without its answer
+        raise Transient(f"{len(writes) - written} of {len(writes)} writes were not made")
 
 
 # ---- the journal ---------------------------------------------------------------------------
@@ -618,9 +749,10 @@ def base_problems(live: Live, base: add_to_store.Base, deadline: Callable[[], No
     else under articles/v1/. An empty list means the live store is exactly its manifest.
 
     The objects are read READERS at a time and not kept. ``deadline`` is called throughout, and
-    raises to stop. ``verified``: what this pass has read back so far, key -> (ETag, sha256),
-    filled here with each object whose ETag is the MD5 of the bytes read. One listed under that
-    ETag still, and in this manifest under that sha256, holds those bytes and is not read again."""
+    raises to stop. ``verified``: what this pass and those before it (remembered) have read back,
+    key -> (ETag, sha256), the one read longest ago first, filled here with each object whose ETag
+    is the MD5 of the bytes read. One listed under that ETag still, and in this manifest under that
+    sha256, holds those bytes and is not read again."""
     verified = {} if verified is None else verified
     wrong: dict[str, str] = {}
     unread = []
@@ -632,6 +764,7 @@ def base_problems(live: Live, base: add_to_store.Base, deadline: Callable[[], No
         elif found.size != entry.get("bytes"):
             wrong[key] = f"size: {key} is {found.size} bytes, the manifest says {entry.get('bytes')}"
         elif key not in held and verified.get(key) != (found.etag, entry.get("sha256")):
+            verified.pop(key, None)
             unread.append(key)
 
     @contextmanager
@@ -660,6 +793,54 @@ def base_problems(live: Live, base: add_to_store.Base, deadline: Callable[[], No
     return problems
 
 
+# What passes have read back, kept for the next ones in verified.json. An entry says that the bytes
+# with this MD5 have this sha256, as base_problems found by reading them: true of those bytes for
+# good, whichever pass, store or version of this code wrote it down. It is used only while the
+# bucket lists the object under that ETag. For an object uploaded in one part the ETag is the MD5
+# of its bytes, so the object still holds the bytes that were read, or its ETag would have changed.
+# A multipart upload's ETag is no MD5 of its bytes (it ends in "-<parts>"): it never equals the MD5
+# of what was read, so such an object is never entered and is read by every pass. What an entry
+# cannot show is bytes that rot in the bucket under an unchanged ETag: RECHECKED is for those.
+
+
+def remembered(store: Store, console: us.Console) -> dict[str, tuple[str, str]]:
+    """base_problems' ``verified`` as the last pass left it, less the RECHECKED entries read longest ago.
+
+    It is a cache: when it is missing, damaged, of another schema or cannot be read, it is empty and
+    the store is read again. Its sha256 is what tells a damaged one."""
+    try:
+        data = store.get(VERIFIED_KEY)
+        if data is None:
+            return {}
+        doc = json.loads(data)
+        if doc["schema"] != VERIFIED_SCHEMA or doc["sha256"] != sha256_hex(canonical(doc["objects"])):
+            raise ValueError("another schema, or not the objects its sha256 names")
+        verified = {key: (etag, sha) for key, etag, sha in doc["objects"] if MD5_RE.match(etag)}
+    except Exception as exc:  # noqa: BLE001 - whatever is wrong with it, the store is read instead
+        console.say(f"verified  {VERIFIED_KEY} is not used, and the store is read again: "
+                    f"{us.shown(f'{type(exc).__name__}: {exc}')}")
+        return {}
+    for key in list(verified)[:RECHECKED]:
+        del verified[key]
+    return verified
+
+
+def remember(store: Store, verified: Mapping[str, tuple[str, str]], base: add_to_store.Base,
+             console: us.Console) -> None:
+    """Keep ``verified`` for the next pass. No condition on the write, since what any pass writes is
+    true; a failure is said, and costs the next pass time."""
+    objects = [[key, *known] for key, known in verified.items() if key in base.files]
+    try:
+        store.writes += 1
+        store.bucket.put(VERIFIED_KEY, canonical({"schema": VERIFIED_SCHEMA, "objects": objects,
+                                                  "sha256": sha256_hex(canonical(objects))}))
+    except Exception as exc:  # noqa: BLE001 - never in the way of the publish
+        console.say(f"verified  not kept for the next pass: {us.shown(f'{type(exc).__name__}: {exc}')}")
+        return
+    console.say(f"verified  {len(objects)} of the store's {len(base.files)} objects are read back and kept in "
+                f"{VERIFIED_KEY}")
+
+
 # ---- publishing a version ------------------------------------------------------------------
 
 
@@ -685,8 +866,9 @@ def publish(store: Store, journal: Journal, live: Live, version: Version, consol
     """Publish ``version`` over ``live``, journal first and current.json last; returns its record.
 
     ``held``: bytes of store objects already read (the add's base), not read again. ``deadline``:
-    called before each write after the intent; it raises to stop before current.json. ``lease``:
-    taken with the intent and checked before every write after it (a default one if None)."""
+    called before each write after the intent, by any thread; it raises to stop before
+    current.json. ``lease``: taken with the intent and checked before every write after it (a
+    default one if None)."""
     lease = lease or Lease("a publish")
     journal.catch_up(store, version.runs)           # while there is still no intent to take back
     state = journal.state
@@ -732,6 +914,14 @@ def publish(store: Store, journal: Journal, live: Live, version: Version, consol
             lease.release(end=False)
         raise
     try:
+        # A publisher that began and ended since this one read the journal may have published this very
+        # version number: looked at before any file of that number is touched.
+        raw = store.get(STATE_KEY)
+        if (None if raw is None else md5_hex(raw)) != journal.state_etag:
+            store.delete(PENDING_KEY)
+            journal.pending = None
+            raise Refused(f"{STATE_KEY} changed after this publish read it (another publisher?); this one stopped "
+                          "before it wrote anything: run it again")
         return write_version(store, journal, live, version, console, n, record, old_bytes, replaced,
                              deadline or (lambda: None), lease)
     except LeaseLost:
@@ -748,27 +938,27 @@ def write_version(store: Store, journal: Journal, live: Live, version: Version, 
     """publish(), after the intent."""
     prefix = version_dir(n)
     # What an earlier attempt at this number left (recover keeps an undone attempt's journal files
-    # until now, for a rollback's copies): cleared first, version.json first.
-    leftovers = sorted(store.list(prefix), key=lambda key: (not key.endswith("/version.json"), key))
-    for key in leftovers:
-        check()
-        store.delete(key)
+    # until now, for a rollback's copies): cleared first, version.json first and alone.
+    leftovers = sorted(store.list(prefix), key=lambda key: (key != prefix + "version.json", key))
+    for some in (leftovers[:1], leftovers[1:]):
+        write_together(store, lease, check, [(key, None, None) for key in some])
     if leftovers:
         console.say(f"journal   cleared the {len(leftovers)} files an undone attempt at version {n} left")
     # 2. The journal, before the store is touched: whatever happens next can be undone from it.
-    journal_files = ([(f"{prefix}replaced/{key}", data) for key, data in sorted(old_bytes.items())]
-                     + [(f"{prefix}written/{key}", data) for key, data in sorted(version.writes.items())]
-                     + [(prefix + rel, data) for rel, data in sorted(version.files.items())]
-                     + [(prefix + "version.json", canonical(record))])
-    for key, data in journal_files:
-        check()
-        store.put(key, data, expect=None)
+    #    No reader or tool looks at these files until version.json, last, says they are there.
+    journal_files = ([(f"{prefix}replaced/{key}", data, None) for key, data in sorted(old_bytes.items())]
+                     + [(f"{prefix}written/{key}", data, None) for key, data in sorted(version.writes.items())]
+                     + [(prefix + rel, data, None) for rel, data in sorted(version.files.items())])
+    write_together(store, lease, check, journal_files)
+    write_together(store, lease, check, [(prefix + "version.json", canonical(record), None)])
     console.say(f"journal   version {n} at {prefix}")
-    # 3. The store, upload_store's order: nothing before what it refers to, current.json last.
-    for key in sorted((k for k in version.writes if k != CURRENT_KEY), key=us.upload_rank):
-        check()
-        store.put(key, version.writes[key], expect=replaced.get(key))
-        console.say(f"put       {key}  ok")
+    # 3. The store, upload_store's order: nothing before what it refers to, current.json last. Those
+    #    of one rank (the articles, then the index shards, then manifest.json) do not refer to each
+    #    other, and are written together.
+    for _rank, keys in groupby(sorted((k for k in version.writes if k != CURRENT_KEY), key=us.upload_rank),
+                               key=lambda key: us.upload_rank(key)[0]):
+        write_together(store, lease, check, [(key, version.writes[key], replaced.get(key)) for key in keys],
+                       lambda key: console.say(f"put       {key}  ok"))
     # 4. Nothing else moved: the store is exactly the plan but for current.json.
     listing = store.list(PREFIX)
     target = set(json.loads(version.writes[MANIFEST_KEY])["files"]) | {MANIFEST_KEY}
@@ -844,17 +1034,30 @@ def finish(store: Store, journal: Journal, console: us.Console, lease: Lease) ->
     state["version"] = record["version"]
     state["next_version"] = max(state["next_version"], record["version"] + 1)
     state["current_sha256"] = record["current_sha256"]
+    # Listed once, though a publisher was killed after it saved this and before it deleted the intent.
+    state["versions"] = [v for v in state["versions"] if v["version"] != record["version"]]
     state["versions"].append({key: record[key] for key in ("version", "kind", "at", "current_sha256",
                                                            "manifest_sha256") }
                              | {key: record[key] for key in ("run", "set_id", "restores") if key in record})
     state["base_version"] = lineage(state["versions"])[0]["version"]       # a rollback may go back past a base
     for run, entry in pending.get("runs", {}).items():
         state["runs"][run] = entry
+        state.get("failures", {}).pop(run, None)
     journal.save(store)
     store.delete(PENDING_KEY)
     journal.pending = None
     lease.release(end=False)
     return record
+
+
+def reached_current(store: Store, live: Live, pending: Mapping) -> bool:
+    """Whether the publish of ``pending`` got as far as its current.json. One that changes nothing (a
+    rollback to the live version) finds it there from the start: that one counts from its
+    version.json on, which is written before any object of the store."""
+    if live.current_sha != pending["new_current_sha256"]:
+        return False
+    return (pending["new_current_sha256"] != pending["base_current_sha256"]
+            or store.get(version_dir(pending["version"]) + "version.json") == canonical(pending["record"]))
 
 
 def recover(store: Store, journal: Journal, live: Live, console: us.Console, lease: Lease, *,
@@ -892,7 +1095,7 @@ def recover_held(store: Store, journal: Journal, live: Live, console: us.Console
     pending = journal.pending
     assert pending is not None
     n = pending["version"]
-    if live.current_sha == pending["new_current_sha256"]:
+    if reached_current(store, live, pending):
         finish(store, journal, console, lease)
         console.say(f"recover   version {n}'s current.json was live: the publish is finished")
         return "finished"
@@ -930,6 +1133,10 @@ def recover_held(store: Store, journal: Journal, live: Live, console: us.Console
         raise Refused(f"version {n} is both unfinished and published in {STATE_KEY}; decide by hand")
     left = store.list(version_dir(n))
     journal.state["next_version"] = max(journal.state["next_version"], n)
+    if record.get("kind") == "add":           # so that the next pass tries the other done runs first
+        for run in pending.get("runs", {}):
+            count_failure(journal, run, f"its publish, as version {n}, stopped before current.json and was undone "
+                          "(the pass ran out of time, or was killed: its log says)", unpublished=True)
     journal.save(store)
     store.delete(PENDING_KEY)
     journal.pending = None
@@ -1212,7 +1419,7 @@ class Clock:
     def check(self) -> None:
         if self.left() < WRITE_RESERVE_SECONDS:
             raise OutOfTime(f"the pass has spent its time budget ({self.budget:.0f} s) before writing; "
-                            "nothing was written and the next pass starts again")
+                            "nothing was published, and the next pass goes on from what this one checked")
 
     def check_writing(self) -> None:
         """Between writes: too little time left stops the publish before current.json."""
@@ -1233,12 +1440,13 @@ def run_pass(store: Store, settings: Settings, console: us.Console, clock: Clock
 
     With several runs waiting it first asks which are done (look_up), then handles at most
     ``settings.sets`` of them one after another, each on the store as the one before left it: it
-    is read again and checked again (base_problems) before each. It starts none without the time
+    is listed again and checked again (base_problems) before each. It starts none without the time
     to write it.
 
     A run whose fetch fails (the claims API or the accepted body answering otherwise than it
-    should) keeps a count of consecutive failed passes in state.json; done runs are tried in order
-    of that count, then run id, so a run that keeps failing is tried after the others. A pass in
+    should), or whose publish was undone (recover_held), keeps a count of consecutive failed
+    passes in state.json; done runs are tried in order of that count, then run id, so a run that
+    keeps failing is tried after the others. A pass in
     which one failed and no set was handled exits 3, naming each."""
     import collect_statement_sets as collect  # noqa: PLC0415
 
@@ -1285,7 +1493,7 @@ def run_pass(store: Store, settings: Settings, console: us.Console, clock: Clock
         if execute and json.dumps(state, sort_keys=True) != before:
             journal.save(store)
     failed_before = set(state.get("failures", {}))
-    verified: dict[str, tuple[str, str]] = {}
+    verified: dict[str, tuple[str, str]] | None = None
     stale = False                         # a set was published since ``live`` was read
     for run in todo:
         if execute:
@@ -1356,8 +1564,17 @@ def run_pass(store: Store, settings: Settings, console: us.Console, clock: Clock
                                        f"it from the Mac (auto_publish.py publish --run {run}), or raise the limit")
                 console.say(f"limit     {run}: {too_many}; the container would not publish it, the Mac's publish "
                             "would")
+            first = verified is None               # of this pass's sets
+            if first:
+                verified = remembered(store, console)
             try:
-                problems = base_problems(live, base, clock.check if execute else None, verified)
+                try:
+                    problems = base_problems(live, base, clock.check if execute else None, verified)
+                finally:
+                    # Whatever stopped it, the next pass goes on from here. Only for the first set:
+                    # what the later ones read is the few objects the pass itself wrote.
+                    if first and execute:
+                        remember(store, verified, base, console)
                 if execute and not problems:       # a wrong store is said, whatever the time
                     clock.check()
             except OutOfTime:
@@ -1410,17 +1627,28 @@ def settle(store: Store, journal: Journal, run: str, state: str, reason: str, co
 
 def fail(store: Store, journal: Journal, run: str, reason: str, console: us.Console, execute: bool) -> dict:
     """A run whose fetch failed this pass: its count of consecutive failed passes goes up by one."""
-    count = journal.state.get("failures", {}).get(run, {}).get("count", 0) + 1
+    count = count_failure(journal, run, reason)
     console.say(f"failed    {run}: {us.shown(reason, 600)} ({count} pass(es) in a row; the pass goes on to the next run)")
     if execute:
-        journal.state.setdefault("failures", {})[run] = {"count": count, "reason": reason[:2000], "at": now_iso()}
         journal.save(store)
     return {"run": run, "failures": count, "reason": reason[:500]}
 
 
+def count_failure(journal: Journal, run: str, reason: str, **more: object) -> int:
+    """One more failed pass of ``run`` in the state (not saved here): done runs are tried in order of it."""
+    failures = journal.state.setdefault("failures", {})
+    before = failures.get(run, {})
+    count = before.get("count", 0) + 1
+    kept = {"unpublished": True} if before.get("unpublished") else {}    # until it is published (cleared)
+    failures[run] = {"count": count, "reason": reason[:2000], "at": now_iso(), **kept, **more}
+    return count
+
+
 def cleared(store: Store, journal: Journal, run: str, execute: bool) -> None:
-    """A run fetched without failing: its count of failed passes, if any, is reset."""
-    if execute and run in journal.state.get("failures", {}):
+    """A run fetched without failing: its count of failed passes, if any, is reset. One whose publish
+    was undone (``unpublished``) failed after its fetch, and keeps its count until it is published."""
+    failure = journal.state.get("failures", {}).get(run)
+    if execute and failure is not None and not failure.get("unpublished"):
         del journal.state["failures"][run]
         journal.save(store)
 
@@ -1996,7 +2224,8 @@ def operator_recover(store: Store, journal: Journal, execute: bool, abandon: boo
     n = pending["version"]
     journal_files = sorted(store.list(version_dir(n)), key=lambda key: (not key.endswith("/version.json"), key))
     # Its current.json is live, but another writer wrote over objects it wrote: it cannot be finished.
-    overwritten = live.current_sha == pending["new_current_sha256"] and any(
+    reached = reached_current(store, live, pending)
+    overwritten = reached and any(
         key != CURRENT_KEY and (key not in live.listing or live.etag(key) != write["new_md5"])
         for key, write in pending["writes"].items())
     # Its current.json never landed, and an object it wrote is neither what it found nor what it
@@ -2014,7 +2243,7 @@ def operator_recover(store: Store, journal: Journal, execute: bool, abandon: boo
         if nothing:
             console.say(f"recover   another publisher published version {n} first, and this one wrote nothing: recover "
                         f"deletes {PENDING_KEY}")
-        elif live.current_sha == pending["new_current_sha256"]:
+        elif reached:
             console.say(f"recover   version {n}'s current.json is live: recover finishes it (reads it back, deletes "
                         "what it no longer lists, records it)")
         else:

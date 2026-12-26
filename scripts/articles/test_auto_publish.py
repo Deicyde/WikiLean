@@ -54,20 +54,27 @@ class ConditionalS3(s3_tests.FakeS3):
 
     def __init__(self):
         super().__init__(bucket=s3_tests.BUCKET)
+        self.server.socket.listen(128)       # http.server queues 5 connections and resets the rest
         self.fail_after: int | None = None   # writes (PUT and DELETE) to let through, then fail
         self.store_writes = 0
         self.before_put: dict[str, object] = {}  # key -> called just before a PUT of it is judged
+        self.wait: Callable[[str, str], float] | None = None  # (method, key or "?list") -> seconds each takes
 
     def handle(self, request):
+        if self.wait is not None:
+            key = request.path.partition("?")[0].partition(f"/{self.bucket}/")[2]
+            time.sleep(self.wait(request.command, key or "?list"))
         if request.command in ("PUT", "DELETE"):
-            if self.fail_after is not None and self.store_writes >= self.fail_after:
+            with self.lock:                # several writes may arrive at once
+                crashed = self.fail_after is not None and self.store_writes >= self.fail_after
+                self.store_writes += not crashed
+            if crashed:
                 length = int(request.headers.get("Content-Length") or 0)
                 if length:
                     request.rfile.read(length)
                 with self.lock:
                     self.log.append((request.command, "!failed"))
                 return self.reply(request, 500, s3_tests.error_xml("InternalError", "injected crash"))
-            self.store_writes += 1
         return super().handle(request)
 
     def put(self, request, key, body):
@@ -1255,6 +1262,7 @@ class LeaseTests(PassCase):
         puts = [k for m, k in self.s3.writes() if m == "PUT" and k == ap.PENDING_KEY]
         self.assertEqual(len(puts), 2, "the intent, then one renewal")
 
+    @patch.object(ap, "WRITERS", 1)
     def test_a_renewal_refused_midway_stops_the_publisher(self):
         """recover --force takes the publish over while the Mac's publish writes; at its next renewal
         the publisher finds pending.json not its own and writes nothing more."""
@@ -1273,6 +1281,7 @@ class LeaseTests(PassCase):
         self.assertEqual(self.store(), FIX.base, "the publisher wrote nothing after the take-over")
         self.assertNotIn(ap.PENDING_KEY, self.s3.objects)
 
+    @patch.object(ap, "WRITERS", 1)
     def test_a_lease_passed_on_the_publishers_own_clock_stops_it(self):
         """A laptop that slept: before its next write the publisher finds its lease passed and stops."""
         self.done()
@@ -1301,6 +1310,7 @@ class LeaseTests(PassCase):
         self.assertTrue(holders)
         self.assertEqual(set(holders), {"the Mac's recover"})
 
+    @patch.object(ap, "WRITERS", 1)
     def test_the_lease_has_ended_at_its_lease_until(self):
         self.done()
         self.enroll("ext-t-1")
@@ -1313,6 +1323,7 @@ class LeaseTests(PassCase):
         changed = sorted(k for k, v in self.store().items() if FIX.base.get(k) != v)
         self.assertEqual(changed, [first], "nothing written once the clock reached lease_until")
 
+    @patch.object(ap, "WRITERS", 1)
     def test_the_lease_is_checked_before_each_retry_of_a_write(self):
         """A write's first attempt fails, and the lease passes during the wait before its retry (a
         laptop that slept): the retry is never sent."""
@@ -1871,8 +1882,17 @@ class ManyCase(PassCase):
         self.enroll(*runs, wave=wave)
         return runs
 
-    def done_sets(self, count: int) -> list[str]:
-        """``count`` done runs ext-s-<n>, each a set of one article of its own; fetch_candidate
+    def grow(self, articles: int) -> None:
+        """The live store with this many more articles, in all sixteen index shards once there are many."""
+        tmp = Path(tempfile.mkdtemp(prefix="wikilean-autopub-grown-"))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        base = add_to_store.Base(self.store().get)
+        grown = renamed_set(tmp, "grown", [(800_000 + n, f"Grown article {n}") for n in range(articles)])
+        for key, data in add_to_store.add(base, [grown]).objects.items():
+            self.s3.put_object(key, data)
+
+    def done_sets(self, count: int, articles: int = 1) -> list[str]:
+        """``count`` done runs ext-s-<n>, each a set of ``articles`` articles of its own; fetch_candidate
         gives the set as collect_one would, after the claims API says the run is done."""
         tmp = Path(tempfile.mkdtemp(prefix="wikilean-autopub-many-"))
         self.addCleanup(shutil.rmtree, tmp, True)
@@ -1880,7 +1900,9 @@ class ManyCase(PassCase):
         for n in range(1, count + 1):
             run = f"ext-s-{n}"
             self.site.package(run, FIX.envelope)
-            self.sets[run] = renamed_set(tmp, f"{run}.set", [(700000 + n, f"Many article {n}")])
+            self.sets[run] = renamed_set(tmp, f"{run}.set", [
+                (700_000 + n + 1000 * more, f"Many article {n}" + (f" part {more}" if more else ""))
+                for more in range(articles)])
         real = ap.fetch_candidate
 
         def fetch(base_url, token, run, scratch):
@@ -2064,6 +2086,782 @@ class SeveralSetsTests(ManyCase):
             code, text = self.tool("publish", "--execute", env=env)
         self.assertEqual(code, 0, text)
         self.assertEqual(sorted(self.state()["runs"]), ["ext-s-1"])
+
+
+class RememberedTests(ManyCase):
+    """What passes read back is kept in verified.json: a later pass reads what changed since, and
+    RECHECKED of the rest. It is a cache: whatever is in it, a wrong store is refused."""
+
+    def setUp(self):
+        super().setUp()
+        patcher = patch.object(ap, "SETS_PER_PASS", 1)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def reads(self, keys) -> int:
+        """How many of ``keys`` were read since the last call."""
+        keys, log = set(keys), list(self.s3.log)
+        self.s3.log.clear()
+        return sum(method == "GET" and key in keys for method, key in log)
+
+    def cache(self) -> dict:
+        return json.loads(self.s3.objects[ap.VERIFIED_KEY])
+
+    def spoil(self, key: str) -> bytes:
+        """Another object of the same size under ``key``; returns what was there."""
+        good = self.s3.objects[key]
+        self.s3.put_object(key, b"x" + good[1:])
+        return good
+
+    def assertRefused(self, key: str) -> None:
+        current = self.s3.objects[CURRENT]
+        code, text = self.pass_()
+        self.assertEqual(code, 2, text)
+        self.assertIn(f"not its manifest: sha256: {key}", text)
+        self.assertEqual(self.s3.objects[CURRENT], current)
+        self.assertNotIn(ap.PENDING_KEY, self.s3.objects)
+
+    def test_a_pass_reads_as_much_of_a_store_of_thousands_as_of_one_of_hundreds(self):
+        runs, reads, base = self.done_sets(3), {}, dict(self.s3.objects)
+        for size in (300, 3000):
+            self.s3.objects.clear()
+            for key, data in base.items():
+                self.s3.put_object(key, data)
+            pads = self.pad_base(size)
+            for n, run in enumerate(runs):
+                code, text = self.pass_()
+                self.assertEqual(code, 0, text)
+                self.assertEqual(self.state()["runs"][run]["state"], "published")
+                reads[size, n] = self.reads(pads)
+        for size in (300, 3000):
+            self.assertEqual(reads[size, 0], size)
+            for n in (1, 2):                    # the few read again on purpose, some of them no pads
+                self.assertLessEqual(reads[size, n], ap.RECHECKED)
+                self.assertGreater(reads[size, n], ap.RECHECKED - 10)
+
+    def test_a_slow_store_of_thousands_is_published_to_as_fast_as_one_of_hundreds(self):
+        """2 ms a read and 10 ms a write, the second pass over each store (the first fills the cache)."""
+        self.done_sets(2)
+        base, took = dict(self.s3.objects), {}
+        for size in (300, 3000):
+            self.s3.objects.clear()
+            for key, data in base.items():
+                self.s3.put_object(key, data)
+            self.pad_base(size)
+            self.assertEqual(self.pass_()[0], 0)
+            self.s3.wait = lambda method, _key: 0.002 if method == "GET" else 0.01
+            started = time.monotonic()
+            code, text = self.pass_()
+            took[size] = time.monotonic() - started
+            self.s3.wait = None
+            self.assertEqual(code, 0, text)
+            self.assertIn('"run": "ext-s-2"', text)
+        print(f"\n  the second pass over 300 objects {took[300]:.2f} s, over 3000 {took[3000]:.2f} s")
+        self.assertLess(took[3000], took[300] + 0.6)      # one at a time in 8 threads they take 0.75 s more
+
+    def test_too_much_to_read_in_one_pass_is_read_over_several(self):
+        """A read takes 0.1 s of the pass's clock, one after another: a pass has time for about 600 of
+        the 1500 objects before it must keep its time to write. The old pass began again every time."""
+        self.done_sets(1)
+        pads = self.pad_base(1500)
+        now, clock = self.moving()
+        lock = threading.Lock()
+
+        def wait(method, key):
+            if method == "GET" and "/pad-" in key:
+                with lock:
+                    now[0] += 0.1
+            return 0.0
+        self.s3.wait = wait
+        read = []
+        for _ in range(8):
+            now[0] = 0.0
+            code, text = self.pass_(clock=clock)
+            read.append(self.reads(pads))
+            if code == 0:
+                break
+            self.assertEqual(code, 3, text)
+            self.assertIn("time budget", text)
+            self.assertNotIn(ap.PENDING_KEY, self.s3.objects)
+        self.assertEqual(code, 0, read)
+        self.assertEqual(self.state()["runs"]["ext-s-1"]["state"], "published")
+        self.assertLessEqual(len(read), 4, read)
+        # each object once, but for the few read again on purpose and those on their way at each stop
+        self.assertLessEqual(sum(read), 1500 + (ap.RECHECKED + ap.READERS) * len(read), read)
+
+    def test_an_object_changed_under_a_remembered_key_is_read_and_refused(self):
+        self.done_sets(3)
+        key = self.pad_base(200)[150]
+        self.assertEqual(self.pass_()[0], 0)
+        self.assertIn(key, [k for k, _etag, _sha in self.cache()["objects"]])
+        good = self.spoil(key)
+        for _ in range(3):                   # and it is never remembered as the wrong object it is
+            self.assertRefused(key)
+            self.assertNotIn(key, [k for k, _etag, _sha in self.cache()["objects"]])
+        self.s3.put_object(key, good)
+        self.assertEqual(self.pass_()[0], 0)
+        self.assertEqual(sorted(self.state()["runs"]), ["ext-s-1", "ext-s-2"])
+
+    def test_a_remembered_object_the_manifest_names_otherwise_is_read_and_refused(self):
+        self.done_sets(2)
+        key = self.pad_base(200)[150]
+        self.assertEqual(self.pass_()[0], 0)
+        manifest = json.loads(self.s3.objects[MANIFEST])
+        manifest["files"][key]["sha256"] = "0" * 64
+        self.s3.put_object(MANIFEST, bs.canonical(manifest))
+        self.assertRefused(key)
+
+    def test_every_remembered_object_is_read_again_in_turn(self):
+        """Bytes that changed in the bucket under an unchanged ETag, which no listing shows."""
+        self.done_sets(8)
+        pads = self.pad_base(50)
+        with patch.object(ap, "RECHECKED", 20):
+            self.assertEqual(self.pass_()[0], 0)
+            self.assertEqual(self.reads(pads), 50)
+            seen = []
+            for _ in range(3):
+                self.assertEqual(self.pass_()[0], 0)
+                seen += [k for m, k in self.s3.log if m == "GET" and k in set(pads)]
+                self.s3.log.clear()
+            self.assertEqual(set(seen), set(pads))
+            key = pads[33]
+            self.s3.objects[key] = b"x" + self.s3.objects[key][1:]        # the ETag it is listed with stays
+            for _ in range(4):
+                code, text = self.pass_()
+                if code:
+                    break
+        self.assertEqual(code, 2, text)
+        self.assertIn(f"not its manifest: sha256: {key}", text)
+
+    def test_a_damaged_or_unusable_cache_costs_a_reading_and_nothing_else(self):
+        self.done_sets(1)
+        key = self.pad_base(80)[70]
+        self.s3.log.clear()
+        good = self.spoil(key)
+        files = json.loads(self.s3.objects[MANIFEST])["files"]
+        honest = [[k, self.s3.etags[k], files[k]["sha256"]] for k in files if k != key]
+        lie = [key, self.s3.etags[key], files[key]["sha256"]]           # what no pass ever wrote
+
+        def cache(objects, **fields) -> bytes:
+            return ap.canonical({"schema": ap.VERIFIED_SCHEMA, "objects": objects,
+                                 "sha256": hashlib.sha256(ap.canonical(objects)).hexdigest(), **fields})
+        whole = cache(honest + [[key, hashlib.md5(good).hexdigest(), files[key]["sha256"]]])
+        damaged = {
+            "the wrong object's ETag in the right one's place": whole.replace(
+                hashlib.md5(good).hexdigest().encode(), self.s3.etags[key].encode()),
+            "an entry more than its sha256 was made of": json.dumps(
+                {**json.loads(cache(honest)), "objects": honest + [lie]}).encode(),
+            "no sha256": ap.canonical({"schema": ap.VERIFIED_SCHEMA, "objects": honest + [lie]}),
+            "another schema": cache(honest + [lie], schema="wikilean.auto-publish.verified/2"),
+            "a state.json": self.s3.objects.get(ap.STATE_KEY, ap.canonical(ap.empty_state())),
+            "cut short": whole[:len(whole) // 2], "empty": b"", "null": b"null", "a list": b"[]", "not UTF-8": b"\xff\xfe",
+            "nested too deep": b"[" * 100_000, "objects no list": cache(7), "an entry too short": cache([[key]]),
+            "numbers": cache([[1, 2, 3]]), "a list for a key": cache([[[key], *lie[1:]]]),
+        }
+        self.assertNotEqual(damaged["the wrong object's ETag in the right one's place"], whole)
+        for name, data in damaged.items():
+            with self.subTest(name):
+                self.s3.put_object(ap.VERIFIED_KEY, data)
+                self.assertRefused(key)
+        for name, data in {**damaged, "whole": whole}.items():
+            with self.subTest(name, store="right"):
+                kept = dict(self.s3.objects), dict(self.s3.etags)
+                self.s3.put_object(key, good)
+                self.s3.put_object(ap.VERIFIED_KEY, data)
+                code, text = self.pass_()
+                self.assertEqual(code, 0, text)
+                self.assertEqual(self.state()["runs"]["ext-s-1"]["state"], "published")
+                self.assertEqual("is not used" in text, name != "whole", text)
+                self.s3.objects, self.s3.etags = kept
+
+    def test_another_stores_cache_never_lets_a_wrong_object_pass(self):
+        """The cache of a store that holds, rightly, the very object that is wrong here."""
+        self.done_sets(2)
+        key = self.pad_base(100)[70]
+        ours, etags = dict(self.s3.objects), dict(self.s3.etags)
+        good = self.spoil(key)
+        manifest = json.loads(self.s3.objects[MANIFEST])
+        manifest["files"][key]["sha256"] = hashlib.sha256(self.s3.objects[key]).hexdigest()
+        self.s3.put_object(MANIFEST, bs.canonical(manifest))
+        self.assertEqual(self.pass_()[0], 0)
+        foreign = self.s3.objects[ap.VERIFIED_KEY]
+        self.assertIn(key, [k for k, _etag, _sha in json.loads(foreign)["objects"]])
+        self.s3.objects, self.s3.etags = ours, etags
+        self.s3.put_object(ap.VERIFIED_KEY, foreign)
+        self.spoil(key)
+        self.assertRefused(key)
+        self.s3.put_object(key, good)
+        self.assertEqual(self.pass_()[0], 0)
+
+    def test_an_etag_that_is_no_md5_is_never_remembered(self):
+        """A multipart upload's, and a listing that gives none: read by every pass, and published over."""
+        self.done_sets(3)
+        parts, bare = self.pad_base(100)[70:72]
+        self.s3.etags[parts] = hashlib.md5(b"parts").hexdigest() + "-2"
+        self.s3.no_listing_etag.add(bare)
+        for _ in range(2):
+            self.s3.log.clear()
+            code, text = self.pass_()
+            self.assertEqual(code, 0, text)
+            self.assertEqual(self.reads([parts, bare]), 2)
+            self.assertFalse({parts, bare} & {k for k, _etag, _sha in self.cache()["objects"]})
+        # nor is one taken from a cache that has it
+        files = json.loads(self.s3.objects[MANIFEST])["files"]
+        for key, etag in ((parts, self.s3.etags[parts]), (bare, "")):
+            with self.subTest(key):
+                good = self.s3.objects[key]
+                self.s3.objects[key] = b"x" + good[1:]
+                objects = [[key, etag, files[key]["sha256"]]]
+                with patch.object(ap, "RECHECKED", 0):
+                    self.s3.put_object(ap.VERIFIED_KEY, ap.canonical({
+                        "schema": ap.VERIFIED_SCHEMA, "objects": objects,
+                        "sha256": hashlib.sha256(ap.canonical(objects)).hexdigest()}))
+                    self.assertRefused(key)
+                self.s3.objects[key] = good
+
+    def test_a_cache_the_bucket_will_not_give_or_take_holds_up_no_publish(self):
+        self.done_sets(3)
+        pads = self.pad_base(100)
+        self.assertEqual(self.pass_()[0], 0)
+        for method, fragment in (("GET", "is not used"), ("PUT", "not kept for the next pass")):
+            with self.subTest(method):
+                self.s3.fail[(method, ap.VERIFIED_KEY)] = [500] * upload_store.ATTEMPTS
+                code, text = self.pass_()
+                self.assertEqual(code, 0, text)
+                self.assertIn(fragment, text)
+                self.assertIn('"outcome": "published"', text)
+        self.assertEqual(len(self.state()["runs"]), 3)
+        self.assertTrue(pads)
+
+    def test_a_dry_run_reads_the_cache_and_never_writes_it(self):
+        self.done_sets(2)
+        pads = self.pad_base(100)
+        self.assertEqual(self.pass_()[0], 0)
+        before = dict(self.s3.objects)
+        self.reads([])
+        code, text = self.tool("plan")
+        self.assertEqual(code, 0, text)
+        self.assertIn("would_publish", text)
+        self.assertLessEqual(self.reads(pads), ap.RECHECKED)
+        with patch.object(ap, "prompt_secret", lambda _text: TOKEN):
+            self.assertEqual(self.tool("publish", env={k: v for k, v in self.env.items() if k != ap.TOKEN_VAR})[0], 0)
+        self.assertEqual(self.s3.objects, before)
+
+    def test_what_is_kept_is_only_of_objects_the_store_has(self):
+        self.done_sets(2)
+        gone = self.pad_base(100)[99]
+        self.assertEqual(self.pass_()[0], 0)
+        manifest = json.loads(self.s3.objects[MANIFEST])
+        del manifest["files"][gone], self.s3.objects[gone], self.s3.etags[gone]
+        self.s3.put_object(MANIFEST, bs.canonical(manifest))
+        self.assertEqual(self.pass_()[0], 0)
+        kept = {key: etag for key, etag, _sha in self.cache()["objects"]}
+        self.assertNotIn(gone, kept)
+        self.assertGreater(len(kept), 90)
+        self.assertEqual({k: v for k, v in kept.items() if self.s3.etags[k] != v}, {})
+
+
+class TogetherTests(ManyCase):
+    """The writes of one publish made several at a time: which wait for which, and what one that
+    fails, a lease that passes and a clock that runs out among them leave."""
+
+    def ready(self, articles: int = 10, grown: int = 60) -> dict[str, bytes]:
+        """A done set of so many articles, and a store of 60 in all its shards (or of ``grown``); the store as it
+        should end."""
+        self.grow(grown)
+        self.before = self.store()
+        return self.tree_with(self.before, self.done_sets(1, articles))
+
+    def set_keys(self, tree) -> list[str]:
+        return sorted(k for k in tree if k.startswith(PREFIX + "articles/") and k not in self.before)
+
+    def scramble(self) -> None:
+        """Each write takes a time of its own, so that those sent together land in another order."""
+        self.s3.wait = lambda method, key: (0.0 if method == "GET" else
+                                            hashlib.sha256(key.encode()).digest()[0] / 255 * 0.012)
+
+    def test_each_write_finds_everything_it_depends_on_already_there(self):
+        tree = self.ready()
+        new = self.set_keys(tree)
+        shards = sorted(k for k in tree if k.startswith(PREFIX + "index/") and tree[k] != self.before.get(k))
+        self.assertEqual(len(new), 10)
+        self.assertGreater(len(shards), 3)
+        written = new + shards + [MANIFEST, CURRENT]
+        folder = ap.version_dir(1)
+        copies = [f"{folder}replaced/{k}" for k in written if k in self.before] + [f"{folder}written/{k}" for k in written]
+        self.assertGreater(len(copies), len(written) + 4)
+        at: dict[str, dict[str, bytes]] = {}
+        real_put, real_exchange = ConditionalS3.put, upload_store.Bucket._exchange
+        lock, now, most = threading.Lock(), [0], [0]
+
+        def put(s3, request, key, body):
+            with lock:
+                at.setdefault(key, dict(s3.objects))
+            time.sleep(0.003)
+            return real_put(s3, request, key, body)
+
+        def exchange(bucket, method, *args):
+            with lock:
+                now[0] += method == "PUT"
+                most[0] = max(most[0], now[0])
+            try:
+                return real_exchange(bucket, method, *args)
+            finally:
+                with lock:
+                    now[0] -= method == "PUT"
+        with patch.object(ConditionalS3, "put", put), patch.object(upload_store.Bucket, "_exchange", exchange):
+            code, text = self.pass_()
+        self.assertEqual((code, self.store()), (0, tree), text)
+        self.assertGreater(most[0], 2, "several at a time")
+        self.assertLessEqual(most[0], ap.WRITERS)
+
+        def there(key, wanted):                           # the bytes each of ``wanted`` ends with
+            self.assertEqual([k for k in wanted if at[key].get(k) != self.s3.objects[k]], [], key)
+        journal = self.journal_keys(1)
+        self.assertEqual([k for k in copies if k not in journal], [])
+        for key in journal:
+            self.assertIn(ap.PENDING_KEY, at[key])
+        there(folder + "version.json", [k for k in journal if k != folder + "version.json"])
+        for key in written:
+            there(key, journal)
+        for key in shards:
+            there(key, new)
+        there(MANIFEST, new + shards)
+        there(CURRENT, new + shards + [MANIFEST])
+
+    @patch.object(ap, "READERS", 1)
+    def test_a_kill_after_each_write_leaves_what_the_next_passes_put_right(self):
+        """Nothing lands after the kill; what landed before it is, among writes sent together, any of them.
+        These are more than 100 passes, each over the whole store: so a small one, with a set small enough to
+        try every write and large enough that articles, and shards, are written together. A connection for each
+        reader and writer of them all would use up a Mac's ports: so one reads at a time, and of the passes that
+        put it right, one in four writes several at a time."""
+        tree = self.ready(3, grown=16)
+        begin, etags = dict(self.s3.objects), dict(self.s3.etags)
+        self.scramble()
+        self.assertEqual(self.pass_()[0], 0)
+        total = self.s3.store_writes
+        self.assertGreater(len([k for k in tree if k.startswith(PREFIX + "index/") and tree[k] != self.before.get(k)]), 1)
+        self.assertGreater(total, 30)
+        undone = 0
+        for k in range(total):
+            with self.subTest(after=k):
+                self.s3.objects, self.s3.etags, self.s3.store_writes = dict(begin), dict(etags), 0
+                self.scramble()
+                self.s3.fail_after = k
+                code, text = self.pass_()
+                self.assertNotEqual(code, 0, text)
+                self.s3.fail_after = self.s3.wait = None
+                live = self.s3.objects[CURRENT]
+                changed = {key for key in set(self.store()) | set(self.before)
+                           if self.store().get(key) != self.before.get(key)}
+                if live == self.before[CURRENT]:
+                    if changed:
+                        self.assertIn(ap.PENDING_KEY, self.s3.objects)
+                        for key in changed & set(self.before):
+                            self.assertEqual(self.s3.objects[f"{ap.version_dir(1)}replaced/{key}"], self.before[key])
+                    if any(key.startswith(PREFIX + "index/") for key in changed):
+                        self.assertLessEqual(set(self.set_keys(tree)), changed, "a shard lists an article not there")
+                    if MANIFEST in changed:
+                        self.assertEqual({key for key in tree if self.store().get(key) != tree[key]}, {CURRENT})
+                else:
+                    self.assertEqual(self.store(), tree)
+                self.lease_passes()
+                writers = ap.WRITERS if k % 4 == 0 else 1
+                if ap.PENDING_KEY in self.s3.objects:
+                    with patch.object(ap, "WRITERS", writers):
+                        code, text = self.pass_()
+                    self.assertEqual(code, 0, text)
+                    undone += '"how": "undone"' in text
+                    self.assertEqual(self.store(), tree if live == tree[CURRENT] else self.before, text)
+                    self.assertNotIn(ap.PENDING_KEY, self.s3.objects)
+                for _ in range(2):
+                    with patch.object(ap, "WRITERS", writers):
+                        code, text = self.pass_()
+                    self.assertEqual(code, 0, text)
+                self.assertEqual(self.store(), tree)
+                state = self.state()
+                self.assertEqual((state["runs"]["ext-s-1"]["state"], state.get("failures", {})), ("published", {}))
+                self.assertEqual([v["kind"] for v in state["versions"]], ["base", "add"])
+        self.assertGreater(undone, total // 2)
+
+    def test_one_of_several_that_fails_ends_the_lease_only_once_the_others_are_answered(self):
+        tree = self.ready()
+        broken, slow = self.set_keys(tree)[:2]
+        self.s3.fail[("PUT", broken)] = [500] * upload_store.ATTEMPTS
+        self.s3.wait = lambda method, key: 0.6 if (method, key) == ("PUT", slow) else 0.0
+        there = []
+        self.s3.on_put[ap.PENDING_KEY] = lambda: self.s3.on_put.__setitem__(       # the intent, then the lease's end
+            ap.PENDING_KEY, lambda: there.append(slow in self.s3.objects))
+        code, text = self.pass_()
+        self.assertEqual(code, 3, text)
+        self.assertIn(f"PUT {broken} failed after", text)
+        self.assertEqual(there, [True], "it could have landed after the next pass undid the rest")
+        self.assertEqual({k for k in self.store() if k.startswith(PREFIX + "index/") or k in (MANIFEST, CURRENT)
+                          if self.store()[k] != self.before[k]}, set(), "no later write was begun")
+        self.s3.wait = None
+        code, text = self.pass_()                          # with no wait: the lease was ended
+        self.assertEqual(code, 0, text)
+        self.assertIn('"how": "undone"', text)
+        self.assertEqual(self.store(), self.before)
+        self.assertEqual(self.pass_()[0], 0)
+        self.assertEqual(self.store(), tree)
+
+    def test_no_write_is_begun_after_one_failed(self):
+        tree = self.ready()
+        broken = self.set_keys(tree)[0]
+        self.s3.fail[("PUT", broken)] = [403]
+        self.s3.wait = lambda method, key: 0.05 if method == "PUT" and key != broken else 0.0
+        with patch.object(ap, "WRITERS", 3):
+            code, text = self.pass_()
+        self.assertEqual(code, 3, text)
+        self.assertLessEqual(len([k for m, k in self.s3.log if m == "PUT" and k in self.set_keys(tree)]), 3)
+
+    def mac(self) -> tuple[int, str]:
+        with patch.object(ap, "prompt_secret", lambda _text: TOKEN):
+            return self.tool("publish", "--execute", env={k: v for k, v in self.env.items() if k != ap.TOKEN_VAR})
+
+    def test_no_write_is_tried_again_after_another_failed(self):
+        """Nobody renews the lease once a write has failed: a second attempt of another write, sent then,
+        could land after the lease ended and the next pass undid this publish."""
+        tree = self.ready()
+        broken, slow = self.set_keys(tree)[:2]
+        for publish in (self.pass_, self.mac):
+            with self.subTest(publish.__name__):
+                self.s3.log.clear()
+                self.s3.fail = {("PUT", broken): [403], ("PUT", slow): [500]}
+                sent = threading.Event()             # the one fails only once the other is on its way
+
+                def wait(method, key):
+                    if (method, key) == ("PUT", slow):
+                        sent.set()
+                        return 0.5
+                    if (method, key) == ("PUT", broken):
+                        sent.wait(5)
+                    return 0.0
+                self.s3.wait = wait
+                with patch.object(ap, "WRITERS", 2):
+                    code, text = publish()
+                self.assertEqual(code, 3, text)
+                self.assertIn("403", text)
+                self.assertEqual(self.s3.log.count(("PUT", slow)), 1)
+                self.s3.wait = None
+                code, text = self.tool("recover", "--execute")
+                self.assertEqual((code, self.store()), (0, self.before), text)
+
+    def test_an_attempt_waits_for_a_lease_that_outlasts_it(self):
+        """The first attempt of a write fails slowly, and the lease has less left than one attempt may
+        take: the next is sent once the publisher's own thread has renewed it."""
+        tree = self.ready()
+        slow = self.set_keys(tree)[0]
+        real, left = ConditionalS3.handle, []
+
+        def handle(s3, request):
+            if (request.command, request.path) == ("PUT", f"/{s3.bucket}/{slow}"):
+                if not left:
+                    self.lease_passes(ap.LEASE_SECONDS - upload_store.TIMEOUT_SECONDS + 20)
+                left.append(ap.lease_end(json.loads(s3.objects[ap.PENDING_KEY])) - self.now[0])
+            return real(s3, request)
+        self.s3.fail[("PUT", slow)] = [500]
+        with patch.object(ConditionalS3, "handle", handle):
+            code, text = self.mac()
+        self.assertEqual((code, self.store()), (0, tree), text)
+        self.assertEqual(len(left), 2)
+        self.assertGreaterEqual(left[1], upload_store.TIMEOUT_SECONDS)
+
+    def test_the_clock_that_runs_out_among_several_begins_no_more_and_the_pass_is_undone(self):
+        tree = self.ready()
+        now, clock = self.moving()
+        first = self.set_keys(tree)[0]
+        self.s3.wait = lambda method, key: 0.03 if method == "PUT" and key != first else 0.0
+        self.s3.on_put[first] = lambda: now.__setitem__(0, 95.0)
+        with patch.object(ap, "WRITERS", 3):
+            code, text = self.pass_(clock=clock)
+        self.assertEqual(code, 3, text)
+        self.assertIn("short of time", text)
+        self.assertLessEqual(len([k for m, k in self.s3.log if m == "PUT" and k in self.set_keys(tree)]), 5)
+        self.assertEqual(self.s3.objects[CURRENT], self.before[CURRENT])
+        self.assertIn('"how": "undone"', self.pass_()[1])
+        self.assertEqual(self.store(), self.before)
+
+    def test_a_lease_that_passes_among_several_stops_every_one_of_them(self):
+        """Two articles are on their way when the clock jumps past the lease (a laptop that slept): one
+        lands, the other's first attempt failed. Nothing is sent after that, by any thread, the
+        retry included."""
+        tree = self.ready()
+        first, retried = self.set_keys(tree)[:2]
+        self.s3.fail[("PUT", retried)] = [500]
+        sent, passed, late = threading.Event(), threading.Event(), []
+        real = ConditionalS3.handle
+
+        def handle(s3, request):
+            if request.command in ("PUT", "DELETE") and passed.is_set():
+                late.append(request.path)
+            if request.command == "PUT" and request.path == f"/{s3.bucket}/{retried}":
+                sent.set()
+                passed.wait(5)
+            return real(s3, request)
+
+        def land():
+            sent.wait(5)
+            self.lease_passes(ap.LEASE_SECONDS + 1)
+            passed.set()
+        self.s3.on_put[first] = land
+        with patch.object(ConditionalS3, "handle", handle), patch.object(ap, "WRITERS", 2), \
+                patch.object(ap, "prompt_secret", lambda _text: TOKEN):
+            code, text = self.tool("publish", "--execute", env={k: v for k, v in self.env.items() if k != ap.TOKEN_VAR})
+        self.assertEqual(code, ap.EXIT_MISMATCH, text)
+        self.assertIn("lease ended at", text)
+        self.assertTrue(passed.is_set())
+        self.assertEqual((late, retried in self.s3.objects), ([], False))
+        self.assertIn(ap.PENDING_KEY, self.s3.objects)
+        code, text = self.tool("recover", "--execute")
+        self.assertEqual((code, self.store()), (0, self.before), text)
+
+    def test_the_lease_is_renewed_while_several_are_written_and_a_refused_renewal_stops_them(self):
+        tree = self.ready()
+        self.s3.wait = lambda method, key: 0.02 if method == "PUT" else 0.0
+        env = {k: v for k, v in self.env.items() if k != ap.TOKEN_VAR}
+        first = self.set_keys(tree)[0]
+        # renewed: 80 s pass at each of three writes, more than one lease in all; the two articles may
+        # land before the publisher's own thread looks at its clock again
+        for key in self.set_keys(tree)[:2] + [MANIFEST]:
+            self.s3.on_put[key] = lambda: self.lease_passes(80)
+        with patch.object(ap, "prompt_secret", lambda _text: TOKEN):
+            code, text = self.tool("publish", "--execute", env=env)
+            self.assertEqual((code, self.store()), (0, tree), text)
+            self.assertEqual(self.tool("rollback", "--to", "0", "--execute")[0], 0)
+            self.assertEqual(self.tool("forget", "--run", "ext-s-1", "--execute")[0], 0)
+            # refused: another tool's pending.json is there when it is due
+            theirs = []
+
+            def take_over():
+                pending = json.loads(self.s3.objects[ap.PENDING_KEY])
+                theirs.append(ap.canonical({**pending, "lease_holder": "another tool"}))
+                self.s3.put_object(ap.PENDING_KEY, theirs[0])
+                self.lease_passes(ap.LEASE_RENEW_SECONDS)
+            self.s3.on_put[first] = take_over
+            # each article takes long enough that the renewal is due, asked for and refused before the last of them,
+            # however slow the machine is
+            articles = set(self.set_keys(tree))
+            self.s3.wait = lambda method, key: 0.4 if method == "PUT" and key in articles else 0.0
+            with patch.object(ap, "WRITERS", 2):
+                code, text = self.tool("publish", "--execute", env=env)
+        self.assertEqual(code, ap.EXIT_MISMATCH, text)
+        self.assertIn("another tool took the publish over", text)
+        self.assertEqual(self.s3.objects[ap.PENDING_KEY], theirs[0], "the publisher does not touch the other's intent")
+        self.assertEqual(self.s3.objects[CURRENT], self.before[CURRENT])
+        self.assertLess(len(set(self.set_keys(tree)) & set(self.s3.objects)), 10)
+
+    def test_a_thread_goes_by_the_lease_the_bucket_holds_not_the_one_being_asked_for(self):
+        """While a renewal is on its way the other threads write on under the lease they know they have."""
+        self.ready(1)
+        self.s3.put_object(ap.PENDING_KEY, b"{}")
+        bucket = upload_store.Bucket(upload_store.loopback_endpoint(self.s3.endpoint), s3_tests.BUCKET,
+                                     upload_store.load_credentials(None, self.env), sleep=lambda _s: None, tls=None)
+        self.addCleanup(bucket.close)
+        store = ap.Store(bucket, upload_store.Console(io.StringIO(), io.StringIO()))
+        journal = ap.Journal(ap.empty_state(), None, {}, ap.md5_hex(b"{}"))
+        lease = ap.Lease("a test")
+        with self.assertRaises(ap.LeaseLost):
+            lease.held()                                   # not taken yet
+        lease.take(store, journal, {"schema": ap.PENDING_SCHEMA}, new=False)
+        lease.held()
+        seen = []
+
+        def asked():
+            for later in (0, ap.LEASE_SECONDS - ap.LEASE_RENEW_SECONDS):
+                self.now[0] += later
+                try:
+                    lease.held()
+                    seen.append("held")
+                except ap.LeaseLost:
+                    seen.append("ended")
+        self.now[0] += ap.LEASE_RENEW_SECONDS
+        self.s3.before_put[ap.PENDING_KEY] = asked
+        lease.check()
+        self.assertEqual(seen, ["held", "ended"])
+        lease.held()                                       # the renewal is answered: it has the new one
+        lease.release()
+        with self.assertRaises(ap.LeaseLost):
+            lease.held()
+
+    def test_a_publisher_interrupted_among_several_writes_leaves_its_lease_to_pass(self):
+        """A Ctrl-C on the Mac: a write may still land, so the lease is not ended, and nobody may
+        undo the publish until it has passed."""
+        tree = self.ready()
+        slow = self.set_keys(tree)[-1]
+        self.s3.wait = lambda method, key: 0.3 if (method, key) == ("PUT", slow) else 0.0
+        real = upload_store.Console.say
+
+        def say(console, text=""):
+            if text.startswith(f"put       {PREFIX}articles/"):
+                raise KeyboardInterrupt
+            return real(console, text)
+        with patch.object(upload_store.Console, "say", say), self.assertRaises(KeyboardInterrupt):
+            self.pass_()
+        self.assertGreater(ap.lease_end(json.loads(self.s3.objects[ap.PENDING_KEY])), self.now[0])
+        self.assertEqual(self.pass_()[0], ap.EXIT_PUBLISH_RUNNING)
+        time.sleep(0.4)
+        self.s3.wait = None
+        self.lease_passes()
+        self.assertIn('"how": "undone"', self.pass_()[1])
+        self.assertEqual(self.store(), self.before)
+
+    def test_a_write_no_thread_made_is_never_taken_as_made(self):
+        self.ready()
+        with patch.object(ap.Store, "writing", side_effect=RuntimeError("no connection (test)")), \
+                patch.object(threading, "excepthook", lambda _args: None):
+            code, text = self.pass_()
+        self.assertEqual(code, 3, text)
+        self.assertIn("writes were not made", text)
+        self.assertEqual(self.store(), self.before)
+
+    def test_the_writes_counted_are_the_writes_made(self):
+        self.ready()
+        code, text = self.pass_()
+        self.assertEqual(code, 0, text)
+        since_the_intent = self.s3.writes()[self.s3.writes().index(("PUT", ap.PENDING_KEY)):]
+        self.assertEqual(int(re.search(r"written   (\d+) writes", text)[1]), len(since_the_intent))
+
+    def test_a_ten_article_set_is_written_several_times_faster_than_one_write_at_a_time(self):
+        tree = self.ready()
+        begin, etags, took = dict(self.s3.objects), dict(self.s3.etags), {}
+        # A write waits far longer than any machine takes to prepare it: what is compared is the waiting.
+        self.s3.wait = lambda method, _key: 0.12 if method in ("PUT", "DELETE") else 0.0
+        for writers in (1, ap.WRITERS):
+            self.s3.objects, self.s3.etags = dict(begin), dict(etags)
+            with patch.object(ap, "WRITERS", writers):
+                code, text = self.pass_()
+            self.assertEqual((code, self.store()), (0, tree), text)
+            took[writers] = float(re.search(r"writes in ([0-9.]+) s", text)[1])
+        print(f"\n  a ten-article set at 120 ms a write: one at a time {took[1]:.1f} s, "
+              f"{ap.WRITERS} at a time {took[ap.WRITERS]:.1f} s")
+        self.assertGreater(took[1], 2 * took[ap.WRITERS])
+
+
+class UndoneRunTests(ManyCase):
+    """A set whose publish was undone is counted as failing, so that the others get their turn."""
+
+    def run_out_of_time(self, run: str) -> None:
+        """A pass whose clock runs short as the first article of ``run``'s set lands, and the next, which
+        undoes what it wrote."""
+        now, clock = self.moving()
+        page = json.loads((self.sets[run] / "sources.jsonl").read_text().splitlines()[0])["pageid"]
+        self.s3.on_put[f"{PREFIX}articles/{page}.json"] = lambda: now.__setitem__(0, 95.0)
+        code, text = self.pass_(clock=clock)
+        self.assertEqual(code, 3, text)
+        self.assertIn("short of time", text)
+        self.assertEqual(self.s3.on_put, {}, f"{run} is the one it tried")
+        code, text = self.pass_()
+        self.assertEqual(code, 0, text)
+        self.assertIn('"how": "undone"', text)
+
+    def test_a_set_that_runs_out_of_time_while_writing_is_tried_after_the_others(self):
+        self.done_sets(3)
+        with patch.object(ap, "SETS_PER_PASS", 1):
+            self.run_out_of_time("ext-s-1")
+            failure = self.state()["failures"]["ext-s-1"]
+            self.assertEqual((failure["count"], failure["unpublished"]), (1, True))
+            self.assertIn("FAILING, 1 pass(es) in a row", self.tool("status")[1])
+            for run in ("ext-s-2", "ext-s-3"):
+                code, text = self.pass_()
+                self.assertEqual(code, 0, text)
+                self.assertIn(f'"run": "{run}"', text)
+            self.run_out_of_time("ext-s-1")          # its turn again, and too slow again
+            self.assertEqual(self.state()["failures"]["ext-s-1"]["count"], 2, "though it was fetched in between")
+            code, text = self.pass_()
+        self.assertEqual(code, 0, text)
+        self.assertIn('"run": "ext-s-1"', text)
+        self.assertEqual(self.state()["failures"], {}, "published: nothing is counted any more")
+
+    def test_a_publish_killed_after_its_record_is_listed_once(self):
+        """state.json is saved and pending.json not deleted: the next pass finishes the publish again. Two
+        entries for one version made a later drop of another run add the same set twice, and refuse."""
+        self.done_sets(2)
+        with patch.object(ap, "SETS_PER_PASS", 1):
+            self.s3.fail[("DELETE", ap.PENDING_KEY)] = [500] * upload_store.ATTEMPTS
+            self.assertEqual(self.pass_()[0], 3)
+            self.lease_passes()
+            self.assertIn('"how": "finished"', self.pass_()[1])
+            self.assertEqual(self.pass_()[0], 0)
+        self.assertEqual([v["version"] for v in self.state()["versions"]], [0, 1, 2])
+        code, text = self.tool("drop", "--run", "ext-s-2", "--execute")
+        self.assertEqual((code, self.store()), (0, self.tree_with(FIX.base, ["ext-s-1"])), text)
+
+    def test_a_failed_fetch_in_between_keeps_the_count_of_an_undone_publish(self):
+        self.done_sets(1)
+        self.run_out_of_time("ext-s-1")
+        with patch.object(ap, "fetch_candidate", side_effect=ap.Transient("the claims API is away")):
+            self.pass_()
+        failure = self.state()["failures"]["ext-s-1"]
+        self.assertEqual((failure["count"], failure.get("unpublished")), (2, True))
+        self.run_out_of_time("ext-s-1")
+        self.assertEqual(self.state()["failures"]["ext-s-1"]["count"], 3, "the good fetch did not clear it")
+        self.assertEqual(self.pass_()[0], 0)
+        self.assertEqual(self.state()["failures"], {})
+
+    def test_an_undone_drop_counts_no_failure(self):
+        self.done_sets(1)
+        self.assertEqual(self.pass_()[0], 0)
+        self.s3.fail[("PUT", MANIFEST)] = [500] * upload_store.ATTEMPTS
+        self.assertEqual(self.tool("drop", "--run", "ext-s-1", "--execute")[0], 3)
+        self.assertIn(ap.PENDING_KEY, self.s3.objects)
+        self.assertEqual(self.tool("recover", "--execute")[0], 0)
+        self.assertEqual(self.state().get("failures", {}), {})
+        self.assertEqual(self.state()["runs"]["ext-s-1"]["state"], "published")
+
+
+class OvertakenTests(ManyCase):
+    """What a publisher read at its start is no longer so when it writes its intent, or its recovery
+    must tell a publish that changes nothing from a finished one."""
+
+    def test_a_version_published_between_a_publishers_reading_and_its_intent_is_left_whole(self):
+        """The Mac's publish has read state.json; a pass publishes a version; then the Mac's intent, which
+        names that very version number, is accepted. It must not clear that version's journal."""
+        self.done_sets(2)
+        after = {}
+
+        def overtake():
+            with patch.object(ap, "SETS_PER_PASS", 1):
+                after["pass"] = self.pass_()
+            after["objects"] = dict(self.s3.objects)
+        self.s3.before_put[ap.PENDING_KEY] = overtake
+        with patch.object(ap, "prompt_secret", lambda _text: TOKEN):
+            code, text = self.tool("publish", "--run", "ext-s-2", "--execute",
+                                   env={k: v for k, v in self.env.items() if k != ap.TOKEN_VAR})
+        self.assertEqual(after["pass"][0], 0, after["pass"][1])
+        self.assertEqual(code, 2, text)
+        self.assertIn("run it again", text)
+        self.assertEqual(self.s3.objects, after["objects"], "the other's version and its journal, and no intent")
+        code, text = self.pass_()
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.store(), self.tree_with(FIX.base, ["ext-s-1", "ext-s-2"]))
+
+    def test_a_rollback_that_changes_nothing_counts_only_from_its_version_json(self):
+        """Its current.json is live from the start. Stopped before its version.json, it is undone, not
+        listed as a version with no record; stopped after it, it is finished."""
+        self.done_sets(1)
+        self.assertEqual(self.pass_()[0], 0)
+        tree = self.store()
+        record = ap.version_dir(2) + "version.json"
+        for broken, how, versions in ((record, "undone", [0, 1]), (MANIFEST, "finished", [0, 1, 2])):
+            for recover in ("pass", "recover"):
+                with self.subTest(how=how, by=recover):
+                    keep = dict(self.s3.objects)
+                    self.s3.fail[("PUT", broken)] = [500] * upload_store.ATTEMPTS
+                    self.assertEqual(self.tool("rollback", "--to", "1", "--execute")[0], 3)
+                    self.lease_passes()
+                    code, text = self.pass_() if recover == "pass" else self.tool("recover", "--execute")
+                    self.assertEqual(code, 0, text)
+                    self.assertIn(how, text)
+                    self.assertEqual([v["version"] for v in self.state()["versions"]], versions)
+                    self.assertEqual((record in self.s3.objects, self.store()), (how == "finished", tree))
+                    self.assertNotIn(ap.PENDING_KEY, self.s3.objects)
+                    for key in set(self.s3.objects) - set(keep):
+                        del self.s3.objects[key]
+                    for key, data in keep.items():
+                        self.s3.put_object(key, data)
 
 
 class LookUpTests(ManyCase):

@@ -208,31 +208,53 @@ and starts writing only with at least 40 s of that left; once writing, it stops 
 165 s kill is the hard bound. Its log line says how many writes the publish made and how long
 they took (`written   <n> writes in <s> s`).
 
-**What fits in a pass.** Until December 2026 the bound was 100 s. With 240 to 280 articles in the
-store, a pass that published a six-article set then took about 70 to 82 s: 15 s of asking, about
-10 s of reading the store back and 38 to 52 s of writing, one object at a time. Others ran out of
-time while writing, about 92 s after they started, and the next pass only undid them. A rehearsal
-of the publisher with those times, extrapolated and not measured on Cloudflare, gives what 140 s
-carries when a pass also asks for its full 42 s: a six-article set up to about 1,900 articles in
-the store and a ten-article set up to about 1,100, or about 1,100 and 480 when reads and writes
-are as slow as in the passes that ran out of time. Past that the publisher itself has to change.
-Once a set is published it starts another whenever 40 s are left, though writing one can take
-longer: that second set is then undone by the next pass, and published by a later one.
+**What fits in a pass.** Until December 2026 a pass read the whole store back for each set and wrote
+one object at a time. With 240 to 280 articles in the store, one that published a six-article set
+then took about 70 to 82 s: 15 s of asking, about 10 s of reading the store back and 38 to 52 s of
+writing. Others ran out of the 100 s they had while writing, and the next pass only undid them. A
+pass now reads back what changed and writes several objects at a time (below), so its time no
+longer grows with the store. In a rehearsal with delays of 60 ms a read and 900 ms a write, not
+measured on Cloudflare, a six-article set took about 33 s and a ten-article set about 36 s at 283,
+700 and 2,000 articles alike, and 50 and 53 s at 2,000 when nothing was remembered yet. Asking about
+many runs that are not done comes on top, up to 42 s. Once a set is published the pass starts another
+whenever 40 s are left. If it cannot finish that one, the next pass undoes it and a later one
+publishes it.
 
 **Many runs, and a large store.** The pass asks the claims API about 6 runs at a time
 (`LOOKUPS`), for at most 30% of its budget, half that once it has found a done run. If it runs
 out of that time it records where it got to (`looked_to` in `state.json`) and the next pass goes
 on from there, so a run is reached however many are waiting; the pass's log line counts them
 (`asked     <n> not done, <n> to fetch, <n> left for a later pass`). Such a pass that found
-nothing done ends `ok`, with `not_asked` in its JSON line. Before each publish it reads back every
-object of the live store and holds it to the manifest by sha256, 8 at a time (`READERS`), each
-thread over a connection of its own. For the second and later sets of one pass it lists the store
-again, and does not read again an object it has read back in that pass whose ETag is still the MD5
-of the bytes it read. Every write is still made one at a time.
+nothing done ends `ok`, with `not_asked` in its JSON line.
+
+Before each publish it lists the live store and holds every object to the manifest by sha256. It
+reads objects back 8 at a time (`READERS`), each thread over a connection of its own, but not one
+that a pass has read already: `auto-publish/verified.json` keeps, for each object read back, its
+ETag and its sha256, and while the bucket still lists it under that ETag (the MD5 of the bytes
+that were read) and the manifest still names that sha256, it is not read again. So a pass reads
+the few objects changed since the last one, and 64 of the others (`RECHECKED`, those read longest
+ago first), whatever the size of the store. The file is a cache. If it is missing, damaged or
+cannot be read, the pass says so (`verified  …`) and reads the store again; delete it to make the
+next pass do that. An object uploaded in parts has no such ETag and is read by every pass. When
+there is more to read than a pass has time for (no cache yet, or a store built anew), the pass
+keeps what it has checked, ends `exit_3` (`time budget`), and the next goes on from there.
+
+**How a set is written.** The writes that do not need each other are made 8 at a time (`WRITERS`),
+each thread over a connection of its own, one group after another: the journal's files, then
+`version.json`; the new articles; the index shards; then `manifest.json` and `current.json`, alone.
+A group is begun only when every write of the one before is answered. When one fails, or the time
+runs short, no more are begun and none is tried again, those already sent are waited for, and only
+then does the pass end its lease, so nothing of it lands after the next pass has undone it. A six-article set is about 50
+writes and a ten-article one about 70. Made one at a time, as they were before, those of six
+articles took 38 to 52 s on the live store (25 December 2026); the `written` line shows what they
+take now.
 
 **A run that fails.** When fetching one run fails (the claims API or the accepted body
 answering otherwise than it should), the pass counts it in `state.json` (`status` shows
-`FAILING, <n> pass(es) in a row`) and goes on to the next done run. Done runs are tried in order
+`FAILING, <n> pass(es) in a row`) and goes on to the next done run. A run whose publish stopped
+before `current.json` (the time ran short while writing, or the pass was killed) is counted by
+the pass that undoes it, and keeps its count, whatever its later fetches do, until it is
+published. Done runs are tried in order
 of that count, then run id, so a failing run is tried after the others on the next pass. A
 run that fails fast never holds up the others. One whose fetch hangs until its timeout (60 s
 for a claims call) can use up the rest of that pass's budget, so the runs after it wait for
@@ -293,13 +315,17 @@ lock lasts 180 s). Off undoes nothing.
 lease (`lease_until`) on its own clock: about 180 s ahead, renewed about every 30 s while it
 writes, each renewal `If-Match` the `pending.json` it last wrote. Before every write it checks
 its lease, and it stops at once, writing nothing more, if the lease has passed (a laptop that
-slept) or a renewal is refused (another tool took the publish over). A container pass's lease
+slept) or a renewal is refused (another tool took the publish over). Where the lease is renewed, a
+write made beside others is not sent while less than 120 s of it are left (the longest one request
+waits for an answer): it waits for the renewal. Once it holds the lease a publish also reads
+`state.json` again, and stops before it writes anything if another publisher changed it. A container pass's lease
 ends at most 10 s after its 140 s budget, inside its 165 s kill, so the next pass after a killed
 one finds it passed. While a lease is current every tool leaves `pending.json` alone: the pass
 exits 5 (`publish_running`), and `recover`, `publish`, `rollback`, `drop` and `upload_store.py`
 refuse, saying who holds the lease and until when. `status` says the same, and shows the run
 being published as `being published`. A publisher that stops on an error ends its own lease, so
-only a killed one makes the others wait. A `lease_until` more than 240 s (the lease and a 60 s
+only one that was killed, or interrupted (Ctrl-C) with writes still on their way, makes the others
+wait. A `lease_until` more than 240 s (the lease and a 60 s
 margin) ahead of the reader's clock was stamped by a wrong clock and is not taken as a live lease:
 `recover`, and the container pass, act on it and say so, and `status` gives the `recover` command.
 
@@ -391,14 +417,15 @@ the publish container can cost is one running without a break: 86,400 GiB-s a da
 memory, $0.02 of disk and at most $0.43 of CPU (all of its 1/4 vCPU), under $0.70 a day.
 
 The interval was 5 minutes and the budget 100 s until December 2026: one set a pass, about ten
-an hour, fell behind the sets intake accepted. A pass that publishes reads the whole store back
-(about 40 MB for `tierA-b1`), and writes each new article, the index shards, `manifest.json`,
+an hour, fell behind the sets intake accepted. A pass that publishes reads what changed since the
+last one and 64 objects more (the whole store, about 40 MB for `tierA-b1`, when it has no
+`verified.json`), and writes each new article, the index shards, `manifest.json`,
 `current.json` and their journal copies (the first, stamping publish runs from the Mac). R2
 operations: an idle pass is about 4 Class B reads and 1 Class A list, about 86,000 Class B and
-21,600 Class A a month, inside R2's free 10 million and 1 million. A pass that publishes one set
-makes a Class B read for every object of the store, and about 55 Class A operations for six
-articles or 80 for ten: a whole month of them, one every 3 minutes over a store of 500 objects,
-is about 7 million Class B and 1 million Class A. Read the account's Containers and R2 usage
+21,600 Class A a month, inside R2's free 10 million and 1 million. Publishing one
+set makes about 100 Class B operations whatever the size of the store, and about 55 Class A
+operations for six articles or 80 for ten: 10,000 six-article sets in a month would be about
+1 million Class B and 0.55 million Class A. Read the account's Containers and R2 usage
 after the first days.
 
 ## Rollout runbook
