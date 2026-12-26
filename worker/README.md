@@ -170,6 +170,15 @@ goes on to `review`. Their candidates come from the published data alone —
 passage, so `tag` runs only when there is no review work in the articles the
 round looked at.
 
+Within `review`, a downgraded link in any article comes before every checked
+absence, because its verdict can be sent, while an absence that holds up sends
+nothing. A round reads at most eight articles. When it meets no downgraded link
+and some articles have never been looked at, it ends without calling your Claude,
+says how many are left, and the next round goes on with them. The CLI remembers
+which articles held no downgraded link to judge, so later rounds go straight to
+the others, and to the absences once none is left. After a day an article is
+looked at again, the oldest look first, but the absences do not wait for that.
+
 `--only extract|review|tag|locate` pins the kind of work (`--unit`, its old
 name, still works). `--dry-run` prints the exact request
 and sends nothing to WikiLean — and settles nothing either, whatever the model
@@ -309,7 +318,7 @@ It is local. Nothing uploads it. Tokens are redacted on the way in.
 | `~/.config/wikilean/config.json` | settings (below), 0600 |
 | `~/.config/wikilean/agent-token` | the token, when the Keychain is not used |
 | `~/.local/state/wikilean/journal.jsonl` | every round and request |
-| `~/.local/state/wikilean/state.json` | the cursor, and what has been judged |
+| `~/.local/state/wikilean/state.json` | the cursor, what has been judged, and which articles held no downgraded link |
 | `~/.cache/wikilean/index.json` | the article index, re-read hourly |
 | `~/.local/share/wikilean/` | the pipeline `wikilean start` sets up: `WikiLean/`, `venv/`, `work/` |
 
