@@ -2365,9 +2365,10 @@ class TogetherTests(ManyCase):
     """The writes of one publish made several at a time: which wait for which, and what one that
     fails, a lease that passes and a clock that runs out among them leave."""
 
-    def ready(self, articles: int = 10) -> dict[str, bytes]:
-        """A done set of so many articles, and a store of 60 in all its shards; the store as it should end."""
-        self.grow(60)
+    def ready(self, articles: int = 10, grown: int = 60) -> dict[str, bytes]:
+        """A done set of so many articles, and a store of 60 in all its shards (or of ``grown``); the store as it
+        should end."""
+        self.grow(grown)
         self.before = self.store()
         return self.tree_with(self.before, self.done_sets(1, articles))
 
@@ -2431,15 +2432,17 @@ class TogetherTests(ManyCase):
     @patch.object(ap, "READERS", 1)
     def test_a_kill_after_each_write_leaves_what_the_next_passes_put_right(self):
         """Nothing lands after the kill; what landed before it is, among writes sent together, any of them.
-        These are some 200 passes, and a connection for each reader and writer of them all would use up
-        a Mac's ports: so one reads at a time, and of the passes that put it right, one in four writes
-        several at a time."""
-        tree = self.ready(6)
+        These are more than 100 passes, each over the whole store: so a small one, with a set small enough to
+        try every write and large enough that articles, and shards, are written together. A connection for each
+        reader and writer of them all would use up a Mac's ports: so one reads at a time, and of the passes that
+        put it right, one in four writes several at a time."""
+        tree = self.ready(3, grown=16)
         begin, etags = dict(self.s3.objects), dict(self.s3.etags)
         self.scramble()
         self.assertEqual(self.pass_()[0], 0)
         total = self.s3.store_writes
-        self.assertGreater(total, 45)
+        self.assertGreater(len([k for k in tree if k.startswith(PREFIX + "index/") and tree[k] != self.before.get(k)]), 1)
+        self.assertGreater(total, 30)
         undone = 0
         for k in range(total):
             with self.subTest(after=k):
@@ -2480,7 +2483,7 @@ class TogetherTests(ManyCase):
                 state = self.state()
                 self.assertEqual((state["runs"]["ext-s-1"]["state"], state.get("failures", {})), ("published", {}))
                 self.assertEqual([v["kind"] for v in state["versions"]], ["base", "add"])
-        self.assertGreater(undone, 30)
+        self.assertGreater(undone, total // 2)
 
     def test_one_of_several_that_fails_ends_the_lease_only_once_the_others_are_answered(self):
         tree = self.ready()
@@ -2638,6 +2641,10 @@ class TogetherTests(ManyCase):
                 self.s3.put_object(ap.PENDING_KEY, theirs[0])
                 self.lease_passes(ap.LEASE_RENEW_SECONDS)
             self.s3.on_put[first] = take_over
+            # each article takes long enough that the renewal is due, asked for and refused before the last of them,
+            # however slow the machine is
+            articles = set(self.set_keys(tree))
+            self.s3.wait = lambda method, key: 0.4 if method == "PUT" and key in articles else 0.0
             with patch.object(ap, "WRITERS", 2):
                 code, text = self.tool("publish", "--execute", env=env)
         self.assertEqual(code, ap.EXIT_MISMATCH, text)
@@ -2720,14 +2727,15 @@ class TogetherTests(ManyCase):
     def test_a_ten_article_set_is_written_several_times_faster_than_one_write_at_a_time(self):
         tree = self.ready()
         begin, etags, took = dict(self.s3.objects), dict(self.s3.etags), {}
-        self.s3.wait = lambda method, _key: 0.03 if method in ("PUT", "DELETE") else 0.0
+        # A write waits far longer than any machine takes to prepare it: what is compared is the waiting.
+        self.s3.wait = lambda method, _key: 0.12 if method in ("PUT", "DELETE") else 0.0
         for writers in (1, ap.WRITERS):
             self.s3.objects, self.s3.etags = dict(begin), dict(etags)
             with patch.object(ap, "WRITERS", writers):
                 code, text = self.pass_()
             self.assertEqual((code, self.store()), (0, tree), text)
             took[writers] = float(re.search(r"writes in ([0-9.]+) s", text)[1])
-        print(f"\n  a ten-article set at 30 ms a write: one at a time {took[1]:.1f} s, "
+        print(f"\n  a ten-article set at 120 ms a write: one at a time {took[1]:.1f} s, "
               f"{ap.WRITERS} at a time {took[ap.WRITERS]:.1f} s")
         self.assertGreater(took[1], 2 * took[ap.WRITERS])
 
