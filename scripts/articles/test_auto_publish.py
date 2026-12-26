@@ -408,6 +408,22 @@ class RefusalTests(PassCase):
         self.enroll("ext-t-1")
         self.assertSettled("refused", "refuses it again: content")
 
+    def test_a_set_with_no_formal_math_statement(self):
+        """The builder makes no page for it, so the store would list a set that shows nothing."""
+        files = dict(FIX.files)
+        seal = json.loads(files["SEAL.json"])
+        for path in [p for p in files if p.startswith("statements/")]:
+            rows = [{**json.loads(line), "scope": "non_math", "prominence": "supporting", "statement": ""}
+                    for line in files[path].splitlines()]
+            files[path] = "".join(json.dumps({k: v for k, v in row.items() if k not in ("conjuncts", "shape")},
+                                             ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"
+                                  for row in rows).encode()
+            seal["files"][path] = hashlib.sha256(files[path]).hexdigest()
+        files["SEAL.json"] = bs.canonical(seal)
+        self.done(files=files)
+        self.enroll("ext-t-1")
+        self.assertSettled("refused", "no page to publish")
+
     def test_a_set_on_no_claim_released_done_or_rejected(self):
         self.done(claim_state="released")
         self.enroll("ext-t-1")
@@ -1431,13 +1447,19 @@ class LeaseTests(PassCase):
         self.assertEqual((code, self.store()), (0, FIX.base), text)
 
     def test_the_container_lease_ends_inside_the_containers_kill(self):
-        """pass.ts sets the pass's budget and kills it at PASS_KILL_SECONDS; the lease ends before."""
+        """pass.ts sets the pass's budget, kills it at PASS_KILL_SECONDS and calls its lock stale at
+        PASS_DEADLINE_MS. The lease ends before the kill, and the kill comes before the deadline, each
+        by 10 s or more: the publisher starts some seconds after its container, and the container
+        some seconds after the lock is taken."""
         text = (ROOT / "site" / "ops" / "intake-container" / "src" / "pass.ts").read_text()
         budget = int(re.search(r'PUBLISH_SECONDS = "(\d+)"', text)[1])
         kill = int(re.search(r"PASS_KILL_SECONDS = (\d+)", text)[1])
-        self.assertEqual(budget, ap.DEFAULT_BUDGET)
-        self.assertLess(budget + ap.LEASE_SLACK_SECONDS, kill)
+        deadline = int(re.search(r"PASS_DEADLINE_MS = ([\d_]+)", text)[1]) / 1000
+        settings = ap.settings_from({**self.env, ap.BUDGET_VAR: str(budget)}, self.s3.endpoint)
+        self.assertEqual(settings.budget, budget, "a budget the publisher takes")
+        self.assertLessEqual(budget + ap.LEASE_SLACK_SECONDS + 10, kill)
         self.assertLessEqual(140 + ap.LEASE_SLACK_SECONDS, kill, "the largest budget settings_from takes")
+        self.assertLessEqual(kill + 10, deadline)
 
 
 class UncoveredBranchTests(PassCase):
@@ -1630,11 +1652,13 @@ class DropTests(PassCase):
                 live = ap.read_live(store)
             base = live.base()
             added = add_to_store.add(base, [set_dir])
-            set_id = json.loads((set_dir / "SEAL.json").read_text())["set_id"]
+            seal = (set_dir / "SEAL.json").read_bytes()
+            set_id = json.loads(seal)["set_id"]
             files = {f"set/{rel}": data for rel, data in ap.set_files(set_dir).items()}
             files["set/universe.json"] = (test_add_to_store.RECORDSET / "universe.json").read_bytes()
             version = ap.Version("add", writes=added.objects, deletes=[], files=files,
-                                 record={"run": run, "set_id": set_id, "pageids": added.sets[0]["pageids"]},
+                                 record={"run": run, "set_id": set_id, "pageids": added.sets[0]["pageids"],
+                                         "seal_sha256": hashlib.sha256(seal).hexdigest()},
                                  runs={run: {"state": "published", "set_id": set_id,
                                              "pageids": added.sets[0]["pageids"]}})
             ap.publish(store, journal, live, version, store.console, held=base.held())

@@ -33,6 +33,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 PIPELINE = HERE.parent
@@ -42,6 +43,7 @@ for _candidate in (HERE, PIPELINE, PIPELINE / "gate", REPO / "site"):
         sys.path.insert(0, str(_candidate))
 
 import agent_sandbox  # noqa: E402 — site/agent_sandbox.py
+import cut_help  # noqa: E402
 import harvest as harvest_mod  # noqa: E402
 import task as task_mod  # noqa: E402
 import test_gate as fixture  # noqa: E402 — scripts/pipeline/gate/test_gate.py
@@ -334,6 +336,130 @@ worker.write(worker.write_dir / ("%s.json" % source_id), json.dumps(document, so
 """
 
 
+class CutHelpTests(unittest.TestCase):
+    """``cut_help``: the gate's reading of a page, on the shapes real first cuts tripped on."""
+
+    #: (block, section, text); a text that starts with "~" follows the last with no space
+    PAGE = (
+        ("p", "Widgets", "A widget is round. (Every round widget is \u2060sprocketed\u2060.)"),
+        ("li", "Widgets", "Set theory Every widget has a core."),
+        ("p", "Widgets", "As W is finite, its core is round, and it is unique."),
+        ("p", "Widgets", "A gadget is a widget such that"),
+        ("li", "Widgets", "It has a core."),
+        ("p", "Widgets", "The width of W is then"),
+        ("dd", "Widgets", "w = 2 r."),
+        ("p", "Widgets", "The size of W is s."),
+        ("p", "Widgets", "~The core of W is small."),
+        ("p", "References", "Smith, J.: Widgets and cores"),
+        ("p", "References", "A second book of widgets"),
+    )
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        layer, blocks = "", []
+        for kind, section, text in self.PAGE:
+            layer += "" if text.startswith("~") or not layer else " "
+            text = text.lstrip("~")
+            blocks.append({"block": kind, "section": [section], "math": False,
+                           "span": [len(layer), len(layer) + len(text)]})
+            layer += text
+        inner = layer.index("Every widget")       # the item's own nested item
+        blocks.insert(2, {**blocks[1], "span": [inner, blocks[1]["span"][1]]})
+        for name, value in (("layer.txt", layer), ("paragraphs.json", json.dumps(blocks)),
+                            ("formulas.json", "[]")):
+            (Path(tmp.name) / name).write_text(value, encoding="utf-8")
+        self.article = cut_help.Article(Path(tmp.name))
+
+    def moved(self, *quotes: str) -> list[str]:
+        document = {"passages": [{"quote": {"exact": q, "prefix": "", "suffix": ""}}
+                                 for q in quotes]}
+        cut_help.repair(document, self.article)
+        return [p["quote"]["exact"] for p in document["passages"]]
+
+    def test_a_start_with_one_right_place_is_moved_there(self):
+        self.assertEqual(self.moved("Every round", "sprocketed", "Every widget has"),
+                         ["(Every round", "\u2060sprocketed", "Set theory Every widget has"])
+
+    def test_a_start_that_is_a_judgement_or_allowed_is_left(self):
+        for quotes in (["A widget is"], ["its core is round"], ["it is unique"],
+                       ["The core of W"], ["no such words"], ["Set theory", "Every widget has"]):
+            self.assertEqual(self.moved(*quotes), quotes)
+
+    def test_the_notes_name_what_the_gate_refuses_and_the_page_does_not_show(self):
+        starts = [self.article.layer[at:][:12] for at, _ in
+                  cut_help.refused_starts(self.article)]
+        self.assertEqual(starts, ["Every widget", "The core of "])
+        runs = [(self.article.layer[a:b], self.article.layer[c:d])
+                for a, b, c, d in cut_help.refused_runs(self.article)]
+        self.assertEqual([("A gadget is a widget such that", "It has a core."),
+                          ("The width of W is then", "w = 2 r.")], runs)
+        text = cut_help.notes(self.article)
+        # a sentence and its display are one statement; a list or a paragraph states its own
+        shown, own = (text.split(head)[1].split("**")[0] for head in
+                      (cut_help.NOTES_DISPLAYS, cut_help.NOTES_ENDS))
+        self.assertEqual(shown.strip(), '- "The width of W is then" | "w = 2 r."')
+        self.assertEqual(own.strip(), '- "A gadget is a widget such that" | "It has a core."')
+        self.assertIn('- "Every widget has a core. As W', text)
+        self.assertIn('…" goes on from "Set theory"\n', text)
+        # the span is what a skip needs, and what rule 8's refusal names
+        core = self.article.layer.index("The core of W")
+        self.assertIn(f'- [{core}, {core + 23}] "The core of W is small.',
+                      text.split("no space before")[1])
+        self.assertNotIn("second book", text)
+
+    def test_the_check_the_prompt_gives_is_the_gates_own_rule(self):
+        for sentence, start, refused in (
+                ("As W is finite, its core is round.", "its core", True),
+                ("Since W is finite, W is sprocketed.", "W is s", False),
+                ("Because W is finite, W is sprocketed.", "W is s", False),
+                ("Since W is finite, W is round, it is red.", "it is", True),
+                ("If W is finite, then W is round, and it is red.", "it is", True),
+                ("W is finite,[3] and it is red.", "it is", True),
+                ("W is finite;[3] it is red.", "it is", True),
+                ("W is red (since it is hot).", "it is", True),
+                ("W is finite, and it is red.", "it is", False),
+                ("W is finite; it is red.", "it is", False)):
+            blocks = cut_help.lt.Blocks(
+                sentence, [{"block": "p", "span": [0, len(sentence)]}], [])
+            self.assertEqual(blocks.cuts_a_sentence(sentence.index(start)), refused, sentence)
+        # one bullet names the openers that allow a cut, the next those that forbid one
+        named = [{word.lower() for word in re.findall('"(\\w+)"', part.split(";")[0])}
+                 for part in cut_help.NOTES_CHECK.split("opens with")[1:]]
+        self.assertEqual(named, [set(cut_help.lt.REASON_OPENERS),
+                                 set(cut_help.lt.HYPOTHESIS_OPENERS)])
+
+    def test_a_correction_changes_what_it_names_and_nothing_else(self):
+        def cut(exact, **more):
+            return {"quote": {"exact": exact, "prefix": "", "suffix": ""}, **more}
+        document = {"notes": "n", "skips": [{"span": [0, 1], "reason": "a"}],
+                    "passages": [cut("A widget is", item="In-text #aa", span=[0, 18]),
+                                 cut("its core is"), cut("The size of W", item="In-text #bb")]}
+        got = cut_help.correct(document, {
+            "remove": ["passages[1]", "skips[0]"],
+            "passages": [cut("As W is finite", item="In-text #cc", span=[1, 2])]}, self.article)
+        self.assertEqual(got, {"notes": "n", "skips": [], "passages": [
+            document["passages"][0], cut("As W is finite"), document["passages"][2]]})
+        for old, new in (("n", "n\nleft out: x"), ("", "left out: x")):
+            before = {**document, "notes": old}
+            self.assertEqual(cut_help.correct(before, {"notes": "left out: x"}, self.article),
+                             {**before, "notes": new})
+        for bad in ([], {}, {"remove": ["In-text #dd"]}, {"passages": ["x"]}, {"note": "x"}):
+            with self.assertRaises(cut_help.CorrectionProblem):
+                cut_help.correct(document, bad, self.article)
+
+    def test_a_correction_can_meet_only_refusals_that_name_an_entry_or_a_paragraph(self):
+        named = ("  rule 10: a.json: In-text #1a: x", "  rule 2: a.json: passages[3]: x",
+                 "  rule 8: a.json: skips[0] gives no reason", "  export: a.json: In-text #1a: x",
+                 "  rule 8: a.json: the math paragraph at [3, 9] is neither covered",
+                 "  rule 8: a.json: the model finder's passage at [3, 9] is neither kept")
+        header = "  rule 1: a.json: the document names run 'x', not y"
+        head = "VALIDATION FAILED: 6 problem(s)\n"
+        self.assertTrue(cut_help.correctable(head + "\n".join(named)))
+        for refusals in (head + header, head + "\n".join((header, *named)), head, ""):
+            self.assertFalse(cut_help.correctable(refusals), refusals)
+
+
 class InventoryRunnerTests(unittest.TestCase):
     """Shard A's mode: the worker writes quotes, and the runner keys them.
 
@@ -420,6 +546,147 @@ class InventoryRunnerTests(unittest.TestCase):
         self.assertIn("occurs 0 times", got["unplaced"][0]["why"])
         self.assertNotIn("item", document["passages"][0])
         self.assertTrue(got["placed"])
+
+    # -- the retry of a cut --------------------------------------------------------
+
+    def rounds(self, *files: dict) -> tuple[dict, list[str]]:
+        """Run the task on calls that write ``files[n]`` (name to JSON value) on call n."""
+        prompts: list[str] = []
+
+        def call(**kw):
+            for name, value in files[len(prompts)].items():
+                (self.findings / name).write_text(
+                    value if isinstance(value, str) else json.dumps(value), encoding="utf-8")
+            prompts.append(kw["prompt"])
+            return {"total_cost_usd": 0.0, "is_error": False}
+
+        with mock.patch.object(task_mod.agent_mod, "call", call):
+            record = task_mod.run_task(root=self.root, task_id=self.task,
+                                       sources=self.ws.sources, reviewer=False,
+                                       max_attempts=len(files))
+        return record, prompts
+
+    def refused_cut(self) -> tuple[dict, dict]:
+        """A cut whose second passage is scoped expository and not supporting (rule 10),
+        and that passage as it should be."""
+        document = fixture.good_inventory_document()
+        for passage in document["passages"]:
+            for key in ("item", "head_words", "span"):
+                passage.pop(key, None)
+        right = json.loads(json.dumps(document["passages"][1]))
+        document["passages"][1].update(scope="expository", prominence="central")
+        for key in ("conjuncts", "shape"):
+            document["passages"][1].pop(key, None)
+        return document, right
+
+    def test_a_retry_writes_only_the_refused_passage(self):
+        document, right = self.refused_cut()
+        name = f"{fixture.SOURCE}.json"
+        record, prompts = self.rounds(
+            {name: document},
+            {"corrections.json": {"remove": [fixture.INVENTORY_PASSAGES[1]["item"]],
+                                  "passages": [right], "notes": "left out: x"}})
+        self.assertFalse(record["attempts"][0]["gate"]["ok"])
+        self.assertTrue(record["gate"]["ok"], record["gate"]["output"])
+        self.assertEqual(record["promoted"], [name])
+        written = json.loads((self.findings / name).read_text())
+        self.assertEqual([p["item"] for p in written["passages"]],
+                         [p["item"] for p in fixture.INVENTORY_PASSAGES])
+        self.assertTrue(written["notes"].endswith("left out: x"))
+        self.assertIn("Check your draft before you finish", prompts[0])
+        # the retry's turn holds the refused passage and no other
+        turn = prompts[1][len(prompts[0]):]
+        self.assertIn("corrections.json", turn)
+        self.assertIn('"notes": "<what to add', turn)
+        self.assertIn("except where the notes above allow it for a missing space", turn)
+        self.assertIn(json.dumps(right["quote"]["exact"]), turn)
+        self.assertNotIn(json.dumps(document["passages"][0]["statement"]), turn)
+
+    def test_corrections_that_do_not_apply_leave_the_document_for_the_next_call(self):
+        document, right = self.refused_cut()
+        name, item = f"{fixture.SOURCE}.json", fixture.INVENTORY_PASSAGES[1]["item"]
+        record, prompts = self.rounds(
+            {name: document},
+            {name: "{}", "corrections.json": {"remove": ["In-text #0"], "passages": [right]}},
+            {"corrections.json": "not json"},
+            {"corrections.json": {"remove": [item], "passages": [right]}})
+        self.assertIn("the document has no In-text #0", record["attempts"][1]["gate"]["output"])
+        self.assertIn("was not applied", record["attempts"][2]["gate"]["output"])
+        self.assertIn(f"{item}: a passage scoped", prompts[3])
+        self.assertTrue(record["gate"]["ok"], record["gate"]["output"])
+        self.assertEqual(record["promoted"], [name])
+
+    def test_unknown_keys_of_a_correction_are_ignored_and_recorded(self):
+        document, right = self.refused_cut()
+        name, item = f"{fixture.SOURCE}.json", fixture.INVENTORY_PASSAGES[1]["item"]
+        record, _prompts = self.rounds(
+            {name: document},
+            {"corrections.json": {"source_id": "x", "schema": "x", "remove": [item],
+                                  "passages": [right]}})
+        self.assertEqual(record["attempts"][1]["corrections_ignored"], ["schema", "source_id"])
+        self.assertTrue(record["gate"]["ok"], record["gate"]["output"])
+        written = json.loads((self.findings / name).read_text())
+        self.assertEqual(written["source_id"], fixture.SOURCE)
+        self.assertEqual(written["schema"], document["schema"])
+
+    def test_a_refusal_no_correction_can_meet_asks_for_the_whole_document(self):
+        document, right = self.refused_cut()
+        name = f"{fixture.SOURCE}.json"
+        # the article's HTML, which the fixture lacks: a gate may judge an empty cut on it
+        (self.ws.sources / fixture.SOURCE / "body.html").write_text("<math></math>",
+                                                                    encoding="utf-8")
+        whole = {**document, "passages": [document["passages"][0], right,
+                                          *document["passages"][2:]]}
+        for what, wrong in (("header", {**whole, "run_id": "x"}),
+                            ("header and passage", {**document, "run_id": "x"}),
+                            ("no passage", {**whole, "passages": [], "skips": []})):
+            with self.subTest(what):
+                (self.findings / name).unlink(missing_ok=True)
+                record, prompts = self.rounds({name: wrong}, {name: whole})
+                refusals = record["attempts"][0]["gate"]["output"]
+                self.assertIn("VALIDATION FAILED", refusals)
+                self.assertEqual(prompts[1][len(prompts[0]):], task_mod.FEEDBACK_HEAD.format(
+                    attempt=2, total=2, refusals=refusals))
+                self.assertTrue(record["gate"]["ok"], record["gate"]["output"])
+
+    def test_the_whole_document_retry_promises_an_empty_cut_nothing(self):
+        text = " ".join(task_mod.FEEDBACK_HEAD.split())
+        self.assertIn("a passage honestly left `unresolved` passes the gate", text)
+        self.assertIn("A cut with no passage, of an article that shows mathematics, is no such",
+                      text)
+
+    def test_a_retry_may_still_write_the_whole_document(self):
+        document, right = self.refused_cut()
+        name = f"{fixture.SOURCE}.json"
+        whole = {**document, "passages": [right if n == 1 else p for n, p in
+                                          enumerate(document["passages"])]}
+        record, _prompts = self.rounds({name: document}, {name: whole})
+        self.assertTrue(record["gate"]["ok"], record["gate"]["output"])
+
+    def test_a_refused_start_is_moved_before_the_ids(self):
+        document, right = self.refused_cut()
+        document["passages"][1] = right
+        wrong = json.loads(json.dumps(document))
+        wrong["passages"][1]["quote"]["exact"] = "no such words"
+
+        def repair(cut, _article):
+            cut["passages"] = document["passages"]
+            return 1
+        with mock.patch.object(task_mod.cut_help, "repair", repair):
+            record, _prompts = self.rounds({f"{fixture.SOURCE}.json": wrong})
+        self.assertEqual(record["attempts"][0]["starts_moved"], 1)
+        self.assertTrue(record["gate"]["ok"], record["gate"]["output"])
+
+    def test_refused_entries_of_any_shape_are_shown(self):
+        article = cut_help.Article(self.ws.sources / fixture.SOURCE)
+        quote = fixture.INVENTORY_PASSAGES[0]["quote"]
+        document = {"passages": [{"quote": quote, "span": ["x"]}, "words", {"quote": {"exact": 3}}],
+                    "skips": [None]}
+        text = cut_help.feedback(
+            document, article, "passages[0] passages[1] passages[2] skips[0] In-text #ff",
+            attempt=2, total=2, directory="findings/t")
+        self.assertIn(json.dumps(quote["exact"], ensure_ascii=False), text)
+        self.assertIn('passages[1]: "words"', text)
 
     def test_passage_ids_does_nothing_to_a_locate_document(self):
         import passage_ids  # noqa: PLC0415

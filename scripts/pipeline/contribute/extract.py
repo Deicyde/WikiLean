@@ -286,6 +286,8 @@ def seal(*, workdir: Path, package_dir: Path, manifest: dict, out: Path, set_id:
                              "root/attempts/): " + "; ".join(lines))
     log(f"  sealed   : {report['exported']['statements']} statement(s) of "
         f"{report['exported']['sources']} article(s), seal {report['seal_sha256'][:12]}")
+    for sid in report["omitted"]:
+        log(f"  left out : {sid}, which its cut says has no mathematical statement")
     outcome = verify_statements.verify(Path(out), package_dir=Path(package_dir),
                                        received_at=created, machine_id="contributor")
     if isinstance(outcome, verify_statements.Refusal):

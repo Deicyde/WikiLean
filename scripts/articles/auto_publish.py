@@ -57,7 +57,7 @@ can be restored:
     auto-publish/versions/<n>/written/<key>    every object it wrote (current.json and manifest.json
                                                always)
     auto-publish/versions/<n>/set/...          the published set's sealed files, and universe.json
-                                               its package names
+                                               (a statement set's: the one its package names)
     auto-publish/versions/<n>/skim.md          the set's statements, as collect_statement_sets.py
                                                writes them
 
@@ -84,7 +84,16 @@ that count, so neither holds up the others.
 The operator's tools run from the Mac with upload_store.py's credential rules, each a dry run
 until --execute: status, plan (a whole pass against the live bucket and site that writes
 nothing), publish (one pass, of one set, with no container clock or replace limit), recover [--abandon],
-rollback --to <version>, drop --run <run>, rebuild-inputs, enroll, enrollment and forget.
+rollback --to <version>, drop --run <run>, locate, unlocate, rebuild-inputs, enroll, enrollment and
+forget.
+
+locate --record-set <dir> puts a sealed record set in place of the live statement set its locate run
+was planned from (add_to_store.Located): the articles' "not checked" statements get their results.
+Only the operator runs it; the pass never does. It is a version of its own in the journal, under the
+statement set's run, and that statement set's sealed files stay in the journal, so unlocate --run
+<run> can put it back without touching what was published since. An unlocate and a drop build the
+store again, so the pages that hold no statement, which the builder makes no more, go with either,
+whichever run they are of, and so does a statement set left with no page: the dry run names each.
 
 Exit codes: 0 done (or nothing to do, or the dry run printed); 1 the bucket did not match after
 writing began, or the publisher lost its lease; 2 refused before writing (the store is not as
@@ -182,8 +191,8 @@ MAC_BUDGET = 3600
 # alone until it has passed (or is given --force). A renewal leaves at least LEASE_SECONDS -
 # LEASE_RENEW_SECONDS (150 s) before the next is due, more than one bucket request needs unless
 # it hangs. In the container the lease never outlasts the pass: it ends at most
-# LEASE_SLACK_SECONDS after the pass's own budget (100 s, pass.ts), inside the container's kill
-# (150 s) and the publish lock's deadline (180 s), so the next pass finds it passed.
+# LEASE_SLACK_SECONDS after the pass's own budget (140 s, pass.ts), inside the container's kill
+# (165 s) and the publish lock's deadline (180 s), so the next pass finds it passed.
 LEASE_SECONDS = 180
 LEASE_RENEW_SECONDS = 30
 LEASE_SLACK_SECONDS = 10
@@ -604,6 +613,10 @@ def write_together(store: Store, lease: Lease, check: Callable[[], None],
 # ---- the journal ---------------------------------------------------------------------------
 
 
+OVERTAKEN = ("another publisher published after this one read the journal and the store, so this one stopped: "
+             "run it again")
+
+
 def version_dir(n: int) -> str:
     return f"{VERSIONS_PREFIX}{n}/"
 
@@ -638,6 +651,20 @@ class Journal:
         data = canonical(self.state)
         store.put(STATE_KEY, data, expect=self.state_etag)
         self.state_etag = md5_hex(data)
+
+    def catch_up(self, store: Store, runs: Iterable[str] = ()) -> None:
+        """Take state.json as it is now. A pass may save a failed fetch or a settled run at any time;
+        Refused if a version was published, or one of ``runs`` changed, since this was read."""
+        raw = store.get(STATE_KEY)
+        if (md5_hex(raw) if raw is not None else None) == self.state_etag:
+            return
+        fresh = parse(raw, STATE_KEY) or empty_state()
+        if any(fresh.get(key) != self.state.get(key) for key in empty_state() if key != "runs") or any(
+                fresh["runs"].get(run) != self.state["runs"].get(run) for run in runs):
+            raise Refused(OVERTAKEN)
+        self.state.clear()                  # in place: a pass holds this dict
+        self.state.update(fresh)
+        self.state_etag = md5_hex(raw)
 
 
 def version_records(store: Store) -> dict[int, dict]:
@@ -843,6 +870,7 @@ def publish(store: Store, journal: Journal, live: Live, version: Version, consol
     current.json. ``lease``: taken with the intent and checked before every write after it (a
     default one if None)."""
     lease = lease or Lease("a publish")
+    journal.catch_up(store, version.runs)           # while there is still no intent to take back
     state = journal.state
     n = state["next_version"]
     replaced = {key: live.etag(key) for key in replaced_keys(live, version)}
@@ -871,6 +899,20 @@ def publish(store: Store, journal: Journal, live: Live, version: Version, consol
     # 1. The intent, which also holds off a second publisher: it must not exist. Its lease is held
     #    from here to the end.
     lease.take(store, journal, pending, new=True)
+    # It holds off every other publisher from now on, and one that finished just before it may have
+    # taken this version number: looked at again, before anything of that number is touched.
+    try:
+        journal.catch_up(store, version.runs)
+        if store.get(CURRENT_KEY) != live.current:
+            raise Refused(OVERTAKEN)
+    except BaseException:
+        # Deleted while the lease is still looked at: once it has passed, pending.json may be another's.
+        try:
+            store.delete(PENDING_KEY)
+            journal.pending = None
+        finally:
+            lease.release(end=False)
+        raise
     try:
         # A publisher that began and ended since this one read the journal may have published this very
         # version number: looked at before any file of that number is touched.
@@ -987,6 +1029,7 @@ def finish(store: Store, journal: Journal, console: us.Console, lease: Lease) ->
     if extra:
         raise us.Mismatch(f"version {record['version']} is published, but {PREFIX} holds objects its manifest "
                           f"does not list: {', '.join(extra[:5])}")
+    journal.catch_up(store)
     state = journal.state
     state["version"] = record["version"]
     state["next_version"] = max(state["next_version"], record["version"] + 1)
@@ -996,6 +1039,7 @@ def finish(store: Store, journal: Journal, console: us.Console, lease: Lease) ->
     state["versions"].append({key: record[key] for key in ("version", "kind", "at", "current_sha256",
                                                            "manifest_sha256") }
                              | {key: record[key] for key in ("run", "set_id", "restores") if key in record})
+    state["base_version"] = lineage(state["versions"])[0]["version"]       # a rollback may go back past a base
     for run, entry in pending.get("runs", {}).items():
         state["runs"][run] = entry
         state.get("failures", {}).pop(run, None)
@@ -1037,6 +1081,16 @@ def recover(store: Store, journal: Journal, live: Live, console: us.Console, lea
     return how
 
 
+def wrote_nothing(journal: Journal, live: Live) -> bool:
+    """Whether pending.json is an intent publish() backed out of (OVERTAKEN) and could not delete:
+    another publisher's version has its number and is live, and no object of the store is its own."""
+    pending = journal.pending
+    return (any(v["version"] == pending["version"] for v in journal.state["versions"])
+            and journal.state["current_sha256"] == live.current_sha
+            and not any(key in live.listing and live.etag(key) == write["new_md5"] != write["old_md5"]
+                        for key, write in pending["writes"].items()))
+
+
 def recover_held(store: Store, journal: Journal, live: Live, console: us.Console, lease: Lease) -> str:
     pending = journal.pending
     assert pending is not None
@@ -1045,6 +1099,12 @@ def recover_held(store: Store, journal: Journal, live: Live, console: us.Console
         finish(store, journal, console, lease)
         console.say(f"recover   version {n}'s current.json was live: the publish is finished")
         return "finished"
+    if wrote_nothing(journal, live):
+        store.delete(PENDING_KEY)
+        journal.pending = None
+        console.say(f"recover   another publisher published version {n} first, and this one wrote nothing: "
+                    f"{PENDING_KEY} deleted")
+        return "undone"
     if live.current_sha != pending["base_current_sha256"]:
         raise Refused(f"{PENDING_KEY} names version {n}, and current.json is neither the version it replaced nor "
                       "the one it wrote: another writer published. Read `auto_publish.py status` and decide by hand")
@@ -1087,6 +1147,11 @@ def recover_held(store: Store, journal: Journal, live: Live, console: us.Console
 
 def adopt(store: Store, journal: Journal, live: Live, console: us.Console) -> dict:
     """The live store as a new base version: the first pass's, or after someone else published."""
+    # The journal is read before the store, so a publish that ran between the two looks like someone
+    # else's store. pending.json is looked at first: a publisher saves state.json before deleting it.
+    if store.get(PENDING_KEY) is not None:
+        raise Refused(OVERTAKEN)
+    journal.catch_up(store)
     data = {CURRENT_KEY: live.current, MANIFEST_KEY: live.manifest}
     version = Version("base", writes=data, deletes=[], files={}, record={})
     n = journal.state["next_version"]
@@ -1279,6 +1344,8 @@ def set_files(set_dir: Path) -> dict[str, bytes]:
 def add_version(live: Live, base: add_to_store.Base, candidate: Candidate) -> Version:
     """The version adding one candidate's set: built, checked, and its journal files."""
     added = add_to_store.add(base, [candidate.set_dir])
+    if not added.sets[0]["pageids"]:        # the store would list a set no page of it names
+        raise add_to_store.Refused("no article of it has a formal_math statement: there is no page to publish")
     problems = add_to_store.check_add(base, [candidate.set_dir], added.objects)
     if problems:
         raise Refused("the add does not check: " + "; ".join(problems[:5]))
@@ -1603,6 +1670,95 @@ def live_versions(store: Store, journal: Journal) -> dict[int, dict]:
     return {n: r for n, r in records.items() if any(v["version"] == n for v in journal.state["versions"])}
 
 
+def sets_of(current: bytes) -> dict[str, str]:
+    """The sets a current.json names: set_id -> SEAL.json's sha256 (a store of one names it as record_set)."""
+    view = parse(current, CURRENT_KEY)
+    return {e["set_id"]: e["seal_sha256"] for e in view.get("record_sets") or [view["record_set"]]}
+
+
+def newest(versions: Iterable[dict], kind: str, set_ids: Iterable[str]) -> dict[str, dict]:
+    """run -> its newest version of ``kind`` ("add" or "locate"), as state.json lists it, among those that
+    put in one of ``set_ids``. A set dropped or rolled back, then published again, has several."""
+    return {v["run"]: v for v in versions if v["kind"] == kind and v["set_id"] in set_ids}
+
+
+def lineage(versions: Iterable[dict]) -> list[dict]:
+    """What the latest of ``versions`` (state.json's) is made of: its base, then each version since. A
+    rollback goes on from the version it restores, so what it took out, a base too, is not in it."""
+    line: list[dict] = []
+    of: dict[int, list[dict]] = {}
+    for v in versions:
+        line = [v] if v["kind"] == "base" else of[v["restores"]] if "restores" in v else [*line, v]
+        of[v["version"]] = line
+    return line
+
+
+def sets_put_in(versions: Iterable[dict], records: Mapping[int, dict], set_ids: Iterable[str]
+                ) -> tuple[dict[str, dict], dict[str, dict]]:
+    """Of the sets ``set_ids``, those ``versions`` put in, by run: (the version.json of each record set
+    located; each statement set's version as state.json lists it, those the record sets replaced too)."""
+    located = {run: records[v["version"]] for run, v in newest(versions, "locate", set_ids).items()
+               if "replaces" in records.get(v["version"], {})}
+    return located, newest(versions, "add", {*set_ids, *(r["replaces"]["set_id"] for r in located.values())})
+
+
+def journal_set(store: Store, record: dict, into: Path) -> Path:
+    """The sealed set version ``record`` put in, copied from the journal to ``into``. The universe.json
+    beside a statement set is its package's and no file of the set; a record set holds its own."""
+    prefix = version_dir(record["version"]) + "set/"
+    for key in store.list(prefix):
+        rel = key[len(prefix):]
+        if rel != "universe.json" or record["kind"] == "locate":
+            (into / rel).parent.mkdir(parents=True, exist_ok=True)
+            (into / rel).write_bytes(store.get(key) or b"")
+    seal = into / "SEAL.json"
+    if not seal.is_file() or sha256_hex(seal.read_bytes()) != record.get("seal_sha256"):
+        raise Refused(f"the journal's copy of version {record['version']}'s set is not the set it published")
+    return into
+
+
+def read_pages(record_set: Path) -> tuple[str, set[int]]:
+    """The set_id of a sealed record set, and its articles' page ids."""
+    try:
+        seal, _, files = bs.read_record_set(record_set)
+        return seal["set_id"], {json.loads(line)["pageid"] for line in files["sources.jsonl"].splitlines()}
+    except (bs.ArticlesError, ValueError, KeyError) as exc:
+        raise Refused(f"record set {record_set}: {exc}") from None
+
+
+def locate_version(store: Store, journal: Journal, live: Live, base: add_to_store.Base, record_set: Path) -> Version:
+    """The version putting a sealed record set in place of the live statement set of its articles."""
+    set_id, pages = read_pages(record_set)
+    set_ids = sets_of(live.current)
+    if set_id in set_ids:
+        raise Refused(f"{set_id} is live already")
+    records = version_records(store)
+    located, adds = sets_put_in(journal.state["versions"], records, set_ids)
+    for run, record in located.items():
+        if pages & set(record["pageids"]):
+            raise Refused(f"{run} has its results from {record['set_id']} already. To put {set_id} in its place, "
+                          f"first run `unlocate --run {run} --execute`")
+    # The live pages say whose they are. A set found by its page ids could be one that cut the same article
+    # earlier and published no statement of it.
+    keys = [f"{PREFIX}articles/{pageid}.json" for pageid in pages]
+    seals = {base.json(key).get("record_set") if key in base.files else None for key in keys}
+    added = [records.get(v["version"], {}) for v in adds.values()]
+    old = next((record for record in added if seals == {record.get("seal_sha256", "")}), None)
+    if old is None:
+        raise Refused(f"no live statement set the journal published holds the articles of {set_id} (pages "
+                      f"{', '.join(map(str, sorted(pages)))})")
+    with tempfile.TemporaryDirectory(prefix="wikilean-locate-") as scratch:
+        pair = [add_to_store.Located(record_set, journal_set(store, old, Path(scratch)))]
+        added = add_to_store.add(base, [], pair)
+        problems = add_to_store.check_add(base, [], added.objects, pair)
+    if problems:
+        raise Refused("the located set does not check: " + "; ".join(problems[:5]))
+    return Version("locate", writes=added.objects, deletes=[],
+                   files={f"set/{rel}": data for rel, data in set_files(record_set).items()},
+                   record={"run": old["run"], **added.sets[0],
+                           "replaces": {key: old[key] for key in ("version", "set_id", "seal_sha256")}})
+
+
 def target_objects(store: Store, records: Mapping[int, dict], manifest: bytes, current: bytes) -> dict[str, bytes]:
     """Every object of a version, by its manifest: from the live bucket or the journal, each held to its sha."""
     objects = Objects(store, records)
@@ -1637,25 +1793,48 @@ def plan_rollback(store: Store, journal: Journal, live: Live, to: int) -> Versio
            if sha256_hex(target[key]) != entry["sha256"]]
     if bad:
         raise Refused(f"version {to} cannot be restored exactly: {', '.join(bad[:5])}")
-    return full_version("rollback", live, target, {"restores": to}, {})
+    # The runs whose sets it holds are published again, whatever they were since: dropped, forgotten, cut anew.
+    runs = {}
+    for run, v in sets_put_in(journal.state["versions"], records, sets_of(current))[1].items():
+        entry, record = journal.state["runs"].get(run, {}), records.get(v["version"], {})
+        if (entry.get("state"), entry.get("set_id")) != ("published", v["set_id"]):
+            runs[run] = {"state": "published", "set_id": v["set_id"],
+                         **{key: record[key] for key in ("submission_id", "at", "pageids") if key in record}}
+    return full_version("rollback", live, target, {"restores": to}, runs)
 
 
-def plan_drop(store: Store, journal: Journal, live: Live, run: str) -> tuple[Version, int]:
-    state = journal.state
-    entry = state["runs"].get(run)
-    if not entry or entry.get("state") != "published":
+def holds_no_statement(store: Store, statement_set: Path) -> bool:
+    """Whether every live page still naming this statement set holds nothing: a page of a cut with no published
+    statement. A builder that makes no such page (build_store.statement_passages) cannot build the set back in."""
+    seal_sha = sha256_hex((statement_set / "SEAL.json").read_bytes())
+    for line in (statement_set / "sources.jsonl").read_text(encoding="utf-8").split("\n"):
+        if line.strip():
+            key = f"{PREFIX}articles/{json.loads(line)['pageid']}.json"
+            page = parse(store.get(key), key) or {}
+            if page.get("record_set") == seal_sha and page.get("passages"):
+                return False
+    return True
+
+
+def plan_drop(store: Store, journal: Journal, live: Live, run: str, *, unlocate: bool = False) -> tuple[Version, int]:
+    """The store without ``run``'s set, or (``unlocate``) with its statement set back in place of its
+    record set: the base, then every other version still live since it, built again. A page that holds no
+    statement goes when the builder makes none any more, and a statement set listed for such pages alone with it."""
+    entry = journal.state["runs"].get(run, {})
+    if entry.get("state") != "published":
         raise Refused(f"{run} is not a published run")
+    versions = lineage(journal.state["versions"])
+    base_n = versions[0]["version"]
     records = version_records(store)
-    history = [v for v in state["versions"]]
-    base_n = state["base_version"]
-    added = [v for v in history if v["kind"] == "add" and v["version"] > base_n]
-    mine = [v for v in added if v.get("run") == run]
-    if not mine:
+    set_ids = sets_of(live.current)
+    located, adds = sets_put_in(versions, records, set_ids)
+    if unlocate and run not in located:
+        raise Refused(f"{run} has no record set the journal put in after version {base_n}, the base it adds to")
+    if not unlocate and not any(v["kind"] == "add" and v["run"] == run for v in versions):
         raise Refused(f"{run} was published before version {base_n}, the base the journal adds to (a later "
-                      "publish by hand took it in); drop it with a full build that leaves it out")
-    current_sets = {e.get("set_id") for e in (parse(live.current, CURRENT_KEY) or {}).get("record_sets", [])}
-    keep = [v for v in added if v.get("run") != run and v.get("set_id") in current_sets
-            and state["runs"].get(v["run"], {}).get("state") == "published"]
+                      "publish by hand took it in), or was rolled back; if it is live, drop it with a full build "
+                      "that leaves it out")
+    keep = [v for v in adds.values() if unlocate or v["run"] != run]
     base_record = records[base_n]
     objects = Objects(store, records)
     base_manifest = objects.get(MANIFEST_KEY, base_record["manifest_sha256"])
@@ -1667,63 +1846,88 @@ def plan_drop(store: Store, journal: Journal, live: Live, run: str) -> tuple[Ver
         entry = base_files.get(key)
         return objects.get(key, entry["sha256"]) if entry else None
     base = add_to_store.Base(read)
+    target = {MANIFEST_KEY: base_manifest, **{key: base.get(key) for key in base_files}}
     with tempfile.TemporaryDirectory(prefix="wikilean-drop-") as scratch:
-        dirs = []
-        for v in keep:
-            d = Path(scratch) / v["set_id"]
-            prefix = version_dir(v["version"]) + "set/"
-            for key in store.list(prefix):
-                rel = key[len(prefix):]
-                if rel == "universe.json":
-                    continue
-                (d / rel).parent.mkdir(parents=True, exist_ok=True)
-                (d / rel).write_bytes(store.get(key) or b"")
-            dirs.append(d)
-        if dirs:
-            added_objects = add_to_store.add(base, dirs)
-            problems = add_to_store.check_add(base, dirs, added_objects.objects)
-            if problems:
-                raise Refused("the drop does not check: " + "; ".join(problems[:5]))
-            target = added_objects.tree(base)
-        else:
-            target = {key: read(key) for key in base_files}
-            target[MANIFEST_KEY] = base_manifest
-            problems = [key for key, e in base_files.items() if sha256_hex(target[key]) != e["sha256"]]
-            if problems:
-                raise Refused("the base version cannot be restored exactly: " + ", ".join(problems[:5]))
-    version = full_version("drop", live, target, {"run": run, "set_id": entry.get("set_id"),
-                                                  "keeps": [v["run"] for v in keep]},
-                           {run: {**entry, "state": "dropped", "at": now_iso()}})
+        dirs = [journal_set(store, records[v["version"]], Path(scratch) / v["set_id"]) for v in keep]
+        # A set the builder makes no page of is left out whole: built in, it would be listed with none.
+        universe = f"{PREFIX}universes/{base.current['universe']['sha256']}.json"
+        bare = {built.seal["set_id"] for built in add_to_store.built_sets(dirs, base.json(universe), base.get(universe))
+                if not built.articles}
+        dirs = [d for d in dirs if d.name not in bare]
+        keep = [v for v in keep if v["set_id"] not in bare]
+        pairs = [add_to_store.Located(journal_set(store, r, Path(scratch) / f"{r['run']}-located"),
+                                      journal_set(store, records[r["replaces"]["version"]],
+                                                  Path(scratch) / f"{r['run']}-replaced"))
+                 for r in located.values() if r["run"] != run]
+        for sets, swaps in ((dirs, []), ([], pairs)):       # every statement set, then the record sets
+            if sets or swaps:
+                added = add_to_store.add(base, sets, swaps)
+                problems = add_to_store.check_add(base, sets, added.objects, swaps)
+                if problems:
+                    raise Refused(f"the store without it does not check: {'; '.join(problems[:5])}")
+                target = added.tree(base)
+                base = add_to_store.Base(target.get)
+        built = sets_of(target[CURRENT_KEY])
+        emptied = bare | {r["replaces"]["set_id"] for r in located.values()
+                          if r["run"] != run and r["replaces"]["set_id"] not in built
+                          and holds_no_statement(store, Path(scratch) / f"{r['run']}-replaced")}
+    record_set, statement_set = located.get(run, {}).get("set_id"), entry["set_id"]
+    meant = (set(set_ids) - {record_set, statement_set} - emptied) | ({statement_set} if unlocate else set())
+    wrong = sorted(meant ^ set(built))
+    if wrong:
+        raise Refused(f"this would also take out or put back {', '.join(wrong[:5])}: the journal does not build the "
+                      "live store again; nothing was written")
+    version = full_version("unlocate" if unlocate else "drop", live, target,
+                           {"run": run, "set_id": record_set if unlocate else statement_set,
+                            "keeps": [v["run"] for v in keep]},
+                           {} if unlocate else {run: {**entry, "state": "dropped", "at": now_iso()}})
     return version, len(keep)
 
 
+def also_out(store: Store, journal: Journal, live: Live, version: Version, run: str, *, unlocate: bool) -> list[str]:
+    """What plan_drop's ``version`` takes out that nobody asked for, a line each: the pages with no statement
+    (another run's, or ``run``'s own in an unlocate), and other runs' statement sets left with no page."""
+    runs = {v["set_id"]: v["run"] for v in journal.state["versions"] if "set_id" in v}
+    sets = sets_of(live.current)
+    of = {seal_sha: runs.get(set_id) for set_id, seal_sha in sets.items()}
+    said = []
+    for key in version.deletes:
+        page = parse(store.get(key), key) if key.startswith(PREFIX + "articles/") else None
+        if page and not page["passages"] and (unlocate or of.get(page["record_set"]) != run):
+            said.append(f"page {page['pageid']} ({page['title']}) of {of.get(page['record_set'])}: it holds no "
+                        "statement, and the builder makes no such page any more")
+    return said + [f"statement set {set_id} of {runs.get(set_id)}: no page of it is left"
+                   for set_id in sorted(sets.keys() - sets_of(version.writes[CURRENT_KEY]).keys())
+                   if runs.get(set_id) != run]
+
+
 def rebuild_inputs(store: Store, journal: Journal, live: Live, out: Path, console: us.Console) -> list[str]:
-    """Every auto-published set the live store holds, sealed, under ``out``; returns the builder's arguments."""
-    current = parse(live.current, CURRENT_KEY) or {}
-    live_sets = {e.get("set_id"): e.get("seal_sha256") for e in current.get("record_sets", [])}
+    """Every set the journal put into the live store, sealed, under ``out``; returns the builder's arguments,
+    which leave out a statement set the live store shows no statement of."""
+    set_ids = sets_of(live.current)
+    records = version_records(store)
     args: list[str] = []
     universe = None
-    for v in journal.state["versions"]:
-        if v["kind"] != "add" or live_sets.get(v.get("set_id")) is None:
-            continue
-        prefix = version_dir(v["version"]) + "set/"
-        target = out / "sets" / v["set_id"]
-        if target.exists():
-            raise Refused(f"{target} exists; give an empty --out")
-        for key in store.list(prefix):
-            rel = key[len(prefix):]
-            data = store.get(key) or b""
-            if rel == "universe.json":
+    for kind, flag in (("add", "--statement-set"), ("locate", "--record-set")):
+        for v in newest(journal.state["versions"], kind, set_ids).values():
+            target = out / "sets" / v["set_id"]
+            if target.exists():
+                raise Refused(f"{target} exists; give an empty --out")
+            record = records[v["version"]]
+            journal_set(store, record, target)
+            if record["seal_sha256"] != set_ids[v["set_id"]]:
+                raise Refused(f"the journal's copy of {v['set_id']} is not the set the live store names")
+            if kind == "add" and holds_no_statement(store, target):
+                console.say(f"left out  {v['set_id']} (run {v['run']}, version {v['version']}): no live page shows a "
+                            "statement of it, so the build does not need it")
+                continue
+            if kind == "add":
+                data = store.get(version_dir(v["version"]) + "set/universe.json")
                 if universe is not None and universe != data:
                     raise Refused("the published sets' packages name different universe.json bytes")
                 universe = data
-                continue
-            (target / rel).parent.mkdir(parents=True, exist_ok=True)
-            (target / rel).write_bytes(data)
-        if sha256_hex((target / "SEAL.json").read_bytes()) != live_sets[v["set_id"]]:
-            raise Refused(f"the journal's copy of {v['set_id']} is not the set the live store names")
-        args += ["--statement-set", str(target)]
-        console.say(f"set       {v['set_id']} (run {v.get('run')}, version {v['version']}) -> {target}")
+            args += [flag, str(target)]
+            console.say(f"set       {v['set_id']} (run {v['run']}, version {v['version']}) -> {target}")
     if universe is not None:
         (out / "tagging-universe.json").write_bytes(universe)
         args += ["--tagging-universe", str(out / "tagging-universe.json")]
@@ -1734,7 +1938,7 @@ def status(store: Store, journal: Journal, console: us.Console) -> None:
     state = journal.state
     live = read_live(store)
     current = parse(live.current, CURRENT_KEY) or {}
-    live_sets = {e.get("set_id") for e in current.get("record_sets", [])}
+    live_sets = sets_of(live.current)
     same = state["current_sha256"] == live.current_sha
     console.say(f"live      {us.build_summary(current)}; current.json {live.current_sha}")
     console.say(f"journal   version {state['version']} (base {state['base_version']}); "
@@ -1764,6 +1968,7 @@ def status(store: Store, journal: Journal, console: us.Console) -> None:
         extra = f" {v.get('run')} {v.get('set_id')}" if v.get("run") else f" restores {v['restores']}" if "restores" in v else ""
         console.say(f"version   {v['version']:>4} {v['kind']:<9} {v['at']} current.json {v['current_sha256'][:12]}{extra}")
     runs = enrolled(store)
+    located = newest(state["versions"], "locate", live_sets)
     failures = state.get("failures", {})
     for run in sorted(set(runs) | set(state["runs"])):
         entry = state["runs"].get(run)
@@ -1777,7 +1982,9 @@ def status(store: Store, journal: Journal, console: us.Console) -> None:
                 if failing else "not done, or not looked at yet"))
             continue
         word = entry["state"]
-        if word == "published" and entry.get("set_id") not in live_sets:
+        if word == "published" and run in located:
+            word = f"published, located by {located[run]['set_id']}"
+        elif word == "published" and entry.get("set_id") not in live_sets:
             word = ("published, NOT LIVE (a rollback or a later version left it out; the pass leaves it: "
                     "`forget` lets the next pass publish it again)")
         detail = entry.get("set_id") or us.shown(entry.get("reason", ""), 300)
@@ -1890,7 +2097,7 @@ def operator(args: argparse.Namespace, environ: Mapping[str, str], console: us.C
             started = time.monotonic()
             result = run_pass(store, settings, console, Clock(10_000), execute=False, every=True)
             console.say(json.dumps({"ok": True, **result}, sort_keys=True))
-            # A pass in the container has DEFAULT_BUDGET seconds, writes included; this is the reading.
+            # A pass in the container has pass.ts's PUBLISH_SECONDS, writes included; this is the reading.
             console.say(f"dry run   nothing was written ({store.writes} writes); the reading took "
                         f"{time.monotonic() - started:.0f} s from here, for every done run")
             return EXIT_OK
@@ -1903,16 +2110,21 @@ def operator(args: argparse.Namespace, environ: Mapping[str, str], console: us.C
             raise Refused("a publish is unfinished (pending.json): let a pass finish or undo it first")
         if journal.state["current_sha256"] != live.current_sha:
             raise Refused("the live store is not the journal's latest version; let a pass take it as a base first")
+        if args.command == "locate":
+            return locate(store, journal, live, args.record_set, args.execute, console)
         if args.command == "rollback":
             version = plan_rollback(store, journal, live, args.to)
         else:
-            version, kept = plan_drop(store, journal, live, args.run_id)
+            version, kept = plan_drop(store, journal, live, args.run_id, unlocate=args.command == "unlocate")
         console.say(f"{args.command:<9} {len(version.writes)} objects written, current.json last, then "
                     f"{len(version.deletes)} deleted under {PREFIX}")
         for key in sorted(version.writes, key=us.upload_rank):
             console.say(f"  put     {key}")
         for key in version.deletes:
             console.say(f"  delete  {key}")
+        if args.command != "rollback":
+            for line in also_out(store, journal, live, version, args.run_id, unlocate=args.command == "unlocate"):
+                console.say(f"also out  {line}")
         if not args.execute:
             console.say("dry run   nothing was written; add --execute")
         else:
@@ -1926,6 +2138,51 @@ def operator(args: argparse.Namespace, environ: Mapping[str, str], console: us.C
         bucket.close()
 
 
+def locate(store: Store, journal: Journal, live: Live, record_sets: Sequence[Path], execute: bool,
+           console: us.Console) -> int:
+    """Each record set in place of its statement set, a version each, the whole store checked before each.
+    A set that is refused is said, and the next one is tried; but two for one run are refused before any."""
+    verified: dict[str, tuple[str, str]] = {}
+    refused = 0
+    given: dict[int, Path] = {}
+    for record_set in record_sets:
+        try:
+            pages = read_pages(record_set)[1]
+        except Refused:
+            continue                            # said below, in its turn
+        twice = sorted(pages & given.keys())
+        if twice:
+            raise Refused(f"{given[twice[0]]} and {record_set} hold results for the same articles (pages "
+                          f"{', '.join(map(str, twice[:5]))}): give one of them; nothing was written")
+        given.update(dict.fromkeys(pages, record_set))
+    for record_set in record_sets:
+        base = live.base()
+        try:
+            version = locate_version(store, journal, live, base, record_set)
+        except add_to_store.BaseRefused as exc:
+            raise Refused(f"the live store is not as an add needs it: {exc}") from None
+        except (Refused, add_to_store.Refused) as exc:
+            refused += 1
+            console.warn(f"refused   {record_set}: {us.shown(str(exc), 1500)}")
+            continue
+        describe(version, console)
+        replaces = version.record["replaces"]
+        console.say(f"replaces  {replaces['set_id']} (version {replaces['version']}), by {version.record['campaign']}")
+        problems = base_problems(live, base, None, verified)
+        if problems:
+            raise Refused("the live store is not its manifest: " + "; ".join(problems[:5]) + repair_hint(journal, live))
+        if not execute:
+            continue
+        record = publish(store, journal, live, version, console, held=base.held(), lease=Lease("the Mac's locate"))
+        console.say(f"done      version {record['version']}: {record['set_id']} is live")
+        live = read_live(store)
+        if not consistent(live) or journal.state["current_sha256"] != live.current_sha:
+            raise Refused("another publisher published after this version; nothing more was written: run it again")
+    if not execute:
+        console.say("dry run   nothing was written; add --execute")
+    return EXIT_REFUSED if refused else EXIT_OK
+
+
 def forget(store: Store, journal: Journal, run: str, execute: bool, republish_dropped: bool,
            console: us.Console) -> int:
     """Let the next pass look at a run again: refused, in conflict, failing, rolled back, or (only
@@ -1936,8 +2193,8 @@ def forget(store: Store, journal: Journal, run: str, execute: bool, republish_dr
         raise Refused(f"{run} is not in the journal's runs and has no failed pass counted")
     word = entry["state"] if entry else f"{failing['count']} failed pass(es) counted"
     if entry is not None and entry["state"] == "published":
-        current = parse(read_live(store).current, CURRENT_KEY) or {}
-        if entry.get("set_id") in {e.get("set_id") for e in current.get("record_sets", [])}:
+        live_sets = sets_of(read_live(store).current)
+        if entry.get("set_id") in live_sets or run in newest(state["versions"], "locate", live_sets):
             raise Refused(f"{run}'s set is live: a published run is dropped (drop), not forgotten")
         word = "published, not live (rolled back)"
     if entry is not None and entry["state"] == "dropped" and not republish_dropped:
@@ -1977,12 +2234,16 @@ def operator_recover(store: Store, journal: Journal, execute: bool, abandon: boo
                if key != CURRENT_KEY and key in live.listing
                and live.etag(key) not in (write["old_md5"], write["new_md5"])]
     stuck = live.current_sha == pending["base_current_sha256"] and bool(foreign)
-    if live.current_sha in (pending["new_current_sha256"], pending["base_current_sha256"]) \
-            and not overwritten and not stuck:
+    nothing = wrote_nothing(journal, live)
+    if nothing or (live.current_sha in (pending["new_current_sha256"], pending["base_current_sha256"])
+                   and not overwritten and not stuck):
         if abandon:
             raise Refused("--abandon is only for a publish no tool can finish or undo; this one can be finished or "
                           "undone: run recover without --abandon")
-        if reached:
+        if nothing:
+            console.say(f"recover   another publisher published version {n} first, and this one wrote nothing: recover "
+                        f"deletes {PENDING_KEY}")
+        elif reached:
             console.say(f"recover   version {n}'s current.json is live: recover finishes it (reads it back, deletes "
                         "what it no longer lists, records it)")
         else:
@@ -2102,6 +2363,17 @@ def parse_arguments(argv: Sequence[str]) -> argparse.Namespace:
     p.add_argument("--to", type=int, required=True)
     p.add_argument("--execute", action="store_true")
     p = sub.add_parser("drop", help="a new version without one run's set")
+    bucket_args(p)
+    p.add_argument("--run", dest="run_id", required=True)
+    p.add_argument("--execute", action="store_true")
+    p = sub.add_parser("locate", help="put sealed record sets in place of the live statement sets their locate runs "
+                                      "were planned from, a version each")
+    bucket_args(p)
+    p.add_argument("--record-set", type=Path, action="append", required=True,
+                   help="a sealed record set directory; repeatable")
+    p.add_argument("--execute", action="store_true")
+    p = sub.add_parser("unlocate", help="a new version with one run's statement set back in place of its record set: "
+                                        "its statements not checked again")
     bucket_args(p)
     p.add_argument("--run", dest="run_id", required=True)
     p.add_argument("--execute", action="store_true")

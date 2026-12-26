@@ -639,6 +639,33 @@ class EachRuleFiresTests(unittest.TestCase):
 
     # -- rule 8 ---------------------------------------------------------------------
 
+    def test_what_says_an_article_has_mathematics(self):
+        """An empty cut is refused where any of these is found (rule 8)."""
+        import render_web  # noqa: PLC0415
+
+        lead = "<p>A <b>pitcher</b> is a container with a spout used for pouring liquids.</p>"
+        later = '<h2 id="A">A</h2><p>Potters like geometric patterns.</p>'
+        for body, want in ((lead + later, None),
+                           (lead + "<p><math><mi>p</mi></math></p>", "1 formula(s)"),
+                           (lead + '<p><span class="nowrap texhtml">x</span></p>', "1 formula(s)"),
+                           (lead + '<div class="math_theorem">All of them pour.</div>',
+                            "a theorem box"),
+                           (lead + later.replace("like geometric patterns", "use algebraic ones"),
+                            "a text that says 'algebraic'"),
+                           # "Loop (graph theory)" and "Multiple edges" show no formula
+                           ("<p>In graph theory, a <b>loop</b> is an edge from a vertex to itself.</p>",
+                            "a text that says 'graph theory'"),
+                           ("<p>A <b>loop</b> joins one of the vertices to itself.</p>",
+                            "a text that says 'vertices'"),
+                           ("<p>In set theory, a <b>class</b> is a collection.</p>",
+                            "a text that says 'set theory'"),
+                           ("<p>In logic, a <b>literal</b> is an atom or its negation.</p>",
+                            "a text that says 'logic'")):
+            with self.subTest(want=want), tempfile.TemporaryDirectory() as tmp:
+                render_web.write_rendering(Path(tmp) / "s", render_web.render(
+                    f'<div class="mw-parser-output">{body}</div>'))
+                self.assertEqual(gate.mathematics_in(Path(tmp) / "s"), want)
+
     def test_rule8_fires_on_a_math_paragraph_nobody_covered(self):
         with tempfile.TemporaryDirectory() as other:
             fixture = Fixture(Path(other), mode=vocab.MODE_INVENTORY)

@@ -81,7 +81,7 @@ item; sources by source id; the seal's `files` map is sorted.
 
 ### `SEAL.json`
 
-Eight keys, exactly:
+Eight keys, exactly, and `omitted` only when the cut left an article out:
 
 | key | what |
 |---|---|
@@ -93,6 +93,19 @@ Eight keys, exactly:
 | `created` | the newest harvest time, as ISO 8601 UTC, so a re-export is byte-identical |
 | `cut_rules` | `{span_end_rule, statement_cut_rule}` — the rules the cut ran under |
 | `files` | each relative path to the sha256 of its bytes |
+| `omitted` | the source ids of the articles whose cut has no passage, sorted; absent when there is none |
+
+**An article with no mathematical statement** ("Pitcher (container)") has an empty cut:
+`"passages": []` and an `unresolved.reason`. It has no row in `sources.jsonl` and no
+statements file, so the store builds no page for it, and `omitted` names it, so a set that
+merely lost an article is still told apart and refused. An article may be left out only
+where its rendered source shows no mathematics: no formula in its HTML, no theorem box, and
+no word of mathematics anywhere in its text (`gate/verify_locate.py`'s `mathematics_in` and
+`MATH_WORD_RE`). Any other article is cut, its prose as `expository` or `non_math` passages
+when it states nothing; with no `formal_math` statement it stays in the set and the store
+builds no page for it either. The gate (rule 8), the runner's export check
+and `verify_statements.py` run that one function. A set that omits nothing is byte for byte
+what it was before the key existed; a reader from before it refuses a seal that carries it.
 
 Four things a record set's seal has and this one has **not**: `universe` (nothing was
 searched), `status_rule` (nothing was derived), `byte_budget` (no receipts to budget) and
@@ -230,9 +243,9 @@ Whole sources, before any of their statements are written:
   cut was made against;
 - one source twice, or two revisions of one page.
 
-And the whole export, before anything is written, when not one statement survived: an
-empty sealed set would be a claim that a cut found nothing, which is never what
-happened.
+And the whole export, before anything is written, when not one statement survived: a set
+with no statement holds nothing to publish, so a package whose every article is empty has
+no set.
 
 And the inputs, before anything is written: a `set_id`, `campaign`, `created`,
 `producer_commit` or `sourceset_manifest` outside its grammar, a cut rule that is not a

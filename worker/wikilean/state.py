@@ -1,7 +1,7 @@
 """Small persistent state: where the walk is, what it has already judged, and
 whether the site asked us to wait.
 
-Three things live here that the journal cannot answer:
+Four things live here that the journal cannot answer:
 
 * **The cursor.** Without it a loop re-reads the same article every round.
 * **What has been judged and produced no write.** A confirmed absence leaves
@@ -11,6 +11,9 @@ Three things live here that the journal cannot answer:
 * **How often a passage got no usable answer** (a timeout, or a reply that is
   not the agreed JSON). After MAX_MODEL_FAILURES it is set aside like a judged
   passage, for the same reason.
+* **Which articles held no downgraded link to judge when last looked at.**
+  Review looks at every other article before it offers a checked absence, so
+  without this each round would read them all again.
 
 Three small things besides: a kind of work held until a moment, and why (``extract``
 after the site's daily claim cap, or a cut that failed); the extraction packages this
@@ -34,6 +37,10 @@ from .config import ensure_dir, state_dir, write_private
 SEEN_TTL = 30 * 24 * 60 * 60
 MAX_SEEN = 5000
 INDEX_TTL = 60 * 60
+# An article that held no downgraded link to judge is looked at again after this long: a
+# new build may have brought one. That second look comes first in a round, but holds
+# nothing back, or a worker with few rounds a day would never get past it.
+WITHOUT_DOWNGRADED_TTL = 24 * 60 * 60
 # A passage that got no usable answer this many times is set aside as if judged.
 MAX_MODEL_FAILURES = 2
 # A package this machine gave up is not claimed again for this long: a claim's own most.
@@ -104,6 +111,26 @@ def seen_keys(*, now: float | None = None) -> set[str]:
     if not isinstance(seen, dict):
         return set()
     return {key for key, when in seen.items() if isinstance(when, int) and now - when < SEEN_TTL}
+
+
+def without_downgraded() -> dict[int, int]:
+    """The articles whose last look found no downgraded link to judge, and when that was."""
+    marks = load().get("without_downgraded")
+    if not isinstance(marks, dict):
+        return {}
+    return {int(pageid): when for pageid, when in marks.items() if isinstance(when, int)}
+
+
+def mark_without_downgraded(pageid: int, *, now: float | None = None) -> None:
+    now = time.time() if now is None else now
+    if now - without_downgraded().get(pageid, 0) < WITHOUT_DOWNGRADED_TTL:
+        return   # the first look counts, or an article visited every round never comes due
+    data = load()
+    marks = data.get("without_downgraded")
+    marks = marks if isinstance(marks, dict) else {}
+    marks[str(pageid)] = int(now)
+    data["without_downgraded"] = marks
+    save(data)
 
 
 def cursor() -> int:

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Add sealed statement sets to a published articles store, without the store's builder inputs.
+"""Add sealed statement sets to a published articles store, or put the sealed record set made from one
+in its place, without the store's builder inputs.
 
 New code (docs/ARTICLES.md, section 6, "Adding statement sets"). build_store.py builds a store
 from every input at once; a statement set accepted later would otherwise need those inputs (the
@@ -27,14 +28,30 @@ What an add changes, exactly as the builder would:
     0 in each by-status map, and a `not_checked` column of 0 on every index row. check_add proves
     each such article is its old bytes plus exactly that, and nothing else.
 
-The policy: an article already in the store, by page id or by title, is never replaced; a set
-naming one is a Conflict, never published. The tagging universe is the store's own, read from
+The policy: an article already in the store, by page id or by title, is never replaced, with one
+exception. A set naming one is a Conflict, never published. The exception (``Located``): the
+articles of ONE statement set of the store are replaced, all of them together, by the sealed record
+set a locate run over that statement set produced. The statement set given must be the one the store
+names (its SEAL.json's sha256), each article must still be byte for byte what that set built, and the
+record set must state the same pages, revisions and passages (span, key, quote, kind, section, order),
+every one of them and no other. A passage's prominence must be the same too, unless the record set was
+challenged (its campaign is run:<run>+<challenge run>): a challenge may correct one. An article whose
+cut published no statement has nothing to locate, so no record set holds it. The builder makes no page
+of one; where an older build did, the page stays as it is and its statement set stays listed. For any
+other statement set S and the record set L made from it,
+
+    add(build(R + S, F), L in place of S) == build(R + L, F)
+
+when F is empty. The live store's is not: its provenance and audit summary must describe every record set
+of a build, so build(R + L, F) is refused until they describe L, and its signatures would give L's links
+Lean types that an add does not. The tagging universe is the store's own, read from
 its universe object by the sha256 current.json names and manifest.json records. A store whose
 campaign is its one seal's (a single-set build) takes no add: a combined build has its own
 campaign id, never a run token.
 
     python3 scripts/articles/add_to_store.py --base <store dir> --statement-set <dir> ... --out <dir>
     python3 scripts/articles/add_to_store.py --base <store dir> --statement-set <dir> ... --out <dir> --check
+    python3 scripts/articles/add_to_store.py --base <store dir> --located <record set> <statement set> --out <dir>
 
 --out receives the whole new store (the base's untouched files copied, byte for byte).
 Exit codes: 0 done, 1 --check found differences, 2 refused (the base or a set), 4 a conflict
@@ -48,7 +65,7 @@ import shutil
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Sequence
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
@@ -168,6 +185,13 @@ def _strict(data: bytes, what: str) -> dict:
 # ---- the add -------------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class Located:
+    """A sealed record set, and the statement set of the store its locate run was planned from."""
+    record_set: Path
+    statement_set: Path
+
+
 @dataclass
 class Added:
     """What an add writes: every new or changed object, current.json and manifest.json included."""
@@ -176,6 +200,7 @@ class Added:
     changed: list[str]                   # keys the base holds, with other bytes
     stamped: list[str] = field(default_factory=list)   # articles given checked/not_checked
     sets: list[dict] = field(default_factory=list)     # {set_id, seal_sha256, pageids, titles}
+    replaced: list[str] = field(default_factory=list)  # articles a record set took the place of
 
     def tree(self, base: Base) -> dict[str, bytes]:
         """The whole new store, for a full comparison: the base's objects with these applied."""
@@ -253,10 +278,112 @@ def built_sets(sets: list[Path], universe: dict, universe_bytes: bytes) -> list[
     return built
 
 
-def add(base: Base, sets: list[Path]) -> Added:
-    """The objects of base + sets (see the module docstring); Refused or Conflict when it cannot be."""
-    if not sets:
-        raise Refused("no statement set to add")
+# What a record set's article, and each of its passages, must state as the statement article did.
+# built_located holds the rest: a passage's prominence, which a challenge may correct, and its span,
+# which only the records carry.
+ARTICLE_IDENTITY = ("schema", "pageid", "title", "revision", "source_id", "wikidata", "assessment", "source",
+                    "universe", "licence")
+PASSAGE_IDENTITY = ("passage_key", "id", "item", "kind", "section", "quote", "quote_capped",
+                    "passage_ends_in_suffix", "subject_uri")
+
+
+def located_problems(old: dict, new: dict) -> list[str]:
+    """Every way ``new`` is not the statement article ``old`` with the same passages, now searched."""
+    where = f"page {old.get('pageid')} ({old.get('title')})"
+    if old.get("checked") is not False or any(p["outcome"] != bs.OUTCOME_UNCHECKED for p in old["passages"]):
+        return [f"{where}: the store's article is not an unsearched statement article"]
+    out = [f"{where}: {key} differs from the store's" for key in ARTICLE_IDENTITY if old.get(key) != new.get(key)]
+    if new.get("checked") is not True or any(p["outcome"] == bs.OUTCOME_UNCHECKED for p in new["passages"]):
+        out.append(f"{where}: the new article still holds unsearched passages")
+    before = {p["passage_key"]: p for p in old["passages"]}
+    after = {p["passage_key"]: p for p in new["passages"]}
+    missing = [p["item"] for key, p in before.items() if key not in after]
+    if missing:
+        out.append(f"{where}: {len(missing)} of its {len(before)} passages are not in the record set "
+                   f"({', '.join(missing[:3])})")
+    extra = [p["item"] for key, p in after.items() if key not in before]
+    if extra:
+        out.append(f"{where}: the record set holds {len(extra)} passages the store's article does not "
+                   f"({', '.join(extra[:3])})")
+    for key, p in before.items():
+        wrong = [name for name in PASSAGE_IDENTITY if key in after and p.get(name) != after[key].get(name)]
+        if wrong:
+            out.append(f"{where}: {p['item']}: {', '.join(wrong)} differ")
+    if not missing and not extra and list(before) != [p["passage_key"] for p in new["passages"]]:
+        out.append(f"{where}: the passages are in another order, or one is there twice")
+    return out
+
+
+def built_located(base: Base, pair: Located, universe: dict, universe_bytes: bytes, identity: dict | None,
+                  entries: list[tuple[dict, str]]) -> tuple[bs.BuiltSet, bs.BuiltSet]:
+    """(the statement set, cut down to the articles replaced; the record set that replaces them), each
+    rule of the module docstring checked."""
+    [old] = built_sets([pair.statement_set], universe, universe_bytes)
+    old_id = old.seal["set_id"]
+    if old.seal_sha not in {sha for _, sha in entries}:
+        raise Conflict(f"statement set {old_id} (seal {old.seal_sha[:12]}) is not in the store: it was replaced or "
+                       "dropped already, or is another cut")
+    validate, schema_error, _ = bs.schema_validator()
+    try:
+        new = bs.build_set(Path(pair.record_set), validate, schema_error, statements=True)
+    except bs.ArticlesError as exc:
+        raise Refused(f"record set {pair.record_set}:\n{exc}") from None
+    problems = []
+    if bs.canonical(new.universe) != universe_bytes:
+        problems.append("its universe.json is not the store's universe")
+    for entry, _ in entries:                    # combined_sets' rule: one schema and one status rule
+        if entry.get("schema") != bs.STATEMENT_SET_SCHEMA and any(
+                entry.get(key) != new.seal.get(key) for key in ("schema", "status_rule")):
+            problems.append(f"its schema and status_rule are not {entry.get('set_id')}'s")
+    news = {view["pageid"]: (view, records) for view, records in new.articles}
+    pages = {view["pageid"] for view, _ in old.articles}
+    needed = {view["pageid"] for view, _ in old.articles if view["passages"]}
+    if not needed <= set(news) <= pages:
+        problems.append(f"it covers pages {sorted(news)} and the statement set is of {sorted(pages)}: "
+                        "a record set replaces every article of one statement set, and no other")
+    old.articles = [(view, records) for view, records in old.articles if view["pageid"] in news]
+    challenged = "+" in new.seal["campaign"]
+    for view, _ in old.articles:
+        pageid = view["pageid"]
+        after, records = news[pageid]
+        if identity is not None:
+            view["supplements"] = {kind: dict(value) for kind, value in identity.items()}
+        if base.get(f"{PREFIX}articles/{pageid}.json") != bs.canonical(view):
+            problems.append(f"page {pageid}: the store's article is not what statement set {old_id} built")
+        problems += located_problems(view, after)
+        if not challenged:
+            prominence = {p["passage_key"]: p["prominence"] for p in view["passages"]}
+            problems += [f"page {pageid}: {p['item']}: prominence differs, and no challenge judged this record set"
+                         for p in after["passages"] if prominence.get(p["passage_key"]) not in (None, p["prominence"])]
+        span = {row["passage_key"]: row["span"] for row in old.statement_rows[pageid]}
+        problems += [f"page {pageid}: {row['id']}: its span is not the statement's"
+                     for row in bs.record_rows(records) if span.get(row["passage_key"]) not in (None, row["span"])]
+    if problems:
+        raise Refused(f"record set {new.seal['set_id']} does not replace statement set {old_id}:\n  "
+                      + "\n  ".join(problems[:20]))
+    return old, new
+
+
+def pages_left(base: Base, pair: Located, seal_sha: str, replaced: set[int]) -> list[int]:
+    """The articles of the pair's statement set that the store still holds once ``replaced`` are out. The store
+    is asked, not the builder: it can hold a page of a cut with no published statement, where a later builder
+    makes none."""
+    left = []
+    for line in (Path(pair.statement_set) / "sources.jsonl").read_text(encoding="utf-8").split("\n"):
+        if not line.strip():
+            continue
+        pageid = json.loads(line)["pageid"]
+        key = f"{PREFIX}articles/{pageid}.json"
+        if pageid not in replaced and key in base.files and base.json(key).get("record_set") == seal_sha:
+            left.append(pageid)
+    return left
+
+
+def add(base: Base, sets: list[Path], located: Sequence[Located] = ()) -> Added:
+    """The objects of base + ``sets``, or of base with each of ``located`` in place of its statement set
+    (see the module docstring); Refused or Conflict when it cannot be."""
+    if bool(sets) == bool(located):
+        raise Refused("give statement sets to add, or record sets to put in place of theirs: one kind at a time")
     current, manifest = base.current, base.manifest
     campaign = current.get("campaign")
     entries = _set_entries(current, manifest)
@@ -291,7 +418,17 @@ def add(base: Base, sets: list[Path]) -> Added:
     if len(base_pages) != current.get("index", {}).get("entries"):
         raise BaseRefused("the base's index shards do not list current.json's entries")
 
+    identity = supplement_identity(current)
     built = built_sets(sets, universe, universe_bytes)
+    swaps = [built_located(base, pair, universe, universe_bytes, identity, entries) for pair in located]
+    if len({old.seal_sha for old, _ in swaps}) != len(swaps):
+        raise Refused("two record sets for one statement set")
+    built += [new for _, new in swaps]
+    replaced = {view["pageid"] for old, _ in swaps for view, _ in old.articles}
+    # A statement set leaves the store with the last of its articles.
+    gone = {old.seal_sha for pair, (old, _) in zip(located, swaps)
+            if not pages_left(base, pair, old.seal_sha, replaced)}
+    entries = [(entry, sha) for entry, sha in entries if sha not in gone]
     # The same conflicts the builder refuses (combined_sets), and an article already in the store.
     ids = {entry.get("set_id") for entry, _ in entries}
     shas = {sha for _, sha in entries}
@@ -301,13 +438,15 @@ def add(base: Base, sets: list[Path]) -> Added:
     for item in built:
         set_id = item.seal["set_id"]
         if set_id in ids:
-            problems.append(f"statement set {set_id}: set_id is already in the store")
+            problems.append(f"set {set_id}: set_id is already in the store")
         if item.seal_sha in shas:
-            problems.append(f"statement set {set_id}: its SEAL.json is already in the store")
+            problems.append(f"set {set_id}: its SEAL.json is already in the store")
         ids.add(set_id)
         shas.add(item.seal_sha)
         for view, _ in item.articles:
             pageid, title = view["pageid"], view["title"]
+            if pageid in replaced:
+                continue                        # the same page and title, which built_located checked
             if pageid in base_pages or f"{PREFIX}articles/{pageid}.json" in base.files:
                 conflicts.append(f"statement set {set_id}: page {pageid} ({title}) is already in the store")
             elif bs.title_key(title) in base_titles:
@@ -324,7 +463,6 @@ def add(base: Base, sets: list[Path]) -> Added:
     if problems:
         raise Refused("\n".join(problems))
 
-    identity = supplement_identity(current)
     objects: dict[str, bytes] = {}
     stamped: list[str] = []
     if not statements_before:
@@ -344,15 +482,22 @@ def add(base: Base, sets: list[Path]) -> Added:
             _add_status(bucket["by_status"])
         for bucket in counts["by_importance"].values():
             _add_status(bucket["by_status"])
+    for shard in shards.values():               # a replaced article's row and counts go, then come back anew
+        shard["articles"] = [row for row in shard["articles"] if row[1] not in replaced]
+    for old, _ in swaps:
+        for view, _ in old.articles:
+            _count(counts, view["summary"], (view["assessment"] or {}).get("importance"), sign=-1)
     new_entries = []
     for item in built:
         new_entries.append(({**bs.record_set_entry(item.seal, item.seal_sha), "campaign": item.seal["campaign"]},
                             item.seal_sha))
-        for view, _ in item.articles:
+        for view, records in item.articles:
             if identity is not None:
                 view["supplements"] = {kind: dict(value) for kind, value in identity.items()}
             pageid = view["pageid"]
             objects[f"{PREFIX}articles/{pageid}.json"] = bs.canonical(view)
+            if records is not None:
+                objects[f"{PREFIX}records/{pageid}.jsonl"] = records
             summary = view["summary"]
             importance = (view["assessment"] or {}).get("importance")
             located_in = [lib["id"] for lib in universe["libraries"]
@@ -381,7 +526,7 @@ def add(base: Base, sets: list[Path]) -> Added:
     new_current["counts"] = counts
     new_current["index"] = {"hex": bs.INDEX_HEX,
                             "shards": sorted(key[len(PREFIX + "index/"):-len(".json")] for key in shards),
-                            "entries": len(base_pages) + sum(len(item.articles) for item in built)}
+                            "entries": len(base_pages) - len(replaced) + sum(len(item.articles) for item in built)}
     first = dict(ordered[0][0])
     del first["campaign"]
     new_current["record_set"] = first
@@ -404,21 +549,23 @@ def add(base: Base, sets: list[Path]) -> Added:
                   "titles": [view["title"] for view, _ in item.articles],
                   "statements": sum(view["summary"]["passages"] for view, _ in item.articles)}
                  for item in built]
-    return Added(objects=objects, new=new, changed=changed, stamped=stamped, sets=described)
+    return Added(objects=objects, new=new, changed=changed, stamped=stamped, sets=described,
+                 replaced=sorted(f"{PREFIX}articles/{pageid}.json" for pageid in replaced))
 
 
-def _count(totals: dict, summary: dict, importance: str | None) -> None:
-    """One article's summary into current.json's counts, as build_store.build counts it."""
-    totals["articles"] += 1
-    totals["passages"] += summary["passages"]
-    totals["locations"] += summary["locations"]
-    totals["related"] += summary["related"]
+def _count(totals: dict, summary: dict, importance: str | None, sign: int = 1) -> None:
+    """One article's summary into current.json's counts, as build_store.build counts it. ``sign`` -1
+    takes a statement article's out again (nothing was found for it, so it counts in no library)."""
+    totals["articles"] += sign
+    totals["passages"] += sign * summary["passages"]
+    totals["locations"] += sign * summary["locations"]
+    totals["related"] += sign * summary["related"]
     for status, count in summary["by_status"].items():
-        totals["by_status"][status] += count
+        totals["by_status"][status] += sign * count
     for prominence, counts in summary["by_prominence"].items():
-        totals["by_prominence"][prominence]["passages"] += counts["passages"]
+        totals["by_prominence"][prominence]["passages"] += sign * counts["passages"]
         for status, count in counts["by_status"].items():
-            totals["by_prominence"][prominence]["by_status"][status] += count
+            totals["by_prominence"][prominence]["by_status"][status] += sign * count
     for lib, counts in summary["by_library"].items():
         entry = totals["by_library"].setdefault(lib, {"articles": 0, "passages": 0, "locations": 0,
                                                       "complete": 0, "incomplete": 0, "related": 0})
@@ -427,27 +574,29 @@ def _count(totals: dict, summary: dict, importance: str | None) -> None:
             entry[key] += counts[key]
     bucket = totals["by_importance"].setdefault(
         importance or "unknown", {"articles": 0, "passages": 0, "by_status": bs._status_counts(True)})
-    bucket["articles"] += 1
-    bucket["passages"] += summary["passages"]
+    bucket["articles"] += sign
+    bucket["passages"] += sign * summary["passages"]
     for status, count in summary["by_status"].items():
-        bucket["by_status"][status] += count
+        bucket["by_status"][status] += sign * count
 
 
 # ---- the check -----------------------------------------------------------------------------
 
 
-def check_add(base: Base, sets: list[Path], objects: dict[str, bytes]) -> list[str]:
-    """Every way ``objects`` is not exactly base + sets; an empty list means it is.
+def check_add(base: Base, sets: list[Path], objects: dict[str, bytes],
+              located: Sequence[Located] = ()) -> list[str]:
+    """Every way ``objects`` is not exactly what add gives; an empty list means it is.
 
     It rebuilds the add from the base's objects and the sets and compares byte for byte, and
     holds the result to the policy on its own terms: no object of the base is dropped, every
     changed object is one the base holds and every new one is not, every manifest entry of an
     object the add did not write is the base's own, and an existing article changed only by the
-    stamp (checked: true and zero not_checked counts) and nothing else.
+    stamp (checked: true and zero not_checked counts) and nothing else, or, when a record set
+    takes its statement set's place, is the same passages, now searched (located_problems).
     """
     problems: list[str] = []
     try:
-        again = add(base, sets)
+        again = add(base, sets, located)
     except Refused as exc:
         return [f"the add does not rebuild: {exc}"]
     for key in sorted(set(again.objects) | set(objects)):
@@ -469,7 +618,9 @@ def check_add(base: Base, sets: list[Path], objects: dict[str, bytes]) -> list[s
     for key, data in objects.items():
         if key.startswith(PREFIX + "articles/") and key in base.files:
             try:
-                if unstamp_article(data) != base.get(key):
+                if key in again.replaced:
+                    problems += [f"replaced: {key}: {p}" for p in located_problems(base.json(key), json.loads(data))]
+                elif unstamp_article(data) != base.get(key):
                     problems.append(f"replaced: {key} changes more than checked and not_checked")
             except (Refused, KeyError, ValueError, TypeError) as exc:
                 problems.append(f"replaced: {key} is an existing article changed ({exc})")
@@ -488,14 +639,18 @@ def main(argv: list[str] | None = None) -> int:
         return 3
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--base", type=Path, required=True, help="the built store directory (holds articles/v1/)")
-    parser.add_argument("--statement-set", type=Path, action="append", required=True,
+    parser.add_argument("--statement-set", type=Path, action="append", default=[],
                         help="a sealed statement set directory; repeatable")
+    parser.add_argument("--located", type=Path, nargs=2, action="append", default=[],
+                        metavar=("RECORD_SET", "STATEMENT_SET"),
+                        help="a sealed record set and the statement set of the store it was made from, which it "
+                             "replaces; repeatable")
     parser.add_argument("--out", type=Path, required=True, help="where the new store is written (or checked)")
     parser.add_argument("--check", action="store_true", help="compare --out with the add; write nothing")
     args = parser.parse_args(argv)
     try:
         base = Base.from_dir(args.base)
-        added = add(base, args.statement_set)
+        added = add(base, args.statement_set, [Located(*pair) for pair in args.located])
         tree = added.tree(base)
         if args.check:
             differences = bs.check_tree(args.out, tree)

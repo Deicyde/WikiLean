@@ -9,7 +9,8 @@ only. For TLS it uses certifi's or truststore's CA store when either is installe
 statement set intake accepts for an enrolled package to the live store by itself
 (`auto_publish.py`, below and `site/ops/intake-container/README.md`). It never runs the builder:
 it adds the set's articles to the store that is live, keeps every version under `auto-publish/`
-in the same bucket, and can be rolled back. Everything else on this page is still yours to run.
+in the same bucket, and can be rolled back. It never replaces an article that is already there.
+Everything else on this page is still yours to run.
 
 > **Before a manual publish, read [Statement sets published automatically](#statement-sets-published-automatically).**
 > A full build that leaves out the sets the container added deletes them from the site when
@@ -181,7 +182,7 @@ this script deletes every object under `articles/v1/` that the new manifest does
 before a full build:
 
 1. Turn the switch off (`site/ops/intake-container/README.md`, "The switch"), and note the time.
-   A pass already running goes on for up to 150 s, and its lock lasts 180 s.
+   A pass already running goes on for up to 165 s, and its lock lasts 180 s.
 2. Wait until no pass can still be running: `/health`'s `publish_last_run_at` is later than the
    time you switched off, or 3 minutes have passed.
 3. Check that no publish is unfinished. `status` must print no `pending` line:
@@ -202,18 +203,49 @@ before a full build:
      --account-id <account-id> --credentials-file <file> --out <dir>
    ```
 
-   It prints the builder arguments to add (`--statement-set <dir>/sets/<set_id>` for each set and
+   It prints the builder arguments to add (`--statement-set <dir>/sets/<set_id>` for each statement
+   set, `--record-set <dir>/sets/<set_id>` for each record set put in with `locate`, and
    `--tagging-universe <dir>/tagging-universe.json`). Each set is checked against the seal sha256
-   the live `current.json` names.
+   the live `current.json` names. It leaves out, and says so (`left out`), a statement set that no
+   live page shows a statement of. The builder makes no page that holds no statement, so the dry run
+   in step 5 lists a delete for each one the live store still has: that is right.
+
+   **If it prints any `--record-set`, the build in step 5 is refused** when it is given batch 1's
+   `--provenance` or `--audit-summary`: each must describe every record set of the build, and those
+   describe batch 1's alone. Unless you have made new ones, run `unlocate --run <run> --execute` for
+   each run `status` shows as `located by`, run `rebuild-inputs` again into an empty directory, and
+   build and publish from the statement sets. When a pass has taken that build as its base (step 6),
+   turn the switch off and `locate` the same record sets again. Until then those articles say "Not
+   checked yet". This needs every sealed record set you have published: keep them.
 5. Build with them (`docs/INTAKE.md`, "By hand": one `--tagging-universe`), check, and publish
    with this script as above.
 6. Turn the switch back on. The next pass sees a store the journal did not write and takes it as
    its new base (`auto_publish.py status` says so); sets added later go on top of your build.
 
+**The results of a statement set** go in with `auto_publish.py locate`, not with this script. It is the
+one case in which an article already in the store is replaced: a published statement set's articles, all
+of them, by the sealed record set a locate run made from that same set. The statements must be the
+same, every one of them; only a statement's prominence may differ, and only when a second check (a
+challenge run) judged the set. Each record set is a version of its own:
+
+```bash
+"$WIKILEAN_PYTHON" scripts/articles/auto_publish.py locate --record-set <set-dir> [--record-set <set-dir> ...] \
+  --bucket wikilean-articles --account-id <account-id> --credentials-file <file>
+```
+
+This is the dry run; add `--execute` to publish. `unlocate --run <run>` puts that run's statement set
+back, "Not checked yet" again, and leaves everything else as it is; `rollback` also takes out whatever
+was published since. One exception: the pages that hold no statement, of every run, go with an
+`unlocate` as with a `drop`, because the store is built again and the builder makes no such page any
+more, and so does a statement set left with no page. The dry run names each (`also out`). A run has one record set live at a time: to replace it, by the one a second check
+gave for example, run `unlocate --run <run> --execute` and then `locate` the other. Two for one run in
+one command are refused, in the dry run too. Turn the switch off first, as in steps 1 to 3 above, until the container's
+`VALIDATOR_COMMIT` has `locate` too (`docs/ARTICLES.md` section 6, "Two publishers").
+
 The automatic path has its own tools, each a dry run until `--execute`, with this script's
 credential rules: `status`, `plan`, `publish`, `recover`, `rollback --to <version>`, `drop --run
-<run>`, `rebuild-inputs`, `enroll`, `enrollment` and `forget` (`site/ops/intake-container/README.md`,
-"Operator tools"). Do not run this script's `--rollback-to` for an automatic version: `auto_publish.py
+<run>`, `locate`, `unlocate`, `rebuild-inputs`, `enroll`, `enrollment` and `forget`
+(`site/ops/intake-container/README.md`, "Operator tools"). Do not run this script's `--rollback-to` for an automatic version: `auto_publish.py
 rollback` restores any journaled version, the base included, and keeps the journal in step. It
 needs every object of that version to be live or in the journal. The journal holds what each
 automatic version replaced or wrote, and only `current.json` and `manifest.json` of a base. So

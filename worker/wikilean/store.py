@@ -13,7 +13,9 @@ judgements the blind audit measured weakest, and they are the two units:
 * a passage marked **not formalized** whose absence that pass confirmed —
   59.6% against an 85% bar.
 
-Those are the ``review`` unit. A formal passage the refuting pass never judged
+Those are the ``review`` unit, and every downgraded link comes before any
+absence, across articles (work.find_candidate): its verdict can be sent, while an
+absence that holds up has no row to send. A formal passage the refuting pass never judged
 and that has no location at all is nobody's claim yet, so proposing one is a
 different act: that is the ``tag`` unit. The two candidate sets are disjoint by
 construction, so a round never does the second when the first has work.
@@ -225,6 +227,16 @@ def index_entries(shards: Iterable[list[dict]]) -> list[dict]:
     for shard in shards:
         rows.extend(entry for entry in shard if isinstance(entry, dict) and entry.get("pageid"))
     return rows
+
+
+def has_checked_passages(entry: dict) -> bool:
+    """Whether the index row counts a passage some library was searched for.
+
+    An article cut into statements and not checked yet has none, so it holds no
+    review or tag work. The row's ``libraries`` cannot say this: it leaves out a
+    library that holds only related declarations, and a downgraded link is often one.
+    """
+    return any(_int(entry, key) for key in ("formalized", "statement_only", "partial", "not_formalized"))
 
 
 def open_work(entries: Iterable[dict]) -> dict[str, int]:

@@ -30,7 +30,10 @@ What it checks, in order, each refusal a stable code:
        Wikipedia's MathML text, which the export takes out (``statements.text_problem``,
        the export's own rule, which the runner hands back to the worker during the cut);
     6. ``coverage`` — exactly the package's articles, each row the package's own
-       (``sources.jsonl``), its family's licence among them (``sources.source_record``);
+       (``sources.jsonl``), its family's licence among them (``sources.source_record``).
+       An article with no statement is named in the seal's ``omitted``, and only where the
+       package's own bytes show no mathematics (``verify_locate.mathematics_in``, the
+       gate's rule for an empty cut); one that is simply not there is refused;
     7. ``spans`` — every span, quote and key against the package's own bytes, rendered
        here by the frozen renderer (``statements.frozen_inventory``), and the free text
        held to the quote cap against that layer;
@@ -267,22 +270,31 @@ def verify(set_dir: Path, *, package_dir: Path, received_at: str, machine_id: st
             row = json.loads(line)
             rows[str(row.get("source_id"))] = row
     planned = sorted(str(pin.get("source_id")) for pin in manifest.get("sources") or [])
-    if sorted(st.sources) != planned:
-        missing = sorted(set(planned) - set(st.sources))
-        stray = sorted(set(st.sources) - set(planned))
+    omitted = seal.get("omitted") or []
+    covered = {*st.sources, *omitted}
+    if sorted(covered) != planned:
+        missing = sorted(set(planned) - covered)
+        stray = sorted(covered - set(planned))
         return _refuse("coverage", f"a statement set covers exactly its package's articles"
                                    + (f"; missing {', '.join(missing)}" if missing else "")
                                    + (f"; not in the package {', '.join(stray)}" if stray else ""))
-    for sid in planned:
+    for sid in sorted(st.sources):
         if st.sources[sid] != rows.get(sid):
             return _refuse("coverage", f"{sid}: the set's sources.jsonl row is not its package's "
                                        "(revision, shas, title, QID or assessment)")
+    import verify_locate as gate  # noqa: PLC0415 — scripts/pipeline/gate
+
     with tempfile.TemporaryDirectory(prefix="wikilean-statements-") as scratch:
         rendered = Path(scratch) / "sources"
         problems = render_package(package_dir, manifest, rendered)
         if problems:
             return _refuse("package", "the package's own bytes do not render to its pins: "
                                       + "; ".join(problems[:5]))
+        for sid in omitted:
+            signs = gate.mathematics_in(rendered / sid)
+            if signs:
+                return _refuse("coverage", f"the set leaves {sid} out as an article with no "
+                                           f"mathematical statement, and it has {signs}")
         try:
             statements_mod.frozen_inventory(st, rendered)
         except statements_mod.StatementSetProblem as exc:
@@ -304,7 +316,7 @@ def verify(set_dir: Path, *, package_dir: Path, received_at: str, machine_id: st
         "sourceset": seal["sourceset"]["id"], "cut_rules": seal["cut_rules"],
         "producer_commit": seal["producer_commit"], "machine_id": machine_id,
         "received_at": received_at, "state": "accepted", "sources": len(st.sources),
-        "statements": count,
+        "statements": count, **({"omitted": omitted} if omitted else {}),
         "bytes": envelope.body_bytes if envelope is not None else set_bytes,
         "verifier": VERIFIER,
     }

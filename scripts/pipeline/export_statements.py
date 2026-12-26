@@ -307,6 +307,7 @@ def build_set(*, inventory: Mapping[str, list], sources: list[dict], layers: Map
 
     texts: dict[str, str] = {}
     source_rows: list[dict] = []
+    omitted: list[str] = []
     exported = {"sources": 0, "statements": 0}
     for source_id in sorted(inventory):
         source = by_id.get(source_id)
@@ -315,7 +316,10 @@ def build_set(*, inventory: Mapping[str, list], sources: list[dict], layers: Map
                 refused.append({"source_id": source_id, "item": None,
                                 "reason": "no row in the sources given"})
             continue
-        kept, problems = source_statements(source, inventory[source_id] or [],
+        if not inventory[source_id]:
+            omitted.append(source_id)         # the cut found no statement, and the seal says so
+            continue
+        kept, problems = source_statements(source, inventory[source_id],
                                            layers[source_id])
         refused.extend(problems)
         if not kept:
@@ -342,11 +346,13 @@ def build_set(*, inventory: Mapping[str, list], sources: list[dict], layers: Map
             "producer_commit": producer_commit,
             "created": created,
             "cut_rules": cut_rules,
+            **({"omitted": omitted} if omitted else {}),
             "files": {rel: keys.sha256_text(text) for rel, text in sorted(texts.items())}}
     seal_text = keys.canonical_line(seal)
     export_records.write_files(out, {"SEAL.json": seal_text})
     return {"schema": EXPORT_REPORT_SCHEMA, "set_id": set_id, "path": str(out),
             "campaign": campaign, "cut_rules": cut_rules, "exported": exported,
+            "omitted": omitted,
             "refused": sorted(refused, key=lambda case: (str(case["source_id"]),
                                                          str(case["item"]))),
             "seal_sha256": keys.sha256_text(seal_text)}

@@ -1480,14 +1480,18 @@
     var STATUSES = ["formalized", "statement_only", "partial", "not_formalized"];
     var libraryNames = {};
     try { libraryNames = JSON.parse(table.getAttribute("data-library-names") || "{}") || {}; } catch (e) { libraryNames = {}; }
-    var LIMIT = 200;
+    // As many rows as the server sends (articles.ts MAX_DASHBOARD_ROWS).
+    var LIMIT = 3000;
     var all = null;
     var loading = false;
 
+    // The server's foldTitle (articles-render.ts), step for step.
     var fold = function (s) {
       s = String(s);
       try { s = s.normalize("NFKD").replace(/[\u0300-\u036f]/g, ""); } catch (e) { /* old engines */ }
-      return s.toLowerCase();
+      return s.toLowerCase()
+        .replace(/[\u2010-\u2015\u2212]/g, "-").replace(/[\u2018\u2019\u02bc]/g, "'").replace(/\u266f/g, "#")
+        .replace(/\u0142/g, "l").replace(/\u00f8/g, "o").replace(/\u00df/g, "ss");
     };
     var titleKey = function (t) {
       return String(t).normalize("NFC").replace(/[ \t\n\r\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000_]+/g, " ").replace(/^ +| +$/g, "");
@@ -1654,6 +1658,7 @@
           });
         });
         all.sort(function (a, b) {
+          if (a.key !== b.key) return a.key < b.key ? -1 : 1;
           var ka = titleKey(a.title), kb = titleKey(b.title);
           return ka < kb ? -1 : ka > kb ? 1 : a.pageid - b.pageid;
         });

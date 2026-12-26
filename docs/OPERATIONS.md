@@ -58,7 +58,7 @@ Container: `intake_worker.py --once` in a loop until idle or about 45 s, at the 
 `VALIDATOR_COMMIT`, under CPython 3.12 with the hash-pinned requirements. A container,
 because the checker refuses every interpreter but CPython 3.12.13 or a later 3.12, so a
 Python Worker (Pyodide) cannot run it. A Durable Object holds the lock (one pass at a
-time; a pass past 150 s is killed) and the last outcome, which
+time; a pass past 165 s is killed) and the last outcome, which
 `GET https://wikilean-intake.<subdomain>.workers.dev/health` shows as
 `{last_run_at, last_outcome, last_ok_at}`. It is not the site Worker: it has its own
 `wrangler.jsonc`, deploys through Workers Builds, and the release promoter never sees it.
