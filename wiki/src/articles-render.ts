@@ -465,8 +465,10 @@ function isStatementSet(schema: unknown): boolean {
 // One record set's provenance as Details lines: its runs, its set, when and by
 // which producer commit it was exported, under which status rule, its seal.
 // `named`: the runs are cited line by line after these lines (runLine), so the
-// line naming them is left out rather than said twice.
-function recordSetLines(campaign: string, seal: SealSummary | null | undefined, sealSha: string, named = false): string[] {
+// line naming them is left out rather than said twice. `rest`: the store holds sets added
+// later, one of which may have taken some of this statement set's articles (add_to_store
+// leaves it the others), so the line speaks only for the statements still shown from it.
+function recordSetLines(campaign: string, seal: SealSummary | null | undefined, sealSha: string, named = false, rest = false): string[] {
   const runs = campaignRuns(campaign);
   // A statement set names the run that CUT the statements; nothing located or re-checked them.
   const cut = isStatementSet(seal?.schema);
@@ -474,7 +476,7 @@ function recordSetLines(campaign: string, seal: SealSummary | null | undefined, 
   if (!(named && runs)) {
     lines.push(runs
       ? cut
-        ? `Cut run <code>${text(runs.locate)}</code>; no locate run has run over these statements.`
+        ? `Cut run <code>${text(runs.locate)}</code>; no locate run has run over ${rest ? "the statements shown from it" : "these statements"}.`
         : `Locate run <code>${text(runs.locate)}</code>${runs.challenge ? `, re-checked by challenge run <code>${text(runs.challenge)}</code>` : ", not re-checked by a challenge run"}.`
       : `Campaign <code>${text(campaign)}</code>.`);
   }
@@ -595,7 +597,7 @@ function kinds(locations: number, absences: number): string {
 // The challenge's sampling, as what it re-checked: every record on a central or subject
 // passage (when it did), a seeded sample of the supporting ones at the run's rates, and
 // the totals, so the rates and the shares a reader sees agree. `scope` leads it
-// ("In this article it", "Across the build it").
+// ("In this article it", "Across the build it", "In those record sets it").
 function recheckSentence(raw: RecheckTallies, sampling: ArticlesRun["sampling"], scope: string): string {
   const cl = pair(raw?.central?.locations), ca = pair(raw?.central?.absences);
   const sl = pair(raw?.supporting?.locations), sa = pair(raw?.supporting?.absences);
@@ -625,8 +627,9 @@ function recheckSentence(raw: RecheckTallies, sampling: ArticlesRun["sampling"],
 // models of its two roles (the worker that wrote the records or re-checked
 // them, and the reviewer of each change set before it was merged); a challenge
 // run adds what it re-checked and how it sampled the rest, and an inventory run
-// that it chose the passages.
-function runLine(run: ArticlesRun, tallies: RecheckTallies | null = null, scope = "It"): string {
+// that it chose the passages. `of` names the record sets the run made, where the list
+// must tell them from others (setsLabel).
+function runLine(run: ArticlesRun, tallies: RecheckTallies | null = null, scope = "It", of = ""): string {
   const kind = run.mode === "locate-challenge" ? "Challenge" : run.mode === "locate-inventory" ? "Inventory" : "Locate";
   const window = timeRange(run.started, run.harvested);
   const s = run.sampling;
@@ -636,13 +639,14 @@ function runLine(run: ArticlesRun, tallies: RecheckTallies | null = null, scope 
     sampling = ` It sampled with seed ${int(s.seed)}, at ${rate(s.strong_sample_rate)} for strong matches, ${rate(s.sample_rate)} for weaker links and ${rate(s.absence_sample_rate)} for absences.`;
   }
   const chose = kind === "Inventory" ? " It listed the formal passages, each with its kind and prominence, that the locate run then searched." : "";
-  return `${kind} run <code>${text(run.run_id)}</code>, run by ${text(run.operator)}${window ? `, ${text(window)}` : ""}: ` +
+  return `${kind} run <code>${text(run.run_id)}</code>${of ? ` (${of})` : ""}, run by ${text(run.operator)}${window ? `, ${text(window)}` : ""}: ` +
     `worker ${modelCite(run.model_name, run.model)}, reviewer ${modelCite(run.reviewer_model_name, run.reviewer_model)}.${sampling}${chose}`;
 }
 
 // What the store merged from its optional side files, as "About" lines: how
-// much of the passages' text it shows in full, and where the signatures are from.
-function supplementLines(supplements: ArticlesSupplements | null | undefined, withText: number | null, passages: number | null): string[] {
+// much of the passages' text it shows in full, and where the signatures are from. `of`
+// names the record sets the signatures cover, when the build holds others (setsLabel).
+function supplementLines(supplements: ArticlesSupplements | null | undefined, withText: number | null, passages: number | null, of = ""): string[] {
   if (!supplements || typeof supplements !== "object") return [];
   const lines: string[] = [];
   if (supplements.passage_text && typeof supplements.passage_text === "object") {
@@ -653,7 +657,7 @@ function supplementLines(supplements: ArticlesSupplements | null | undefined, wi
   if (sig && typeof sig === "object") {
     const day = dayOf(String(sig.corpus_built ?? ""));
     const sha = String(sig.corpus_sha256 ?? "");
-    lines.push(`Lean code: each declaration&#x27;s type, from the declaration corpus of universe ${text(String(sig.universe ?? ""))}` +
+    lines.push(`Lean code${of ? `, in ${of}` : ""}: each declaration&#x27;s type, from the declaration corpus of universe ${text(String(sig.universe ?? ""))}` +
       `${day ? ` (built ${text(day)}, ` : " ("}sha256 <code title="${attr(sha)}">${text(sha.slice(0, 12))}</code>), at the commit its card links.`);
   }
   return lines;
@@ -674,6 +678,9 @@ const NOTICE_SPAN = `<span class="articles-notice" id="articles-notice">${text(A
 // What a store without an audit summary says in its "About" fold: a statement about the build,
 // which may have been built without one whether or not an audit of its links exists.
 export const UNMEASURED = "This build carries no accuracy figure from an audit of its links.";
+// The same for one article, in a store whose audit read other record sets than this article's.
+export const NOT_AUDITED =
+  "No audit has covered this article&#x27;s results yet: the accuracy figures on the Articles page are for other articles.";
 
 // An audit as the store cites it, or null: a store object is cast, not validated, so a
 // malformed one reads as no audit.
@@ -717,8 +724,9 @@ function auditStanding(audit: ArticlesAudit): string {
 
 // The "About" lines on accuracy: the figures an audit measured, each an estimate with its
 // interval and what it rests on, and the run that measured them (its models, operator and window,
-// the display rule's citation); or, without one, that the build carries no such figure.
-function auditLines(raw: unknown): string[] {
+// the display rule's citation); or, without one, that the build carries no such figure. `of`
+// names the record sets the audit read, when the build holds others (setsLabel).
+function auditLines(raw: unknown, of = ""): string[] {
   const audit = asAudit(raw);
   if (!audit) return [UNMEASURED];
   const figures = list(audit.figures).map(auditFigure).filter((line): line is string => line !== null);
@@ -727,10 +735,63 @@ function auditLines(raw: unknown): string[] {
     .map((m) => modelCite(m.model_name, m.model));
   const window = timeRange(audit.started, audit.ended);
   return [
-    `Accuracy, from an audit of a sample of ${plural(count(audit.items), "item", "items")}${auditStanding(audit)}: ${figures.length ? figures.join("; ") : "no figure recorded"}.`,
+    `Accuracy${of ? ` of ${of}` : ""}, from an audit of a sample of ${plural(count(audit.items), "item", "items")}${auditStanding(audit)}: ${figures.length ? figures.join("; ") : "no figure recorded"}.`,
     `Audit run <code>${text(audit.run_id)}</code>, run by ${text(audit.operator)}${window ? `, ${text(window)}` : ""}` +
       `${models.length ? `: judged by ${models.join(", ")}` : ""}.`,
   ];
+}
+
+// ---- record sets added to a build after it was made ------------------------------
+//
+// The builder takes the audit, the runs and the signatures only for every record set of the
+// build at once (build_store audit_view, attach_provenance), and a set added to the store
+// later brings none of them. So once a store holds a later set, what the build measured is
+// about its earlier sets alone, and each line that says it names them.
+
+type BuildSet = NonNullable<ArticlesCurrent["record_sets"]>[number];
+
+// The build's own record sets and the ones added later, or null when nothing was added (every
+// line then speaks for the whole build). A set is later when its locate run is not among the
+// runs the build records or, where that cannot say, when it was exported after the build.
+// Statement sets are neither: no run located anything in them.
+function setsByAge(sets: BuildSet[], runs: ArticlesRun[], builtAt: string): { built: BuildSet[]; later: BuildSet[] } | null {
+  const recorded = new Set(runs.map((run) => run.run_id));
+  const isLater = (set: BuildSet): boolean => {
+    const named = campaignRuns(set.campaign);
+    return named && recorded.size ? !recorded.has(named.locate) : Date.parse(String(set.created ?? "")) > Date.parse(builtAt);
+  };
+  const located = sets.filter((set) => set && typeof set === "object" && !isStatementSet(set.schema));
+  const built = located.filter((set) => !isLater(set)), later = located.filter(isLater);
+  return built.length && later.length ? { built, later } : null;
+}
+
+// "record set A", "record sets A and B", "record sets A, B and C".
+function setsLabel(sets: BuildSet[]): string {
+  const names = sets.map((set) => `<code>${text(String(set.set_id ?? "") || String(set.seal_sha256 ?? "").slice(0, 12))}</code>`);
+  return `record ${names.length === 1 ? "set" : "sets"} ` +
+    (names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : names.join(""));
+}
+
+// The one line on the later sets: no audit yet, whether a challenge run re-checked them (the
+// campaign names it), and, when the build records its own runs, that theirs are not recorded.
+// It speaks of results, not links: a set may hold no link at all, only passages found nowhere.
+function laterLine(later: BuildSet[], runsRecorded: boolean): string {
+  const n = later.length, one = n === 1;
+  const rechecked = later.filter((set) => campaignRuns(set.campaign)?.challenge).length;
+  const its = one ? "its" : "their";
+  const check = rechecked === 0 ? `Nothing in ${one ? "it" : "them"} was re-checked.`
+    : one ? "A challenge run re-checked its results, all or a sample."
+      : `A challenge run re-checked the results, all or a sample, of ${rechecked < n ? `${int(rechecked)} of them; nothing in the rest was re-checked` : "each"}.`;
+  return `${one ? `The later ${setsLabel(later)} has` : `The ${int(n)} later record sets have`} no audit yet. ${check}` +
+    (runsRecorded ? ` The model and the operator of ${its} runs are not recorded.` : "");
+}
+
+// Whether a located article came with a record set added later. Every article's `supplements`
+// names the side files the store merged, and the builder gives each located article of the
+// build its part of the audit and of the runs: one without its part was added afterwards.
+function lacksPart(article: ArticlesArticle, file: "audit_summary" | "provenance"): boolean {
+  const own = file === "audit_summary" ? article.audit : article.provenance;
+  return article.checked !== false && !isStatementSet(article.seal?.schema) && Boolean(article.supplements?.[file]) && own == null;
 }
 
 function sha7(commit: string): string {
@@ -2100,7 +2161,8 @@ function passageBlock(passage: ArticlesPassage, article: ArticlesArticle, ctx: C
       : runs ? `Searched in locate run <code>${text(runs.locate)}</code>` : `Searched in campaign <code>${text(ctx.campaign)}</code>`;
     detail.push(`<div class="articles-absence-prov">${provList([
       `${searched}: ` +
-        `the search receipt lists ${int(a.receipt?.queries)} queries and ${int(a.receipt?.candidates)} candidates examined` +
+        `the search receipt lists ${plural(count(a.receipt?.queries), "query", "queries")} and ` +
+        `${plural(count(a.receipt?.candidates), "candidate", "candidates")} examined` +
         ` (receipt <code title="${attr(String(a.receipt?.sha256 ?? ""))}">${text(String(a.receipt?.sha256 ?? "").slice(0, 12))}</code>).`,
       ctx.runs ? challengeCitation(String(a.challenge ?? ""), ctx.runs.challenge, runs, "upheld")
         : challengeSentence(String(a.challenge ?? ""), runs),
@@ -2387,6 +2449,8 @@ function articleParts(input: ArticlePageInput) {
   const statusRule = seal && Number.isSafeInteger(seal.status_rule) ? (seal.status_rule as number) : 1;
   const supplements = article.supplements && typeof article.supplements === "object" ? article.supplements : null;
   const runs = articleRuns(article);
+  const unaudited = lacksPart(article, "audit_summary");
+  const addedLater = unaudited || lacksPart(article, "provenance");
   // A passage with no status (the locate run settled none: an unresolved passage) is set aside
   // until someone reads it (the maintainer's decision, 2026-11-02, after PD5): neither view lists,
   // highlights or labels it, and the counts the pages show leave it out. The data keep it.
@@ -2544,13 +2608,14 @@ function articleParts(input: ArticlePageInput) {
     { h: "What the colours mean", body: colourLegend(byStatus) },
     { h: unchecked ? "How these statements were cut" : "How these links were made", body: provList([
       // An audit measures links; a page that has none says nothing about one.
-      ...(unchecked && !asAudit(article.audit) ? [] : auditLines(article.audit)),
+      ...(unchecked && !asAudit(article.audit) ? [] : unaudited ? [NOT_AUDITED] : auditLines(article.audit)),
       ...recordSetLines(String(article.campaign ?? ""), seal, String(article.record_set ?? ""), runs !== null),
       ...(runs ? [...(runs.inventory ? [runLine(runs.inventory)] : []), runLine(runs.locate),
         ...(runs.challenge ? [runLine(runs.challenge, recheckTallies(passages), "In this article it")] : [])]
         : [unchecked ? UNRECORDED_CUT : UNRECORDED]),
       ...(unchecked ? [NO_LOCATE_RUN] : []),
-      ...supplementLines(supplements, nText, n)]) },
+      // No declaration of an article added later has a signature, so it cites no corpus.
+      ...supplementLines(addedLater && !anySignature && supplements ? { ...supplements, signatures: undefined } : supplements, nText, n)]) },
     { h: "How the text is shown", body: `${textNote}${sigNote}${quoteNote}` },
   ]);
   // The "As published" / "With community edits" control, offered only once the
@@ -2990,29 +3055,48 @@ function listFilters(statuses: SummaryStatus[]): string {
 // built_at defaults to the latest seal's created (build_store), so when it is that
 // time the line dates the record sets' export (the days from the first set's to the
 // last's, when later batches joined earlier ones), and a build date only otherwise.
+// A build that record sets were added to after it was made (setsByAge) names its own
+// record sets on every line that is about them alone, and says what the later ones lack.
 function buildLines(current: ArticlesCurrent): string[] {
   const day = dayOf(String(current.built_at ?? ""));
   const sets = Array.isArray(current.record_sets) && current.record_sets.length
     ? current.record_sets
     : [{ ...current.record_set, campaign: String(current.campaign ?? "") }];
-  const times = sets.map((set) => Date.parse(String(set?.created ?? ""))).filter(Number.isFinite);
+  // The runs' models, operator and dates when the build has them (--provenance).
+  const runs = list(current.provenance && typeof current.provenance === "object" ? current.provenance.runs : null)
+    .map(asRun).filter((run): run is ArticlesRun => run !== null);
+  const ages = setsByAge(sets, runs, String(current.built_at ?? ""));
+  const own = ages ? setsLabel(ages.built) : "";
+  const times = (ages?.built ?? sets).map((set) => Date.parse(String(set?.created ?? ""))).filter(Number.isFinite);
   const exported = Math.max(...times);
   const dated = !day ? "" : Date.parse(String(current.built_at)) === exported
-    ? `, from record sets exported ${text(dayRange(new Date(Math.min(...times)).toISOString(), new Date(exported).toISOString()) || day)}`
-    : `, built ${text(day)}`;
-  const lines = [...auditLines(current.audit), `${text(capital(campaignLabel(String(current.campaign ?? ""))))}${dated}.`];
+    ? `, from ${own ? `${own},` : "record sets"} exported ${text(dayRange(new Date(Math.min(...times)).toISOString(), new Date(exported).toISOString()) || day)}`
+    : `${own ? ` (${own})` : ""}, built ${text(day)}`;
+  const lines = [...auditLines(current.audit, own), ...(ages ? [laterLine(ages.later, runs.length > 0)] : []),
+    `${text(capital(campaignLabel(String(current.campaign ?? ""))))}${dated}.`];
   for (const set of sets) {
     if (!set || typeof set !== "object") continue;
     const seal = {
       set_id: set.set_id, schema: set.schema, status_rule: set.status_rule, created: set.created,
       skill_commit: set.skill_commit, producer_commit: set.producer_commit, producer: set.producer,
     };
-    lines.push(...recordSetLines(String(set.campaign ?? ""), set.set_id ? seal : null, String(set.seal_sha256 ?? "")));
+    lines.push(...recordSetLines(String(set.campaign ?? ""), set.set_id ? seal : null, String(set.seal_sha256 ?? ""), false, ages !== null));
   }
-  // The runs' models, operator and dates when the build has them (--provenance).
-  const runs = list(current.provenance && typeof current.provenance === "object" ? current.provenance.runs : null)
-    .map(asRun).filter((run): run is ArticlesRun => run !== null);
-  if (runs.length) lines.push(...runs.map((run) => runLine(run, run.rechecked && typeof run.rechecked === "object" ? run.rechecked : null, "Across the build it")));
+  // Beside later sets, each run names the record sets it made or re-checked; an inventory
+  // run, which no campaign names, chose the passages of the build's own.
+  const madeBy = (run: ArticlesRun): BuildSet[] => !ages ? [] : run.mode === "locate-inventory" ? ages.built
+    : ages.built.filter((set) => {
+      const named = campaignRuns(set.campaign);
+      return named !== null && (named.locate === run.run_id || named.challenge === run.run_id);
+    });
+  if (runs.length) {
+    lines.push(...runs.map((run) => {
+      const made = madeBy(run);
+      const scope = !ages ? "Across the build it" : made.length === 1 ? "In that record set it" : "In those record sets it";
+      return runLine(run, run.rechecked && typeof run.rechecked === "object" ? run.rechecked : null, scope,
+        ages ? setsLabel(made.length ? made : ages.built) : "");
+    }));
+  }
   else lines.push(UNRECORDED);
   const supplements = current.supplements && typeof current.supplements === "object" ? current.supplements : null;
   // The text the pages show: of the passages with a status (`shown`), out of those; a store built
@@ -3021,7 +3105,7 @@ function buildLines(current: ArticlesCurrent): string[] {
   const [withText, of] = !pt ? [null, null]
     : Number.isSafeInteger(pt.shown) ? [count(pt.shown), passagesShown(current.counts?.passages, current.counts?.by_status?.unresolved)]
       : [count(pt.passages), count(current.counts?.passages)];
-  lines.push(...supplementLines(supplements, withText, of));
+  lines.push(...supplementLines(supplements, withText, of, own));
   return lines;
 }
 

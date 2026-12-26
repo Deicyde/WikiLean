@@ -1868,6 +1868,17 @@ the head and the About fold above.
   models, as the provenance rule cites a run). Without one it says "This build carries no
   accuracy figure from an audit of its links." (`UNMEASURED`), a statement about the build, which
   says nothing of whether an audit of its links exists.
+- **Record sets added later.** The audit, the runs and the signatures come with a full build and
+  cover every record set of it; a record set added to the store afterwards brings none of them
+  (`articles-render.ts` `setsByAge`: its locate run is not among `provenance.runs` or, in a store
+  that records no runs, it was exported after `built_at`). While the store holds one, the lines of
+  "About this build" on accuracy, the campaign and its date, each run and the Lean code name the
+  record sets they cover, a cut run's line speaks of "the statements shown from it", and one line
+  says that the later sets have no audit yet, whether a challenge run re-checked them, and that
+  their models and operators are not recorded. An article of a later set says "No audit has
+  covered this article's results yet" (`NOT_AUDITED`) in place of `UNMEASURED`, which would be
+  false of the build, and names no declaration corpus. A store with no later set prints every line
+  as before.
 - **Licence (the maintainer's decision, 2026-11-02).** The reader's footer says that the page is
   an adaptation of the pinned revision, shared under its licence (the article's `licence.text`,
   CC BY-SA 4.0 for Wikipedia's text, the one link marked `rel="license"`): it names the article

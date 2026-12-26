@@ -1368,7 +1368,7 @@ export function registerArticlesRoutes(app: Hono<{ Bindings: Env }>): void {
     if (!article) {
       return articlesHtml(c, articlesMessagePage("No entry",
         `There is no formalization entry for Wikipedia page id ${pageid === null ? "(invalid)" : pageid}.`,
-        "Only articles a locate run has processed appear here."), 404);
+        "WikiLean has no page for this article yet."), 404);
     }
     const universe = await loadUniverse(reader, article.universe.sha256);
     const viewer = await getUser(c);
