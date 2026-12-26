@@ -933,9 +933,9 @@ function entryKeys(entry: IndexEntry): { key: string; folded: string } {
 }
 
 // Every article is on the one page, so sorting and filtering act on all of them. The cap only
-// bounds the page should the store far outgrow what was measured: 2,000 rows are 1.7 MB, 140 KB
-// compressed. The page says so when it cuts the list. articles.js LIMIT is the same number.
-export const MAX_DASHBOARD_ROWS = 3000;
+// bounds the page should the store far outgrow what was measured: 5,700 rows are 6.2 MB, about
+// 450 KB compressed. The page says so when it cuts the list. articles.js LIMIT is the same number.
+export const MAX_DASHBOARD_ROWS = 6000;
 
 // The anonymous read budget /api/brain/* and /mcp use: per IP (an IPv6 client by
 // its /64, limiterIp), MCP_LIMITER when bound, else BRAIN_API_LIMITER (120/min),
