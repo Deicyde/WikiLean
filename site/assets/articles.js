@@ -1481,7 +1481,7 @@
     var libraryNames = {};
     try { libraryNames = JSON.parse(table.getAttribute("data-library-names") || "{}") || {}; } catch (e) { libraryNames = {}; }
     // As many rows as the server sends (articles.ts MAX_DASHBOARD_ROWS).
-    var LIMIT = 3000;
+    var LIMIT = 6000;
     var all = null;
     var loading = false;
 
