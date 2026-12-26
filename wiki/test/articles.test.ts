@@ -21,13 +21,13 @@ import {
 } from "./helpers/articles.js";
 import {
   ARTICLES_PSEUDONYM_DOMAIN, CAMPAIGN_RE, INDEX_CACHE_MS, MAX_SLUG_CACHE, NO_RECORDS, NOT_PUBLISHED, SLUG_CACHE_MS,
-  STORE_UNREADABLE, articlesHref, kvReader, loadArticle, loadCurrent, loadIndexShard, lookupTitle, memoryReader,
+  MAX_DASHBOARD_ROWS, STORE_UNREADABLE, articlesHref, kvReader, loadArticle, loadCurrent, loadIndexShard, lookupTitle, memoryReader,
   parsePageid, staticReader, titleKey, titleShard, wikileanSlugFor, type ArticlesLocation,
 } from "../src/articles.js";
 import {
   ARTICLES_CSS, ARTICLES_JS, ARTICLES_NOTICE, ARTICLES_READER_CSS, ARTICLES_READER_JS, NO_LOCATE_RUN, UNMEASURED, articlesSummaryBox,
   campaignLabel, campaignRuns, challengeSentence, contributionAsk, coverageStatus, locationStatus, plainHead,
-  statusData,
+  foldTitle, statusData,
 } from "../src/articles-render.js";
 import { libraryInfo, libraryInfos, repoHref, sourceUrl, treeUrl } from "../src/libraries.js";
 import { CC0_AGREEMENT_VERSION } from "../src/articles-overlay.js";
@@ -338,7 +338,7 @@ describe("articles pages with the fixture store", () => {
       expect(html).toContain(`<div class="articles-table-wrap" role="region" tabindex="0" aria-label="Table: ${name}">`);
     }
     expect(html).toContain('<a class="wl-navlink" href="/articles" aria-current="page">Articles</a>');
-    expect(html).toContain('<script src="/assets/articles.js?v=36"></script>');
+    expect(html).toContain('<script src="/assets/articles.js?v=37"></script>');
     expect(html).toContain('<link rel="stylesheet" href="/assets/articles.css?v=33">');
     expect(html).not.toMatch(/\son[a-z]+=/i); // no inline event handlers
     expect(html).not.toMatch(/\bAI\b|pipeline/); // no generic label anywhere a reader sees
@@ -712,6 +712,83 @@ describe("articles pages with the fixture store", () => {
     expect(html).not.toContain(`href="${WIDGET_PATH}"`);
     const none = await (await get(h.env, "/articles?q=" + encodeURIComponent("<script>"))).text();
     expect(none).toContain("0 of 2 articles match “&lt;script&gt;”");
+  });
+
+  // A store whose index holds these articles, spread over its shards as the builder spreads them.
+  async function storeOf(names: string[]): Promise<Map<string, string>> {
+    const files = articlesFixtureFiles();
+    const current = JSON.parse(files.get("articles/v1/current.json")!);
+    const fields = ["title", "pageid", "passages", "formalized", "not_formalized", "libraries"];
+    const shards = new Map<string, unknown[][]>();
+    for (const [at, title] of names.entries()) {
+      const i = at + 1;
+      const shard = await titleShard(title);
+      shards.set(shard, [...(shards.get(shard) ?? []), [title, i, 2, i % 2, 2 - (i % 2), []]]);
+    }
+    current.index = { ...current.index, shards: [...shards.keys()].sort(), entries: names.length };
+    current.counts.articles = names.length;
+    files.set("articles/v1/current.json", JSON.stringify(current));
+    for (const [shard, articles] of shards) {
+      files.set(`articles/v1/index/${shard}.json`, JSON.stringify({ schema: "wikilean.articles.index/1", shard, fields, articles }));
+    }
+    return files;
+  }
+  const lemmas = (n: number) => Array.from({ length: n }, (_, i) => `Lemma ${String(i + 1).padStart(5, "0")}`);
+  const listOf = async (names: string[], query = "") => {
+    const h = setup();
+    bindArticles(h.env, await storeOf(names));
+    const html = await (await get(h.env, "/articles" + query)).text();
+    return {
+      titles: [...html.matchAll(/<tr data-title="[^"]*"[\s\S]*?<a href="[^"]*">([^<]*)<\/a>/g)].map((m) => m[1]!.replaceAll("&#39;", "'")),
+      count: /id="articles-count" role="status">([^<]*)</.exec(html)?.[1],
+    };
+  };
+
+  it("the list shows every article, in title order, and so does a search", async () => {
+    for (const n of [201, 2000]) {
+      const { titles, count } = await listOf(lemmas(n));
+      expect(titles).toEqual(lemmas(n));
+      expect(count).toBe(`${n} articles.`);
+    }
+    const searched = await listOf(lemmas(2000), "?q=lemma+00");
+    expect(searched.titles).toHaveLength(999);
+    expect(searched.count).toBe("999 of 2000 articles match “lemma 00”.");
+  });
+
+  it("past its cap the list says that it is cut, and the script cuts at the same row", async () => {
+    const { titles, count } = await listOf(lemmas(MAX_DASHBOARD_ROWS + 1));
+    expect(titles).toHaveLength(MAX_DASHBOARD_ROWS);
+    expect(count).toBe(`${MAX_DASHBOARD_ROWS + 1} articles; showing the first ${MAX_DASHBOARD_ROWS} by title. Search to narrow.`);
+    const js = readFileSync(new URL("../../site/assets/articles.js", import.meta.url), "utf8");
+    expect(js).toContain(`var LIMIT = ${MAX_DASHBOARD_ROWS};`);
+  });
+
+  // A Wikipedia title has an en dash where a keyboard types a hyphen, and a phone types a curly
+  // apostrophe where the title has a straight one: the search finds the article either way.
+  const TYPED = ["♯P", "−1", "Bolzano–Weierstrass theorem", "Étale cohomology", "Følner sequence", "L'Hôpital's rule",
+    "Łoś's theorem", "Möbius transformation", "Model theory", "Multiplicative function", "Weiß conjecture", "Zorn's lemma"];
+
+  it("a search finds a title by what a keyboard types", async () => {
+    for (const [q, title] of [
+      ["bolzano-weierstrass", "Bolzano–Weierstrass theorem"], ["Bolzano–Weierstrass", "Bolzano–Weierstrass theorem"],
+      ["l’hopital", "L'Hôpital's rule"], ["#p", "♯P"], ["-1", "−1"], ["los's", "Łoś's theorem"],
+      ["folner", "Følner sequence"], ["weiss", "Weiß conjecture"],
+    ] as const) {
+      expect((await listOf(TYPED, "?q=" + encodeURIComponent(q))).titles, q).toEqual([title]);
+    }
+  });
+
+  it("the server's title order puts an accented letter with its plain one", async () => {
+    expect((await listOf([...TYPED].reverse())).titles).toEqual(TYPED);
+  });
+
+  it("the script folds a title as the server does", () => {
+    const js = readFileSync(new URL("../../site/assets/articles.js", import.meta.url), "utf8");
+    const source = /var fold = (function \(s\) \{[\s\S]*?\n    \});/.exec(js)?.[1];
+    const fold = new Function(`return ${source}`)() as (s: string) => string;
+    for (const s of [...TYPED, "ﬁ ℝ²"]) expect(fold(s), s).toBe(foldTitle(s));
+    const odd = "\u2010\u2011\u2012\u2013\u2014\u2015\u2212 \u2018\u2019\u02bc \u0141\u00d8\u1e9e";
+    expect([fold(odd), foldTitle(odd)]).toEqual(Array(2).fill("------- " + "'".repeat(3) + " loss"));
   });
 
   // Review of 2026-12-02, F2: an article whose every passage is still without a status
@@ -2603,7 +2680,7 @@ describe("articles security headers and CSP", () => {
       expect(urls.filter((url) => !sameOrigin(url)), path).toEqual([]);
       expect(embeds, path).toEqual([]);
       expect(handlers, path).toEqual([]);
-      expect(html, path).toContain('<script src="/assets/articles.js?v=36"></script>');
+      expect(html, path).toContain('<script src="/assets/articles.js?v=37"></script>');
     }
     const article = await (await get(h.env, `/${SLUG}`)).text();
     const start = article.indexOf('<link rel="stylesheet" href="/assets/articles.css');

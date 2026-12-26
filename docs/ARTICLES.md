@@ -1529,7 +1529,7 @@ rollback or drop deleted, and its page then answers 404. This is the same as aft
 
 | Route | Answer | Cache-Control |
 |---|---|---|
-| `GET /articles[?q=]` | dashboard: totals by status, by library (complete and incomplete locations), by WikiProject importance; article list with the libraries holding each article, searched server-side through the index shards (200 rows shown). A `q` search takes the anonymous read budget of `/api/brain/*` and `/mcp` (per IP, an IPv6 client by its /64 (`limiterIp`), `MCP_LIMITER` else `BRAIN_API_LIMITER`, 120/min, key `articles-q:<ip>`) and answers 429 over it | none (HTML, like other pages) |
+| `GET /articles[?q=]` | dashboard: totals by status, by library (complete and incomplete locations), by WikiProject importance; article list with the libraries holding each article, searched server-side through the index shards (every article on one page, up to 3,000 rows: section 8). A `q` search takes the anonymous read budget of `/api/brain/*` and `/mcp` (per IP, an IPv6 client by its /64 (`limiterIp`), `MCP_LIMITER` else `BRAIN_API_LIMITER`, 120/min, key `articles-q:<ip>`) and answers 429 over it | none (HTML, like other pages) |
 | `GET /articles/:pageid[/:slug]` | one article: the reader (section 8) when the store has its marked revision (`--reader-html`) and its bytes are the ones its view names, else the card list; the slug is cosmetic. Takes the article read budget (below) | none |
 | `GET /articles/:pageid[/:slug]?view=cards` | the card list, with the view switch when the article has a reader | none |
 | `GET /articles/universe/:sha` | the universe's libraries, commits and exclusions | none |
@@ -1683,7 +1683,14 @@ the list are the bars' legend (swatch, sign and word, with what the status means
 chip's title) and its filter, and the long form is the About fold's "What the colours mean".
 Its four heads carry the key `articles.js` sorts by (the Formalized column sorts by the
 share the figure shows); without the script they are plain words over the server's own
-title order. The per-status columns, the per-row library chips and the importance column
+title order. Every article is on the one page, so the script's sorting and filters act on all of
+them. Until 2026-12-24 the page stopped at 200 rows, and a sort ordered only those. Built from live
+rows, a page of 2,000 is 1.7 MB (140 KB with gzip); on a Mac, Node builds it in 12 to 18 ms, and a
+phone-sized Chrome slowed four times filters it in about 0.1 s and sorts it in 0.6 s. Past 3,000 rows
+(`articles.ts` `MAX_DASHBOARD_ROWS`, and the same `LIMIT` in `articles.js`) the page shows the
+first 3,000 by title and says so. The search and the title order both use the folded title
+(`foldTitle`, and the same `fold` in `articles.js`): accents and case dropped, any dash a hyphen, a
+curly apostrophe a straight one, so "bolzano-weierstrass" finds "Bolzano–Weierstrass theorem". The per-status columns, the per-row library chips and the importance column
 are gone; importance stays as a table inside the list's "About this build" fold.
 
 The reader's side panel is a narrower column (`clamp(300px, 26vw, 400px)`), can be folded
