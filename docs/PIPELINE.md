@@ -629,6 +629,31 @@ packages are) has `run/task.py` run stage 6b's own rule set over each document t
 passed before promoting it, and hand a refusal back to the worker like the gate's: a cut
 sealed as a statement set cannot lose a passage at export without leaving a hole.
 
+**Help for a cut (`run/cut_help.py`).** Around an inventory's calls the runner does three
+things with the gate's own functions, and none of them passes a document, adds a skip or
+writes a word of a statement:
+
+- the prompt ends with the places of this article where the gate refuses a start or an end
+  that looks right on the page, and with the starts to check a draft for;
+- before the ids, a refused start is moved left where one place only is right: over an
+  opening bracket or an invisible character stuck to its first word, or over a label of at
+  most four words that the gate reads as the start of the same sentence and no passage holds;
+- a retry is shown the refused passages alone, and writes `corrections.json`
+  (`{"remove": […], "passages": […], "skips": […], "notes": "…"}`, naming entries as the
+  refusals do), which the runner puts into the document it has, the notes after its own. Any
+  other key is ignored and named in the attempt record. A whole document is still taken, and
+  is what the retry asks for when a refusal names no passage, skip or paragraph (a wrong
+  header field) or when the refused cut has no passage.
+
+The prompt allows one skip that drops a statement: of a paragraph the layer has no space
+before, where no passage can start. The worker writes it, never the runner, with that reason,
+and names the statement in `notes`.
+
+The text is the runner's, added to the package's pinned prompt as the refusal list always
+was, so it reaches packages already published, and this help by itself moves no package or
+intake pin. A change to the gate or to a prompt template is another matter: each package
+carries its own copy of both, and one already published keeps the copy it has.
+
 **What changes, and what does not.** The *substrate* — tend, agentbox, the run host — is not
 formal-companion's either; it is a separate tool a run host has, and WikiLean's pipeline
 drives it rather than vendoring it, exactly as the contribute transport (stage 11) does. What

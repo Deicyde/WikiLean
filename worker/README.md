@@ -361,8 +361,10 @@ Ctrl-C ends every running call within about 15 seconds; either way the next roun
 pays only for the articles that had not passed.
 
 `extract_attempts` is how many model calls an extraction round may spend cutting one
-article, 2 (the default: the first call and one retry) to 6. A retry corrects the
-document before it from what refused it, while the next round starts the article over.
+article, 2 (the default: the first call and one retry) to 6. A retry writes
+only the passages that were refused, and the runner puts them into the document it has
+(the whole document, when a refusal names no passage or the cut has none), while the next
+round starts the article over.
 The statement set's own rules are checked only once the gate passes, so an article can
 meet them for the first time on its last call; a third or fourth call lets it answer
 them. An article that passes sooner costs no more.
