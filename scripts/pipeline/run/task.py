@@ -14,9 +14,12 @@ One task, in order:
    article's rendered views, the candidates and the declaration search, and makes the
    one directory the worker may write in;
 2. **the worker call** — through :mod:`agent`, with ``site/agent_sandbox``'s options:
-   Read, Grep, Glob, and a Write that reaches ``findings/<task-id>/`` and nowhere else;
+   Read, Grep, Glob, and a Write that reaches ``findings/<task-id>/`` and nowhere else.
+   An inventory's prompt ends with where the gate reads this article differently from
+   the page (:func:`cut_help.notes`);
 3. **the ids** — for an inventory, ``gate/passage_ids.py`` puts each quote on the layer
-   and fills ``item``, ``head_words`` and ``span``. Mechanical, and never the model's;
+   and fills ``item``, ``head_words`` and ``span``. Mechanical, and never the model's.
+   Before it, a refused start with one right place is moved there (:func:`cut_help.repair`);
 4. **the gate** — ``gate/verify_locate.py``, out of tree, by absolute path, as the
    run's own validation call so the watchdog's gate-failure rule and the harvest's
    receipt both see it. **The runner runs it. The worker never did and never could;**
@@ -28,7 +31,10 @@ One task, in order:
 5. **the retry** — an exit 1 is handed back to the worker as feedback, once per
    ``--max-attempts``. The plan's attempt rules are the caller's: ``--max-attempts 2``
    is one retry, and a task still refused after the last attempt is left unharvested
-   and recorded, which is stop rule S7's "carry on";
+   and recorded, which is stop rule S7's "carry on". An inventory's retry is shown the
+   refused passages and writes those alone, and the runner puts them in the document it
+   has (:func:`cut_help.correct`). It writes the whole document again when a refusal
+   names no passage, skip or paragraph or the cut has no passage, as any other mode does;
 6. **the reviewer** — form only, reading the documents and the gate's own output, which
    the runner leaves in the working directory for it;
 7. **the promotion** — a document the gate passed is copied to
@@ -63,6 +69,7 @@ for _candidate in (HERE, PIPELINE, PIPELINE / "gate"):
         sys.path.insert(0, str(_candidate))
 
 import agent as agent_mod  # noqa: E402
+import cut_help  # noqa: E402
 import vocab  # noqa: E402
 import workdir as workdir_mod  # noqa: E402
 
@@ -80,8 +87,9 @@ FEEDBACK_HEAD = """
 The runner ran the gate over what you wrote, out of tree, against this run's own pins.
 It refused the document with the problems below, each naming the rule it broke. **Fix
 exactly these and write the document again**, to the same path. Change nothing the gate
-did not name, and never weaken a judgement to make a refusal go away: an honest
-`unresolved` outcome passes the gate and a wrong `located` does not stop being wrong.
+did not name, and never weaken a judgement to make a refusal go away: a passage honestly
+left `unresolved` passes the gate, and a wrong `located` does not stop being wrong. A cut
+with no passage, of an article that shows mathematics, is no such honest outcome.
 
 ```
 {refusals}
@@ -220,6 +228,51 @@ def promote(root: Path, task_id: str) -> list[str]:
     return out
 
 
+# ---- an inventory's help -------------------------------------------------------------
+
+
+def _write_document(path: Path, document: dict) -> None:
+    path.write_text(json.dumps(document, indent=1, sort_keys=True, ensure_ascii=False) + "\n",
+                    encoding="utf-8")
+
+
+def _inventory(path: Path) -> dict | None:
+    """The document at ``path`` when it can be keyed and corrected, else None."""
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return document if isinstance(document, dict) and all(
+        isinstance(document.get(key) or [], list) for key in ("passages", "skips")) else None
+
+
+def take_corrections(path: Path, draft: tuple[Path, str] | None,
+                     article: "cut_help.Article | None") -> tuple[str, list[str]]:
+    """Put a retry's ``corrections.json`` into the document the gate refused.
+
+    Returns why it could not be applied, or "", and the keys it holds that were ignored.
+    The file never stays among the documents, and the document it corrects is the refused
+    one, whatever else the call left there.
+    """
+    ignored: list[str] = []
+    if not path.is_file():
+        return "", ignored
+    text = path.read_text(encoding="utf-8", errors="replace")
+    path.unlink()
+    if draft is None or article is None:
+        return "", ignored
+    target, before = draft
+    target.write_text(before, encoding="utf-8")
+    try:
+        corrections = json.loads(text)
+        if isinstance(corrections, dict):
+            ignored = sorted(set(corrections) - cut_help.CORRECTION_KEYS)
+        _write_document(target, cut_help.correct(json.loads(before), corrections, article))
+    except ValueError as exc:      # CorrectionProblem, and what is not JSON
+        return f"{cut_help.CORRECTIONS} was not applied: {exc}", ignored
+    return "", ignored
+
+
 # ---- the task ----------------------------------------------------------------------
 
 
@@ -247,27 +300,58 @@ def run_task(*, root: Path, task_id: str, sources: Path, candidates: Path | None
     checked = mode == vocab.MODE_INVENTORY and export_check(root)
     system = read_prompt(prompts / "worker-system.md")
     base = read_prompt(prompts / "worker.md")
+    # an inventory task names one source, which is what a correction corrects
+    article = None
+    if mode == vocab.MODE_INVENTORY and len(staged["sources"]) == 1:
+        article = cut_help.Article(Path(sources) / staged["sources"][0])
+        base += cut_help.notes(article)
+    corrections = workdir_mod.findings_dir(root, task_id) / cut_help.CORRECTIONS
+    corrections.unlink(missing_ok=True)      # an interrupted call's
+    draft: tuple[Path, str] | None = None    # the refused document a retry corrects
     gate: dict = {"exit": None, "ok": False, "output": "", "documents": []}
     for attempt in range(1, max_attempts + 1):
-        prompt = base if attempt == 1 else base + FEEDBACK_HEAD.format(
-            attempt=attempt, total=max_attempts, refusals=gate.get("output") or "")
+        refusals = gate.get("output") or ""
+        if attempt == 1:
+            prompt = base
+        elif draft and article and cut_help.correctable(refusals):
+            prompt = base + cut_help.feedback(
+                json.loads(draft[1]), article, refusals, attempt=attempt, total=max_attempts,
+                directory=staged["findings_dir"])
+        else:
+            prompt = base + FEEDBACK_HEAD.format(attempt=attempt, total=max_attempts,
+                                                 refusals=refusals)
         envelope = agent_mod.call(root=root, task_id=task_id, role="worker",
                                   prompt=prompt, system=system, model=model,
                                   worker_command=worker_command, execute=execute,
                                   timeout=timeout, step=f"attempt{attempt}")
         step: dict = {"attempt": attempt, "at": _now(),
                       "cost_usd": envelope.get("total_cost_usd"),
-                      "is_error": bool(envelope.get("is_error")),
-                      "documents": [p.name for p in workdir_mod.documents(root, task_id)]}
+                      "is_error": bool(envelope.get("is_error"))}
         if agent_mod.usage_limited(envelope):
             step["usage_limit"] = True
+        problem, ignored = take_corrections(corrections, draft, article)
+        if ignored:
+            step["corrections_ignored"] = ignored
+        step["documents"] = [p.name for p in workdir_mod.documents(root, task_id)]
+        if problem:
+            # the refusals still stand, so the next call is shown both
+            gate = {"exit": GATE_REJECTED, "ok": False, "documents": step["documents"],
+                    "output": f"{problem}\n{refusals}"}
+            step["gate"] = {**gate, "output": gate["output"][-2000:]}
+            record["attempts"].append(step)
+            continue
         if not step["documents"]:
             step["gate"] = {"exit": None, "ok": False,
                             "output": "the worker wrote no document"}
             record["attempts"].append(step)
             gate = step["gate"]
             continue
+        only = workdir_mod.documents(root, task_id)[0] if len(step["documents"]) == 1 else None
         if mode == vocab.MODE_INVENTORY:
+            document = _inventory(only) if only and article else None
+            if document and (moved := cut_help.repair(document, article)):
+                _write_document(only, document)
+                step["starts_moved"] = moved
             step["ids"] = run_passage_ids(root, task_id)
         gate = run_gate(root, task_id)
         if gate["ok"] and checked:
@@ -283,6 +367,9 @@ def run_task(*, root: Path, task_id: str, sources: Path, candidates: Path | None
         step["gate"] = {key: gate[key] for key in ("exit", "ok", "documents")}
         step["gate"]["output"] = gate["output"][-2000:]
         record["attempts"].append(step)
+        # a cut with no passage has nothing to correct: its retry writes the whole document
+        draft = (only, only.read_text(encoding="utf-8")) \
+            if only and article and (_inventory(only) or {}).get("passages") else None
         if gate["ok"] or gate["exit"] == GATE_BROKEN:
             # a broken gate is an infrastructure fault, and a second paid call would
             # buy another document nobody can judge
