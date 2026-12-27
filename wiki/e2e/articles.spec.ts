@@ -395,6 +395,39 @@ test("a row's counts show in words on keyboard focus and on a tap, not only on h
   await expect(tip).toBeVisible();
 });
 
+// The table's box cuts off what stands out of it below: in the last row that a search leaves, too, the counts stand above the bar.
+test("the counts at a row's bar are whole in the last row that a search leaves", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/articles");
+  const names = await page.locator("#articles-list tbody tr th, #articles-list tbody tr td:first-child").allTextContents();
+  for (const name of ["Widget lemma", "Gadget"]) {
+    expect(names.join(" ")).toContain(name);
+    await page.locator("#articles-q").fill(name);
+    const row = page.locator("#articles-list tbody tr:visible");
+    await expect(row).toHaveCount(1);
+    await expect(row).toContainText(name);
+    await row.locator(".articles-cov").hover();
+    const tip = (await row.locator(".articles-cov-tip").boundingBox())!, bar = (await row.locator(".articles-bar").boundingBox())!;
+    expect(tip.y + tip.height, name).toBeLessThanOrEqual(bar.y + 1);
+  }
+  // Sorted the other way round, another row is the last one shown, with rows the search has hidden behind it both times.
+  await page.route("**/articles", async (route) => {
+    const response = await route.fetch(), body = await response.text(), [gadget] = body.match(/<tr data-title="[^"]*gadget[\s\S]*?<\/tr>/)!;
+    const named = (name: string) => gadget.replace(/data-title="[^"]*"/, `data-title="${name.toLowerCase()}"`).replace(/(<th scope="row"><a [^>]*>)[^<]*/, `$1${name}`);
+    await route.fulfill({ response, body: body.replace(gadget, ["An axle", "Gadget one", "Gadget two"].map(named).join("")) });
+  });
+  await page.goto("/articles");
+  await page.locator("#articles-q").fill("gadget");
+  const shown = page.locator("#articles-list tbody tr:visible"), counts = shown.locator(".articles-cov-tip");
+  await expect(shown).toHaveCount(2);
+  for (const last of ["Gadget two", "Gadget one"]) {
+    await expect(shown.nth(1).locator("a").first()).toHaveText(last);
+    await expect(counts.nth(1)).toHaveCSS("margin-bottom", "2px");
+    await expect(counts.nth(0)).not.toHaveCSS("margin-bottom", "2px");
+    await page.locator('#articles-list th[data-sort="title"] .articles-sort').click();
+  }
+});
+
 // Fix pass 4, defect 3: forced colours (Windows High Contrast) paint every segment Canvas, so
 // the bar alone says nothing; there each row's counts are text under the bar, with no hover,
 // and a phone's row still fits the screen.
@@ -591,6 +624,47 @@ test("a row rebuilt from the index shards is the row the server sent: one figure
 
 // Clearing a search shows the whole list again: a searched page holds only its matches, so the
 // script builds the rest from the shards, as many rows as the server would send, and sorts them all.
+test("the list keeps what was typed, filtered and sorted by when one comes back from an article", async ({ page }) => {
+  const row = page.locator("#articles-list tbody tr:visible"), search = page.getByLabel("Search covered articles");
+  const chip = page.locator('[data-list="status:not_formalized"]'), title = page.locator('#articles-list th[data-sort="title"]');
+  const measure = page.locator('#articles-list th[data-sort="formalized"]');
+  await page.goto("/articles");
+  // One after the other, each kept by itself, also when the browser has dropped the page meanwhile and loads it anew.
+  await measure.getByRole("button").click();
+  await page.reload();
+  await expect(measure).toHaveAttribute("aria-sort", "descending");
+  await chip.click();
+  await expect(row).toHaveCount(1);
+  await page.reload();
+  await expect(chip).toHaveAttribute("aria-pressed", "true");
+  await expect(row).toHaveCount(1);
+  await search.fill("w");
+  await expect(page).toHaveURL(/\/articles\?q=w$/);
+  await row.locator("a").first().click();
+  await expect(page).toHaveURL(/\/articles\/\d+/);
+  await page.goBack();
+  for (const anew of [false, true]) {
+    if (anew) await page.reload();
+    await expect(search).toHaveValue("w");
+    await expect(chip).toHaveAttribute("aria-pressed", "true");
+    await expect(measure).toHaveAttribute("aria-sort", "descending");
+    await expect(row).toHaveCount(1);
+  }
+  await page.locator("#articles-list-clear").click();
+  await expect(page).toHaveURL(/\/articles$/);
+  await page.reload();
+  await expect(chip).toHaveAttribute("aria-pressed", "false");
+  await expect(row).toHaveCount(2);
+  // A search that comes with the address, from the header's box or a link, begins with no filter.
+  await page.goto("/articles?q=widget");
+  await expect(row).toHaveCount(1);
+  await expect(title).toHaveAttribute("aria-sort", "ascending");
+  // The way back to the whole list stands beside the words alone, too.
+  await page.locator("#articles-list-clear").click();
+  await expect(page).toHaveURL(/\/articles$/);
+  await expect(row).toHaveCount(2);
+});
+
 test("clearing a search lists every article, and a sort orders all of them", async ({ page }) => {
   const errors = collectPageErrors(page);
   let added = false;
@@ -613,6 +687,8 @@ test("clearing a search lists every article, and a sort orders all of them", asy
   await expect(page.locator("#articles-list tbody tr")).toHaveCount(304);
   // In title order Ł is with L, and a typed hyphen finds the title's en dash.
   await expect(page.locator("#articles-list tbody tr").nth(301)).toContainText("Łoś–Tarski theorem");
+  // An article that no library holds a match in says so in the server's words.
+  await expect(page.locator("#articles-list tbody tr").nth(301).locator("td.num").last()).toHaveText("none (5 searched)");
   await page.getByLabel("Search covered articles").fill("los-tarski");
   await expect(page.locator("#articles-count")).toHaveText("1 of 304 articles match.");
   await page.getByLabel("Search covered articles").fill("");
@@ -620,6 +696,17 @@ test("clearing a search lists every article, and a sort orders all of them", asy
   // The last title, wholly formalized: it comes up beside the Gadget, the fixture's one other.
   await page.locator('#articles-list th[data-sort="formalized"] .articles-sort').click();
   await expect(page.locator("#articles-list tbody tr").nth(1)).toContainText("Zorn");
+  // The last row shown, and no other, has its counts above its bar, whatever a search has hidden and a sort has moved.
+  const last = () => page.evaluate(`(() => { const shown = [...document.querySelectorAll("#articles-list tbody tr")].filter((row) => !row.hidden);
+    const above = shown.filter((row) => getComputedStyle(row.querySelector(".articles-cov-tip")).top === "auto" || getComputedStyle(row.querySelector(".articles-cov-tip")).marginBottom === "2px");
+    return [shown.length, above.length, above[0] === shown[shown.length - 1], above[0].textContent.match(/Lemma \\d{4}|$/)[0]]; })()`);
+  await page.getByLabel("Search covered articles").fill("lemma 10");
+  await page.locator('#articles-list th[data-sort="title"] .articles-sort').click();
+  await expect.poll(last).toEqual([100, 1, true, "Lemma 1099"]);
+  await page.locator('#articles-list th[data-sort="title"] .articles-sort').click();
+  await expect.poll(last).toEqual([100, 1, true, "Lemma 1000"]);
+  await page.getByLabel("Search covered articles").fill("");
+  await expect.poll(async () => (await last() as unknown[]).slice(0, 3)).toEqual([304, 1, true]);
   expect(errors).toEqual([]);
 });
 
@@ -790,6 +877,46 @@ test("the reader's flows work under its enforced policy, and the article box und
   expect(errors).toEqual([]);
 });
 
+test("the header's search leads on to the list of all articles, also for a name it does not know", async ({ page }) => {
+  await page.goto(WIDGET);
+  const box = page.locator("#wl-search"), rows = page.locator("#wl-search-list a");
+  await box.fill("Test");
+  await expect(rows.first()).toContainText("Test Article");
+  await expect(rows.last()).toHaveText("Search all articles for “Test”");
+  // The gadget is an article of the reader, which this box does not search: its one row leads there.
+  await box.fill("gadg");
+  await expect(rows).toHaveCount(1);
+  await box.press("Enter");
+  await expect(page).toHaveURL(/\/articles\?q=gadg$/);
+  await expect(page.locator("#articles-count")).toHaveText("1 of 2 articles match “gadg”.");
+});
+
+test("the header's search keeps a row chosen while its names were on their way, and leaves an input method its Enter", async ({ page }) => {
+  let answer = () => {};
+  const asked = new Promise<void>((go) => { answer = go; });
+  await page.route("**/api/articles", async (route) => { await asked; await route.continue(); });
+  await page.goto(WIDGET);
+  const box = page.locator("#wl-search"), rows = page.locator("#wl-search-list a");
+  await box.fill("Test");
+  await expect(rows).toHaveCount(1);
+  await box.press("ArrowDown");
+  await expect(rows.first()).toHaveClass(/active/);
+  answer();
+  await expect(rows.first()).toContainText("Test Article");
+  await expect(page.locator("#wl-search-list a.active")).toHaveText("Search all articles for “Test”");
+  await expect(box).toHaveAttribute("aria-activedescendant", (await rows.last().getAttribute("id"))!);
+  // The Enter that only ends a word in Japanese, Chinese or Korean.
+  const here = page.url();
+  await box.evaluate((node) => {
+    const g = globalThis as unknown as { KeyboardEvent: new (type: string, init: object) => Event };
+    node.dispatchEvent(new g.KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true, cancelable: true }));
+  });
+  await page.waitForTimeout(150);
+  expect(page.url()).toBe(here);
+  await box.press("Enter");
+  await expect(page).toHaveURL(/\/articles\?q=Test$/);
+});
+
 // ---- the article reader ---------------------------------------------------------------------
 //
 // The third harness listener (e2e/server.ts) serves the golden store plus the Widget lemma's
@@ -826,7 +953,8 @@ test.describe("the article reader", () => {
   // set the page knows the reader has moved. Waiting on the event, not on time: the tick can
   // reach the page after a scroll sent later (review fix pass 2, defect 1).
   const wheelTick = async (page: Page, dy: number) => {
-    await page.mouse.move(400, 500);
+    const window = page.viewportSize()!;
+    await page.mouse.move(Math.min(400, window.width - 40), Math.min(500, window.height - 40));
     await page.evaluate(`window.__e2eWheel = false; window.addEventListener("wheel", () => { window.__e2eWheel = true; }, { capture: true, once: true })`);
     await page.mouse.wheel(0, dy);
     await page.waitForFunction(() => Reflect.get(globalThis, "__e2eWheel") === true);
@@ -1513,7 +1641,8 @@ test.describe("the article reader", () => {
     // they can see (WCAG 2.5.3; the UX audit of 2026-12-02, B11). The status sentence is
     // a DESCRIPTION, read after the words rather than in place of them.
     await expect(stop).toHaveAccessibleName("Moreover, the number of");
-    await expect(stop).toHaveAccessibleDescription(/^statement only, TauCeti /);
+    // The words are only the passage's first piece, so the description gives its whole sentence first.
+    await expect(stop).toHaveAccessibleDescription(/^Moreover, the number of spanning gadgets of a widget is at most its rank\. Statement only, TauCeti /);
     await expect(stop).not.toHaveAttribute("aria-label", /./);
     // Every passage's description sits outside the article, so the prose reads once.
     await expect(page.locator("#atlr-article #atlr-mark-desc")).toHaveCount(0);
@@ -1670,30 +1799,37 @@ test.describe("the article reader", () => {
     });
     expect(saved).toEqual([null, "not_formalized"]);
     await page.getByRole("button", { name: "Show all passages" }).click();
-    // On a phone, the sheet leaves the article the screen above it: the site header alone,
-    // with the context strip folded away; its button reopens the index from the top. The sheet
+    // On a phone, the sheet leaves the article the screen above it: the site header alone stays,
+    // the context strip scrolls away with the text; its button reopens the index from the top. The sheet
     // quotes the passage (2026-12-09): it covers half the screen, so the text is not beside it. The chrome is the header plus the strip (the Ledger
     // restyle, 2026-11-19) — never a second header row.
     await page.setViewportSize({ width: 375, height: 812 });
     await page.goto(WIDGET);
-    const chrome = async () => {
-      const header = await page.locator(".wl-header").boundingBox();
-      const strip = await page.locator(".wl-ctx").boundingBox();
-      return (header?.height ?? 0) + (strip?.height ?? 0);
-    };
-    const closed = await chrome();
-    await page.locator('#atlr-article mark.atl[data-p="91aa02de"]').click();
+    // As in Safari, which does not make up for what changes its height above the text.
+    await page.addStyleTag({ content: "html { overflow-anchor: none }" });
+    const passage = page.locator('#atlr-article mark.atl[data-p="91aa02de"]');
+    await passage.evaluate((node) => (node as unknown as { scrollIntoView(how: object): void }).scrollIntoView({ block: "start" }));
+    // How far down the window the chrome covers the text.
+    const chrome = async () => Math.max(...await Promise.all([".wl-header", ".wl-ctx"].map(async (bar) => {
+      const box = await page.locator(bar).boundingBox();
+      return box ? box.y + box.height : 0;
+    })));
+    const closed = await chrome(), before = (await passage.boundingBox())!.y;
+    await passage.click();
     await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-91aa02de");
-    await expect(page.locator(".wl-ctx")).toBeHidden();
+    await expect(page.locator(".wl-ctx")).not.toBeInViewport();
+    // Nothing moves under the finger.
+    expect(Math.abs((await passage.boundingBox())!.y - before)).toBeLessThanOrEqual(1);
     await expect(panelPassage(page).locator(".atlr-clamp")).toBeVisible();
     await expect(panelPassage(page).locator(".atlr-clamp mark")).toHaveText("a widget is balanced if every gadget has equal weight");
-    // The view switch is folded away with the strip, so the card list's link is in the foot.
+    // The view switch is out of the window with the strip, so the card list's link is in the foot.
     await expect(panelPassage(page).getByRole("link", { name: "Open in card list" })).toBeVisible();
     await expect(panelPassage(page).locator(".articles-absence")).toBeVisible();
     expect(await chrome()).toBeLessThan(closed - 20);
     await page.locator("#atlr-panel").evaluate((panel) => { panel.scrollTop = 200; });
     await page.getByRole("button", { name: "Close the panel" }).click();
-    await expect(page.locator(".wl-ctx")).toBeVisible();
+    await expect(page.locator(".wl-ctx")).toBeInViewport({ ratio: 1 });
+    expect(Math.abs((await passage.boundingBox())!.y - before)).toBeLessThanOrEqual(1);
     await page.locator("#atlr-fab").click();
     await expect(page.locator("#atlr-index")).toBeVisible();
     expect(await page.locator("#atlr-panel").evaluate((panel) => panel.scrollTop)).toBe(0);
@@ -2058,14 +2194,19 @@ test.describe("the article reader", () => {
 
   test("the dark theme brings Wikipedia's own dark styles, and a box the article paints light keeps dark words", async ({ page }) => {
     await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
-    const drawn = (id: string, size: number) => `<img id="${id}" alt="" width="${size}" height="${size}" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">`;
+    await page.route("https://upload.wikimedia.org/**", (route) => route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="50" height="50"/>' }));
+    const drawn = (id: string, size: number, file = "") =>
+      `<img id="${id}" alt="" width="${size}" height="${size}" src="${file ? `https://upload.wikimedia.org/wikipedia/commons/${file}` : "data:image/gif;base64,R0lGODlhAQABAAAAACw="}">`;
     await withParts(page, '<p id="plain">Plain words.</p><p id="light" style="background:#ffffcc">Words on light yellow.</p>'
       + '<p id="deep" style="background-color:#223344;color:#eeeeee">Words on deep blue.</p>'
       + '<p>A <span id="navy" style="color:#000080">navy</span> gizmo.</p><p style="background:#ffffcc">A <span id="ink" style="color:#000080">navy</span> gizmo.</p>'
       + '<table class="wikitable"><tbody><tr><td id="yellow" style="background:#ffff66">1</td><td id="pink" bgcolor="#ffcccc">2</td><td id="bare">3</td><th id="head" bgcolor="#e7dcc3">4</th>'
       + '<td id="grey" style="background:gainsboro">5</td><td id="white" bgcolor="#ffffff">6</td></tr></tbody></table>'
       + '<p id="named" style="background:var(--background-color-neutral-subtle, #f8f9fa);color:var(--color-base, #202122)">A box in the colours Wikipedia gives a name.</p>'
-      + `<p>${drawn("line-art", 120)} ${drawn("tick", 20)} <span class="skin-invert-image">${drawn("turned", 120)}</span></p>`);
+      + `<p>${drawn("line-art", 120)} ${drawn("tick", 20)} <span class="skin-invert-image">${drawn("turned", 120)}</span></p>`
+      // Black lines on no ground: small drawings, and pieces of diagrams that Wikipedia does not mark for the dark theme.
+      + `<p>${drawn("small", 50, "a/ab/Truncated_gizmo_graph.png")} ${drawn("piece", 9, "a/ab/Dyn-node.png")}</p>`
+      + `<table class="wikitable"><tbody><tr><td id="lit" style="background:#ffff66"><span class="skin-invert-image">${drawn("unturned", 9, "a/ab/CDel_node.png")}</span></td></tr></tbody></table>`);
     const mean = (value: string) => cssColour(value).reduce((sum, v) => sum + v, 0) / 3;
     const brightness = async (id: string) => mean((await shown(page, id))[0].colour);
     const root = page.locator("html"), night = /(^| )skin-theme-clientpref-night( |$)/;
@@ -2100,6 +2241,10 @@ test.describe("the article reader", () => {
     expect((await shown(page, "#line-art"))[0]).toMatchObject({ ground: "rgb(255, 255, 255)", filter: "brightness(0.8)" });
     expect((await shown(page, "#turned"))[0].filter).toMatch(/^invert\(1\)/);
     expect((await shown(page, "#tick"))[0].filter).toBe("none");
+    expect((await shown(page, "#small"))[0]).toMatchObject({ ground: "rgb(255, 255, 255)", filter: "brightness(0.8)" });
+    expect((await shown(page, "#piece"))[0].filter).toMatch(/^invert\(1\)/);
+    // In a cell that stays light, it is black as ever.
+    expect((await shown(page, "#unturned"))[0].filter).toBe("none");
     await page.locator("#wl-theme-toggle").click();
     await expect(root).not.toHaveClass(night);
     expect(await brightness("#plain")).toBeLessThan(90);
@@ -2195,6 +2340,29 @@ test.describe("the article reader", () => {
     await expect(page.locator("#atlr-article #row")).toHaveText(/^The diagram\s+is one: Yes$/);
     expect([big.width, big.bottom - big.top]).toEqual([240, 120]);
     await expect(page.locator("#atlr-article #big")).toHaveText("A plot of the gizmo");
+  });
+
+  test("a picture's words take its room to the pixel, in a line, in a table that shrinks it and in a gallery", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.route("https://upload.wikimedia.org/**", (route) => route.request().url().includes("Gone") ? route.abort()
+      : route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="150"/>' }));
+    const parts = (kind: string) => {
+      const picture = (alt: string) => `<img width="200" height="150" alt="${alt}" src="https://upload.wikimedia.org/wikipedia/commons/a/ab/${kind}.svg">`;
+      return `<p id="${kind}-line">Beside ${picture("A")} words.</p><table class="wikitable" id="${kind}-table"><tbody><tr><td>${picture("θ")}<br>One</td><td>${picture("A gizmo seen from its side")}<br>Two gizmos</td></tr></tbody></table>`
+        + `<table class="wikitable" id="${kind}-narrow"><tbody><tr>${`<td>${picture("Gizmotronicalityofthesecondkind")}</td>`.repeat(3)}</tr></tbody></table>`
+        + `<ul class="gallery" id="${kind}-gallery"><li class="gallerybox" style="width:235px"><div class="thumb" style="width:230px;height:170px"><span>${picture("θ")}</span></div><div class="gallerytext">Three</div></li></ul>`;
+    };
+    await withParts(page, parts("Here") + parts("Gone"));
+    await expect(page.locator("#atlr-article .atlr-img-alt")).toHaveCount(7);
+    await expect.poll(() => page.evaluate(`[...document.querySelectorAll('#atlr-article img[src*="Here"]')].every((it) => it.complete && it.naturalWidth)`)).toBe(true);
+    for (const part of ["line", "table", "table td", "narrow", "narrow td", "gallery .thumb", "gallery .thumb > span"]) {
+      const [here, gone] = [await shown(page, `#Here-${part}`), await shown(page, `#Gone-${part}`)];
+      expect(gone, part).toHaveLength(here.length);
+      for (const [i, it] of here.entries()) {
+        expect(Math.abs(gone[i].width - it.width), part).toBeLessThanOrEqual(1);
+        expect(Math.abs((gone[i].bottom - gone[i].top) - (it.bottom - it.top)), part).toBeLessThanOrEqual(1);
+      }
+    }
   });
 
   test("on a phone no box stands beside the words, and the lists of other articles Wikipedia hides there are hidden", async ({ page }) => {
@@ -2315,7 +2483,8 @@ test.describe("the article reader", () => {
     const cells = (first: string) => `<mtr><mtd${first}><mn>1</mn></mtd><mtd><mn>2</mn></mtd></mtr>`;
     await withParts(page, `<p id="pair">${newMath(true, pair())}</p><p id="gap">${newMath(true, pair(' style="padding-bottom: 2em;"'))}</p>`
       + `<p id="bars">${newMath(false, '<mo stretchy="false">|</mo><mi>u</mi><mo stretchy="false">|</mo><mspace width="-0.167em"></mspace><mi>v</mi><mrow data-mjx-texclass="ORD"><mo>/</mo></mrow><mi>w</mi>')}</p>`
-      + `<p id="split">${newMath(false, `<mtable class="mwe-math-matrix">${cells(' class="mwe-math-matrix-right"')}</mtable><mtable class="mwe-math-smallmatrix">${cells("")}</mtable>`)}</p>`);
+      + `<p id="split">${newMath(false, `<mtable class="mwe-math-matrix">${cells(' class="mwe-math-matrix-right"')}</mtable><mtable class="mwe-math-smallmatrix">${cells("")}</mtable>`)}</p>`
+      + `<table id="middle" class="wikitable"><tbody><tr align="center"><td>${newMath(false, "<mfrac><mrow><mi>n</mi><mo>+</mo><mn>1</mn></mrow><mn>2</mn></mfrac>")}</td></tr></tbody></table>`);
     const [block] = await shown(page, "#pair math"), [table] = await shown(page, "#pair mtable");
     expect(Math.abs((table.left - block.left) - (block.right - table.right))).toBeLessThanOrEqual(2);
     expect(table.left - block.left).toBeGreaterThan(50);
@@ -2323,9 +2492,9 @@ test.describe("the article reader", () => {
     expect(Math.abs(left[0].right - left[1].right)).toBeLessThanOrEqual(1);
     expect(left[0].left - left[1].left).toBeGreaterThan(10);
     expect(Math.abs(right[0].left - right[1].left)).toBeLessThanOrEqual(1);
-    // The cell's alignment is not handed on to what is in it: Safari would pull the formula's letters apart by it.
-    expect(new Set(await page.locator("#atlr-article #pair mrow").evaluateAll((nodes) => nodes.map((node) =>
-      (globalThis as unknown as { getComputedStyle(e: unknown): { textAlign: string } }).getComputedStyle(node).textAlign)))).toEqual(new Set(["start", "center"]));
+    // The alignment of a formula's cell, and of the table's cell round a formula, is not handed on to what is in it: Safari would pull the letters apart by it.
+    for (const id of ["#pair", "#middle"]) expect(new Set(await page.locator(`#atlr-article ${id} mrow`).evaluateAll((nodes) => nodes.map((node) =>
+      (globalThis as unknown as { getComputedStyle(e: unknown): { textAlign: string } }).getComputedStyle(node).textAlign))), id).toEqual(new Set(["start"]));
     // The aligned pair is one formula: nothing but the sign's own space stands between its columns.
     expect(right[1].left - left[1].right).toBeLessThanOrEqual(2);
     // The gap TeX writes as \\[1.5em] is in the cells of the row above it.
@@ -2355,6 +2524,405 @@ test.describe("the article reader", () => {
     const left = await shown(page, "#older mtd:first-child > :last-child"), signs = await shown(page, "#older mtd:last-child > mo");
     expect(Math.abs(left[0].right - left[1].right)).toBeLessThanOrEqual(1);
     expect(Math.abs(signs[0].left - signs[1].left)).toBeLessThanOrEqual(1);
+  });
+
+  test("a sign after dots, the word mod, a determinant's bars and an operator's name have TeX's space beside them", async ({ page }) => {
+    const cells = (a: string, b: string) => `<mtr><mtd><mi>${a}</mi></mtd><mtd><mi>${b}</mi></mtd></mtr>`;
+    // (One with nothing in it, first of all, must not keep the script from the rest.)
+    await withParts(page, `<p>${newMath(false, "<munder></munder><mover></mover>")}</p><p id="dots">${newMath(false, "<mi>a</mi><mo>+</mo><mo>⋯</mo><mo>+</mo><mi>b</mi><mo>=</mo><mi>n</mi><mo>!</mo><mo>−</mo><mn>1</mn>")}</p>`
+      + `<p id="prefix">${newMath(false, '<mo stretchy="false">(</mo><mo>−</mo><mn>1</mn><mo stretchy="false">)</mo>')}</p>`
+      + `<p id="mod">${newMath(false, '<mi>a</mi><mrow data-mjx-texclass="ORD"><mo lspace="thickmathspace" rspace="thickmathspace">mod</mo></mrow><mi>n</mi>')}</p>`
+      + `<p id="det">${newMath(false, `<mrow data-mjx-texclass="INNER"><mo data-mjx-texclass="OPEN">|</mo><mtable>${cells("a", "b")}${cells("c", "d")}</mtable><mo data-mjx-texclass="CLOSE">|</mo></mrow>`)}</p>`
+      + `<p id="name">${newMath(false, '<munder><mi data-mjx-texclass="OP">colim</mi><mi>i</mi></munder><msub><mi>F</mi><mi>i</mi></msub>')}</p>`
+      + `<p id="tight">${newMath(false, '<mi>P</mi><mspace width="-0.167em"></mspace><mrow><mo>(</mo><mi>x</mi><mo>)</mo></mrow><mo>=</mo><mo>(</mo><mspace width="-0.167em"></mspace><mo>(</mo><mi>i</mi><mspace width="-0.167em"></mspace><mi>j</mi>')}</p>`);
+    const spaces = (id: string) => page.locator(`#atlr-article ${id} mo`).evaluateAll((nodes) => nodes.map((node) => node.getAttribute("lspace")));
+    // Between two terms, after dots or a factorial as after a letter; before a number in brackets it is the number's own.
+    expect(await spaces("#dots")).toEqual([null, null, null, null, null, null]);
+    expect((await spaces("#prefix"))[1]).toBe("0px");
+    expect(await spaces("#mod")).toEqual(["0.2778em"]);
+    const [open, close] = await shown(page, "#det mo"), [first, second] = await shown(page, "#det mtd mi");
+    expect(first.left - open.right).toBeGreaterThan(2.5);
+    expect(close.left - second.right).toBeGreaterThan(2.5);
+    const [name] = await shown(page, "#name munder"), [letter] = await shown(page, "#name msub");
+    expect(letter.left - name.right).toBeGreaterThan(1.5);
+    // \! before a bracket takes back a space that is not there; between two brackets or two letters it counts.
+    expect(await page.locator("#atlr-article #tight mspace").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("style")))).toEqual([null, "margin-inline-end: -0.167em;", "margin-inline-end: -0.167em;"]);
+  });
+
+  test("the stroke under an exponent runs level with the one under its letter", async ({ page }) => {
+    const mark = (body: string) => `<mark class="atl" data-p="9a01c0de" data-status="not_formalized">${body}</mark>`;
+    await withParts(page, `<p id="power"><i>${mark("x")}</i><sup>${mark("2")}</sup>${mark(" + 32")}<i>${mark("y")}</i><sup><i>${mark("n")}</i></sup></p>`);
+    const strokes = (await shown(page, "#power mark.atl")).map((it) => it.bottom);
+    expect(strokes).toHaveLength(5);
+    expect(Math.max(...strokes) - Math.min(...strokes)).toBeLessThanOrEqual(2);
+  });
+
+  test("a formula that a box beside it would cut off stands below the box, if that is near", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const sum = newMath(true, Array(24).fill("<mi>u</mi>").join("<mo>+</mo>"));
+    const box = (id: string, height: number) => `<table class="infobox" id="${id}" style="float:right;clear:both;width:300px;height:${height}px"><tbody><tr><td>What a gizmo weighs</td></tr></tbody></table>`;
+    await withParts(page, `${box("near", 160)}<p>The weights add up:</p><p id="by-near">${sum}</p><div style="clear:both"></div>${box("far", 700)}<p>The weights add up:</p><p id="by-far">${sum}</p><div style="height:3000px"></div>`);
+    const [near] = await shown(page, "#near"), [below] = await shown(page, "#by-near .mwe-math-element-block");
+    expect(below.top).toBeGreaterThanOrEqual(near.bottom - 1);
+    expect(below.hidden).toBeLessThanOrEqual(1);
+    // Under a tall box it would leave the column empty for a screen: there it stays, and scrolls.
+    const [far] = await shown(page, "#far"), [beside] = await shown(page, "#by-far .mwe-math-element-block");
+    expect(beside.top).toBeLessThan(far.top + 200);
+    expect(beside.hidden).toBeGreaterThan(10);
+    // It is laid out in the same way while both are above the window.
+    await page.evaluate("window.scrollTo(0, 1100)");
+    await page.setViewportSize({ width: 1160, height: 900 });
+    await page.waitForTimeout(300);
+    const [above] = await shown(page, "#near"), [still] = await shown(page, "#by-near .mwe-math-element-block");
+    expect(above.bottom).toBeLessThan(0);
+    expect(still.top).toBeGreaterThanOrEqual(above.bottom - 1);
+  });
+
+  test("the lists a side box folds up on Wikipedia are folded, and open at a press; one with a passage in it is open", async ({ page }) => {
+    const list = (id: string, title: string, body: string) => `<div class="sidebar-list mw-collapsible mw-collapsed" id="${id}"><div class="sidebar-list-title">${title}</div>`
+      + `<div class="sidebar-list-content mw-collapsible-content">${body}</div></div>`;
+    await withParts(page, `<table class="sidebar"><tbody><tr><td>${list("kinds", "Kinds of gizmo", "<p>Round gizmo</p>")}`
+      + `${list("inner", '<div class="sidebar-list-title-c">More gizmos</div>', "<p>Square gizmo</p>")}`
+      + `${list("held", "What they weigh", '<p><mark class="atl" data-p="9a01c0de" data-status="formalized">A gizmo weighs one</mark></p>')}</td></tr></tbody></table>`);
+    const links = page.locator("#kinds .sidebar-list-content"), fold = page.locator("#kinds button");
+    await expect(links).toBeHidden();
+    await expect(fold).toHaveAccessibleName("show: Kinds of gizmo");
+    await expect(fold).toHaveAttribute("aria-expanded", "false");
+    await fold.click();
+    await expect(links).toBeVisible();
+    await expect(fold).toHaveAccessibleName("hide: Kinds of gizmo");
+    await expect(fold).toHaveAttribute("aria-expanded", "true");
+    await expect(page.locator("#held .sidebar-list-content")).toBeVisible();
+    await expect(page.locator("#held button")).toHaveCount(0);
+    await expect(page.locator("#inner .sidebar-list-title-c > button")).toHaveText("show");
+  });
+
+  test("a side box that grows when one of its lists is opened takes room from the formulas beside it, which then scroll with a sign", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const long = newMath(true, "<mi>w</mi><mo>=</mo>" + "<mi>gizmos</mi><mo>+</mo>".repeat(9) + "<mi>z</mi>");
+    await withParts(page, `<table class="sidebar"><tbody><tr><td><p>A box</p><div class="sidebar-list mw-collapsible mw-collapsed" id="kinds"><div class="sidebar-list-title">Kinds</div>`
+      + `<div class="sidebar-list-content mw-collapsible-content">${"<p>Round gizmo</p>".repeat(14)}</div></div></td></tr></tbody></table>`
+      + `${"<p>Some words before the formula, on a line of their own.</p>".repeat(4)}<dl id="beside"><dd>${long}</dd></dl>`);
+    // It either has room or says that it goes on: what is cut without a sign is what must not be.
+    const cut = () => page.evaluate(`(() => { const b = document.querySelector("#beside .mwe-math-element-block, #beside math"); const box = b.closest(".mwe-math-element-block") || b;
+      const side = document.querySelector("#atlr-article table.sidebar").getBoundingClientRect(), own = box.getBoundingClientRect();
+      const free = own.top >= side.bottom - 1 || own.right <= side.left + 1;
+      return { free, hidden: box.scrollWidth - box.clientWidth > 1, sign: box.classList.contains("atlr-on-right"), stop: box.getAttribute("tabindex") }; })()`) as Promise<{ free: boolean; hidden: boolean; sign: boolean; stop: string | null }>;
+    const before = await cut();
+    expect(before.free).toBe(true);
+    expect(before.hidden).toBe(before.sign);
+    await page.locator("#kinds button").click();
+    await expect(page.locator("#kinds .sidebar-list-content")).toBeVisible();
+    await expect.poll(async () => { const now = await cut(); return now.free && now.hidden === now.sign && (!now.hidden || now.stop === "0"); }).toBe(true);
+  });
+
+  // A long revision to read in: thirty paragraphs under a heading, then a note.
+  const LONG = `<h2 id="Weights">Weights</h2>${Array.from({ length: 30 }, (_, i) => `<p id="long-${i}">${"The words of the article go on for many lines, before the note and after it. ".repeat(9)}`
+    + `${i === 14 ? '<sup class="reference" id="cite_ref-7"><a href="#cite_note-7">[7]</a></sup>' : ""}</p>`).join("")}<ol class="references"><li id="cite_note-7"><a href="#cite_ref-7">↑</a> A note.</li></ol>`;
+  const readAt = async (page: Page, id: string, top: number) => {
+    await wheelTick(page, 1);
+    await page.evaluate(`window.scrollBy(0, document.getElementById(${JSON.stringify(id)}).getBoundingClientRect().top - ${top})`);
+    // The address follows: the page has seen where the reader is.
+    await expect(page).toHaveURL(/#Weights$/);
+  };
+  const topOf = (page: Page, id: string) => page.evaluate(`document.getElementById(${JSON.stringify(id)}).getBoundingClientRect().top`) as Promise<number>;
+  // Until the page has stood still for ten frames: a passage just chosen may have to glide into view.
+  const still = (page: Page) => page.evaluate(`new Promise((done) => { let last = -1, same = 0;
+    const look = () => { same = scrollY === last ? same + 1 : 0; last = scrollY; if (same >= 10) done(true); else requestAnimationFrame(look); }; look(); })`);
+
+  test("Back from a footnote returns to the words it was followed from, not to the section's heading", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await withParts(page, LONG);
+    await readAt(page, "cite_ref-7", 480);
+    const before = await topOf(page, "cite_ref-7");
+    await page.locator("#cite_ref-7 a").click();
+    await expect(page).toHaveURL(/#cite_note-7$/);
+    await expect.poll(() => topOf(page, "cite_ref-7")).toBeLessThan(-1000);
+    await page.goBack();
+    await expect(page).toHaveURL(/#Weights$/);
+    await expect.poll(async () => Math.abs(await topOf(page, "cite_ref-7") - before)).toBeLessThanOrEqual(3);
+    // One who reads on from there finds the later place after Forward and Back.
+    await wheelTick(page, 1);
+    await page.evaluate("window.scrollBy(0, 900)");
+    await page.waitForTimeout(500);
+    await page.goForward();
+    await expect.poll(() => topOf(page, "cite_ref-7")).toBeLessThan(-1500);
+    await page.goBack();
+    await expect.poll(async () => Math.abs(await topOf(page, "cite_ref-7") - (before - 901))).toBeLessThanOrEqual(3);
+  });
+
+  test("a phone turned between a footnote and Back shows the words it was followed from, clear of the header and the foot", async ({ page }) => {
+    await withParts(page, LONG);
+    // Upright they stood lower than the lying window is high; lying, where the upright window has its header.
+    for (const [width, height, at] of [[390, 844, 480], [844, 390, 30]]) {
+      await page.setViewportSize({ width, height });
+      await page.goto(MATRIX);
+      await readAt(page, "cite_ref-7", at);
+      const from = (await page.locator("#cite_ref-7 a").boundingBox())!;
+      await page.mouse.click(from.x + from.width / 2, from.y + from.height / 2);
+      await expect(page).toHaveURL(/#cite_note-7$/);
+      await page.setViewportSize({ width: height, height: width });
+      await still(page);
+      await page.goBack();
+      await expect(page).toHaveURL(/#Weights$/);
+      await expect.poll(() => topOf(page, "cite_ref-7")).toBeGreaterThan(0);
+      await still(page);
+      const [top, header] = await page.evaluate(`["#cite_ref-7", ".wl-ctx"].map((s) => document.querySelector(s).getBoundingClientRect()).map((r, i) => i ? Math.max(0, r.bottom) : r.top)`) as number[];
+      // Only the upright window has the header standing in it.
+      expect(header > 40).toBe(width > height);
+      expect(top).toBeGreaterThanOrEqual(header);
+      expect(top).toBeLessThanOrEqual(width - 70);
+    }
+    // So too where Back is pressed in the same moment, before the page has seen to its new lines.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(MATRIX);
+    await readAt(page, "cite_ref-7", 480);
+    await page.locator("#cite_ref-7 a").click();
+    await expect(page).toHaveURL(/#cite_note-7$/);
+    await page.waitForTimeout(400);
+    await page.evaluate(`window.addEventListener("resize", () => history.back(), { once: true })`);
+    await page.setViewportSize({ width: 844, height: 390 });
+    await expect(page).toHaveURL(/#Weights$/);
+    await page.waitForTimeout(400);
+    await still(page);
+    expect(await topOf(page, "cite_ref-7")).toBeGreaterThanOrEqual(0);
+    expect(await topOf(page, "cite_ref-7")).toBeLessThanOrEqual(320);
+  });
+
+  test("a passage chosen where it stands stays in sight when the phone is turned, and is back at its place when it is turned back", async ({ page }) => {
+    await page.setViewportSize({ width: 412, height: 915 });
+    await withParts(page, LONG.replace('<p id="long-12">', '<p id="long-12"><mark class="atl" data-p="9a01c0de" data-status="formalized" id="chosen">A gizmo weighs one.</mark> '));
+    await readAt(page, "chosen", 320);
+    await page.waitForTimeout(400);
+    const [mark] = await shown(page, "#chosen"), from = await page.evaluate("scrollY");
+    await page.mouse.click(mark.left + 20, (mark.top + mark.bottom) / 2);
+    await expect(page.locator("html")).toHaveClass(/atlr-sheet-open/);
+    await still(page);
+    // It stands above the sheet already, so nothing scrolls.
+    expect(await page.evaluate("scrollY")).toBe(from);
+    for (let i = 0; i < 2; i++) {
+      await page.setViewportSize({ width: 915, height: 412 });
+      await page.waitForTimeout(300);
+      await still(page);
+      const [lying] = await shown(page, "#chosen"), sheet = (await page.locator(".atlr-panel").boundingBox())!;
+      expect(lying.top).toBeGreaterThanOrEqual(0);
+      expect(lying.bottom).toBeLessThanOrEqual(sheet.y);
+      await page.setViewportSize({ width: 412, height: 915 });
+      await page.waitForTimeout(300);
+      await still(page);
+      expect(Math.abs((await shown(page, "#chosen"))[0].top - mark.top)).toBeLessThanOrEqual(2);
+    }
+  });
+
+  test("hiding the passage list, or turning a phone, leaves what one is reading where it stands", async ({ page }) => {
+    await page.setViewportSize({ width: 1100, height: 800 });
+    await withParts(page, LONG);
+    await readAt(page, "long-20", 200);
+    // By the mouse alone: click() first scrolls to bring the button into view, though it stands in the sticky strip.
+    const press = async (name: string) => {
+      const at = (await page.getByRole("button", { name }).boundingBox())!;
+      await page.mouse.click(at.x + at.width / 2, at.y + at.height / 2);
+    };
+    await press("Hide the passage list");
+    await expect(page.getByRole("button", { name: "Show the passage list" })).toBeVisible();
+    await expect.poll(async () => Math.abs(await topOf(page, "long-20") - 200)).toBeLessThan(120);
+    await press("Show the passage list");
+    await expect(page.getByRole("button", { name: "Hide the passage list" })).toBeVisible();
+    await expect.poll(async () => Math.abs(await topOf(page, "long-20") - 200)).toBeLessThan(120);
+    // Turned, a phone's lines break anew, and with them everything above the words one is reading. One who scrolls on
+    // at once, before the page has seen to that, is not taken back to the old place.
+    await page.setViewportSize({ width: 412, height: 915 });
+    await readAt(page, "long-10", 150);
+    // It remembers the place when a scroll has ended.
+    await page.waitForTimeout(600);
+    expect(Math.round(await topOf(page, "long-10"))).toBe(150);
+    await page.setViewportSize({ width: 915, height: 412 });
+    await expect.poll(async () => Math.abs(await topOf(page, "long-10") - 60)).toBeLessThan(200);
+  });
+
+  test("a phone turned while its page still rolls stays with the words that go by, and a passage on its way arrives", async ({ browser, baseURL }) => {
+    const page = await browser.newPage({ baseURL, viewport: { width: 412, height: 915 }, isMobile: true, hasTouch: true });
+    await withParts(page, `<p><mark class="atl" data-p="9a01c0de" data-status="formalized" id="first">A gizmo weighs one.</mark></p>${LONG}<p><mark class="atl" data-p="9a02c0de" data-status="formalized" id="last">A gizmo weighs two.</mark></p>`);
+    await page.locator("#long-2").scrollIntoViewIfNeeded();
+    await page.waitForTimeout(400);
+    // Forty frames without a stop, as after a flick; the turn comes before the scroll has ended.
+    const passing = await page.evaluate(`new Promise((done) => { let n = 0; const roll = () => { window.scrollBy(0, 100); if (++n < 40) requestAnimationFrame(roll);
+      else done([...document.querySelectorAll('[id^="long-"]')].find((it) => it.getBoundingClientRect().bottom > 150).id); }; roll(); })`) as string;
+    expect(Number(passing.slice(5))).toBeGreaterThan(7);
+    await page.setViewportSize({ width: 915, height: 412 });
+    await still(page);
+    expect(Math.abs(await topOf(page, passing))).toBeLessThan(700);
+    // The next passage, far down: the turn cuts its way short.
+    await page.setViewportSize({ width: 412, height: 915 });
+    await page.evaluate("window.scrollTo(0, 0)");
+    await still(page);
+    await page.locator("#first").tap();
+    await expect(page.locator("html")).toHaveClass(/atlr-sheet-open/);
+    await still(page);
+    for (const far of [60, 1500, 6000]) {
+      await page.setViewportSize({ width: 412, height: 915 });
+      await page.locator("#atlr-next").tap();
+      await page.waitForFunction((y) => Number(Reflect.get(globalThis, "scrollY")) > y, far);
+      await page.setViewportSize({ width: 915, height: 412 });
+      await still(page);
+      const [last] = await shown(page, "#last");
+      expect(last.top, String(far)).toBeGreaterThanOrEqual(0);
+      expect(last.bottom, String(far)).toBeLessThanOrEqual(412);
+      await page.setViewportSize({ width: 412, height: 915 });
+      await page.locator("#atlr-prev").tap();
+      await still(page);
+    }
+    await page.close();
+  });
+
+  test("a phone turned and turned back finds its place above the article and below it, too", async ({ browser, baseURL }) => {
+    const page = await browser.newPage({ baseURL, viewport: { width: 412, height: 915 }, isMobile: true, hasTouch: true });
+    await page.route("https://upload.wikimedia.org/**", (route) => route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="2600"/>' }));
+    await withParts(page, `${LONG}<p><img id="tall" alt="" style="width:100%;height:2600px" src="https://upload.wikimedia.org/wikipedia/commons/a/ab/Tall.svg"></p>`);
+    // More words at the head and at the foot than the made-up article has.
+    const lines = (kind: string) => Array.from({ length: 14 }, (_, i) => `<p id="${kind}-${i}">${"Some words about this page and where it comes from. ".repeat(6)}</p>`).join("");
+    await page.evaluate(`document.querySelector("#atlr-main").insertAdjacentHTML("afterbegin", ${JSON.stringify(lines("head"))}); document.querySelector(".atlr-foot").insertAdjacentHTML("beforeend", ${JSON.stringify(lines("foot"))})`);
+    for (const id of ["head-5", "foot-5"]) {
+      await page.evaluate(`window.scrollBy(0, document.getElementById("${id}").getBoundingClientRect().top - 150)`);
+      await page.waitForTimeout(400);
+      const before = await topOf(page, id);
+      await page.setViewportSize({ width: 915, height: 412 });
+      await still(page);
+      // In the low window the header is out of the way: the words stand in it.
+      expect(await topOf(page, id), id).toBeGreaterThan(-30);
+      expect(await topOf(page, id), id).toBeLessThan(250);
+      await page.setViewportSize({ width: 412, height: 915 });
+      await still(page);
+      expect(Math.abs(await topOf(page, id) - before), id).toBeLessThanOrEqual(3);
+    }
+    // Where a picture fills the window there is no letter to go by: the same part of the picture stays.
+    await page.evaluate(`window.scrollBy(0, document.getElementById("tall").getBoundingClientRect().top + 700)`);
+    await page.waitForTimeout(400);
+    await page.setViewportSize({ width: 915, height: 412 });
+    await still(page);
+    const [tall] = await shown(page, "#tall");
+    expect(tall.top).toBeLessThan(-500);
+    expect(tall.bottom).toBeGreaterThan(300);
+    await page.close();
+    // Without the script the browser finds the place, by what it sees at the top of the window. That must not be the
+    // header, which in a low window scrolls away with the text: it would go up to the top of the page.
+    const bare = await browser.newPage({ baseURL, viewport: { width: 412, height: 915 }, isMobile: true, hasTouch: true, javaScriptEnabled: false });
+    await withParts(bare, LONG);
+    await bare.evaluate("window.scrollTo(0, 6000)");
+    await bare.waitForTimeout(300);
+    await bare.setViewportSize({ width: 915, height: 412 });
+    await bare.waitForTimeout(500);
+    expect(await bare.evaluate("scrollY")).toBeGreaterThan(1500);
+    await bare.close();
+  });
+
+  test("a sheet closed by hand stays closed when the page is loaded anew, and the passage opens again at a tap", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await withParts(page, `${LONG}<p><mark class="atl" data-p="9a01c0de" data-status="formalized" id="chosen">A gizmo weighs one.</mark></p>`);
+    await page.locator("#chosen").click();
+    await expect(page.locator("html")).toHaveClass(/atlr-sheet-open/);
+    await still(page);
+    // As a shared link does, the passage's address opens it; closed, it is the reader's own page.
+    await page.reload();
+    await expect(page.locator("html")).toHaveClass(/atlr-sheet-open/);
+    await page.locator("#atlr-close").click();
+    await expect(page.locator("html")).not.toHaveClass(/atlr-sheet-open/);
+    await wheelTick(page, 1);
+    await page.evaluate("window.scrollBy(0, -300)");
+    await still(page);
+    const before = await topOf(page, "chosen");
+    await page.reload();
+    await expect(page.locator("#chosen")).toHaveClass(/is-sel/);
+    await still(page);
+    await expect(page.locator("html")).not.toHaveClass(/atlr-sheet-open/);
+    expect(Math.abs(await topOf(page, "chosen") - before)).toBeLessThanOrEqual(3);
+    // So too where one had read on, far from the passage.
+    await wheelTick(page, 1);
+    await page.evaluate("window.scrollBy(0, -4000)");
+    await still(page);
+    const far = await topOf(page, "chosen");
+    await page.reload();
+    await expect(page.locator("#chosen")).toHaveClass(/is-sel/);
+    await still(page);
+    expect(Math.abs(await topOf(page, "chosen") - far)).toBeLessThanOrEqual(3);
+    await page.locator("#chosen").click();
+    await expect(page.locator("html")).toHaveClass(/atlr-sheet-open/);
+  });
+
+  test("Back from a footnote keeps the passage chosen before, and a phone's sheet stays closed", async ({ page }) => {
+    await withParts(page, `<p><mark class="atl" data-p="9a01c0de" data-status="formalized" id="chosen">A gizmo weighs one.</mark></p>${LONG}`);
+    const panelAt = () => page.evaluate(`document.querySelector(".atlr-panel").scrollTop`);
+    for (const [width, height] of [[1440, 900], [390, 844]]) {
+      await page.setViewportSize({ width, height });
+      await page.goto(MATRIX);
+      await page.locator("#chosen").click();
+      await expect(page).toHaveURL(/#p-9a01c0de$/);
+      await still(page);
+      // A passage with much to say, read a little way down.
+      await page.evaluate(`document.getElementById("atlr-pp-9a01c0de").style.minHeight = "1200px"; document.querySelector(".atlr-panel").scrollTop = 40`);
+      expect(await panelAt()).toBe(40);
+      await wheelTick(page, 1);
+      await page.evaluate(`window.scrollBy(0, document.getElementById("cite_ref-7").getBoundingClientRect().top - 300)`);
+      await still(page);
+      // The second time the passage is given up at the note: Back chooses it again.
+      for (const leave of [false, true]) {
+        const before = await topOf(page, "cite_ref-7"), panel = await panelAt(), at = (await page.locator("#cite_ref-7 a").boundingBox())!;
+        await page.mouse.click(at.x + at.width / 2, at.y + at.height / 2);
+        await expect(page).toHaveURL(/#cite_note-7$/);
+        await expect.poll(() => topOf(page, "cite_ref-7")).toBeLessThan(-1000);
+        // The sheet about the passage lay over the note.
+        await expect(page.locator("html")).not.toHaveClass(/atlr-sheet-open/);
+        if (leave) await page.keyboard.press("Escape");
+        await expect(panelPassage(page)).toHaveCount(leave ? 0 : 1);
+        await page.goBack();
+        await expect(page).toHaveURL(/#p-9a01c0de$/);
+        await expect.poll(async () => Math.abs(await topOf(page, "cite_ref-7") - before)).toBeLessThanOrEqual(3);
+        // The passage's own address does not take the reader up to it either, once everything has settled.
+        await page.waitForTimeout(400);
+        await still(page);
+        expect(Math.abs(await topOf(page, "cite_ref-7") - before)).toBeLessThanOrEqual(3);
+        await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-9a01c0de");
+        await expect(page.locator("html")).not.toHaveClass(/atlr-sheet-open/);
+        // Kept, it is as it was left; chosen again, it begins at its top.
+        expect(await panelAt()).toBe(leave ? 0 : panel);
+      }
+    }
+  });
+
+  test("in a low window the header scrolls away with the text, and a passage comes to the top of the window", async ({ page }) => {
+    await page.setViewportSize({ width: 1000, height: 380 });
+    await withParts(page, `${LONG}<p><mark class="atl" data-p="9a01c0de" data-status="formalized" id="last">A gizmo weighs one.</mark></p>`);
+    await page.goto(`${MATRIX}#p-9a01c0de`);
+    await page.reload();
+    await expect.poll(async () => (await page.locator(".wl-header").boundingBox())!.y).toBeLessThan(-60);
+    expect(await page.evaluate(`getComputedStyle(document.body).getPropertyValue("--atlr-top").trim()`)).toBe("0px");
+    await still(page);
+    const [last] = await shown(page, "#last");
+    expect(last.top).toBeGreaterThanOrEqual(0);
+    expect(last.bottom).toBeLessThanOrEqual(380);
+    // A long title in a narrow window makes the strip high: out of sight it is all the same.
+    await page.setViewportSize({ width: 320, height: 256 });
+    await page.evaluate(`document.querySelector(".wl-ctx-h").textContent = "The gizmo of all the weights that a gizmo may have in a frame of its own".repeat(2)`);
+    await wheelTick(page, 1);
+    await page.evaluate(`window.scrollBy(0, document.getElementById("long-20").getBoundingClientRect().top)`);
+    await still(page);
+    const strip = (await page.locator(".wl-ctx").boundingBox())!;
+    expect(strip.height).toBeGreaterThan(125);
+    expect(strip.y + strip.height).toBeLessThanOrEqual(0);
+  });
+
+  test("on a phone the open sheet leaves room below the page, so that the last lines can stand above it", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await withParts(page, `<p><mark class="atl" data-p="9a01c0de" data-status="formalized" id="chosen">A gizmo weighs one.</mark></p>`);
+    await page.locator("#chosen").click();
+    await expect(page.locator("html")).toHaveClass(/atlr-sheet-open/);
+    // What the browser brings into view by itself, a hit of its search or the next stop of the Tab key, stands above it too.
+    await expect.poll(() => page.evaluate("parseFloat(getComputedStyle(document.documentElement).scrollPaddingBottom)")).toBeGreaterThan(300);
+    await still(page);
+    await page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)");
+    await still(page);
+    const sheet = (await page.locator(".atlr-panel").boundingBox())!, foot = (await page.locator(".articles-foot").boundingBox())!;
+    expect(foot.y + foot.height).toBeLessThanOrEqual(sheet.y);
   });
 
   test("a highlight has its own colour from the start, and does not fade into it from the browser's yellow", async ({ page }) => {
@@ -2563,6 +3131,439 @@ test.describe("the article reader", () => {
       expect(block.line, status).toBe(lines[status]);
       expect(block.width, status).toBeGreaterThan(0);
       expect(await heights(), status).toEqual(normal);
+    }
+  });
+
+  test("in a dark contrast theme every word of a passage can be read, chosen by the filter or left out by it", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.emulateMedia({ forcedColors: "active", colorScheme: "dark" });
+    const marked = (status: string, hex: string, body: string) => `<mark class="atl" data-p="${hex}" data-status="${status}">${body}</mark>`;
+    await withParts(page, `<p id="left">${marked("statement_only", "9a01c0de", 'A gizmo has a <a href="/wiki/Weight">weight</a>')}, and <a href="/wiki/Frame">${marked("statement_only", "9a01c0de", "a frame")}</a>.</p>`
+      + `<p id="kept">${marked("formalized", "9a02c0de", 'The <a href="/wiki/Group">group</a> of it')} and <a href="/wiki/Ring">${marked("formalized", "9a02c0de", "its ring")}</a>.</p>`);
+    const look = (selector: string) => page.locator(selector).evaluateAll((nodes) => nodes.map((node) => {
+      const g = globalThis as unknown as { getComputedStyle(e: unknown): Record<string, string>; document: { createElement(n: string): any; body: { appendChild(n: unknown): void } } };
+      // The browser's own colours for this theme, by name.
+      const named = (name: string) => { const probe = g.document.createElement("span"); probe.style.color = name; probe.style.forcedColorAdjust = "none"; g.document.body.appendChild(probe);
+        const seen = g.getComputedStyle(probe).color; probe.remove(); return seen; };
+      const name = (colour: string) => ["MarkText", "CanvasText", "LinkText"].find((n) => named(n) === colour) ?? colour;
+      const s = g.getComputedStyle(node);
+      return { colour: name(s.color), line: name(s.textDecorationColor), adjust: s.forcedColorAdjust, position: s.position, ground: s.backgroundColor === named("Mark") };
+    }));
+    // All chosen: words, links and their underlines in the highlight's own colour, on its ground.
+    for (const id of ["#left", "#kept"]) {
+      expect((await look(`${id} mark`)).map((m) => m.colour), id).toEqual(["MarkText", "MarkText"]);
+      expect((await look(`${id} a`)).map((a) => a.line), id).toEqual(["MarkText", "MarkText"]);
+    }
+    expect((await look(`#kept mark a`))[0].colour).toBe("MarkText");
+    // A display formula stands above its paragraph: the browser lays a plate in the page's colour under the words there.
+    const formula = '#atlr-article mark.atl[data-p="9a02c0de"] .mwe-math-element-block';
+    expect((await look(formula))[0]).toMatchObject({ colour: "MarkText", adjust: "none", position: "relative" });
+    // The filter leaves the statement out: it reads as plain text, and its links as links.
+    await page.locator(".atlr-head details.articles-filters summary").click();
+    await page.locator('.articles-key .articles-chip[data-filter="status:formalized"]').click();
+    await expect(page.locator("#left mark.is-off")).toHaveCount(2);
+    expect((await look("#left mark")).map((m) => m.colour)).toEqual(["CanvasText", "LinkText"]);
+    expect((await look("#left mark a"))[0].colour).toBe("LinkText");
+    expect((await look("#kept mark")).map((m) => m.colour)).toEqual(["MarkText", "MarkText"]);
+    // The card list sets its quotes in the same colours.
+    await page.goto(`${MATRIX}?view=cards`);
+    expect((await look("#p-9a02c0de .articles-quote mark"))[0]).toMatchObject({ colour: "MarkText", ground: true });
+    // So does the panel, with the quote's formulas: the browser would lay a plate in the page's colour under every letter of them.
+    await page.goto(`${MATRIX}#p-9a01c0de`);
+    await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-9a01c0de");
+    expect((await look("#atlr-pp-9a01c0de .atlr-clamp .articles-quote mark math"))[0]).toMatchObject({ colour: "MarkText", ground: true, adjust: "none" });
+  });
+
+  test("a highlight that shows all of its passage's words does not have them read a second time", async ({ page }) => {
+    // The passage in two pieces, the second one a link's words, in place of the two the article has.
+    let first = "";
+    await page.route(`**${MATRIX}`, async (route) => {
+      const response = await route.fetch(), marked = (body: string) => `<mark class="atl" data-p="9a02c0de" data-status="formalized">${body}</mark>`;
+      await route.fulfill({ response, body: (await response.text()).replace(/<mark[^>]*data-p="9a02c0de"[\s\S]*?(?= with entries in the gizmo)/, `${marked(first)} and <a href="/wiki/Weight">${marked("its weights")}</a>`) });
+    });
+    const stop = page.locator('#atlr-article mark.atl[data-p="9a02c0de"][role=button]');
+    const words = "The frame group of a gizmo is the group of matrices G = (u v; 0 u⁻¹)";
+    first = `${words}, one for each of its weights`;
+    await page.goto(MATRIX);
+    await expect(stop).toHaveAccessibleName(first);
+    await expect(stop).toHaveAccessibleDescription("formalized, Mathlib MatrixGizmo.frameGroup");
+    // Where the first piece holds a part of the words only, the description begins with all of them.
+    first = "The frame group";
+    await page.reload();
+    await expect(stop).toHaveAccessibleName(first);
+    await expect(stop).toHaveAccessibleDescription(`${words}. Formalized, Mathlib MatrixGizmo.frameGroup`);
+  });
+
+  test("a highlight that holds only a formula is named after it", async ({ page }) => {
+    await page.goto(MATRIX);
+    await expect(page.locator('#atlr-article mark.atl[data-p="9a01c0de"][role=button]')).toHaveAccessibleName(/^ψ_k ?\(.*\) ?= ?u\^k/);
+    // The words in one keep their spaces.
+    await withParts(page, `<p><mark class="atl" data-p="9a01c0de" data-status="formalized" id="worded">${newMath(false, "<mi>u</mi><mo>=</mo><mn>1</mn><mtext>&nbsp;if&nbsp;</mtext><mi>k</mi><mtext>&nbsp;is even&nbsp;</mtext>")}</mark></p>`);
+    await expect(page.locator("#worded")).toHaveAccessibleName(/^u ?= ?1 if k is even$/);
+  });
+
+  // The Matrix gizmo's definition in other pieces than the two it has; `cut` ends its quote in the panel with the list's sign that it goes on.
+  async function definedAs(page: Page, pieces: (mark: (body: string) => string) => string, cut = false): Promise<void> {
+    await page.route(`**${MATRIX}`, async (route) => {
+      const response = await route.fetch();
+      const body = (await response.text()).replace(/<mark[^>]*data-p="9a02c0de"[\s\S]*?(?= with entries in the gizmo)/,
+        pieces((words) => `<mark class="atl" data-p="9a02c0de" data-status="formalized">${words}</mark>`));
+      await route.fulfill({ response, body: cut ? body.replace(/(id="atlr-pp-9a02c0de"[\s\S]*?<blockquote[\s\S]*?<\/mark>)/, '$1<span class="articles-affix" data-quote-cut="">…</span>') : body });
+    });
+    await page.goto(`${MATRIX}#p-9a02c0de`);
+    await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-9a02c0de");
+  }
+
+  test("words that the article sets on two lines keep a space between them in the panel", async ({ page }) => {
+    await definedAs(page, (mark) => `${mark("Scalene gizmo")}<br>${mark("p2 symmetry")}`);
+    await expect(panelPassage(page).locator(".atlr-clamp .articles-quote")).toContainText("Scalene gizmo p2 symmetry");
+    const words = page.locator('.atlr-row[data-p="9a02c0de"] .atlr-row-text');
+    await expect(words).toContainText("Scalene gizmo p2 symmetry");
+    await expect(words).toHaveAttribute("title", /^Scalene gizmo p2 symmetry/);
+  });
+
+  test("a click on a passage leaves the keys to the article, and its words can be marked from the first letter", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await withParts(page, `<p>It is known that <mark class="atl" data-p="9a01c0de" data-status="formalized" id="chosen">A gizmo weighs one, whatever it is made of.</mark></p><video id="film" controls width="200" height="80"></video>`);
+    const [mark] = await shown(page, "#chosen"), y = (mark.top + mark.bottom) / 2;
+    await page.mouse.move(mark.left + 1, y);
+    await page.mouse.down();
+    await page.mouse.move(mark.left + 60, y, { steps: 6 });
+    await page.mouse.up();
+    expect(await page.evaluate("String(getSelection())")).toMatch(/^A gizm/);
+    await expect(page.locator("#chosen")).toHaveAttribute("tabindex", "0");
+    await page.mouse.click(mark.left + 90, y);
+    await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-9a01c0de");
+    expect(await page.evaluate(`!!document.activeElement.closest(".atlr-panel")`)).toBe(false);
+    // The arrow keys step from passage to passage, but not while a film is being wound with them.
+    await page.locator("#film").focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-9a01c0de");
+    await page.evaluate("document.activeElement.blur()");
+    await page.keyboard.press("ArrowRight");
+    await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-9a02c0de");
+  });
+
+  test("a quote that the list cuts short is whole in the panel", async ({ page }) => {
+    await definedAs(page, (mark) => mark("The frame group of a gizmo is the group of matrices that keep all of its weights and the order of its frames"), true);
+    const quote = panelPassage(page).locator(".atlr-clamp .articles-quote");
+    await expect(quote).toContainText("keep all of its weights and the order of its frames");
+    await expect(quote.locator("[data-quote-cut]")).toHaveCount(0);
+  });
+
+  test("shown whole, a quote with a long formula scrolls in its own box, and the sheet stays where it is", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await withParts(page, `<p><mark class="atl" data-p="9a01c0de" data-status="formalized">The weights add up to ${newMath(false, Array(24).fill("<mi>u</mi>").join("<mo>+</mo>"))} here.</mark></p>`);
+    await page.goto(`${MATRIX}#p-9a01c0de`);
+    await page.reload();
+    const card = page.locator("#atlr-pp-9a01c0de"), quote = card.locator(".atlr-clamp .articles-quote"), more = card.locator(".atlr-more");
+    const look = () => page.evaluate(`(() => { const q = document.querySelector("#atlr-pp-9a01c0de .atlr-clamp .articles-quote"), p = document.querySelector(".atlr-panel");
+      return { hidden: q.scrollWidth - q.clientWidth > 10, scrolls: getComputedStyle(q).overflowX, stop: q.getAttribute("tabindex"), fades: getComputedStyle(q).maskImage !== "none", sheet: p.scrollWidth - p.clientWidth }; })()`);
+    await expect(more).toHaveText("Show all");
+    expect(await look()).toEqual({ hidden: true, scrolls: "hidden", stop: null, fades: false, sheet: 0 });
+    await more.click();
+    expect(await look()).toEqual({ hidden: true, scrolls: "auto", stop: "0", fades: true, sheet: 0 });
+    await quote.evaluate((node) => { (node as unknown as { scrollLeft: number }).scrollLeft = 99_999; });
+    await expect.poll(look).toMatchObject({ fades: false });
+    // Where the turned phone has room for the whole of it, nothing scrolls and nothing fades.
+    await page.setViewportSize({ width: 960, height: 420 });
+    await expect.poll(look).toEqual({ hidden: false, scrolls: "auto", stop: null, fades: false, sheet: 0 });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect.poll(look).toMatchObject({ hidden: true, stop: "0", fades: true });
+    await more.click();
+    await expect.poll(look).toEqual({ hidden: true, scrolls: "hidden", stop: null, fades: false, sheet: 0 });
+  });
+
+  test("the way back to all passages is written out, however narrow the panel", async ({ page }) => {
+    await page.setViewportSize({ width: 1000, height: 900 });
+    await page.goto(GIZMO);
+    if (/^All/.test((await page.locator("#atlr-scope").textContent())!)) await page.locator("#atlr-scope").click();
+    await shownRows(page).nth(2).click();
+    const back = page.locator("#atlr-back");
+    await expect(back).toHaveText("← All passages");
+    expect(await back.evaluate((node) => { const n = node as unknown as { scrollWidth: number; clientWidth: number }; return n.scrollWidth - n.clientWidth; })).toBeLessThanOrEqual(0);
+  });
+
+  test("what scrolls sideways fades out where it goes on, and neither with the focus nor on paper", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await withParts(page, `<table id="wide"><tbody><tr>${"<td>a&nbsp;row&nbsp;of&nbsp;gizmo&nbsp;weights</td>".repeat(6)}</tr></tbody></table>`);
+    const wide = page.locator("#wide");
+    const sides = async (across: number) => {
+      await wide.evaluate((node, left) => { (node as unknown as { scrollLeft: number }).scrollLeft = left; }, across);
+      return () => wide.evaluate((node) => {
+        const g = globalThis as unknown as { getComputedStyle(e: unknown): { maskImage: string } }, n = node as unknown as { classList: { contains(c: string): boolean } };
+        return [n.classList.contains("atlr-on-left"), n.classList.contains("atlr-on-right"), g.getComputedStyle(node).maskImage !== "none"];
+      });
+    };
+    await expect.poll(await sides(0)).toEqual([false, true, true]);
+    await expect.poll(await sides(120)).toEqual([true, true, true]);
+    await expect.poll(await sides(99_999)).toEqual([true, false, true]);
+    // How far is not handed down to what stands in the box: Safari would draw a formula's braces small at every change.
+    const far = (selector: string) => page.locator(selector).first().evaluate((node) =>
+      ["l", "r"].map((side) => (globalThis as unknown as { getComputedStyle(e: unknown): { getPropertyValue(n: string): string } }).getComputedStyle(node).getPropertyValue(`--atlr-on-${side === "l" ? "left" : "right"}`)));
+    expect(await far("#wide")).toEqual(["60px", "0px"]);
+    expect(await far("#wide td")).toEqual(["0px", "0px"]);
+    await page.emulateMedia({ media: "print" });
+    await expect(wide).toHaveCSS("mask-image", "none");
+    await page.emulateMedia({ media: "screen" });
+    await wide.focus();
+    await expect(wide).toHaveCSS("mask-image", "none");
+  });
+
+  test("on paper the article stands alone and dark on white, whatever the screen shows", async ({ page }) => {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.goto(`${MATRIX}#p-9a01c0de`);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await page.evaluate(`window.dispatchEvent(new Event("beforeprint"))`);
+    await page.emulateMedia({ media: "print", colorScheme: "dark" });
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+    for (const part of [".wl-header", ".atlr-panel", ".atlr-switch", ".atlr-panel-toggle"]) await expect(page.locator(part).first(), part).toBeHidden();
+    await expect(page.locator("#atlr-article")).toBeVisible();
+    await expect(page.locator("#atlr-article mark.atl").first()).toBeVisible();
+    await page.evaluate(`window.dispatchEvent(new Event("afterprint"))`);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  });
+
+  test("a picture that Wikimedia refuses is asked for once more", async ({ page }) => {
+    let asked = 0;
+    await page.route("https://upload.wikimedia.org/**", (route) => (asked += 1) === 1 ? route.abort()
+      : route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="120"/>' }));
+    await withParts(page, '<p><img id="plot" alt="A plot of the gizmo" width="240" height="120" src="https://upload.wikimedia.org/wikipedia/commons/a/ab/Gizmo.svg"></p>');
+    await expect(page.locator("#atlr-article .atlr-img-alt")).toHaveText("A plot of the gizmo");
+    await expect(page.locator("#atlr-article .atlr-img-alt")).toHaveCount(0, { timeout: 8_000 });
+    await expect(page.locator("#plot")).toBeVisible();
+    expect(asked).toBe(2);
+  });
+
+  test("a page read at the words that stand for a picture stays where it is when the picture comes after all", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const asked = new Map<string, number>();
+    await page.route("https://upload.wikimedia.org/**", (route) => {
+      const url = route.request().url(), times = (asked.get(url) ?? 0) + 1;
+      asked.set(url, times);
+      return times === 1 ? route.abort() : route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="120"/>' });
+    });
+    const plot = (id: string) => `<p id="${id}"><img alt="A plot of the gizmo" width="240" height="120" src="https://upload.wikimedia.org/wikipedia/commons/a/ab/${id}.svg"></p>`;
+    await withParts(page, `${LONG.replace('<p id="long-9">', `${plot("one")}${plot("two")}<p id="long-9">`)}`);
+    await expect(page.locator("#atlr-article .atlr-img-alt")).toHaveCount(2);
+    const header = await page.evaluate(`document.querySelector(".wl-ctx").getBoundingClientRect().bottom`) as number;
+    await readAt(page, "one", header + 4);
+    await page.waitForTimeout(400);
+    const from = await page.evaluate("scrollY");
+    await expect(page.locator("#atlr-article .atlr-img-alt")).toHaveCount(0, { timeout: 8_000 });
+    await page.waitForTimeout(300);
+    expect(await page.evaluate("scrollY")).toBe(from);
+    expect(Math.abs(await topOf(page, "one") - header - 4)).toBeLessThanOrEqual(2);
+  });
+
+  test("a table that grows because words stand in for its signs scrolls in its own box, and leaves the reader's place alone", async ({ page }) => {
+    await page.setViewportSize({ width: 1100, height: 800 });
+    let fail = () => {}, wait: Promise<void>;
+    const hold = () => { wait = new Promise((go) => { fail = go; }); };
+    hold();
+    await page.route("https://upload.wikimedia.org/**", async (route) => { await wait; await route.abort(); });
+    const cell = (alt: string, w: number, h: number) => `<td><img alt="${alt}" width="${w}" height="${h}" loading="lazy" src="https://upload.wikimedia.org/wikipedia/commons/a/ab/Gone.svg"></td>`;
+    await withParts(page, `<table id="signs"><tbody><tr>${cell("Gizmotronicality", 20, 20).repeat(9)}</tr></tbody></table><table id="plates"><tbody><tr>${cell("A gizmo", 200, 60).repeat(5)}</tr></tbody></table>${LONG}`);
+    const [plates] = await shown(page, "#plates");
+    expect((await shown(page, "#signs"))[0]).toMatchObject({ stop: null });
+    // The page has noted one place, and the reader is on the way to the next.
+    await wheelTick(page, 1);
+    await page.evaluate(`window.scrollBy(0, document.getElementById("long-1").getBoundingClientRect().top - 300)`);
+    await page.waitForTimeout(400);
+    await page.evaluate(`window.scrollBy(0, document.getElementById("long-4").getBoundingClientRect().top - 300)`);
+    fail();
+    await expect(page.locator("#signs")).toHaveAttribute("tabindex", "0");
+    const [signs] = await shown(page, "#signs"), [article] = await shown(page, ".mw-parser-output");
+    expect(signs.hidden).toBeGreaterThan(10);
+    expect(signs.right).toBeLessThanOrEqual(article.right + 1);
+    expect(Math.abs(await topOf(page, "long-4") - 300)).toBeLessThanOrEqual(3);
+    // A picture's words take the picture's room, so a table of pictures stays as it was.
+    await expect(page.locator("#plates .atlr-img-alt")).toHaveCount(5);
+    const [after] = await shown(page, "#plates");
+    expect([after.right - after.left, after.bottom - after.top, after.stop]).toEqual([plates.right - plates.left, plates.bottom - plates.top, null]);
+    // Nor does it throw a page back that is rolling just then: 100 frames of 30 px are 3,000 px.
+    hold();
+    await page.reload();
+    await page.evaluate("window.scrollTo(0, 400)");
+    const rolled = page.evaluate(`new Promise((done) => { const at = () => document.getElementById("long-9").getBoundingClientRect().top, from = at(); let n = 0;
+      const roll = () => { window.scrollBy(0, 30); if (++n < 100) requestAnimationFrame(roll); else requestAnimationFrame(() => done(Math.round(from - at()))); }; roll(); })`) as Promise<number>;
+    await page.waitForTimeout(300);
+    fail();
+    expect(Math.abs(await rolled - 3000)).toBeLessThanOrEqual(5);
+    await expect(page.locator("#signs")).toHaveAttribute("tabindex", "0");
+    // One who scrolls such a box with the keys stays in it when another picture fails.
+    await page.locator("#signs").focus();
+    await page.evaluate(`document.getElementById("long-9").insertAdjacentHTML("beforebegin", '<p><img id="late" alt="A late gizmo" width="200" height="60" src="https://upload.wikimedia.org/wikipedia/commons/a/ab/Late.svg"></p>')`);
+    await expect(page.locator("#late + .atlr-img-alt")).toHaveCount(1);
+    await page.waitForTimeout(400);
+    await expect(page.locator("#signs")).toBeFocused();
+    await page.setViewportSize({ width: 390, height: 800 });
+    await page.waitForTimeout(400);
+    await expect(page.locator("#signs")).toBeFocused();
+  });
+
+  test("a formula in a line beside a tall box stays in its line, and scrolls", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const sum = newMath(false, Array(24).fill("<mi>u</mi>").join("<mo>+</mo>"));
+    await withParts(page, `<table class="infobox" id="tall" style="float:right;clear:both;width:300px;height:900px"><tbody><tr><td>What a gizmo weighs</td></tr></tbody></table>`
+      + `<p id="line">The weights add up to ${sum} here.</p><div style="clear:both"></div>`);
+    const [tall] = await shown(page, "#tall"), [box] = await shown(page, "#line .mwe-math-element-inline");
+    expect(box.top).toBeLessThan(tall.top + 200);
+    expect(box.right).toBeLessThanOrEqual(tall.left + 1);
+    expect(box.hidden).toBeGreaterThan(10);
+    expect(box.stop).toBe("0");
+    // On paper, where nothing scrolls, it goes below the box, whole.
+    await page.emulateMedia({ media: "print" });
+    expect((await shown(page, "#line .mwe-math-element-inline"))[0].hidden).toBeLessThanOrEqual(1);
+  });
+
+  test("on a phone a proof in a box of one column has the width of the column, and only its long formulas scroll", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const sum = (block: boolean) => newMath(block, Array(24).fill("<mi>u</mi>").join("<mo>+</mo>")), words = "The weights of the gizmos are added one after the other. ";
+    await withParts(page, `<table class="wikitable" id="proof"><tbody><tr><th>Proof of what a gizmo weighs</th></tr><tr><td><p id="words">${words.repeat(4)}</p>${sum(true)}<p id="line">They add up to ${sum(false)} here.</p></td></tr></tbody></table>`
+      + `<table class="wikitable" id="columns"><tbody><tr><td>${words}</td><td>${sum(false)}</td></tr></tbody></table>`);
+    const [article] = await shown(page, ".mw-parser-output"), [proof] = await shown(page, "#proof");
+    expect(proof).toMatchObject({ stop: null, display: "block" });
+    expect(proof.hidden).toBeLessThanOrEqual(1);
+    for (const part of ["#proof", "#words", "#line"]) expect((await shown(page, part))[0].right, part).toBeLessThanOrEqual(article.right + 1);
+    for (const kind of ["block", "inline"]) {
+      const [box] = await shown(page, `#proof .mwe-math-element-${kind}`);
+      expect(box, kind).toMatchObject({ overflow: "auto", stop: "0" });
+      expect(box.hidden, kind).toBeGreaterThan(10);
+      expect(box.right, kind).toBeLessThanOrEqual(proof.right);
+    }
+    // A table of several columns scrolls as a whole, as before.
+    expect((await shown(page, "#columns"))[0]).toMatchObject({ stop: "0" });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await expect.poll(async () => (await shown(page, "#proof"))[0].display).toBe("table");
+  });
+
+  test("a framed picture is as wide as its picture, and its caption stands under it on several lines", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const picture = '<img alt="" width="180" height="40" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">';
+    const caption = "<figcaption>A gizmo, seen from the side on which its weight is given in small letters</figcaption>";
+    await withParts(page, `<figure typeof="mw:File/Thumb" id="frame"><a>${picture}</a>${caption}</figure><figure class="mw-halign-center" typeof="mw:File/Thumb" id="middle"><a>${picture}</a>${caption}</figure>`
+      + `<figure typeof="mw:File/Frameless" id="bare"><a>${picture}</a>${caption}</figure>`);
+    for (const id of ["#frame", "#middle"]) {
+      const [frame] = await shown(page, id), [words] = await shown(page, `${id} figcaption`);
+      expect(frame.width, id).toBeLessThanOrEqual(192);
+      expect(words.bottom - words.top, id).toBeGreaterThan(40);
+    }
+    // One without a frame has no caption on Wikipedia either.
+    expect((await shown(page, "#bare figcaption"))[0].display).toBe("none");
+  });
+
+  test("a plain table keeps the gaps between its cells, a wikitable has none; what lost its template's styles is drawn all the same", async ({ page }) => {
+    const table = (id: string, kind: string) => `<table id="${id}"${kind}><tbody><tr><td>One</td><td>two</td></tr></tbody></table>`;
+    await withParts(page, `${table("plain", "")}${table("lined", ' class="wikitable"').replace("two", table("within", ""))}`
+      + '<p>A <span class="sfrac tion" id="half" role="math"><span class="num">1</span><span class="sr-only">/</span><span class="den">2</span></span> gizmo, '
+      + '<span class="texhtml" id="letters">x</span>, <b><span class="texhtml" id="bold">y</span></b>, <span class="rt-commentedText oo-ui-icon-volumeUp" id="play"></span></p>'
+      + '<p><span class="sfrac tion" id="marked"><span class="num"><mark class="atl" data-p="9a01c0de" data-status="formalized">1</mark></span><span class="den"><mark class="atl" data-p="9a01c0de" data-status="formalized">2</mark></span></span></p>'
+      + '<table class="infobox" id="box"><tbody><tr><th class="infobox-label">Weight</th><td class="infobox-data">one<br>or two</td></tr><tr><td colspan="2" class="infobox-below">Gizmos</td></tr></tbody></table>');
+    const [one, two] = await shown(page, "#plain td"), [left, right] = await shown(page, "#lined > * > * > td");
+    expect(two.left - one.right).toBeGreaterThanOrEqual(1);
+    expect(right.left - left.right).toBeLessThanOrEqual(0);
+    // A plain table in a cell of a wikitable has no lines of its own.
+    expect([left.borderRight, (await shown(page, "#within td"))[0].borderRight]).toEqual([1, 0]);
+    const [over] = await shown(page, "#half .num"), [under] = await shown(page, "#half .den");
+    expect(under.top).toBeGreaterThanOrEqual(over.bottom - 1);
+    await expect(page.locator("#half .num")).toHaveCSS("border-bottom-style", "solid");
+    await expect(page.locator("#letters")).toHaveCSS("font-family", /Times/);
+    await expect(page.locator("#bold")).toHaveCSS("font-weight", "700");
+    // A highlight's stroke under the number above would run through the bar.
+    await expect(page.locator("#marked .num mark")).toHaveCSS("border-bottom-color", "rgba(0, 0, 0, 0)");
+    await expect(page.locator("#marked .den mark")).not.toHaveCSS("border-bottom-color", "rgba(0, 0, 0, 0)");
+    const [play] = await shown(page, "#play");
+    expect([play.width, play.bottom - play.top]).toEqual([16, 14]);
+    await expect(page.locator("#play")).toHaveCSS("clip-path", /^path\(/);
+    await expect(page.locator("#box .infobox-label")).toHaveCSS("text-align", "left");
+    await expect(page.locator("#box .infobox-below")).toHaveCSS("text-align", "center");
+    // On paper the ground behind small numbers goes: a browser that leaves grounds out paints it white, over the bar.
+    const ground = () => page.locator("#marked .num mark").evaluate((node) => {
+      const s = (globalThis as unknown as { getComputedStyle(e: unknown): Record<string, string> }).getComputedStyle(node);
+      return s.backgroundImage !== "none" || s.backgroundColor !== "rgba(0, 0, 0, 0)";
+    });
+    expect(await ground()).toBe(true);
+    await page.emulateMedia({ media: "print" });
+    expect(await ground()).toBe(false);
+    await page.emulateMedia({ media: "screen" });
+    // A phone has no room for gaps between the cells of a plain table.
+    await page.setViewportSize({ width: 390, height: 844 });
+    const [near, next] = await shown(page, "#plain td");
+    expect(next.left - near.right).toBeLessThanOrEqual(0.5);
+  });
+
+  test("where only Safari's engine errs, a sign joins its letter, and brackets and bars are put in anew when a style changes", async ({ page }) => {
+    // The script knows that engine by an event which only it has.
+    await page.addInitScript("window.GestureEvent = function () {}");
+    const bar = (body: string, more = ' stretchy="false"') => `<mover>${body}<mo${more}>¯</mo></mover>`;
+    const half = "<mfrac><mn>1</mn><mn>2</mn></mfrac>";
+    await withParts(page, `<p>${newMath(false, "<mover></mover><munder></munder>")}</p><p id="square">${newMath(false, `<msup>${bar("<mi>x</mi>")}<mn>2</mn></msup><mo>+</mo>${half}${half}`)}</p>`
+      + `<p id="bold">${newMath(false, '<mover><mtext mathvariant="bold">\u{1D431}</mtext><mo>˙</mo></mover>')}</p>`
+      + `<p id="pair">${newMath(false, `<mrow data-mjx-texclass="OPEN"><mo>(</mo></mrow><mi>n</mi><mrow data-mjx-texclass="CLOSE"><mo>)</mo></mrow><mo>=</mo>${bar("<mrow><mi>a</mi><mi>b</mi></mrow>", ' id="long"')}`)}</p>`);
+    await expect(page.locator("#square msup > mi")).toHaveText("\u{1D465}\u0304");
+    await expect(page.locator("#square mfrac + mspace + mfrac")).toHaveCount(1);
+    // A bold letter set as text stays bold and upright.
+    await expect(page.locator("#bold mi")).toHaveText("\u{1D431}\u0307");
+    await expect(page.locator("#pair mrow[data-mjx-texclass] > mo:only-child")).toHaveCount(0);
+    await expect(page.locator("#pair mo").first()).toHaveText("(");
+    // The bar over an expression is written as the low line there, which lies close; it is a new node's worth of work after each change.
+    await expect(page.locator("#long")).toHaveText("_");
+    expect(await page.evaluate(`new Promise((done) => {
+      new MutationObserver((seen) => done(seen.some((it) => [...it.addedNodes].some((node) => node.id === "long")))).observe(document.getElementById("pair"), { childList: true, subtree: true });
+      document.documentElement.setAttribute("data-theme", document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark");
+      setTimeout(() => done(false), 3000); })`)).toBe(true);
+    // The formulas of the panel's quote are put in anew as well, and the quote is measured anew after them: Safari ends it below its first line otherwise.
+    await page.goto(`${MATRIX}#p-9a01c0de`);
+    await page.reload();
+    await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-9a01c0de");
+    await page.waitForTimeout(500);
+    expect(await page.evaluate(`new Promise((done) => {
+      const quote = document.querySelector("#atlr-pp-9a01c0de .atlr-clamp .articles-quote");
+      new MutationObserver((seen) => done(seen.some((it) => it.target === quote))).observe(quote, { attributes: true, attributeFilter: ["style"] });
+      document.documentElement.setAttribute("data-theme", document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark");
+      setTimeout(() => done(false), 3000); })`)).toBe(true);
+  });
+
+  test("a picture that comes late has the braces of the formulas drawn anew in Safari's engine", async ({ page }) => {
+    await page.addInitScript("window.GestureEvent = function () {}");
+    let come = () => {}, asked = 0;
+    const wait = new Promise<void>((go) => { come = go; });
+    await page.route("https://upload.wikimedia.org/**", async (route) => {
+      if ((asked += 1) === 1) return route.abort();
+      await wait;
+      return route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="120"/>' });
+    });
+    await withParts(page, `<p id="braced">${newMath(false, '<munder><mrow><mi>a</mi><mo>+</mo><mi>b</mi></mrow><mo id="brace">⏟</mo></munder>')}</p>`
+      + '<p><img id="plot" alt="A plot of the gizmo" width="240" height="120" src="https://upload.wikimedia.org/wikipedia/commons/a/ab/Gizmo.svg"></p>');
+    await expect(page.locator("#atlr-article .atlr-img-alt")).toHaveCount(1);
+    await expect.poll(() => asked, { timeout: 8_000 }).toBe(2);
+    // By now the page has long come to rest: what follows is the picture's doing.
+    await page.waitForTimeout(500);
+    await page.evaluate(`window.drawn = 0; new MutationObserver((seen) => { if (seen.some((it) => [...it.addedNodes].some((node) => node.id === "brace"))) window.drawn += 1; })
+      .observe(document.getElementById("braced"), { childList: true, subtree: true })`);
+    come();
+    await expect(page.locator("#atlr-article .atlr-img-alt")).toHaveCount(0);
+    await expect.poll(() => page.evaluate("window.drawn")).toBeGreaterThan(0);
+    // And that is the end of it: drawing the brace anew does not set off another round.
+    await page.waitForTimeout(600);
+    const rounds = await page.evaluate("window.drawn") as number;
+    expect(rounds).toBeLessThanOrEqual(3);
+    await page.waitForTimeout(600);
+    expect(await page.evaluate("window.drawn")).toBe(rounds);
+  });
+
+  test("the header's search shows the whole of its hint", async ({ page }) => {
+    for (const width of [700, 800, 1440]) {
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto(MATRIX);
+      const room = await page.locator("#wl-search").evaluate((node) => {
+        const g = globalThis as unknown as { document: any; getComputedStyle(e: unknown): Record<string, string> }, n = node as any, s = g.getComputedStyle(node);
+        const pen = g.document.createElement("canvas").getContext("2d");
+        pen.font = `${s.fontWeight} ${s.fontSize} ${s.fontFamily}`;
+        return n.clientWidth - Number.parseFloat(s.paddingLeft) - Number.parseFloat(s.paddingRight) - pen.measureText(n.placeholder).width;
+      });
+      expect(room, `${width}`).toBeGreaterThanOrEqual(width < 760 ? -20 : 0);
     }
   });
 

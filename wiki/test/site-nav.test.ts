@@ -68,10 +68,10 @@ describe("the cached pages", () => {
   it("each moved to a new key, and its cached bytes carry the links", async () => {
     const h = setup();
     const moved: Array<[path: string, key: string, before: string[]]> = [
-      [`/${SLUG}`, `render:v26:${SLUG}:1`, ["render:v24:", "render:v25:"]],
+      [`/${SLUG}`, `render:v27:${SLUG}:1`, ["render:v25:", "render:v26:"]],
       ["/", "page:home:v19", ["page:home:v17", "page:home:v18"]],
       ["/about", "page:about:v9", ["page:about:v8"]],
-      ["/stats", "page:stats:v13", ["page:stats:v12"]],
+      ["/stats", "page:stats:v14", ["page:stats:v12", "page:stats:v13"]],
       ["/wikifunctions", "page:wikifunctions:v7", ["page:wikifunctions:v6"]],
       ["/wikifunctions/verify", "page:wikifunctions-verify:v7", ["page:wikifunctions-verify:v6"]],
     ];

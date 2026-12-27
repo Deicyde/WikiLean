@@ -58,12 +58,12 @@ import {
 import type { MergedArticle, MergedBundle, MergedLocation } from "./articles-overlay.js";
 
 // Asset versions: bump with any change to site/assets/articles.{css,js}.
-export const ARTICLES_CSS = "/assets/articles.css?v=33";
-export const ARTICLES_JS = "/assets/articles.js?v=38";
+export const ARTICLES_CSS = "/assets/articles.css?v=34";
+export const ARTICLES_JS = "/assets/articles.js?v=39";
 // The article reader (articlesReaderPage) and the view switch on its card list: bump with any
 // change to site/assets/articles-reader.{css,js}.
-export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=27";
-export const ARTICLES_READER_JS = "/assets/articles-reader.js?v=22";
+export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=28";
+export const ARTICLES_READER_JS = "/assets/articles-reader.js?v=23";
 // The shared layer (the restyle of 2026-11-19): the token set, the one site header and
 // the status token. home.ts and pages.ts pin the same version.
 const STYLE_CSS = "/assets/style.css?v=13";
@@ -643,15 +643,16 @@ function runLine(run: ArticlesRun, tallies: RecheckTallies | null = null, scope 
     `worker ${modelCite(run.model_name, run.model)}, reviewer ${modelCite(run.reviewer_model_name, run.reviewer_model)}.${sampling}${chose}`;
 }
 
-// What the store merged from its optional side files, as "About" lines: how
-// much of the passages' text it shows in full, and where the signatures are from. `of`
+// What the store merged from its optional side files, as "About" lines: how many of the
+// passages have their verified text in it (none on an article added later: no line, for the
+// article beside it holds every passage whole), and where the signatures are from. `of`
 // names the record sets the signatures cover, when the build holds others (setsLabel).
 function supplementLines(supplements: ArticlesSupplements | null | undefined, withText: number | null, passages: number | null, of = ""): string[] {
   if (!supplements || typeof supplements !== "object") return [];
   const lines: string[] = [];
-  if (supplements.passage_text && typeof supplements.passage_text === "object") {
+  if (supplements.passage_text && typeof supplements.passage_text === "object" && withText !== 0) {
     const shown = withText === null ? "" : passages === null ? `${plural(withText, "passage", "passages")} ` : `${int(withText)} of ${plural(count(passages), "passage", "passages")} `;
-    lines.push(`Passage text: ${shown}shown in full, each the slice of the pinned revision&#x27;s text that its record&#x27;s span sha256 hashes, checked when the store was built.`);
+    lines.push(`Passage text: ${shown}with their verified text in the store, each the slice of the pinned revision&#x27;s text that its record&#x27;s span sha256 hashes, checked when the store was built.`);
   }
   const sig = supplements.signatures;
   if (sig && typeof sig === "object") {
@@ -765,8 +766,13 @@ function setsByAge(sets: BuildSet[], runs: ArticlesRun[], builtAt: string): { bu
   return built.length && later.length ? { built, later } : null;
 }
 
-// "record set A", "record sets A and B", "record sets A, B and C".
+// The most record sets that the build's lines name, or list line by line, in the open: a store holds
+// hundreds, and their lines stood before everything else in the fold, for 36 screens.
+const SETS_OPEN = 6;
+
+// "record set A", "record sets A and B", "record sets A, B and C", and past SETS_OPEN their number.
 function setsLabel(sets: BuildSet[]): string {
+  if (sets.length > SETS_OPEN) return `${int(sets.length)} record sets`;
   const names = sets.map((set) => `<code>${text(String(set.set_id ?? "") || String(set.seal_sha256 ?? "").slice(0, 12))}</code>`);
   return `record ${names.length === 1 ? "set" : "sets"} ` +
     (names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : names.join(""));
@@ -2026,7 +2032,8 @@ const ELLIPSIS = "…";
 function clip(words: string, max: number): string {
   if (words.length <= max) return words;
   const cut = words.slice(0, max);
-  return `${cut.slice(0, Math.max(cut.lastIndexOf(" "), max - 20)).trim()}${ELLIPSIS}`;
+  // Never through a letter that takes two places (the mathematical ones, as in "𝜃"): half of one is no character.
+  return `${cut.slice(0, Math.max(cut.lastIndexOf(" "), max - 20)).replace(/[\uD800-\uDBFF]$/, "").trim()}${ELLIPSIS}`;
 }
 
 // A passage as plain text, each formula as its TeX: the label a highlight's screen-reader
@@ -2562,7 +2569,10 @@ function articleParts(input: ArticlePageInput) {
   const revisionLink = `<a href="${attr(wikipediaRevisionUrl(article.pageid, article.revision))}" rel="noopener">${int(article.revision)}</a>`;
   const description = unchecked
     ? `${plural(n, "statement", "statements")} cut from ${article.title}, none checked against a Lean library yet.`
-    : `Where ${article.title} is formalized in Lean: ${int(summary.by_status?.formalized)} of ${plural(nChecked, "passage", "passages")} formalized.`;
+    // "Where X is formalized: 0 of 26 passages" promised something and denied it in one breath.
+    : nChecked > 0 && count(summary.by_status?.formalized) === 0
+      ? `${article.title}, checked against Lean libraries: ${nChecked === 1 ? "its one passage is not" : `none of its ${int(nChecked)} passages is`} formalized yet.`
+      : `Where ${article.title} is formalized in Lean: ${int(summary.by_status?.formalized)} of ${plural(nChecked, "passage", "passages")} formalized.`;
   // How the passages are shown: in full from the store's verified text, or as the
   // export's capped quote; and where a card's Lean code comes from. Both views say it
   // in the About fold, never above the article.
@@ -2971,20 +2981,20 @@ function formalizedShare(byStatus: Record<SummaryStatus, number>, checked: numbe
 
 // The LIBRARIES cell of an article no library holds a match in. "none" read as "nothing
 // was searched", which is the opposite of what the reader says about the same article
-// ("Searched 48 libraries — not found"; the UX audit of 2026-12-02, B4). The two pages now
-// agree: a searched article says how many libraries came back empty, and an article whose
-// statements no locate run has looked for says that instead.
+// ("Searched 48 libraries — not found"; the UX audit of 2026-12-02, B4), and so did "0 of 48
+// searched". The two pages now agree: a searched article says how many libraries came back empty,
+// and an article whose statements no locate run has looked for says that instead.
 // An article with nothing to search for — every passage still without a status, the row
 // whose coverage column says "no status yet" — has had no search either, and must not
 // claim one: it is neither "not searched YET" (nothing is waiting on a locate run) nor
-// "0 of N searched" (no library was asked).
+// "none (N searched)" (no library was asked).
 function emptyLibraryCell(checked: number, notChecked: number, universeLibraries: number): string {
   if (checked === 0 && notChecked === 0) {
     return `<span class="articles-muted" title="This article has no passage with a status yet">—</span>`;
   }
   if (checked === 0) return `<span class="articles-muted">not searched yet</span>`;
   return `<span class="articles-muted" title="Every library of the set was searched and none states a passage of this article">` +
-    `0 of ${int(universeLibraries)} searched</span>`;
+    `none (${int(universeLibraries)} searched)</span>`;
 }
 
 // The Passages and Libraries cells as one muted line under the article's name, for a phone
@@ -3084,13 +3094,21 @@ function buildLines(current: ArticlesCurrent): string[] {
     : `${own ? ` (${own})` : ""}, built ${text(day)}`;
   const lines = [...auditLines(current.audit, own), ...(ages ? [laterLine(ages.later, runs.length > 0)] : []),
     `${text(capital(campaignLabel(String(current.campaign ?? ""))))}${dated}.`];
-  for (const set of sets) {
-    if (!set || typeof set !== "object") continue;
+  const linesOf = (set: BuildSet): string[] => {
     const seal = {
       set_id: set.set_id, schema: set.schema, status_rule: set.status_rule, created: set.created,
       skill_commit: set.skill_commit, producer_commit: set.producer_commit, producer: set.producer,
     };
-    lines.push(...recordSetLines(String(set.campaign ?? ""), set.set_id ? seal : null, String(set.seal_sha256 ?? ""), false, ages !== null));
+    return recordSetLines(String(set.campaign ?? ""), set.set_id ? seal : null, String(set.seal_sha256 ?? ""), false, ages !== null);
+  };
+  // The sets the build was made with and the ones added later: a handful is listed as it is, more fold up under one line.
+  const listed = sets.filter((set) => set && typeof set === "object");
+  const later = listed.filter((set) => ages?.later.includes(set)), others = listed.filter((set) => !later.includes(set));
+  const folded = [others, later].filter((group) => group.length > SETS_OPEN);
+  lines.push(...listed.filter((set) => !folded.some((group) => group.includes(set))).flatMap(linesOf));
+  for (const group of folded) {
+    lines.push(`<details class="articles-sets"><summary>${group === later ? "The " : ""}${int(group.length)} ${group === later ? "later " : ""}record sets: ` +
+      `the run, the date and the seal of each</summary>${provList(group.flatMap(linesOf))}</details>`);
   }
   // Beside later sets, each run names the record sets it made or re-checked; an inventory
   // run, which no campaign names, chose the passages of the build's own.

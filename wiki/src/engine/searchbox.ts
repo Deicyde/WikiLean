@@ -9,7 +9,9 @@
 // case/diacritic-insensitive substring on the display title, the same
 // normalization family as the /articles #q filter — rendering the top 8 hits
 // as title + a small formalized/total coverage figure. ArrowUp/ArrowDown +
-// Enter navigate, Escape closes, click navigates.
+// Enter navigate, Escape closes, click navigates. The last row leads to the formalization
+// reader's list with what was typed: most articles are only there, and a title that only that
+// list has used to open no dropdown at all, not even a "nothing found".
 //
 // XSS: hit rows are built with createElement/textContent only — article titles
 // are data, never markup, so a hostile display_title cannot inject HTML.
@@ -20,7 +22,7 @@
 
 export const SEARCHBOX_CSS = `
 .wl-searchbox{position:relative;display:inline-flex;align-items:center}
-.wl-search{width:170px;max-width:44vw;padding:4px 9px;font:12px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:#1f1d1a;background:#fffdf9;border:1px solid #d8d0bd;border-radius:6px}
+.wl-search{width:clamp(170px,calc(100vw - 556px),192px);max-width:44vw;padding:4px 9px;font:12px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:#1f1d1a;background:#fffdf9;border:1px solid #d8d0bd;border-radius:6px}
 .wl-search::placeholder{color:#6e675a}
 .wl-search:focus{outline:2px solid #1a4b8c;outline-offset:0;border-color:#1a4b8c}
 .wl-search-list{position:absolute;top:calc(100% + 4px);left:0;right:auto;min-width:250px;max-width:min(330px,90vw);max-height:320px;overflow-y:auto;background:#fffdf9;border:1px solid #d8d0bd;border-radius:8px;box-shadow:0 4px 14px rgba(60,50,30,.14);z-index:300}
@@ -80,31 +82,33 @@ fetch("/api/articles").then(function(r){return r.json()}).then(function(j){
 data=((j&&j.articles)||[]).map(function(a){return{slug:String(a[0]),title:String(a[1]),f:a[2],p:a[3],n:a[4],key:norm(a[1])}});
 /* only render if the input still has focus — a blur while the fetch was in
    flight must not pop a dropdown nothing will ever close */
-if(document.activeElement===inp)render()}).catch(function(){loading=false})}
+if(document.activeElement===inp){var last=sel>=0;render();
+/* the row chosen while the names were on their way (there is only the last one then) stays chosen */
+if(last&&items.length){sel=items.length-1;mark()}}}).catch(function(){loading=false})}
 function hide(){list.hidden=true;list.textContent="";items=[];sel=-1;
 inp.setAttribute("aria-expanded","false");inp.removeAttribute("aria-activedescendant")}
-function mark(){for(var i=0;i<items.length;i++)items[i].className=i===sel?"wl-search-hit active":"wl-search-hit";
+function mark(){for(var i=0;i<items.length;i++)items[i].classList.toggle("active",i===sel);
 if(sel>=0)inp.setAttribute("aria-activedescendant",items[sel].id);
 else inp.removeAttribute("aria-activedescendant")}
+function row(href,title){var a=document.createElement("a");
+a.className="wl-search-hit";a.setAttribute("role","option");a.id="wl-search-hit-"+items.length;a.href=href;
+var t=document.createElement("span");t.className="wl-search-t";t.textContent=title;a.appendChild(t);
+list.appendChild(a);items.push(a);return a}
 function render(){
-var q=norm(inp.value.trim());
+var typed=inp.value.trim(),q=norm(typed);
 list.textContent="";items=[];sel=-1;
 inp.removeAttribute("aria-activedescendant");
-if(!data||!q){list.hidden=true;inp.setAttribute("aria-expanded","false");return}
+if(!q){list.hidden=true;inp.setAttribute("aria-expanded","false");return}
 /* prefix matches rank above substring matches, both in title order */
-var hits=[],rest=[];
-for(var i=0;i<data.length&&hits.length<8;i++){var d=data[i],ix=d.key.indexOf(q);
+var hits=[],rest=[],all=data||[];
+for(var i=0;i<all.length&&hits.length<8;i++){var d=all[i],ix=d.key.indexOf(q);
 if(ix===0)hits.push(d);else if(ix>0&&rest.length<8)rest.push(d)}
 for(var i=0;i<rest.length&&hits.length<8;i++)hits.push(rest[i]);
-if(!hits.length){list.hidden=true;inp.setAttribute("aria-expanded","false");return}
-for(var i=0;i<hits.length;i++){var h=hits[i];
-var a=document.createElement("a");
-a.className="wl-search-hit";a.setAttribute("role","option");a.id="wl-search-hit-"+i;
-a.href="/"+encodeURIComponent(h.slug);
-var t=document.createElement("span");t.className="wl-search-t";t.textContent=h.title;a.appendChild(t);
+for(var i=0;i<hits.length;i++){var h=hits[i],a=row("/"+encodeURIComponent(h.slug),h.title);
 if(typeof h.f==="number"&&typeof h.p==="number"&&typeof h.n==="number"&&h.f+h.p+h.n>0){
-var m=document.createElement("span");m.className="wl-search-m";m.textContent=h.f+"/"+(h.f+h.p+h.n);a.appendChild(m)}
-list.appendChild(a);items.push(a)}
+var m=document.createElement("span");m.className="wl-search-m";m.textContent=h.f+"/"+(h.f+h.p+h.n);a.appendChild(m)}}
+/* this box knows the annotated articles only: the list of all articles is one row further */
+row("/articles?q="+encodeURIComponent(typed),"Search all articles for \u201c"+typed+"\u201d");
 list.hidden=false;inp.setAttribute("aria-expanded","true")}
 inp.addEventListener("focus",function(){load();render()});
 inp.addEventListener("input",render);
@@ -115,6 +119,8 @@ list.addEventListener("mousedown",function(e){e.preventDefault()});
 /* "Down"/"Up"/"Esc" are the legacy key names (old Edge/IE + some synthetic
    event sources) — accept both spellings. */
 inp.addEventListener("keydown",function(e){
+/* the Enter that ends a word in an input method (Japanese, Chinese, Korean) chooses nothing here */
+if(e.isComposing||e.keyCode===229)return;
 var k=e.key;
 if(k==="Escape"||k==="Esc"){hide();return}
 if(!items.length)return;

@@ -173,6 +173,40 @@ describe("a store with a record set added after its build", () => {
       `A challenge run re-checked the results, all or a sample, of each. ${rest}`);
   });
 
+  it("folds more than a handful of later sets up under one line, so the rest of the fold stays in reach", async () => {
+    const campaigns = Array.from({ length: 7 }, (_, i) => `run:l${i}`);
+    const files = (n: number) => campaigns.slice(0, n).reduce((all, campaign, i) => withLaterSet(all, campaign, `later-${i}`), builtStore());
+    const seven = await page(files(7), "/articles");
+    const fold = /<li><details class="articles-sets"><summary>(.*?)<\/summary><ul class="articles-prov-list">(.*?)<\/ul><\/details><\/li>/s.exec(seven)!;
+    expect(fold[1]).toBe("The 7 later record sets: the run, the date and the seal of each");
+    // Three lines for each of them, all in the fold; the build's own sets stay in the open.
+    expect(fold[2].match(/<li>/g)).toHaveLength(21);
+    const open = seven.replace(fold[0], "");
+    for (let i = 0; i < 7; i++) {
+      expect(fold[2]).toContain(`Locate run <code>l${i}</code>, not re-checked by a challenge run.`);
+      expect(open).not.toContain(`<code>later-${i}</code>`);
+    }
+    expect(open).toContain("Record set <code>fx-a</code>");
+    expect(open).toContain("The 7 later record sets have no audit yet.");
+    // Six are listed as they are.
+    expect(await page(files(6), "/articles")).not.toContain("articles-sets");
+  });
+
+  it("folds up the sets of a build that tells no later ones from its own, and counts them where it would name them all", async () => {
+    const files = builtStore();
+    const current = JSON.parse(files.get(CURRENT)!);
+    const [own, , statements] = current.record_sets;
+    const locate = (i: number) => ({ ...LOCATE_A, run_id: `loc-own-${i}` });
+    current.record_sets = [...Array.from({ length: 8 }, (_, i) => ({ ...own, set_id: `own-${i}`, campaign: `run:loc-own-${i}` })), statements];
+    current.provenance = { runs: Array.from({ length: 8 }, (_, i) => locate(i)) };
+    files.set(CURRENT, JSON.stringify(current));
+    const html = await page(files, "/articles");
+    expect(html).toContain('<li><details class="articles-sets"><summary>9 record sets: the run, the date and the seal of each</summary>');
+    // With a ninth set added later, the figures of the build are about "8 record sets", not eight names.
+    const said = await lines(withLaterSet(files, UNCHECKED), "/articles");
+    expect(said[0]).toMatch(/^Accuracy of 8 record sets, from an audit of a sample of 20 items/);
+  });
+
   it("a cut run's line speaks for the statements still unchecked, since a later set may have taken the others", async () => {
     const cutRun = (files: Map<string, string>) => {
       const current = JSON.parse(files.get(CURRENT)!);

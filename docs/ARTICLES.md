@@ -1626,7 +1626,8 @@ rollback or drop deleted, and its page then answers 404. This is the same as aft
 | `ALL /atlas`, `/atlas/*`, `/api/atlas/*` | **301** to the same path under `/articles` or `/api/articles/`, query string kept (`index.ts atlasRedirect`; section 0). Reads nothing, so it answers whether or not `ARTICLES` is bound | none |
 
 Two paths under these prefixes are **not** this plane's and are untouched: the exact
-`/api/articles` (the header search box's index of WikiLean's own articles, `index.ts`), which
+`/api/articles` (the header search box's index of WikiLean's own articles, `index.ts`; since that is not
+this plane's list, the box always ends with a row that leads to `/articles?q=…`), which
 the plane's `X-Robots-Tag` middleware skips by name, and the old graph stack's bare
 `/api/atlas` and `/atlas_data.json`, which keep the plain 404 they have answered since
 2026-08-04.
@@ -1750,7 +1751,10 @@ each segment's title is its count ("1 formalized"). The same counts, only those 
 are a tip under the bar ("1 formalized · 1 statement only · 1 not formalized"), shown while the
 row's link has keyboard focus, while the bar's cell is tapped (it takes focus with
 `tabindex="-1"`, never a Tab stop) or under a pointer; it is `aria-hidden`, since the bar's
-name says it. Under forced colours (Windows High Contrast), which paint every segment Canvas,
+name says it. In the last row shown it stands above the bar, since the table's box would cut it off below;
+`markLast` marks that row, because a selector that finds it (`:nth-last-child(1 of …)`) has Safari go through
+the whole list again for every row a search hides, two minutes for four thousand rows.
+Under forced colours (Windows High Contrast), which paint every segment Canvas,
 the tip is shown in the flow under every bar instead (fix pass 4). At 600px and narrower the Passages and Libraries columns are hidden and their
 figures are one muted line under the article's name ("3 passages · 3 libraries"), so a row
 fits a phone with no sideways scroll; sorting by those two columns is then a wide screen's,
@@ -1769,7 +1773,10 @@ four times loads them in 2.3 and 4.2 s, filters them in 0.2 and 0.3 s and sorts 
 Past 6,000 rows (`articles.ts` `MAX_DASHBOARD_ROWS`, and the same `LIMIT` in `articles.js`; 3,000 until
 2026-12-26) the page shows the first 6,000 by title and says so. The search and the title order both use the folded title
 (`foldTitle`, and the same `fold` in `articles.js`): accents and case dropped, any dash a hyphen, a
-curly apostrophe a straight one, so "bolzano-weierstrass" finds "Bolzano–Weierstrass theorem". The per-status columns, the per-row library chips and the importance column
+curly apostrophe a straight one, so "bolzano-weierstrass" finds "Bolzano–Weierstrass theorem". The words typed
+(`?q=`), the chips and the order are kept with the page's entry in the browser's history (`remember`), so Back
+from an article leads to the list as it was left. The per-status columns, the per-row library chips and the
+importance column
 are gone; importance stays as a table inside the list's "About this build" fold.
 
 The reader's side panel is a narrower column (`clamp(300px, 26vw, 400px)`), can be folded
@@ -2022,7 +2029,8 @@ the head and the About fold above.
   shows a capped quote, and the footer's licence line names the JSON download's `text` fields
   beside its quotes. The "About" folds count the text shown of the passages shown: a passage
   with no status is in neither number (on the dashboard, `supplements.passage_text.shown` of the
-  passages with a status).
+  passages with a status). An article none of whose passages has that text, as in every set added
+  later, has no such line: the reader shows it whole.
 - **Formulas.** Drawn once from their TeX (`articles-math.ts`): matrices, cases and the align
   family as rows and columns between delimiters that stretch over the rows (a row's spacing
   such as `\\[4pt]` and alignedat's column count are never shown), a base's sub- and
@@ -2060,7 +2068,9 @@ the head and the About fold above.
   named result or definition; the other 204 are supporting (examples, setup). Of these 127:
   …" on smoke 2), from `current.json`'s `counts.by_prominence` (absent from older stores,
   which get no line).
-  The article list has a Libraries column (the index rows' `libraries`, as short names).
+  The article list has a Libraries column (the index rows' `libraries`, as short names). Past six
+  record sets the fold's lines name their number, and the run, date and seal of each stand one
+  fold further in, the later sets apart from the build's own (`SETS_OPEN`).
 - **Libraries** (`wiki/src/libraries.ts`, contract note 6). Names come from the seeds
   (Mathlib, Lean core, Batteries, TauCeti, Formal Conjectures, atlas-lean),
   then the FormalFrontier organisation pattern ("FormalFrontier · <repo>"), then
@@ -2146,9 +2156,17 @@ list, which `?view=cards` always gives.
   its reader), and a sticky panel beside it, `clamp(300px, 26vw, 400px)` wide. Below 1000px the
   article is the page and the panel a bottom
   sheet (46% of the screen, 52% below 600px) that a tap opens; a "N passages" button opens it on
-  the index, from its top. With the sheet open the header drops its second row (the switch and
-  the button come back when it closes), and the sheet's handle, nav and ✕ share one strip. The
-  sheet quotes the selected passage, clamped to three lines (it covers half the screen); the
+  the index, from its top. With the sheet open the header's second row no longer sticks but
+  scrolls away with the text, which so stays where it is under the finger, and the sheet's
+  handle, nav and ✕ share one strip. There is room below the page's foot, so that its last lines
+  can stand above the open sheet, and so does what the browser itself brings into view (a hit of its
+  search, the next stop of the Tab key: `scroll-padding-bottom`). In a window under 420px high (a
+  phone on its side, a page at 400%) both rows of the header leave with the text; they stay sticky, only
+  above the window's edge, because Chrome holds on to them when a phone is turned and would jump to the
+  page's top without. The
+  sheet quotes the selected passage, clamped to three lines (it covers half the screen); shown whole, a
+  quote with a formula wider than the sheet scrolls in its own box (`fitQuote`). A sheet closed by hand
+  stays closed when the page is loaded anew. The
   panel beside the article does not, since the passage is highlighted and scrolled into view
   there (a passage the revision leaves unmarked is quoted everywhere). Below 600px the header leaves
   out the search box and the "Articles" title link (the breadcrumb names it). Every
@@ -2165,13 +2183,25 @@ list, which `?view=cards` always gives.
   place in the tab order); before, the page cut it at the article's edge, whole cells out of reach. A passage
   in it, chosen from the list or opened by its link, is brought into view there too (`bringAcross`). Such a
   box, and every table on a phone, is as large as its cells need, not as the article says: a table grows past
-  its `width="400"`, a box is cut at it. A picture in a cell keeps three fifths of its own width, up to 160px,
+  its `width="400"`, a box is cut at it. A table of one column (a folded proof, a boxed example) is no wider than
+  the text even so: its words break as elsewhere, and only its long formulas scroll (`atlr-single`). A picture
+  in a cell keeps three fifths of its own width, up to 160px,
   where a phone left a plot a strip of 28px. The older kind of frame (`.thumbinner`) has a small caption too. Below
   768px nothing but a picture stands beside the text, where it left the lines a strip a few words wide. At
   any width a box that takes more than three fifths of the column, or that leaves under 200px between it and
   the boxes at the same height, stands above the text instead (`atlr-broad`, worked out by the script again
   whenever the column's width changes): two drawings side by side left "Squaring the circle" lines of one
-  syllable. A sidebar that Wikipedia hides on phones (`nomobile`) is hidden there. Hidden everywhere are the navigation
+  syllable. A sidebar that Wikipedia hides on phones (`nomobile`) is hidden there. The lists a sidebar folds up on
+  Wikipedia (`sidebar-list mw-collapsed`) are folded here too, each with a button that shows it; one with a
+  highlight in it stays open. A box that scrolls fades at the end where more of it is, as far in as something
+  is missing there, but not while it has the focus. A plain table keeps the gaps between its cells, as on
+  Wikipedia, but not on a phone, where they made some too wide; only a `wikitable`'s borders fall together, and
+  its lines are those of its own cells, not of a plain table in one of them. A framed picture's frame is as wide as the picture, one
+  without a frame shows no caption, and an info box has its headings in the middle and its labels at the left. A few
+  pages show a template's words without its styles, which stood in a part the builder leaves out: the
+  stylesheet has what the common ones draw (`.texhtml`, `.frac`, `.sfrac`), and a page's own styles, which come
+  later, go before. The loudspeaker of a pronunciation is drawn as a shape, since the policy allows no
+  picture in the stylesheet. Hidden everywhere are the navigation
   boxes, the list of contents (the panel follows the sections), the section edit links and the notes to
   Wikipedia's editors (how to translate an article, errors in citations and templates, the "v t e" links);
   the page's footer names them as changes.
@@ -2183,7 +2213,10 @@ list, which `?view=cards` always gives.
   ground of every cell of a data table, info box and sidebar away in that theme; the script gives a cell the
   article itself colours its own back, because the text can say what the colour means. (A light grey is only
   shading and becomes this page's own shade, `atlr-shade`; a white cell stays on the dark ground.) A picture larger than
-  an icon stands on white, a little dimmed, unless Wikipedia marks it to be inverted.
+  an icon stands on white, a little dimmed, unless Wikipedia marks it to be inverted. So do the kinds of small
+  ones whose lines the dark ground swallowed (`LINES`: the graphs in the polytopes' tables, some portals'
+  signs); the pieces of a Dynkin diagram are inverted, as those of a Coxeter diagram are. In a cell that is
+  itself light nothing is inverted.
 - **Formulas.** Each formula is its MathML, in STIX Two Math (or another font with an OpenType
   MATH table; Chromium's `math` family is Times on macOS, which stretches no bracket and
   enlarges no operator). `articles-reader.js` (`fixMath`) then draws in the page what MathML Core
@@ -2202,15 +2235,34 @@ list, which `?view=cards` always gives.
   phone's screen. A display formula is centred in both, and one wider than the column starts at its left
   end and scrolls. A cell's alignment is written with the `-webkit-` values, the only ones by which
   Chromium moves a formula in its cell, and set back on what is in the cell, where Safari would pull the
-  formula's letters apart by them.
+  formula's letters apart by them; so is the alignment a formula gets from Wikipedia's own table
+  (`align="center"`). A sign after dots, a factorial or a prime stands between two terms, as after
+  a letter, and "mod" keeps the space Wikipedia writes for it; TeX's negative space (`\!`) is left out before a
+  bracket or a colon, where no browser sets the space it takes back; an operator with a condition under it
+  (`colim`, `max`) is followed by TeX's thin space, unless a bracket follows. A display formula that a box or
+  picture beside the text would cut off stands below that box when its foot is within 240px (`atlr-below`,
+  `fitWide`); beside a taller one it stays and scrolls, and so does a long formula in a line of text, which would
+  otherwise drop below the box by itself and leave the column empty beside it.
+- **Safari.** WebKit leaves out more of MathML Core than Chromium, so in Safari alone, known by its
+  `GestureEvent`, the script also (`fixSafariMath`) sets a thin space between two fractions, closes the gaps in a
+  word written letter by letter, joins a bar, hat, tilde or dot to the one letter under it (it stood as high as the
+  letter's exponent), and takes a bracket out of a row of its own, where it did not stretch; and it puts a
+  stretched bracket, bar or brace in anew after a change of theme, filter or panel, and whenever the lines break
+  anew (another width, a picture that comes late; `restretch`), because WebKit draws it at the size of one line
+  until the element is laid out again. The same change of an inherited
+  style shrinks a brace, so how far a box fades is registered as not inherited (`@property`). A quote cut to three
+  lines ends after its first when its formulas are laid out again: it is measured anew after them (`clampText`).
 - **Formulas in the panel.** A row shows the store's quote, its formulas drawn from their TeX. A quote is
   plain text, so one from the newer format, or one with a raised letter (`x<sup>2</sup>`, in a passage's
   verified text as well), has lost their shape: "raising 2 to the power of 3 gives 8: 23=8". The script
   fills the row of such a passage with a copy of its highlighted text (`rowAsInText`): the first 120
   characters or so, each formula drawn, without footnote numbers, on one line. A formula of more than two
   rows is written out (`1 0 0; 0 1 0; 0 0 1`), and so is every formula in the row's `title` and in its name
-  for a screen reader (`2^3=8`). The sheet's quote is copied in the same way, whole, when the passage is
-  selected. The card list still shows the plain quote.
+  for a screen reader (`2^3=8`). Words that stand on two lines of the article, or between the letters of a formula
+  ("1 if k is even"), keep a space between them. The
+  sheet's quote is copied in the same way, whole, when the passage is
+  selected, and so is the quote the panel shows for a passage whose own ends before its highlight does. The
+  card list still shows the plain quote.
 - **Highlights.** Each mark carries WikiLean's status wash and the plane's stroke under every
   line: formalized solid green, statement only dashed amber, partial dotted amber, not
   formalized a double red line, so status is never colour alone; a passage with no status has
@@ -2228,8 +2280,16 @@ list, which `?view=cards` always gives.
   negative margin gives that height back: a browser ends the box at the baseline when nothing hangs
   below it (*x* = 1), and a stroke there went through the letters. Selected, the wash is three layers
   deep and the bar runs to the formula's foot;
-  focused, the formula has its own ring; under forced colours it takes `Mark`/`MarkText` and a
-  real bottom border whose height a negative margin gives back.
+  focused, the formula has its own ring; under forced colours it takes `Mark`/`MarkText`, in the panel's quote as in
+  the text, and here a
+  real bottom border whose height a negative margin gives back. The stroke under an exponent
+  runs level with the one under its line (its mark reaches down to it), so a highlighted "x² + y²"
+  has one stroke, not steps; an index has its stroke under it, and the upper part of a small fraction none, since
+  it would stand on the fraction's line. A highlight's accessible description names its
+  status, and before that the passage's words, but only where the highlight itself does not hold them all: they
+  are not read twice. One that holds only a formula is named after it (`ψ_k(u)=u^k`), since no browser reads
+  MathML into a name. After a click the keys go on scrolling the article, and words can be marked from a
+  highlight's first letter: while the mouse is down it gives up its tab stop, where Chrome begins no selection.
 - **Panel.** With nothing selected it follows the reader, as the Formal Companions viewer's
   summary of the page in view does (since 2026-12-09): its heading is the article section in
   view (the revision's own `h2` and `h3`, "Statement › Bounds" for a subsection, "Lead" before
@@ -2246,7 +2306,18 @@ list, which `?view=cards` always gives.
   compared as written they never matched, so the address was rewritten on every frame in such a
   section (fix pass 4). The page's own jump to the anchor it was
   opened at, and a jump that follows a footnote or other in-page link from the text, keep that
-  anchor until the reader moves again. A focused row whose section scrolls away hands focus to
+  anchor until the reader moves again; the browser's Back then returns to the words the link was
+  followed from, not to the section's heading, whose place is kept with the address (`history.state`: `y`,
+  `note`, `top`, `over` and `under` for the words, `shut` for a sheet
+  closed by hand); in a window of another height (a phone turned meanwhile) they stay clear of its header and its foot. A passage
+  chosen before is chosen still, and a phone's sheet, which closes when a note is followed, stays closed. When the
+  column changes its width (the panel hidden or shown, a phone turned) the lines break anew, so the first letter in
+  the window, or the selected passage while it is on the screen, is put back where it stood (`notePlace`,
+  `keepPlace`), unless the reader has scrolled on meanwhile. The place is noted all the way while the page rolls,
+  above and below the article too, and when a passage is chosen or a phone's sheet opens or closes, though nothing
+  rolls then; where a picture fills the window it is the same part of the picture, and where the words that stood
+  for a picture are gone, because it has come after all, nothing is put back. A passage
+  still on its way when a phone is turned arrives. A focused row whose section scrolls away hands focus to
   the heading. A section with no passage (or none the
   filter shows) offers buttons to the nearest sections before and after it that have one, and
   passages the revision leaves unmarked are named in one line, since they are in no section.
@@ -2280,12 +2351,21 @@ list, which `?view=cards` always gives.
   card list. Esc closes the peek, then leaves the passage (focus returns to its highlight). A filter
   is kept per article for the tab's session (`atlr-filter:<pageid>`), so another article opens
   unfiltered. A smooth jump to a passage is placed again where it ends when the page moved under
-  it (an image that does not load gives way to its description, in the image's own box; an icon keeps its
-  place in the line, as its short description or an empty box).
+  it (an image that does not load gives way to its description, which takes the image's own box to the pixel, in
+  a line, a gallery or a
+  cell, a long word broken if need be; an icon keeps its place in the line, as its short description or an empty
+  box). Wikimedia now and then refuses one of the many
+  pictures a page asks for at once, so each is asked for once more, two to four seconds later. A box that is
+  scrolled with the keys meanwhile keeps the focus.
+- **On paper.** Only the article is printed, over the whole width, without the header, the panel and the page's
+  buttons, and dark on white whatever the theme: the script puts the page in the light theme for as long as the
+  browser prints. Nothing fades out there, since nothing scrolls, and the numbers of a small fraction lose their
+  ground: a browser that prints without grounds paints it white, over the fraction's bar.
 - **Security.** The revision is the builder-checked html (section 5); everything around it is
-  escaped as on the card list. `articles-reader.js` fetches nothing and writes only through
-  `textContent`, `setAttribute`, `style`, `classList` and the MathML elements it creates
-  itself, reading what it needs from data attributes.
+  escaped as on the card list. `articles-reader.js` fetches nothing, but for a picture of the revision that it asks
+  for a second time, and writes only through
+  `textContent`, `setAttribute`, `style`, `classList`, the HTML and MathML elements it creates
+  itself and copies of the article's own nodes (`cloneNode`), reading what it needs from data attributes.
   The page loads only same-origin scripts and stylesheets; the revision's images load from
   Wikimedia's upload hosts when the viewer is online, and give way to their description when
   they do not load. The article is paint-contained (`contain: paint` on `.atlr-article`):

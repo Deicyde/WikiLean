@@ -311,6 +311,7 @@
 .articles-prov > summary:hover, .articles-about > summary:hover { color: var(--accent); }
 .articles-prov-list { margin: 4px 0 0; padding-left: 18px; line-height: 1.45; }
 .articles-prov-list code { font-size: 11px; overflow-wrap: anywhere; }
+.articles-sets > summary { cursor: pointer; width: max-content; max-width: 100%; color: var(--accent); }
 .articles-about { margin: 4px 0 10px; }
 .articles-conjuncts { margin: 2px 0 4px; padding-left: 18px; font-size: 12.5px; color: var(--muted); }
 .articles-fb { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
@@ -368,6 +369,10 @@
 .articles-list tbody tr:hover .articles-cov-tip, .articles-list tbody tr:focus-within .articles-cov-tip { display: block; }
 /* The last row's tip floats above its bar, so it never makes the table's region scroll. */
 .articles-list tbody tr:last-child .articles-cov-tip { top: auto; bottom: 100%; margin: 0 0 2px; }
+/* After a search the rows that do not match are still there, hidden behind the last one that does: articles.js marks
+   that one. (A selector that finds it by itself, :nth-last-child(1 of ...), had Safari go through the whole list again
+   for every row hidden: two minutes for four thousand rows.) */
+.articles-list tbody tr.is-last .articles-cov-tip { top: auto; bottom: 100%; margin: 0 0 2px; }
 .articles-list .articles-cov .articles-bar { flex: 1 1 auto; min-width: 0; margin: 0; }
 .articles-pct { flex: none; min-width: 3.2em; text-align: right; font: 600 var(--t-xs)/1.5 var(--sans); color: var(--c-formalized-ink); font-variant-numeric: tabular-nums; }
 .articles-list .articles-libtag { margin: 0 0 2px; }
@@ -582,6 +587,10 @@
 @media (forced-colors: active) {
   .articles-kind-row input:checked + label { forced-color-adjust: none; background: Highlight; border-color: Highlight; color: HighlightText; }
   .articles-tag-option[aria-selected="true"] { outline-color: Highlight; }
+  /* A half-transparent ground stays so, under the text colour of the system's own marks. */
+  .articles-quote mark { background: Mark; color: MarkText; }
+  /* Chrome lays a plate in the page's colour under each letter of a formula. */
+  .articles-quote mark math { forced-color-adjust: none; background: Mark; color: MarkText; }
   .articles-list .articles-cov-line { flex-wrap: wrap; }
   .articles-list .articles-cov-tip { display: block; position: static; flex-basis: 100%; margin: 0; padding: 0; border: 0; box-shadow: none; }
 }

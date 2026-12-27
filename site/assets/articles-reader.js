@@ -93,6 +93,8 @@
     return node;
   }
   function each(list, fn) { Array.prototype.forEach.call(list, fn); }
+  // Only Safari's engine has this event: its MathML leaves out what the others do not (fixSafariMath).
+  var safari = "GestureEvent" in window;
 
   // ---- the revision's MathML, drawn as Wikipedia draws it ----
   // Wikipedia's MathML uses parts of MathML that MathML Core, and so Chromium, leaves out:
@@ -171,6 +173,28 @@
     }
     return node;
   }
+  // What a term ends with, for a sign after it: an accent, an index or a condition is no part of that, and a
+  // fraction, a root or a table is a whole.
+  function endToken(node) {
+    while (node && node.firstElementChild && /^m(row|style|padded|sub|sup|subsup|under|over|underover)$/.test(node.localName)) {
+      node = /^m(row|style|padded)$/.test(node.localName) ? node.lastElementChild : node.firstElementChild;
+    }
+    return node;
+  }
+  // What follows an element on its line, past the end of the rows that end with it.
+  function after(node) {
+    while (!node.nextElementSibling && /^m(row|style)$/.test(node.parentNode.localName)) node = node.parentNode;
+    return /^m(row|style|td|ath)$/.test(node.parentNode.localName) ? node.nextElementSibling : null;
+  }
+  function inside(node) {
+    while (node && node.firstElementChild && /^m(row|style)$/.test(node.localName)) node = node.firstElementChild;
+    return node;
+  }
+  function thinSpace(before) {
+    var space = document.createElementNS(MATHML_NS, "mspace");
+    space.setAttribute("width", THIN);
+    before.parentNode.insertBefore(space, before);
+  }
   function fixMath() {
     each(art.querySelectorAll("mi[mathvariant], mn[mathvariant]"), function (token) {
       var v = token.getAttribute("mathvariant");
@@ -185,10 +209,13 @@
         if (!v || !(back || /mathspace/.test(v))) return;
         var length = mathLength(v);
         if (length === null) return;
-        // MathML Core gives mspace no negative width: \! pulls its neighbours together by a margin.
+        // MathML Core gives mspace no negative width: \! pulls its neighbours together by a margin. Before a
+        // bracket or a colon it takes back a space that only TeX sets there: P would run into its bracket.
         if (node.localName === "mspace" && name === "width" && length.charAt(0) === "-") {
+          var next = inside(after(node)), before = edgeToken(node.previousElementSibling, false);
           node.setAttribute("width", "0px");
-          node.style.marginInlineEnd = length;
+          if (!(next && next.localName === "mo" && (OPENS + ":").indexOf(next.textContent.trim()) !== -1) ||
+            before && before.localName === "mo" && OPENS.indexOf(before.textContent.trim()) !== -1) node.style.marginInlineEnd = length;
         } else {
           node.setAttribute(name, length);
         }
@@ -207,24 +234,34 @@
       if (!before || before.localName === "mspace") return;
       var tail = edgeToken(before, false);
       if (tail && tail.localName === "mo" && CLOSES.indexOf(tail.textContent.trim()) === -1) return;
-      var space = document.createElementNS(MATHML_NS, "mspace");
-      space.setAttribute("width", THIN);
-      name.parentNode.insertBefore(space, name);
+      thinSpace(name);
+    });
+    // An operator with a condition under it is followed by a thin space, none before a bracket. A name has none in
+    // any browser (M-lim F), and in Safari a sum has none either once something stands under it: "i = 1" ran into
+    // the denominator beside it, and the conditions of max and min into one another.
+    each(art.querySelectorAll("munder, munderover"), function (node) {
+      var base = node.firstElementChild, next = after(node), first = inside(next);
+      if (!base) return;
+      // The class stands on the name, or on the row around the name and what is under it (lim over an arrow).
+      var named = [base, node.parentNode].some(function (at) { return at.getAttribute("data-mjx-texclass") === "OP"; }) && inside(base).localName !== "mo";
+      if (!first || first.localName === "mspace" || !(named || safari && inside(base).localName === "mo")) return;
+      if (first.localName !== "mo" || /^([|\u2016\u220f\u2211\u222b]|\p{L}+)$/u.test(first.textContent.trim())) thinSpace(next);
     });
     // TeX's ordinary symbols, which MathML Core spaces as operators: a lone operator braced as an
     // ordinary atom ({/} in SU(2)/Z_2), a bare | (|\Psi\rangle), and a sign after an opening
     // bracket, a comma or another operator (\{+1,-1\}).
     each(art.querySelectorAll("mo"), function (mo) {
       var t = mo.textContent.trim(), parent = mo.parentNode;
-      var ord = parent && parent.localName === "mrow" && parent.children.length === 1 &&
+      // The word "mod" is braced as well, and brings its space along.
+      var ord = parent && parent.localName === "mrow" && parent.children.length === 1 && !(parseFloat(mo.getAttribute("lspace")) > 0) &&
         (parent.getAttribute("data-mjx-texclass") === "ORD" || / MJX-TeXAtom-ORD /.test(" " + parent.getAttribute("class") + " "));
       var bar = (t === "|" || t === "\u2016") && (mo.getAttribute("fence") === "false" ||
         (mo.getAttribute("stretchy") === "false" && !mo.hasAttribute("fence") && !mo.hasAttribute("lspace") && !mo.hasAttribute("data-mjx-texclass")));
       var sign = false;
       if (/^[+\u2212\u00b1\u2213-]$/.test(t)) {
-        var prev = mo.previousElementSibling, tail = prev && edgeToken(prev, false);
-        var tt = tail && tail.textContent.trim();
-        sign = !!(tail && tail.localName === "mo" && tt !== "\u2061" && CLOSES.indexOf(tt) === -1 && !/^[\u2032-\u2034!]$/.test(tt));
+        // After dots, a prime or a factorial it joins two terms, as it does after a letter.
+        var tail = endToken(mo.previousElementSibling), tt = tail && tail.textContent.trim();
+        sign = !!(tail && tail.localName === "mo" && tt !== "\u2061" && CLOSES.indexOf(tt) === -1 && !/^[\u2032-\u2034!.\u2026\u22ee-\u22f1]$/.test(tt));
       }
       if (ord || bar || sign) {
         mo.setAttribute("lspace", "0px");
@@ -247,6 +284,8 @@
       sup.parentNode.removeChild(sup);
     });
     each(art.querySelectorAll("mtable"), function (table) {
+      // A determinant's bar has no room of its own beside it, as a bracket has: |1 0| would read as 11 0.
+      if (/^[|\u2016\u2223\u2225]$/.test(((table.previousElementSibling || {}).textContent || "").trim())) table.classList.add("atlr-barred");
       // The newer format's tables carry classes, and the row gaps of the TeX as padding: the stylesheet's.
       if (table.closest("math.mwe-math-element")) return;
       var align = words(table.getAttribute("columnalign"));
@@ -273,17 +312,83 @@
     });
   }
 
+  // Whether an identifier begins with an upright letter: one named so, or one of an upright alphabet.
+  function upright(mi) {
+    var c = mi.textContent.trim().codePointAt(0);
+    return mi.getAttribute("mathvariant") === "normal" || ["bold", "double-struck", "sans-serif", "bold-sans-serif", "monospace"].some(function (v) {
+      return c >= VARIANT[v][0] && c < VARIANT[v][0] + 52;
+    });
+  }
+  // The signs that stand over a letter, each as the mark that joins the letter before it.
+  var JOINED = { "\u00af": "\u0304", "\u203e": "\u0304", "\u02c9": "\u0304", "^": "\u0302", "\u02c6": "\u0302", "\u0302": "\u0302",
+    "~": "\u0303", "\u02dc": "\u0303", "\u223c": "\u0303", "\u0303": "\u0303", "\u02c7": "\u030c", "\u030c": "\u030c",
+    "\u02d9": "\u0307", "\u0307": "\u0307", "\u00a8": "\u0308", "\u0308": "\u0308" };
+  function alone(node) {
+    while (node && node.children.length === 1 && /^m(row|style)$/.test(node.localName)) node = node.firstElementChild;
+    return node;
+  }
+  // What Safari's engine leaves out besides: it stretches a bracket only where it stands directly in its row (a
+  // binomial's stands in a row of its own); it sets a sign over a letter at the height of the letter's exponent,
+  // where a bar reads as a minus sign, and a dot half a line above its letter; two fractions side by side touch, and read as one; the tenth of an em it
+  // leaves behind every identifier pulls a word apart that is written letter by letter (C o n e); and it does not
+  // paint a label whose box is less than nothing high. Of the marks it stretches (restretch), a bar over an
+  // expression floats a line above it, but the low line, the same bar at the foot of its box, lies close; and a
+  // tilde or a caron over a letter grows as wide as one over an expression, which says so of itself.
+  function fixSafariMath() {
+    each(art.querySelectorAll('mrow[data-mjx-texclass="OPEN"] > mo:only-child, mrow[data-mjx-texclass="CLOSE"] > mo:only-child'), function (mo) {
+      mo.parentNode.parentNode.replaceChild(mo, mo.parentNode);
+    });
+    each(art.querySelectorAll("msup, msubsup"), function (node) { join(node.firstElementChild); });
+    each(art.querySelectorAll("mover"), function (node) {
+      if (art.contains(node) && node.lastElementChild && /^[\u02d9\u0307\u00a8\u0308]$/.test(node.lastElementChild.textContent.trim())) join(node);
+    });
+    // The letter and its sign as one word, which is set upright: so the slanted letter is written out.
+    function join(base) {
+      var letter = alone(base), signs = "";
+      while (letter && letter.localName === "mover" && letter.lastElementChild.getAttribute("stretchy") !== "true") {
+        var sign = JOINED[letter.lastElementChild.textContent.trim()];
+        if (!sign) return;
+        signs = sign + signs;
+        letter = alone(letter.firstElementChild);
+      }
+      var shown = letter ? letter.textContent.trim() : "";
+      if (!signs || !/^m(i|n|text)$/.test(letter.localName) || Array.from(shown).length !== 1) return;
+      var word = document.createElementNS(MATHML_NS, "mi"), own = letter.getAttribute("mathvariant");
+      word.setAttribute("mathvariant", "normal");
+      // (A letter set as text, \textbf{x}, keeps its weight and is not slanted.)
+      word.textContent = (variantText(shown, letter.localName !== "mi" ? own : own !== "normal" && "italic") || shown) + signs;
+      base.parentNode.replaceChild(word, base);
+    }
+    each(art.querySelectorAll("mfrac"), function (node) {
+      var next = after(node);
+      if (next && inside(next).localName === "mfrac") thinSpace(next);
+    });
+    each(art.querySelectorAll("mi + mi"), function (letter) {
+      var before = letter.previousElementSibling;
+      if (upright(before) && upright(letter)) before.style.paddingRight = "0";
+    });
+    each(art.querySelectorAll('mpadded[height^="-"]'), function (box) { box.removeAttribute("height"); });
+    each(art.querySelectorAll('mover > mo:last-child:not([stretchy="false"])'), function (mo) {
+      var sign = mo.textContent.trim();
+      if (/^[\u00af\u203e\u02c9]$/.test(sign)) mo.textContent = "_";
+      else if (/^[~\u02dc\u223c\u02c7]$/.test(sign) && !mo.hasAttribute("stretchy")) mo.setAttribute("stretchy", "false");
+    });
+  }
+
   // ---- the revision in the dark theme ----
   // Wikipedia's templates bring dark styles of their own, which wait for the class Wikipedia puts
   // on the root element. And a box, a row or a word to which the article itself gives a light
   // colour keeps it, so its text has to be dark there (atlr-lit); a picture larger than an icon,
   // often dark lines on nothing, stands on a light ground (atlr-lit-img) unless Wikipedia marks it
-  // to be inverted. A word the article writes in navy or maroon gets a lighter tone of its colour
+  // to be inverted, and so do the kinds of small ones that lost their lines (LINES, measured over all
+  // that Wikipedia does not mark). A word the article writes in navy or maroon gets a lighter tone of its colour
   // (atlr-deep). What is light is read off the page, once, when the dark theme is first on. The site's
   // dark theme takes the ground of every cell of a data table away (style.css), also where the text
   // says what a colour means ("the residues are highlighted in yellow"): a cell keeps its own. (On a
   // heading of such a table the bgcolor attribute shows in no theme, here or on Wikipedia.)
   var lit = false;
+  // Graphs in the polytopes' tables, and signs of stub notes and portals.
+  var LINES = /-simplex_t|-cube_t|demicube|Demi(?:hex|pent)eract|entacross|Gosset_|duoprism|_verf|_cd\.|CDel_K6|_graph[._]|\/(?:Lebesgue_Icon|Associatividadecat|An_image_of_reduction|Number_theory_symbol|Directed|Encoder_Disc|Logic_portal|Approximate_arc|Numbers|Binary_tree|Ultimatum_Game|CTM_|Sites_interst|Unicode_0x|Octahedron\.svg)/;
   // Above this luminance dark ink reads better than light on a colour.
   var LIGHT = 0.18;
   function luminance(colour) {
@@ -325,7 +430,11 @@
       word.classList.add("atlr-deep");
     });
     each(art.querySelectorAll("img"), function (img) {
-      if (Number(img.getAttribute("width")) > 60 && !img.closest(".skin-invert, .skin-invert-image")) img.classList.add("atlr-lit-img");
+      if (img.closest(".skin-invert, .skin-invert-image")) return;
+      var wide = Number(img.getAttribute("width")), src = img.getAttribute("src") || "";
+      if (wide > 60 || (wide > 20 && LINES.test(src))) img.classList.add("atlr-lit-img");
+      // A Dynkin diagram is put together from pieces 6 to 9 px wide: inverted, as Wikipedia marks the Coxeter diagrams' own.
+      else if (/\/Dyn2?-/.test(src)) img.classList.add("skin-invert");
     });
   }
   followTheme();
@@ -365,11 +474,17 @@
       first: section.getAttribute("data-first") || ""
     };
   });
-  each(art.querySelectorAll("mark.atl[data-p]"), function (mark) {
+  // A line that ends between two of its words is no space in the store's quote: "Scalene trianglep2 symmetry".
+  var before = null, ended = false;
+  each(art.querySelectorAll("mark.atl[data-p], br"), function (mark) {
+    if (mark.localName === "br") { ended = true; return; }
     var p = info[mark.getAttribute("data-p")];
     if (!p) return;
     if (!p.marks.length) order.push(p);
+    if (ended && before === p) p.broken = true;
     p.marks.push(mark);
+    before = p;
+    ended = false;
   });
   // A passage the revision leaves unmarked is in the panel only, after the others.
   each(slot.querySelectorAll("section.atlr-pp[data-p]"), function (section) {
@@ -389,7 +504,12 @@
   // does not show and, where the mark holds a formula, dropped text it does. So the
   // mark carries NO aria-label at all: the name falls out of its contents, and the
   // status sentence rides aria-describedby instead, read after the words
-  // (the UX audit of 2026-12-02, B11).
+  // (the UX audit of 2026-12-02, B11). A passage of several marks is named by its first one, up
+  // to its first link or formula ("Moreover, the number of"), which says little: there the
+  // description begins with the passage's words, as its row in the list has them. A mark that
+  // shows all of these itself is not read twice. A highlight that holds only a formula has no words
+  // to be named by (no browser reads MathML into a name): it is named after the formula written in
+  // a line.
   //
   // The descriptions live in one container outside the article, so the sentence is
   // never read twice by a screen reader going through the prose. A description target
@@ -397,8 +517,10 @@
   // keeps the revision's own text exactly as the builder wrote it.
   var descBox = null;
   function describedBy(p, mark) {
-    var st = STATUS[p.status];
-    var words = st[1].toLowerCase();
+    var st = STATUS[p.status], text = p.row && p.row.querySelector(".atlr-row-text");
+    var words = st[1].toLowerCase(), said = p.marks.length > 1 && text && (text.getAttribute("title") || text.textContent).trim();
+    if (said && plain(mark, true).indexOf(said.replace(/\s*\u2026$/, "")) === 0) said = "";
+    if (said) words = said + (/[.!?\u2026]$/.test(said) ? " " : ". ") + words.charAt(0).toUpperCase() + words.slice(1);
     if (p.lead) words += ", " + (p.leadLib ? p.leadLib + " " : "") + p.lead + (p.more ? " (+" + p.more + ")" : "");
     if (!descBox) {
       descBox = document.createElement("div");
@@ -412,6 +534,7 @@
     box.textContent = words;
     descBox.appendChild(box);
     mark.setAttribute("aria-describedby", id);
+    if (mark.querySelector("math") && !/[\p{L}\p{N}]/u.test(inWords(mark, true))) mark.setAttribute("aria-label", plain(mark));
   }
   // One keyboard stop per passage: its first highlight that is not inside a link (a button
   // inside a link would be two controls in one). A passage whose every run is link text is
@@ -425,7 +548,6 @@
       if (!mark.closest("a")) {
         mark.setAttribute("tabindex", "0");
         mark.setAttribute("role", "button");
-        describedBy(p, mark);
         p.stop = mark;
         break;
       }
@@ -446,13 +568,34 @@
     });
   }
   try { boxMath(); fixMath(); } catch (e) { /* the formulas stay as MathML Core draws them */ }
+  // Safari draws a bar or a brace over a whole expression at the size of one letter again whenever a style that
+  // the formula inherits has changed (the theme, the header's measured height, the dimmed text, a filter) or its lines
+  // break anew (another width, a picture that comes late: rewrap), and some brackets round a tall sum one line high
+  // from the start. Put in anew, the mark spans its expression.
+  function restretch(box) {
+    if (!safari) return;
+    each(box.querySelectorAll('mover > mo:last-child, munder > mo:last-child, munderover > mo:not(:first-child), mo[data-mjx-texclass="OPEN"], mo[data-mjx-texclass="CLOSE"], mo[minsize]'),
+      function (mo) { mo.parentNode.insertBefore(mo, mo.nextSibling); });
+    // Laid out again by that, the panel's quote may end after its first line, or be whole where some of it was hidden.
+    if (current && box.contains(current.el) && !current.el.querySelector(".atlr-clamp.is-open")) clampText(current.el);
+  }
+  if (safari) {
+    try { fixSafariMath(); } catch (e) { /* as Safari draws them */ }
+    var again = function () { restretch(root); };
+    var watch = new MutationObserver(again);
+    watch.observe(html, { attributes: true, attributeFilter: ["class", "data-theme"] });
+    watch.observe(document.body, { attributes: true, attributeFilter: ["class", "style"] });
+    setTimeout(again, 0);
+    window.addEventListener("load", function () { setTimeout(again, 150); });
+  }
 
   // ---- a passage's words in the panel, as the text has them ----
-  // The panel's words are the store's quote: plain text, its formulas drawn from their TeX. Wikipedia's
-  // newer format has no TeX, and a letter raised in the text has none either, so there the quote holds
-  // bare letters: "2 to the power of 3 gives 8: 23=8". The row of such a passage, its title and, once it
+  // The panel's words are the store's quote: plain text, whose formulas are drawn only where the store has
+  // the passage's verified text. Elsewhere, and for a letter raised in the text, the quote holds bare
+  // letters: "2 to the power of 3 gives 8: 23=8". The row of such a passage, its title and, once it
   // is selected, the sheet's quote are copied from the text instead (after fixMath, so formulas are
-  // drawn alike; the TeX the older format keeps beside a formula is not among its words).
+  // drawn alike; the TeX the older format keeps beside a formula is not among its words). So is a quote
+  // that ends after its first words, "any integer n > 1 is a prime number", where the passage goes on.
   var PIECE = "p, li, dt, dd, th, td, caption, figcaption, div";
   var NOTE = "sup.reference, sup.noprint, .harv-error";
   // The older format sets a formula out over many lines, with its TeX beside it: neither is read.
@@ -479,7 +622,7 @@
         var gap = document.createRange();
         gap.setStartAfter(last);
         gap.setEndBefore(mark);
-        if (/\s/.test(gap.toString()) || last.closest(PIECE) !== mark.closest(PIECE)) at.appendChild(document.createTextNode(" "));
+        if (/\s/.test(gap.toString()) || last.closest(PIECE) !== mark.closest(PIECE) || gap.cloneContents().querySelector("br")) at.appendChild(document.createTextNode(" "));
       }
       for (; i < chain.length; i++) {
         box = document.createElement(chain[i].localName);
@@ -514,7 +657,7 @@
         } else if (child.nodeType === 1 && child.localName !== "math") {
           walk(child);
         } else if (child.nodeType === 3 && child.data.length > most) {
-          child.data = child.data.slice(0, most).replace(/(\s)\S*$/, "$1");
+          child.data = child.data.slice(0, most).replace(/(\s)\S*$/, "$1").replace(/[\uD800-\uDBFF]$/, "");
           most = 0;
           more = true;
         } else {
@@ -524,24 +667,30 @@
     })(copy);
     return more;
   }
-  // The same on one line, for a title: 2^3, (a+b)/c, the root sign and what is under it.
-  function inWords(node) {
+  // The same on one line, for a title: 2^3, (a+b)/c, (n choose k), the root sign and what is under it.
+  function inWords(node, bare) {
     if (node.nodeType !== 1) return node.nodeType === 3 ? node.data : "";
     var name = node.localName, math = node.namespaceURI === MATHML_NS;
-    if (/^annotation/.test(name)) return "";
+    if (/^annotation/.test(name) || (bare === true && name === "math")) return "";
     if (name === "mspace") return " ";
-    if (/^m([ions]|text)$/.test(name)) return node.textContent.trim();
-    var k = Array.prototype.map.call(math ? node.children : node.childNodes, inWords), all = k.join("");
+    // Between a formula's letters and its words ("x if y") the space belongs to the words.
+    if (name === "mtext") return node.textContent.replace(/\s+/g, " ");
+    if (/^m[ions]$/.test(name)) return node.textContent.trim();
+    var k = Array.prototype.map.call(math ? node.children : node.childNodes, function (n) { return inWords(n, bare); }), all = k.join("");
     function part(s) { s = (s || "").trim(); return Array.from(s).length > 1 ? "(" + s + ")" : s; }
     switch (name) {
       // A sign alone is no exponent: the circled i after a word's pronunciation.
       case "sup": return /[\p{L}\p{N}]/u.test(all) ? "^" + part(all) : all;
       case "sub": return "_" + part(all);
       case "msup": return k[0] + (/^[\u2032-\u2037]+$/.test(k[1]) ? k[1] : "^" + part(k[1]));
-      case "mover": return k[0] + (/^[^\p{L}\p{N}]$/u.test(k[1]) ? k[1] : "^" + part(k[1]));
+      // (The low line is the bar over an expression, as fixSafariMath writes it.)
+      case "mover": return k[0] + (/^[^\p{L}\p{N}]$/u.test(k[1]) ? k[1].replace("_", "\u203e") : "^" + part(k[1]));
       case "msub": case "munder": return k[0] + "_" + part(k[1]);
       case "msubsup": case "munderover": return k[0] + "_" + part(k[1]) + "^" + part(k[2]);
-      case "mfrac": return part(k[0]) + "/" + part(k[1]);
+      // Two things one above the other without a line are no quotient: n choose k between round brackets, or two conditions.
+      case "mfrac": return /^0(?![.\d]*[1-9])/.test(node.getAttribute("linethickness") || "")
+        ? k[0].trim() + (/\($/.test(((node.previousElementSibling || {}).textContent || "").trim()) ? " choose " : "; ") + k[1].trim()
+        : part(k[0]) + "/" + part(k[1]);
       case "msqrt": return "\u221a" + part(all);
       case "mroot": return "\u221a[" + k[1] + "]" + part(k[0]);
       case "mtable": return k.join("; ");
@@ -549,16 +698,17 @@
     }
     return all;
   }
-  function plain(node) {
+  function plain(node, bare) {
     // A function's name stands apart from its letter (sin x), never from a bracket.
-    return inWords(node).replace(/\u2061\s*(?=[^\s([{|])/g, " ").replace(/[\u2060-\u2064]/g, "").replace(/\s+/g, " ").trim();
+    return inWords(node, bare).replace(/\u2061\s*(?=[^\s([{|])/g, " ").replace(/[\u2060-\u2064]/g, "").replace(/\s+/g, " ").trim();
   }
   var RAISED = "sup:not(.reference):not(.noprint), sub";
   function quoteOf(p) { return p.el.querySelector(".atlr-clamp .articles-quote"); }
   function losesShape(p) {
-    // Where the store has a passage's verified text ("full"), its formulas are drawn from their TeX in either format.
-    var quote = quoteOf(p), bare = (quote && quote.getAttribute("data-quote") === "full" ? "" : "math.mwe-math-element, ") + RAISED;
-    return !!quote && p.marks.some(function (mark) { return mark.closest(RAISED) || mark.querySelector(bare); });
+    // Where the store has a passage's verified text ("full"), its formulas are drawn from their TeX.
+    var quote = quoteOf(p), bare = (quote && quote.getAttribute("data-quote") === "full" ? "" : "math, ") + RAISED;
+    // An editors' error note, which the page hides, stands in the quote as words.
+    return !!quote && (p.broken || p.marks.some(function (mark) { return mark.closest(RAISED + ", .harv-error") || mark.querySelector(bare); }));
   }
   function rowAsInText(p) {
     var box = p.row && p.row.querySelector(".atlr-row-text"), status = box && box.querySelector(".articles-sr");
@@ -588,7 +738,8 @@
     box.setAttribute("title", title + (more ? "\u2026" : ""));
   }
   function quoteAsInText(p) {
-    var quote = !p.quoted && losesShape(p) ? quoteOf(p) : null;
+    var quote = !p.quoted ? quoteOf(p) : null;
+    if (quote && !losesShape(p) && !quote.querySelector("[data-quote-cut]")) quote = null;
     p.quoted = true;
     if (!quote) return;
     // Verified text that is a whole sentence has no words beside it, and so no highlight.
@@ -600,7 +751,6 @@
     shown.appendChild(copy);
     quote.appendChild(shown);
   }
-  order.forEach(function (p) { try { rowAsInText(p); } catch (e) { /* the quote stays */ } });
 
   // ---- the revision's markup, for assistive technology ----
   // Wikipedia indents with a <dl> of <dd>s alone (no term is defined), and leaves many images
@@ -622,8 +772,35 @@
   }
   try { fixAccess(); } catch (e) { /* the revision stays as served */ }
 
+  // ---- side boxes and frames, as Wikipedia lays them out ----
+  // The lists of links in a side box are folded up under their titles there: open, they stood beside the
+  // article for screens, and pushed its pictures down with them. A list with a passage in it stays open.
+  each(art.querySelectorAll(".sidebar-list.mw-collapsed"), function (list) {
+    var title = list.querySelector(".sidebar-list-title"), links = list.querySelector(".sidebar-list-content");
+    if (!title || !links || links.querySelector("mark.atl")) return;
+    var name = title.textContent.trim(), fold = el("button", "atlr-fold", "show");
+    fold.type = "button";
+    // The box has another height now, and so other formulas stand beside it.
+    fold.addEventListener("click", function () { show(links.hidden); fitWide(); });
+    function show(open) {
+      links.hidden = !open;
+      fold.textContent = open ? "hide" : "show";
+      fold.setAttribute("aria-expanded", open ? "true" : "false");
+      fold.setAttribute("aria-label", (open ? "hide: " : "show: ") + name);
+    }
+    show(false);
+    // Some boxes set the title in a block of its own, in the middle: the button stands in it, after the words.
+    (title.querySelector(".sidebar-list-title-c") || title).appendChild(fold);
+  });
+
   // ---- geometry ----
-  var headerH = 0;
+  var headerH = 0, stated = {};
+  // Written only when it has changed: every formula inherits these from the body.
+  function state(name, px) {
+    if (stated[name] === px) return;
+    stated[name] = px;
+    document.body.style.setProperty(name, px + "px");
+  }
   function measure() {
     // The sticky chrome is two elements now (the Ledger restyle, 2026-11-19): the one
     // site header and the context strip under it, which carries this page's breadcrumb,
@@ -631,12 +808,20 @@
     // --atlr-top is the whole chrome's height, which is where the panel sticks and where
     // every in-page jump stops (Wikipedia's own [1] and back and section links among
     // them).
-    var hdr = header ? header.getBoundingClientRect().height : 0;
-    var strip = ctx ? ctx.getBoundingClientRect().height : 0;
+    // In a low window (a phone on its side, a page at 400 %) both scroll away with the text (top: -240px), and the strip
+    // does while a phone's sheet is open.
+    var stuck = function (bar) {
+      var how = bar && getComputedStyle(bar);
+      return how && how.position === "sticky" && !(parseFloat(how.top) < 0) ? bar.getBoundingClientRect().height : 0;
+    };
+    var hdr = stuck(header), strip = stuck(ctx);
     headerH = hdr + strip;
-    document.body.style.setProperty("--atlr-hdr", Math.round(hdr) + "px");
-    document.body.style.setProperty("--atlr-top", Math.round(headerH) + "px");
+    state("--atlr-hdr", Math.round(hdr));
+    state("--atlr-top", Math.round(headerH));
     html.style.scrollPaddingTop = Math.round(headerH + 12) + "px";
+    // What the browser itself brings into view (a hit of its search, the next stop of the Tab key) stands above the sheet.
+    var sheet = sheetHeight();
+    html.style.scrollPaddingBottom = sheet ? Math.round(sheet + 12) + "px" : "";
   }
   measure();
 
@@ -656,6 +841,8 @@
   // placed again where the scroll ends, unless the reader has scrolled meanwhile.
   var settling = null;
   function settle() {
+    // A phone turned on the way ends the scroll: the passage is placed once the lines have broken anew (rewrap).
+    if (art.clientWidth !== lastWidth) return;
     var p = settling;
     settling = null;
     if (!p || p !== current || !p.marks.length) return;
@@ -684,6 +871,71 @@
   window.addEventListener("scrollend", function () { if (settling) { clearTimeout(settleTimer); settle(); } });
   ["wheel", "touchstart", "keydown", "mousedown"].forEach(function (type) {
     window.addEventListener(type, function () { settling = null; }, { capture: true, passive: true });
+  });
+
+  // ---- the reader's place ----
+  // When the column changes its width (the phone is turned, the passage list hidden or shown) every line
+  // breaks anew, and what one was reading stands screens away. So the first letter in the window, or the
+  // selected passage while it is on the screen, is remembered as the page scrolls and put back where it stood.
+  var place = null, noting = null, putBack = null;
+  function boxOf(at) {
+    if (at.mark || at.box) return (at.mark || at.box).getBoundingClientRect();
+    var range = document.createRange(), from = Math.max(0, Math.min(at.offset, at.node.length - 1));
+    range.setStart(at.node, from);
+    range.setEnd(at.node, Math.min(from + 1, at.node.length));
+    return range.getBoundingClientRect();
+  }
+  function topOf(at) { var r = boxOf(at); return r.top + (at.part || 0) * r.height; }
+  // The words that stood for a picture are gone once it has come.
+  function stands(at) { return !!at && (at.mark || at.box || at.node).isConnected; }
+  // The letter at a point of the window. Where a picture or a gap is, the browser names some letter far off, or none.
+  function letterAt(x, y) {
+    var at = null;
+    if (document.caretPositionFromPoint) at = document.caretPositionFromPoint(x, y);
+    else if (document.caretRangeFromPoint) at = document.caretRangeFromPoint(x, y);
+    var node = at && (at.offsetNode || at.startContainer);
+    // In the article, or above or below it, but not in the header or the panel, which stand still.
+    if (!node || node.nodeType !== 3 || !node.parentNode.closest("#atlr-main, .atlr-foot")) return null;
+    var letter = { node: node, offset: at.offsetNode ? at.offset : at.startOffset }, box = boxOf(letter);
+    return box.height && Math.abs(box.top - y) < 40 ? letter : null;
+  }
+  function notePlace() {
+    // While the lines are breaking anew, the browser's own scrolling is no reading, and neither is the scroll that
+    // puts the place back: shown and hidden again, the passage list leaves one exactly where one was.
+    if (art.clientWidth !== lastWidth || (stands(place) && putBack !== null && Math.abs(window.pageYOffset - putBack) < 2)) return;
+    place = putBack = null;
+    var mark = current && current.marks[0], r = mark && mark.getBoundingClientRect(), foot = window.innerHeight - sheetHeight();
+    if (r && r.bottom > headerH && r.top < foot) place = { mark: mark };
+    else {
+      // At the left edge of the column, or further in where a picture stands there.
+      var x = art.getBoundingClientRect().left + parseFloat(getComputedStyle(art).paddingLeft) + 3;
+      for (var y = headerH + 8; !place && y < foot; y += 24) place = letterAt(x, y) || letterAt(x + 40, y) || letterAt(x + art.clientWidth / 2, y);
+      // No letter in the whole window, because a picture fills it: then the same part of the picture.
+      var box = !place && document.elementFromPoint(x + art.clientWidth / 2, headerH + 60);
+      if (box && box.closest("#atlr-main, .atlr-foot")) {
+        r = box.getBoundingClientRect();
+        place = { box: box, part: r.height ? (headerH + 60 - r.top) / r.height : 0 };
+      }
+    }
+    if (place) place.top = topOf(place) - headerH;
+  }
+  function keepPlace() {
+    if (!stands(place)) return;
+    var by = topOf(place) - headerH - place.top;
+    if (Math.abs(by) > 2) window.scrollBy({ top: by, behavior: "auto" });
+    // The window may have become too low for where the passage stood. (Turned back, it stands there again.)
+    if (place.mark && current && topOf(place) > window.innerHeight - sheetHeight() - 24) scrollToPassage(current, false);
+    putBack = window.pageYOffset;
+  }
+  // Noted anew where nothing has scrolled: a passage was chosen, or the sheet has opened or closed.
+  function noteAnew() { putBack = null; notePlace(); }
+  // Noted while the page still rolls, too: a phone may be turned in the middle of a swipe.
+  window.addEventListener("scroll", function () {
+    if (!noting) noting = setTimeout(function () { noting = null; notePlace(); }, 100);
+  }, { passive: true });
+  // One who scrolls by hand while the lines are breaking anew is somewhere new, and is not taken back.
+  ["wheel", "touchmove"].forEach(function (type) {
+    window.addEventListener(type, function () { if (art.clientWidth !== lastWidth) place = null; }, { capture: true, passive: true });
   });
 
   function placeBar() {
@@ -757,6 +1009,7 @@
     filterText.textContent = any ? "Showing " + shown + " of " + order.length + " " + noun + ": " + words.join(", ") + "." : "";
     clearBtn.hidden = !any;
     renderList();
+    restretch(root);
     if (current) updateStepper();
     placeBar();
     if (save) {
@@ -799,6 +1052,9 @@
   var panelToggle = document.getElementById("atlr-panel-toggle");
   var PANEL_KEY = "wl-atlr-panel";
   function setPanel(open, save) {
+    // Not at the start, when a remembered choice is applied before the page is laid out.
+    var started = !!lastWidth;
+    if (started) notePlace();
     document.body.classList.toggle("atlr-no-panel", !open);
     if (panelToggle) {
       panelToggle.setAttribute("aria-expanded", open ? "true" : "false");
@@ -808,6 +1064,7 @@
       try { localStorage.setItem(PANEL_KEY, open ? "open" : "closed"); } catch (e) { /* private mode */ }
     }
     measure();
+    if (started) rewrap();
     placeBar();
   }
   if (panelToggle) {
@@ -831,12 +1088,26 @@
     html.classList.add("atlr-sheet-open");
     fab.setAttribute("aria-expanded", "true");
     measure();
+    noteAnew();
   }
   function closeSheet() {
     html.classList.remove("atlr-sheet-open");
     fab.setAttribute("aria-expanded", "false");
     measure();
+    noteAnew();
   }
+  // Closed by hand: the passage is chosen still, and its address stays, but the page loaded anew does not open the
+  // sheet again over what is read by then.
+  function shutSheet() {
+    closeSheet();
+    if (current) keep({ shut: true });
+  }
+  // What the address keeps beside itself. shut: a phone's sheet was closed. y, note, top, over, under: the place that a
+  // note was followed from (Back, below).
+  function keep(what) {
+    try { history.replaceState(what, "", location.href); } catch (e) { /* a sandboxed frame */ }
+  }
+  function kept(name, type) { return !!history.state && typeof history.state[name] === type; }
   // The head's "See the N passages as a list" link (articles-reader.css .atlr-to-panel):
   // without this script it jumps to the panel, which is a block under the article; with
   // it the panel is a sheet, so the link opens the sheet instead of jumping nowhere.
@@ -862,7 +1133,7 @@
     panel.focus({ preventScroll: true });
   });
   closeBtn.addEventListener("click", function () {
-    closeSheet();
+    shutSheet();
     var back = current && (current.stop || current.marks[0]);
     if (back && back.getAttribute("tabindex") === "0") back.focus({ preventScroll: true });
     else fab.focus();
@@ -874,7 +1145,7 @@
     touchY = phone.matches && t.clientY - panel.getBoundingClientRect().top < 48 ? t.clientY : null;
   }, { passive: true });
   panel.addEventListener("touchend", function (e) {
-    if (touchY !== null && e.changedTouches[0].clientY - touchY > 50) closeSheet();
+    if (touchY !== null && e.changedTouches[0].clientY - touchY > 50) shutSheet();
     touchY = null;
   });
 
@@ -996,8 +1267,10 @@
     }
     jumpBox.hidden = !jumpBox.childNodes.length;
   }
-  function backWords() {
-    return "\u2190 " + (listAll ? "All " + noun : inView.label);
+  function nameBack() {
+    backBtn.textContent = "\u2190 " + (listAll ? "All " + noun : inView.label);
+    // Two words are never cut; a section's long name may be.
+    backBtn.classList.toggle("is-whole", listAll);
   }
   function renderList() {
     var view = !listAll;
@@ -1018,8 +1291,9 @@
     });
     indexMeta.hidden = !view;
     indexMeta.textContent = view ? sectionCounts(inView) : "";
+    restretch(index);
     renderJump(view);
-    backBtn.textContent = backWords();
+    nameBack();
     // A selected passage scrolled out of view leaves the back link naming another section, so
     // the strip's count is redrawn to name its own.
     if (current) updateStepper();
@@ -1045,17 +1319,55 @@
   });
   // Following a footnote or any other in-page link is a jump of the same kind: the anchor it
   // goes to stays in the address until the reader moves again (a #p- link selects instead).
+  // Chrome goes Back to an address that was written while scrolling by its anchor, the section's heading;
+  // so the place that the jump started from is kept with the address: the note's own height in the window, since the
+  // lines may have broken anew meanwhile (the passage list hidden, the phone turned) or a picture above have come.
+  function isJump(target) {
+    var a = target && target.closest ? target.closest('a[href^="#"]') : null;
+    return !!a && !/^#p-/.test(a.getAttribute("href"));
+  }
   art.addEventListener("click", function (e) {
-    var a = e.target.closest ? e.target.closest('a[href^="#"]') : null;
-    if (a && !/^#p-/.test(a.getAttribute("href"))) readerMoved = false;
+    if (!isJump(e.target)) return;
+    readerMoved = false;
+    var note = e.target.closest("[id]");
+    if (note === art || !art.contains(note)) note = null;
+    var top = note && note.getBoundingClientRect().top;
+    keep({ y: window.pageYOffset, note: note && note.id, top: top, over: top - headerH, under: window.innerHeight - top, shut: true });
   }, true);
+  // The height at which the note comes back. In a window of another height (the phone turned) its old one may be past the
+  // foot or under the header: there it keeps off them, by 80 px and 8 px, or by as little as it did before.
+  function backAt(from) {
+    var foot = window.innerHeight - Math.min(80, from.under), head = headerH + Math.min(8, from.over);
+    return Math.max(head, Math.min(from.top, foot));
+  }
+  window.addEventListener("popstate", function (e) {
+    // The phone was turned a moment ago: the new lines first, or the place where the note was read would be put back after.
+    if (art.clientWidth !== lastWidth) { place = null; measure(); rewrap(); }
+    var from = e.state, y = from && from.y;
+    if (typeof y !== "number") return;
+    readerMoved = false;
+    var note = from.note && typeof from.under === "number" ? document.getElementById(from.note) : null;
+    if (note && !note.getClientRects().length) note = null;
+    var back = function () { window.scrollTo({ top: note ? window.pageYOffset + note.getBoundingClientRect().top - backAt(from) : y, behavior: "auto" }); };
+    back();
+    setTimeout(back, 0);
+    if (window.requestAnimationFrame) requestAnimationFrame(function () { requestAnimationFrame(back); });
+  });
+  // One who has come back and reads on is somewhere else by then: the place kept with the address goes along.
+  var resting = null;
+  window.addEventListener("scroll", function () {
+    clearTimeout(resting);
+    resting = setTimeout(function () { if (readerMoved && kept("y", "number")) keep({ y: window.pageYOffset, shut: true }); }, 250);
+  }, { passive: true });
   // The list follows the section the moment it changes; the address is written whenever it
   // differs from the section's, so it catches up on the next scroll if the change was first
   // seen by a layout pass or before the reader moved.
   function followReader(moved) {
     var sec = sectionAt();
     if (sec !== inView) { inView = sec; renderList(); }
-    if (moved && readerMoved && !current && !sameHash(location.hash, sectionHash())) setHash(sectionHash());
+    if (moved && readerMoved && !current && !sameHash(location.hash, sectionHash())) {
+      setHash(sectionHash(), kept("y", "number") ? { y: window.pageYOffset } : null);
+    }
   }
   var following = false;
   window.addEventListener("scroll", function () {
@@ -1119,12 +1431,37 @@
     prevBtn.disabled = noPrev;
     nextBtn.disabled = noNext;
   }
-  function setHash(hash) {
-    try { history.replaceState(null, "", hash ? location.pathname + location.search + hash : location.pathname + location.search); }
+  function setHash(hash, state) {
+    try { history.replaceState(state || null, "", hash ? location.pathname + location.search + hash : location.pathname + location.search); }
     catch (e) { /* a sandboxed frame */ }
     // The switch to the card list carries a passage, never a section (the card list has none).
     if (toCards) toCards.setAttribute("href", self + "?view=cards" + (/^#p-/.test(hash || "") ? hash : ""));
   }
+  // Safari cuts a quote that holds a formula off at the height it takes the lines to have at first, through the last
+  // of them. Laid out a second time it ends below its third line.
+  function clampAnew(quote) {
+    if (!safari || !quote || !quote.querySelector("math")) return;
+    quote.style.webkitLineClamp = "4";
+    void quote.offsetHeight;
+    quote.style.webkitLineClamp = "";
+  }
+  // Shown whole, a quote with a long formula scrolls in its own box, as the formula does in the article, and not the
+  // whole sheet with it.
+  function fitQuote(quote, open) {
+    if (!quote) return;
+    var far = open && quote.scrollWidth > quote.clientWidth + 1;
+    if (far) {
+      quote.setAttribute("tabindex", "0");
+      fade(quote);
+      return;
+    }
+    quote.classList.remove("atlr-on-left", "atlr-on-right");
+    quote.removeAttribute("tabindex");
+    quote.scrollLeft = 0;
+  }
+  slot.addEventListener("scroll", function (e) {
+    if (e.target.classList && e.target.classList.contains("articles-quote") && e.target.hasAttribute("tabindex")) fade(e.target);
+  }, { capture: true, passive: true });
   function clampText(section) {
     var box = section.querySelector(".atlr-clamp");
     var more = section.querySelector(".atlr-more");
@@ -1133,8 +1470,11 @@
     more.textContent = "Show all";
     more.setAttribute("aria-expanded", "false");
     var quote = box.querySelector(".articles-quote");
-    // Longer than three lines, or a part of a sentence whose sentence "Show all" adds.
-    more.hidden = !quote || (quote.scrollHeight <= quote.clientHeight + 2 && !quote.querySelector(".articles-affix"));
+    clampAnew(quote);
+    fitQuote(quote, false);
+    // Longer than three lines, or wider than the sheet, or a part of a sentence whose sentence "Show all" adds.
+    more.hidden = !quote || (quote.scrollHeight <= quote.clientHeight + 2 && quote.scrollWidth <= quote.clientWidth + 2 &&
+      !quote.querySelector(".articles-affix"));
   }
   function select(p, opts) {
     opts = opts || {};
@@ -1160,12 +1500,13 @@
     });
     try { quoteAsInText(p); } catch (e) { /* the store's quote stays */ }
     p.el.hidden = false;
+    restretch(p.el);
     if (p.row) p.row.setAttribute("aria-current", "true");
     index.hidden = true;
     nav.hidden = false;
     // The selected passage is about to be in view (it is scrolled there if it is not).
     if (p.sec && p.sec !== inView) { inView = p.sec; renderList(); }
-    backBtn.textContent = backWords();
+    nameBack();
     missing.hidden = true;
     updateStepper();
     if (opts.hash !== false) setHash("#p-" + p.hex);
@@ -1177,7 +1518,7 @@
     try { window.dispatchEvent(new Event("resize")); } catch (e) { /* old engines */ }
     if (opts.scroll) scrollToPassage(p, opts.smooth);
     else if (opts.reveal && p.marks.length) {
-      // A tap on a phone: the sheet must not cover the passage just tapped.
+      // On a phone or in a narrow window the sheet must not cover the passage just chosen.
       var r = p.marks[0].getBoundingClientRect();
       if (r.top < headerH || r.top > window.innerHeight - sheetHeight() - 24) scrollToPassage(p, true);
     }
@@ -1238,11 +1579,29 @@
     return mark && art.contains(mark) ? mark : null;
   }
   art.addEventListener("click", function (e) {
+    // The number of a note is followed and nothing else: to select its passage as well would scroll back to
+    // the passage, and on a phone the sheet about it would lie over the note.
+    if (isJump(e.target)) { if (phone.matches) closeSheet(); return; }
     var mark = markOf(e.target);
     if (!mark || mark.classList.contains("is-off")) return;
     var p = info[mark.getAttribute("data-p")];
-    // A link inside the passage still opens; the passage is selected as well.
-    if (p) select(p, { focus: !phone.matches && !e.target.closest("a"), reveal: true });
+    // Another link inside the passage still opens; the passage is selected as well. After a click of the
+    // mouse the keys go on scrolling the article; without one (a screen reader's press) the panel is next.
+    if (p) select(p, { focus: !phone.matches && !e.detail && !e.target.closest("a"), reveal: true });
+  });
+  // Chrome begins no selection at the first letters of something that can take the focus, and so a
+  // statement could not be copied from its start: while the mouse is down its highlight cannot take it.
+  art.addEventListener("pointerdown", function (e) {
+    var mark = e.pointerType === "mouse" ? markOf(e.target) : null;
+    if (!mark || !mark.hasAttribute("tabindex")) return;
+    mark.removeAttribute("tabindex");
+    var back = function () {
+      window.removeEventListener("pointerup", back, true);
+      window.removeEventListener("pointercancel", back, true);
+      mark.setAttribute("tabindex", mark.classList.contains("is-off") ? "-1" : "0");
+    };
+    window.addEventListener("pointerup", back, true);
+    window.addEventListener("pointercancel", back, true);
   });
   art.addEventListener("keydown", function (e) {
     if (e.key !== "Enter" && e.key !== " ") return;
@@ -1250,7 +1609,7 @@
     if (!mark || mark.getAttribute("role") !== "button") return;
     e.preventDefault();
     var p = info[mark.getAttribute("data-p")];
-    if (p) select(p, { focus: true });
+    if (p) select(p, { focus: true, reveal: true });
   });
 
   var hovered = null;
@@ -1327,6 +1686,8 @@
       var box = more.previousElementSibling;
       var open = !box.classList.contains("is-open");
       box.classList.toggle("is-open", open);
+      if (!open) clampAnew(box.querySelector(".articles-quote"));
+      fitQuote(box.querySelector(".articles-quote"), open);
       more.textContent = open ? "Show less" : "Show all";
       more.setAttribute("aria-expanded", open ? "true" : "false");
       return;
@@ -1346,7 +1707,8 @@
   // ---- keys: the left and right arrows step, Esc goes back one level ----
   function typing(target) {
     if (!target || !target.tagName) return false;
-    if (/^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName) || target.isContentEditable) return true;
+    // A player winds with them.
+    if (/^(INPUT|TEXTAREA|SELECT|VIDEO|AUDIO)$/.test(target.tagName) || target.isContentEditable) return true;
     // A formula or table box that scrolls sideways keeps its arrow keys.
     return target.getAttribute("tabindex") === "0" && target.scrollWidth > target.clientWidth + 1;
   }
@@ -1365,15 +1727,19 @@
         else if (tocHead) tocHead.focus({ preventScroll: true });
         return;
       }
-      if (html.classList.contains("atlr-sheet-open")) closeSheet();
+      if (html.classList.contains("atlr-sheet-open")) shutSheet();
     }
   });
 
   // ---- #p-<hex> links ----
-  function fromHash(smooth) {
+  // ``back``: to the address of a passage that was chosen before, from a note, or by loading the page anew. It is chosen
+  // still, or again, and the place is where one was (popstate, or the browser's own), not the passage; on a phone its
+  // sheet stays closed.
+  function fromHash(smooth, back) {
     var m = /^#p-([0-9a-f]{8,16})$/.exec(location.hash);
     if (!m) return false;
     var p = info[m[1]];
+    if (back && p && p === current) return true;
     if (!p) {
       showIndex();
       missing.textContent = "No passage #" + m[1] + " on this page; here are its passages.";
@@ -1389,34 +1755,50 @@
       active.central = false;
       applyFilter(true);
     }
-    select(p, { scroll: true, smooth: smooth, hash: false });
+    select(p, { scroll: !back, smooth: smooth, hash: false });
+    if (back) closeSheet();
     return true;
   }
-  window.addEventListener("hashchange", function () { fromHash(true); });
+  window.addEventListener("hashchange", function () { fromHash(true, kept("shut", "boolean")); });
 
   // ---- images that do not load (offline) give way to their description ----
   // The description takes the image's own box (its width and height), so nothing below it moves. An icon
   // has no room for words: it keeps its place in the line, as its own short description or an empty box.
+  // In a table, words need more room than a picture, which shrinks: what is too wide now is found again (fitWide).
+  var stale = false;
+  function refit() { stale = true; relayout(); }
   function imageOff(img) {
     if (!img || img.tagName !== "IMG" || img.classList.contains("atlr-img-off")) return;
     var w = Number(img.getAttribute("width")), h = Number(img.getAttribute("height"));
-    var sized = w > 0 && h > 0, icon = sized && (w < 48 || h < 24), said = img.getAttribute("alt");
+    var sized = w > 0 && h > 0, icon = sized && (w < 48 || h < 24), said = img.getAttribute("alt"), own = getComputedStyle(img);
     var alt = el("span", "atlr-img-alt", said || (icon ? "" : "Image not loaded (it loads from Wikimedia when online)."));
     if (icon) {
       alt.classList.add("is-icon");
-      if (!said) { alt.style.width = w + "px"; alt.style.height = h + "px"; }
+      if (!said) { alt.style.width = w + "px"; alt.style.height = h + "px"; alt.style.verticalAlign = own.verticalAlign; }
     } else if (sized) {
       alt.classList.add("is-sized");
-      alt.style.width = w + "px";
+      // It stands in the line as the picture does and shrinks with a table's cell as the picture would.
+      if (own.display === "block") alt.style.display = "block";
+      alt.style.verticalAlign = own.verticalAlign;
+      alt.style.maxWidth = w + "px";
+      alt.style.minWidth = img.style.minWidth;
       alt.style.aspectRatio = w + " / " + h;
+      alt.style.setProperty("--atlr-wide", w + "px");
     }
     img.classList.add("atlr-img-off");
     img.parentNode.insertBefore(alt, img.nextSibling);
+    refit();
+    // Wikimedia now and then refuses one of the many pictures a page asks for at once: it is asked for once more.
+    setTimeout(function () {
+      img.addEventListener("load", function () {
+        img.classList.remove("atlr-img-off");
+        if (alt.parentNode) alt.parentNode.removeChild(alt);
+        refit();
+      }, { once: true });
+      img.loading = "eager";
+      img.src = img.src;
+    }, 2000 + 2000 * Math.random());
   }
-  art.addEventListener("error", function (e) { imageOff(e.target); }, true);
-  // An image that failed before this script ran.
-  each(art.querySelectorAll("img"), function (img) { if (img.complete && !img.naturalWidth) imageOff(img); });
-
   // A picture may shrink to its cell, so it counts for no width when a table sets its columns, and between
   // wide formulas a plot was left a strip of 28px. It keeps three fifths of its own width, up to 160px, and
   // an icon all of it; a table that has no room for that scrolls.
@@ -1424,12 +1806,42 @@
     var own = Number(img.getAttribute("width"));
     if (own) img.style.minWidth = Math.min(own, Math.max(48, Math.min(own * 0.6, 160))) + "px";
   });
+  art.addEventListener("error", function (e) { imageOff(e.target); }, true);
+  // An image that failed before this script ran.
+  each(art.querySelectorAll("img"), function (img) { if (img.complete && !img.naturalWidth) imageOff(img); });
 
   // ---- formulas and tables wider than the column scroll in their own box (and take keyboard focus) ----
-  var wide = [], broad = [];
+  // Nothing else says that they do (a Mac shows no scroll bar), so such a box fades out at the side where it goes on,
+  // as far in as something is missing there: where that is a table's border or a full stop, nothing turns grey.
+  function fade(box) {
+    var left = Math.round(box.scrollLeft), right = Math.round(box.scrollWidth - box.clientWidth - box.scrollLeft);
+    [["left", left], ["right", right]].forEach(function (side) {
+      var name = "atlr-on-" + side[0], far = Math.max(0, Math.min(side[1], 60)) + "px";
+      box.classList.toggle(name, side[1] > 2);
+      if (box.style.getPropertyValue("--" + name) !== far) box.style.setProperty("--" + name, far);
+    });
+  }
+  art.addEventListener("scroll", function (e) { if (wide.indexOf(e.target) !== -1) fade(e.target); }, { capture: true, passive: true });
+  // Where a highlighted formula in a line of text fades out, the band and the stroke of the text's own highlight would
+  // show through behind it. So the ground of the page is laid between the two.
+  function under(box) {
+    var ground = box.parentNode;
+    if (!ground.classList.contains("atlr-under")) {
+      ground = el("span", "atlr-under");
+      box.parentNode.insertBefore(ground, box);
+      ground.appendChild(box);
+    }
+    ground.classList.add("is-wide");
+  }
+  var wide = [], broad = [], below = [], single = [];
   function fitWide() {
-    wide.forEach(function (box) { box.classList.remove("atlr-wide"); box.removeAttribute("tabindex"); });
+    wide.forEach(function (box) {
+      box.classList.remove("atlr-wide", "atlr-on-left", "atlr-on-right");
+      if (box.parentNode.classList.contains("atlr-under")) box.parentNode.classList.remove("is-wide");
+    });
+    single.forEach(function (box) { box.classList.remove("atlr-single"); });
     broad.forEach(function (box) { box.classList.remove("atlr-broad"); });
+    below.forEach(function (box) { box.classList.remove("atlr-below"); box.style.maxWidth = ""; });
     var style = getComputedStyle(art);
     var edge = art.getBoundingClientRect().left;
     var left = edge + parseFloat(style.paddingLeft) - 1;
@@ -1453,11 +1865,79 @@
         broad.push(box);
       } else beside.push(box);
     });
+    // A box with a single column (a proof, a listing) is as wide as its longest formula, and so were the lines of its
+    // text, every one of them cut at the edge of a phone's screen. Its cells become plain blocks: the text has the
+    // column's width, and only the formula scrolls.
+    single = Array.prototype.filter.call(art.querySelectorAll("table"), function (box) {
+      return Math.max(box.scrollWidth, box.getBoundingClientRect().width) > Math.min(column, box.parentNode.clientWidth) + 1 &&
+        !box.parentNode.closest("table") &&
+        Array.prototype.every.call(box.rows, function (row) { return row.cells.length < 2; });
+    });
+    single.forEach(function (box) { box.classList.add("atlr-single"); });
+    // A formula beside such a box has what the box leaves of the line. A display formula that needs more was cut off
+    // there: it stands below the box, if that is near. In a line of text it drops below the box by itself, and left
+    // the column empty for as long as the box is: where that is far, it stays in its line, and scrolls.
+    below = [];
+    var stays = [], NEAR = 240;
+    if (beside.length) {
+      var held = null;
+      each(art.querySelectorAll(".mwe-math-element-block"), function (box) {
+        if (box.scrollWidth <= box.clientWidth + 1) return;
+        var r = box.getBoundingClientRect(), foot = -Infinity, stands = false, gap = document.createRange();
+        // Set below, it passes every such box before it in the article, the box's own margin included.
+        beside.forEach(function (other) {
+          if (!(other.compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING)) return;
+          var end = other.getBoundingClientRect().bottom + parseFloat(getComputedStyle(other).marginBottom);
+          if (r.top < end) stands = true;
+          foot = Math.max(foot, end);
+        });
+        if (!stands) return;
+        // Formulas that follow one another without a word between them stay together.
+        if (held) {
+          gap.setStartAfter(held);
+          gap.setEndBefore(box);
+          if (/\S/.test(gap.toString())) held = null;
+        }
+        if (held || foot - r.top > NEAR || box.scrollWidth > right - Math.min(r.left, left + 40)) { held = box; return; }
+        box.classList.add("atlr-below");
+        below.push(box);
+      });
+      var widest = Math.max.apply(null, beside.map(function (box) { return box.getBoundingClientRect().width; }));
+      each(art.querySelectorAll(".mwe-math-element-inline"), function (box) {
+        var r = box.getBoundingClientRect();
+        if (r.width < column - widest - 24 || !box.parentNode.closest(PIECE)) return;
+        var line = box.parentNode.closest(PIECE), before = document.createRange();
+        before.setStart(line, 0);
+        before.setEndBefore(box);
+        var pieces = before.getClientRects(), end = pieces.length ? pieces[pieces.length - 1].bottom : line.getBoundingClientRect().top;
+        if (r.top - end <= NEAR) return;
+        var room = beside.reduce(function (free, other) {
+          var q = other.getBoundingClientRect();
+          return q.top < r.top && end < q.bottom ? Math.min(free, column - q.width - 24) : free;
+        }, column);
+        if (room === column) return;
+        room -= Math.max(0, line.getBoundingClientRect().left - left);
+        if (room < 160) return;
+        box.style.maxWidth = Math.floor(room) + "px";
+        mark(box);
+        // It stands below the box all the same? There the whole line is free.
+        if (box.getBoundingClientRect().top - end > NEAR) {
+          box.style.maxWidth = "";
+          box.classList.remove("atlr-wide");
+          return;
+        }
+        below.push(box);
+        stays.push(box);
+      });
+    }
     var over = [];
     function scrolls(box) { return /^(auto|scroll)$/.test(getComputedStyle(box).overflowX); }
-    // What sticks out inside something that scrolls can be reached there already.
+    // What sticks out inside something that scrolls can be reached there already. (Not in a box with a single column:
+    // there the text would go along.)
     function reached(box) {
-      for (var up = box.parentElement; up && up !== art; up = up.parentElement) if (over.indexOf(up) !== -1 || scrolls(up)) return true;
+      for (var up = box.parentElement; up && up !== art; up = up.parentElement) {
+        if (single.indexOf(up) === -1 && (over.indexOf(up) !== -1 || scrolls(up))) return true;
+      }
       return false;
     }
     function mark(box) { box.classList.add("atlr-wide"); }
@@ -1476,24 +1956,52 @@
       return Math.max(box.getBoundingClientRect().right, range.getBoundingClientRect().right) > right && !reached(box);
     });
     formulas.forEach(mark);
-    over = over.concat(formulas);
+    over = over.concat(formulas, stays.filter(function (box) { return formulas.indexOf(box) === -1; }));
     // Display formulas, and on a phone tables and code, scroll sideways in their own box.
     each(art.querySelectorAll(".mwe-math-element-block, table, pre, .mw-highlight, .numblk"), function (box) {
       if (over.indexOf(box) === -1 && box.scrollWidth > box.clientWidth + 1 && getComputedStyle(box).overflowX !== "visible") over.push(box);
     });
-    // Only a box that has something to scroll to is a stop for the keyboard.
-    over.forEach(function (box) { if (box.scrollWidth > box.clientWidth + 1) box.setAttribute("tabindex", "0"); });
+    // Only a box that has something to scroll to is a stop for the keyboard. (One that still has keeps it throughout, or
+    // it would lose the focus.)
+    wide.forEach(function (box) { if (over.indexOf(box) === -1 || box.scrollWidth <= box.clientWidth + 1) box.removeAttribute("tabindex"); });
+    over.forEach(function (box) {
+      if (box.scrollWidth <= box.clientWidth + 1) return;
+      if (box.matches("mark.atl .mwe-math-element-inline")) under(box);
+      box.setAttribute("tabindex", "0");
+      fade(box);
+    });
     wide = over;
   }
 
   // ---- layout changes ----
   var timer = null;
   var lastWidth = 0;
+  function rewrap() {
+    var turned = art.clientWidth !== lastWidth;
+    if (!turned) {
+      // Beside a side list that was opened, too, the lines have broken anew.
+      if (!stale) return restretch(art);
+      // Only a picture has failed: the place is where the reader is now, who may be in the middle of a scroll.
+      notePlace();
+    }
+    lastWidth = art.clientWidth;
+    stale = false;
+    fitWide();
+    restretch(art);
+    // On the way to a passage it is the passage that counts: at once where the lines have broken anew, else where the
+    // way ends (settle).
+    if (!settling) keepPlace();
+    else if (turned) scrollToPassage(settling, false);
+    if (turned && current) {
+      if (current.el.querySelector(".atlr-clamp.is-open")) fitQuote(quoteOf(current), true);
+      else clampText(current.el);
+    }
+  }
   function relayout() {
     clearTimeout(timer);
     timer = setTimeout(function () {
       measure();
-      if (art.clientWidth !== lastWidth) { lastWidth = art.clientWidth; fitWide(); }
+      rewrap();
       followReader(false);
       placeBar();
     }, 100);
@@ -1506,12 +2014,38 @@
   fitWide();
   inView = sectionAt();
   applyFilter(false);
-  if (!fromHash(false)) updateStepper();
+  // Not before the list is down to the section in view: the hundreds of rows that a long article has besides
+  // need no layout then.
+  order.forEach(function (p) {
+    try { rowAsInText(p); } catch (e) { /* the quote stays */ }
+    try { if (p.stop) describedBy(p, p.stop); } catch (e) { /* named by its words alone */ }
+  });
+  if (!fromHash(false, kept("shut", "boolean"))) updateStepper();
   // The browser's own jump to #p-<hex> happens before layout settles: place the passage again.
+  // Not when the reader has gone on meanwhile (a video's still picture can hold the load up for seconds).
   window.addEventListener("load", function () {
     measure();
-    if (current && /^#p-/.test(location.hash)) scrollToPassage(current, false);
+    if (current && /^#p-/.test(location.hash) && !readerMoved) {
+      if (!kept("shut", "boolean")) scrollToPassage(current, false);
+      // The browser gives the focus to what the address names, which would frame the passage's first piece alone.
+      if (document.activeElement === current.marks[0]) current.marks[0].blur();
+    }
     followReader(false);
     placeBar();
+  });
+  // Now that the sheet is out of sight it may slide: before, it slid away while the page loaded.
+  setTimeout(function () { html.classList.add("atlr-slides"); }, 50);
+
+  // On paper the page is in the light theme: dark on white, whatever the screen shows.
+  var printed = null;
+  window.addEventListener("beforeprint", function () {
+    if (html.getAttribute("data-theme") !== "dark") return;
+    printed = "dark";
+    html.setAttribute("data-theme", "light");
+    followTheme();
+  });
+  window.addEventListener("afterprint", function () {
+    if (printed) html.setAttribute("data-theme", printed);
+    printed = null;
   });
 })();

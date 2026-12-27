@@ -239,7 +239,9 @@ async function renderArticleBase(env: Env, row: ArticleRow): Promise<string> {
   // annotation that wraps links, and the header search box drawn above the nav links
   // on a narrow screen, where Tab reaches it first (engine/searchbox.ts).
   // v26: the nav links LitGraph where it linked the Brain (the maintainer's decision of 2026-12-09).
-  const cacheKey = `render:v26:${slug}:${row.version}`;
+  // v27: the header search leads on to the list of all articles, and its field is as wide as its hint
+  // (engine/searchbox.ts): both are part of the cached page.
+  const cacheKey = `render:v27:${slug}:${row.version}`;
   const cached = await env.RENDER_CACHE.get(cacheKey);
   if (cached) return cached;
 
@@ -763,7 +765,8 @@ app.get("/wikifunctions/verify", async (c) => {
 app.get("/stats", async (c) => {
   // v12: the header search box is drawn above the nav links on a narrow screen (engine/searchbox.ts).
   // v13: the nav links LitGraph where it linked the Brain (the maintainer's decision of 2026-12-09).
-  const cacheKey = "page:stats:v13"; // v11: a link in a grey paragraph is underlined (quick win 11), and the two planes are not called disjoint
+  // v14: the header search leads on to the list of all articles, and the reader's corpus is no longer called much smaller.
+  const cacheKey = "page:stats:v14"; // v11: a link in a grey paragraph is underlined (quick win 11), and the two planes are not called disjoint
   const cached = await c.env.RENDER_CACHE.get(cacheKey);
   if (cached) return c.html(cached);
   const db = drizzle(c.env.DB);

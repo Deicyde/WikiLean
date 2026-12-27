@@ -98,7 +98,7 @@ export const BRAIN_CSP_REPORT_ONLY = reportOnlyPolicy(BRAIN_CSP_EXTRA_SOURCES);
 // reported to CSP_REPORT_PATH like the site's Report-Only ones.
 export const ARTICLES_INLINE_SCRIPT_HASHES: Readonly<Record<"theme" | "search", string>> = {
   theme: "'sha256-DMaJR+iV63dY3QeNP+nRCqzJfeb9K2eVniDB9Ze1MWU='",
-  search: "'sha256-/tMIUG71SaA6Sj3wRXe56bcJ5WHvJEJvv63Q2nMvywM='",
+  search: "'sha256-COzeibfi5mviTNADatnCmKerc18nZgaT5uI84c+TmsM='",
 };
 export const ARTICLES_MEDIA_HOSTS: readonly string[] = ["https://upload.wikimedia.org", "https://thumb.wikimedia.org"];
 // articles-render.ts ARTICLES_JS and ARTICLES_READER_JS without their queries (test/articles.test.ts pins it).

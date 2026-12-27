@@ -23,6 +23,11 @@
 .atlr-skip { position: absolute; left: 8px; top: -60px; z-index: 300; padding: 6px 12px; background: var(--surface); color: var(--accent); border: 2px solid var(--accent); border-radius: 4px; font-size: var(--t-s); }
 .atlr-skip:focus { top: 8px; }
 
+/* Charter's own no-break space is twice as wide as its space, and Chrome on a Mac draws it: "p.  197",
+   "n!  + 1". That one character comes from Georgia, at the width of Charter's space. */
+@font-face { font-family: "WikiLean space"; src: local("Georgia"); unicode-range: U+A0; size-adjust: 115%; }
+.wl-article-body.atlr-article, .wl-article-body.atlr-article :is(h2, h3, h4), .atlr-panel :is(.articles-quote, .articles-math, .atlr-row-text) { font-family: "WikiLean space", var(--serif); }
+
 /* ---- layout: the article column and the sticky panel ---- */
 .atlr-body { --atlr-top: 96px; }
 /* In-page jumps (Wikipedia's [1], ↑ and section links, #p-<hex>) stop below the sticky header;
@@ -69,10 +74,10 @@
    So an absolutely positioned element of the revision, whatever its z-index, never covers the
    header, the panel, the page head above it or the footer, and nothing wide runs under the
    panel: a table wider than the column scrolls in its own box (atlr-wide, below). */
-.wl-article-body.atlr-article { position: relative; contain: paint; max-width: 860px; min-height: 0; margin: var(--s4) auto 0; padding: var(--s5) var(--s5) var(--s8); box-sizing: border-box; border-top: 1px solid var(--line); color: var(--ink); font-family: var(--serif); }
+.wl-article-body.atlr-article { position: relative; contain: paint; max-width: 860px; min-height: 0; margin: var(--s4) auto 0; padding: var(--s5) var(--s5) var(--s8); box-sizing: border-box; border-top: 1px solid var(--line); color: var(--ink); }
 /* The rail is quieter than the article it sits beside: a hairline, the page's own
    paper, and the UI sans - nothing that competes with the prose. */
-.atlr-panel { position: sticky; top: var(--atlr-top); height: calc(100vh - var(--atlr-top)); overflow-y: auto; overscroll-behavior: contain; box-sizing: border-box; padding: var(--s5) var(--s5) var(--s6); border-left: 1px solid var(--line); background: var(--paper); color: var(--ink); font: var(--t-s)/1.55 var(--sans); }
+.atlr-panel { position: sticky; top: var(--atlr-top); height: calc(100vh - var(--atlr-top)); overflow-y: auto; box-sizing: border-box; padding: var(--s5) var(--s5) var(--s6); border-left: 1px solid var(--line); background: var(--paper); color: var(--ink); font: var(--t-s)/1.55 var(--sans); }
 .atlr-panel:focus { outline: none; }
 .atlr-panel:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .atlr-foot { max-width: none; }
@@ -99,12 +104,22 @@
 .atlr-article img, .atlr-article video { max-width: 100%; height: auto; }
 .atlr-article figure { margin: .4em 0 1em; }
 .atlr-article figure[typeof~="mw:File/Thumb"], .atlr-article figure[typeof~="mw:File/Frame"] { float: right; clear: right; max-width: min(300px, 45%); margin: .3em 0 .8em 1.2em; padding: 4px; border: 1px solid var(--line-strong); background: var(--paper); font-size: 13px; line-height: 1.4; }
+/* As wide as its picture, the caption, which adds nothing to the width, wrapping under it. */
+@media (min-width: 1000px) {
+  .atlr-article figure:is([typeof~="mw:File/Thumb"], [typeof~="mw:File/Frame"]) { box-sizing: content-box; width: fit-content; min-width: 120px; }
+  .atlr-article figure:is([typeof~="mw:File/Thumb"], [typeof~="mw:File/Frame"]) > figcaption { box-sizing: border-box; width: 0; min-width: 100%; }
+}
 .atlr-article figure.mw-halign-left { float: left; clear: left; margin: .3em 1.2em .8em 0; }
 .atlr-article figure.mw-halign-center, .atlr-article figure.mw-halign-none { float: none; margin-left: auto; margin-right: auto; }
 /* The older kind of frame, which the templates for rows of pictures still use. */
 .atlr-article .thumbinner { font-size: 13px; line-height: 1.4; }
 .atlr-article :is(figcaption, .thumbcaption) { padding: 4px 2px 0; color: var(--muted); }
-.atlr-article :is(td, th) figure[typeof~="mw:File/Thumb"] { max-width: 100%; }
+.atlr-article :is(td, th) figure:is([typeof~="mw:File/Thumb"], [typeof~="mw:File/Frame"]) { box-sizing: border-box; width: auto; min-width: 0; max-width: 100%; }
+.atlr-article :is(td, th) figure:is([typeof~="mw:File/Thumb"], [typeof~="mw:File/Frame"]) > figcaption { width: auto; min-width: 0; }
+/* A picture without a frame: Wikipedia shows no caption with it. In the middle where the article says so, or where it
+   is too wide for text beside it. */
+.atlr-article figure:is([typeof="mw:File"], [typeof="mw:File/Frameless"]) > figcaption:not(:has(mark)) { display: none; }
+.atlr-article figure:is([typeof="mw:File"], [typeof="mw:File/Frameless"]):is(.mw-halign-center, .atlr-broad) { text-align: center; }
 /* A picture the page may not show (most often, its licence asks for an author's name that Wikipedia's
    data does not give) leaves its frame and caption, which say so. */
 .atlr-article :is(figure[typeof~="mw:File/Thumb"], figure[typeof~="mw:File/Frame"]):not(:has(> :not(figcaption)))::before,
@@ -122,6 +137,20 @@
 /* Too wide to stand beside the text: the script marks it. */
 .atlr-article .atlr-broad { float: none !important; margin-left: 0 !important; margin-right: 0 !important; }
 .atlr-article .atlr-broad:not(table) { display: flow-root; }
+/* A formula too wide for the room beside a box: the script sets it below. */
+.atlr-article .atlr-below { clear: both; }
+/* What scrolls sideways fades out where it goes on (the script says how much is missing at either side). That is the
+   box's own affair: were it handed down to the formula in it, Safari would draw the formula's braces at the size of one
+   letter whenever it changes. */
+@property --atlr-on-left { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --atlr-on-right { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --atlr-l { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --atlr-r { syntax: "<length>"; inherits: false; initial-value: 0px; }
+.atlr-article :is(.atlr-on-left, .atlr-on-right) { --atlr-l: min(2.4em, var(--atlr-on-left, 0px)); --atlr-r: min(2.4em, var(--atlr-on-right, 0px)); }
+.atlr-article .atlr-on-right { -webkit-mask-image: linear-gradient(to left, transparent, #000 var(--atlr-r)); mask-image: linear-gradient(to left, transparent, #000 var(--atlr-r)); }
+.atlr-article .atlr-on-left { -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--atlr-l)); mask-image: linear-gradient(to right, transparent, #000 var(--atlr-l)); }
+.atlr-article .atlr-on-left.atlr-on-right { -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--atlr-l), #000 calc(100% - var(--atlr-r)), transparent); mask-image: linear-gradient(to right, transparent, #000 var(--atlr-l), #000 calc(100% - var(--atlr-r)), transparent); }
+.atlr-article :is(.atlr-on-left, .atlr-on-right):focus-visible { -webkit-mask-image: none; mask-image: none; }
 /* A Coxeter diagram is a row of small pictures that touch: it stays one row in the narrowest cell. */
 .atlr-article span[style*="inline-block"]:has(img) { white-space: nowrap; }
 .atlr-article ul.gallery { margin: .6em 0; padding: 0; list-style: none; }
@@ -129,28 +158,66 @@
 .atlr-article li.gallerybox .thumb { display: flex; align-items: center; justify-content: center; margin: 2px; }
 .atlr-article .gallerytext { padding: 2px 4px; font-size: 13px; line-height: 1.4; }
 .atlr-article .atlr-img-alt { display: flex; align-items: safe center; justify-content: center; min-height: 48px; padding: 8px; border: 1px dashed var(--line-strong); color: var(--muted); font-size: 12px; text-align: center; }
-/* In the image's own box (the script gives it the image's width and aspect ratio). */
-.atlr-article .atlr-img-alt.is-sized { box-sizing: border-box; max-width: 100%; min-height: 0; overflow: hidden; padding: 4px; }
+/* In the image's own box (the script gives it the image's width and aspect ratio). A word longer than that breaks: a
+   table's column would be as wide as the word. */
+.atlr-article .atlr-img-alt.is-sized { display: inline-block; align-content: safe center; box-sizing: border-box; width: 100%; min-height: 0; overflow: hidden; overflow-wrap: anywhere; padding: 4px; }
+/* A table reckons with the picture's own width for its columns (a blank that wide, where a line may break). */
+.atlr-article .atlr-img-alt.is-sized::after { content: "\200b  \200b"; display: block; height: 0; overflow: hidden; word-spacing: var(--atlr-wide); }
 .atlr-article .atlr-img-alt.is-icon { display: inline-block; box-sizing: border-box; min-height: 0; padding: 0 2px; vertical-align: middle; }
 .atlr-article .atlr-img-alt.is-icon:empty { padding: 0; }
 .atlr-article img.atlr-img-off { display: none; }
-.atlr-article table { border-collapse: collapse; }
 .atlr-article .thumb { max-width: 100%; }
 /* Wider than the column: the script marks the table (or a box laid out as one), which scrolls
    sideways in its own box. */
 .atlr-article :is(table, .equation-box, .thumbinner).atlr-wide { display: block !important; box-sizing: border-box; width: fit-content; max-width: 100% !important; margin-left: 0 !important; margin-right: 0 !important; overflow-x: auto; }
 /* A table laid out as a box takes the width and height the article names as they are, where a table grows to fit its cells. */
 .atlr-article table.atlr-wide { width: fit-content !important; height: auto !important; }
+/* A box with a single column that is wider than the column (the script marks it): plain blocks, one below the other, whose
+   text breaks at the column's edge and whose long formulas scroll by themselves. */
+.atlr-article table.atlr-single, .atlr-article table.atlr-single > :is(thead, tbody, tfoot, caption),
+.atlr-article table.atlr-single > * > tr, .atlr-article table.atlr-single > * > tr > :is(td, th) { display: block; box-sizing: border-box; width: auto !important; max-width: 100%; height: auto !important; }
+.atlr-article table.atlr-single { width: fit-content !important; }
+.atlr-article table.wikitable.atlr-single > * > tr > :is(td, th) { border-width: 1px 0 0; }
+.atlr-article table.wikitable.atlr-single > :first-child > tr:first-child > :is(td, th) { border-top: 0; }
 .atlr-article :is(table, .equation-box, .thumbinner).atlr-wide:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .atlr-article .mw-stack { max-width: 100%; }
-.atlr-article table.wikitable { margin: 1em 0; border: 1px solid var(--line-strong); background: var(--surface); }
-.atlr-article table.wikitable th, .atlr-article table.wikitable td { padding: .3em .5em; border: 1px solid var(--line-strong); }
+.atlr-article table.wikitable:not(.floatright, .floatleft, .tright, .tleft) { margin: 1em 0; }
+@media (max-width: 640px) { .atlr-article table.wikitable { margin: 1em 0; } }
+.atlr-article table.wikitable { border: 1px solid var(--line-strong); border-collapse: collapse; background: var(--surface); }
+/* Its own cells only: a plain table inside one has no lines, as on Wikipedia. */
+.atlr-article table.wikitable > * > tr > :is(th, td) { padding: .3em .5em; border: 1px solid var(--line-strong); }
+/* On a phone every pixel counts: the cells of a plain table touch, unless the article itself sets them apart. */
+@media (max-width: 480px) { .atlr-article table:where(:not(.wikitable, [cellspacing])) { border-spacing: 0; } }
 .atlr-article table.wikitable th { background: var(--paper); }
+.atlr-article table.wikitable > * > tr > th { text-align: center; }
 .atlr-article .infobox, .atlr-article .sidebar { float: right; clear: right; max-width: 300px; margin: .3em 0 1em 1.2em; padding: 4px; border: 1px solid var(--line-strong); background: var(--paper); font-size: 13px; line-height: 1.45; }
+/* The parts of an info box: pictures, captions and headings in the middle, the labels of its rows at the left. */
+.atlr-article :is(.infobox-above, .infobox-title, .infobox-subheader, .infobox-header, .infobox-image, .infobox-caption, .infobox-full-data, .infobox-below) { text-align: center; }
+.atlr-article :is(.infobox-label, .infobox-data) { text-align: left; vertical-align: top; }
+.atlr-article .infobox-label { padding-left: .3em; }
+.atlr-fold { margin-left: 6px; padding: 0 4px; border: 0; border-radius: 3px; background: none; color: var(--accent); font: 12px/1.5 var(--sans); cursor: pointer; }
+.atlr-fold::before { content: "["; } .atlr-fold::after { content: "]"; }
 .atlr-article .hatnote, .atlr-article .dablink { padding-left: 1.6em; margin-bottom: .6em; font-style: italic; color: var(--muted); }
 .atlr-article dd { margin-left: 1.6em; }
 .atlr-article blockquote { margin: 1em 2em; }
+.atlr-article :is(cite, dfn) { font-style: inherit; }
 .atlr-article .reflist, .atlr-article .references { font-size: 13.5px; }
+/* What a template's own styles draw, on the pages that show its text without them (they stood in a part that is left out):
+   formulas in plain letters, small fractions, words with a tip. Where the page has the styles, those come later and rule. */
+.mw-parser-output .texhtml { font-family: "Nimbus Roman No9 L", "Times New Roman", Times, serif; font-size: 118%; line-height: 1; font-variant-numeric: lining-nums tabular-nums; font-kerning: none; white-space: nowrap; }
+.mw-parser-output .texhtml .texhtml { font-size: 100%; }
+.mw-parser-output .texhtml-big { font-size: 165%; }
+.mw-parser-output .mvar { font-style: italic; }
+.mw-parser-output .nobold { font-weight: normal; }
+.mw-parser-output :is(.frac, .sfrac) { white-space: nowrap; }
+.mw-parser-output .frac .num { font-size: 80%; line-height: 0; vertical-align: super; }
+.mw-parser-output .frac .den { font-size: 80%; line-height: 0; vertical-align: sub; }
+.mw-parser-output :is(.sfrac.tion, .sfrac .tion) { display: inline-block; vertical-align: -.5em; font-size: 85%; text-align: center; }
+.mw-parser-output .sfrac .num { display: block; border-bottom: 1px solid; }
+.mw-parser-output .sfrac .den { display: block; line-height: 1.5em; }
+.mw-parser-output .tooltip-dotted { border-bottom: 1px dotted; cursor: help; }
+/* The button that plays a word: a loudspeaker, whose picture is in Wikipedia's own styles. */
+.atlr-article .oo-ui-icon-volumeUp { display: inline-block; width: 16px; height: 14px; margin-right: 2px; vertical-align: -2px; background: currentColor; forced-color-adjust: none; clip-path: path("M0 5h3l5-4v12l-5-4H0zM9.6 4.3a3.6 3.6 0 0 1 0 5.4l.9 1a5 5 0 0 0 0-7.4zM12 2a7 7 0 0 1 0 10l1 1a8.4 8.4 0 0 0 0-12z"); }
 /* The note or citation a [1] or ↑ link jumped to, as Wikipedia marks it. */
 .atlr-article li:target, .atlr-article sup.reference:target, .atlr-article cite:target { background: var(--line); border-radius: 3px; }
 /* Navigation boxes (rows of links to other articles) and empty template wrappers; never
@@ -171,6 +238,11 @@
    drawn here, for the text and for its copy in the panel (atlr-words). */
 :is(.atlr-article, .atlr-words) math { font-family: "STIX Two Math", "Latin Modern Math", "Cambria Math", "Noto Sans Math", "Libertinus Math", math; }
 :is(.atlr-article, .atlr-words) mo[mathvariant^="bold"], :is(.atlr-article, .atlr-words) mtext[mathvariant^="bold"] { font-weight: 700; }
+/* Words in a formula stay on one line: Chrome breaks them where the column ends and draws the first line alone. */
+:is(.atlr-article, .atlr-words) mtext { white-space: nowrap; }
+/* Where Chrome paints a page in pieces (a picture of a part, an imitated phone), it takes a stretched brace or bar to
+   be as narrow as it was before, and leaves an end out. A shadow that shows nothing makes its ground wide enough. */
+:is(.atlr-article, .atlr-words) :is(mover, munder, munderover) > mo { box-shadow: 0 0 0 12em transparent; }
 :is(.atlr-article, .atlr-words) menclose[notation~="left"] { border-left: .067em solid; padding-left: .17em; }
 :is(.atlr-article, .atlr-words) menclose[notation~="right"] { border-right: .067em solid; padding-right: .17em; }
 :is(.atlr-article, .atlr-words) menclose[notation~="box"] { border: .067em solid; padding: .1em .17em; }
@@ -189,11 +261,14 @@
 :is(.atlr-article, .atlr-words) mtable > mtr:last-child > mtd { padding-bottom: 0; }
 :is(.atlr-article, .atlr-words) mtable > mtr > mtd:first-child:not([class*="mwe-math-matrix-"]) { padding-left: 0; }
 :is(.atlr-article, .atlr-words) mtable > mtr > mtd:last-child:not([class*="mwe-math-matrix-"]) { padding-right: 0; }
+/* Between the bars of a determinant (the script marks it), which have no room of their own as brackets have. */
+:is(.atlr-article, .atlr-words) mtable.atlr-barred > mtr > mtd:first-child:not([class*="mwe-math-matrix-"]) { padding-left: .25em; }
+:is(.atlr-article, .atlr-words) mtable.atlr-barred > mtr > mtd:last-child:not([class*="mwe-math-matrix-"]) { padding-right: .25em; }
 :is(.atlr-article, .atlr-words) mtd.mwe-math-columnalign-l { text-align: left; text-align: -webkit-left; }
 :is(.atlr-article, .atlr-words) mtd.mwe-math-columnalign-r { text-align: right; text-align: -webkit-right; }
 /* Chromium moves a formula in its cell only by the -webkit- values; Safari would hand them on to every
    part of the formula and pull its letters apart. */
-:is(.atlr-article, .atlr-words) mtd > * { text-align: start; }
+:is(.atlr-article, .atlr-words) :is(mtd, math) > * { text-align: start; }
 :is(.atlr-article, .atlr-words) mtd.mwe-math-matrix-top { border-top: .06em solid; }
 :is(.atlr-article, .atlr-words) mtd.mwe-math-matrix-bottom { border-bottom: .06em solid; }
 :is(.atlr-article, .atlr-words) mtd.mwe-math-matrix-left { border-left: .06em solid; }
@@ -211,6 +286,9 @@
    script marks (atlr-wide) and makes focusable; the page itself never scrolls sideways. */
 .atlr-article .mwe-math-element-inline.atlr-wide { display: inline-block; max-width: 100%; overflow-x: auto; overflow-y: hidden; vertical-align: middle; }
 .atlr-article .mwe-math-element-inline.atlr-wide:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* In a highlight, the page's ground under such a formula (the script lays it there): its fade shows that, not the text's band. */
+.atlr-article .atlr-under.is-wide { display: inline-block; max-width: 100%; vertical-align: middle; background: var(--atl-ground); }
+.atlr-article .atlr-under.is-wide > .atlr-wide { display: block; }
 /* ---- the revision in the dark theme ---- */
 /* The names Wikipedia's templates give their colours, in this page's tones. The script puts
    Wikipedia's own dark class on the root element, so the dark styles in the templates apply too. */
@@ -234,6 +312,8 @@
 [data-theme="dark"] .atlr-article img.skin-invert, [data-theme="dark"] .atlr-article .skin-invert img,
 [data-theme="dark"] .atlr-article .skin-invert-image img { filter: invert(1) hue-rotate(180deg); }
 [data-theme="dark"] .atlr-article img.atlr-lit-img { background-color: #fff; filter: brightness(.8); }
+/* In a cell that keeps its light colour they stay as they are: dark lines, which inverted were white on pale green. */
+[data-theme="dark"] .atlr-article .atlr-lit :is(img.skin-invert, .skin-invert img, .skin-invert-image img) { filter: none; }
 /* Boxes whose TemplateStyles hard-code a light background (sister-project boxes, message boxes,
    quote boxes), beside style.css's infobox, sidebar, wikitable and navbox: on the dark surface. */
 [data-theme="dark"] .atlr-article .portal-bar, [data-theme="dark"] .atlr-article .portal-bar-content, [data-theme="dark"] .atlr-article .portalbox, [data-theme="dark"] .atlr-article .portalbox-entry, [data-theme="dark"] .atlr-article .sister-bar, [data-theme="dark"] .atlr-article .sister-bar-header,
@@ -246,7 +326,7 @@
   background-color: var(--surface) !important; color: var(--ink) !important; border-color: var(--line-strong) !important; }
 [data-theme="dark"] .atlr-article .hatnote { color: var(--muted); }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme]) .atlr-article img.skin-invert, :root:not([data-theme]) .atlr-article .skin-invert-image img { filter: invert(1) hue-rotate(180deg); }
+  :root:not([data-theme]) .atlr-article :is(img.skin-invert, .skin-invert img, .skin-invert-image img) { filter: invert(1) hue-rotate(180deg); }
 }
 
 /* ---- the highlights: WikiLean's status wash, and the plane's stroke under every line ---- */
@@ -268,6 +348,16 @@ mark.atl[data-status="unchecked"], mark.atl[data-status="not_checked"] { border-
 /* A passage with no status gets no highlight until it is read: the builder refuses a mark on one,
    and a mark from an older store reads as the plain text around it. */
 mark.atl[data-status="unresolved"] { background: none; border-bottom: 0; text-decoration: none; color: inherit; cursor: inherit; }
+/* An exponent's own stroke would stand at the exponent's foot, up beside the letter, where the double one
+   reads as an equals sign (x²= + y²=). Its band goes on down to the text's, so that the stroke runs level under
+   both. A padding above or below an inline box changes no line's height. An index has its stroke under it. */
+.atlr-article sup:not([style*="vertical-align"]) mark.atl { padding-bottom: .53em; }
+.atlr-article sup:not([style*="vertical-align"]) sup mark.atl { padding-bottom: 1.15em; }
+.atlr-article sup:not([style*="vertical-align"]) sub mark.atl { padding-bottom: .33em; }
+.atlr-article sub sup:not([style*="vertical-align"]) mark.atl { padding-bottom: .12em; }
+/* Set right above its index, an exponent has no stroke of its own, which would cut between the two, and neither has the
+   upper number of a small fraction, whose stroke lay on the fraction's bar and on the number below. */
+.atlr-article :is(sup[style*="vertical-align"]:has(+ br + sub), .sfrac .num) mark.atl { border-bottom-color: transparent; }
 /* A formula inside a passage carries the highlight on its own box, top to bottom. The mark is an
    inline box, so its wash and its stroke cover the text's line and no more: a tall formula (a
    matrix, a fraction, an aligned pair) stood out above and below the band, with the stroke
@@ -323,16 +413,27 @@ mark.atl.is-off, mark.atl.is-off .mwe-math-element-block { background: none; bor
 mark.atl.is-off math, mark.atl.is-off img.mwe-math-fallback-image-inline,
 mark.atl[data-status="unresolved"] math, mark.atl[data-status="unresolved"] .mwe-math-element-block { background: none; }
 /* Forced colours drop the gradients: the formula takes the system's highlight colours and a real
-   bottom border in the status's pattern, its height given back by a negative margin. */
+   bottom border in the status's pattern, its height given back by a negative margin. A ground that lets
+   half of the page through stays half transparent, so the words take the full colour as well: black on
+   the page's black they could not be read in a dark contrast theme. */
 @media (forced-colors: active) {
+  mark.atl:not(.is-off, [data-status="unresolved"]), mark.atl:not(.is-off, [data-status="unresolved"]) .mwe-math-element-block { background: Mark; color: MarkText; }
+  html .atlr-article mark.atl:not(.is-off, [data-status="unresolved"]) a[href], html .atlr-article a[href] mark.atl:not(.is-off, [data-status="unresolved"]) { color: MarkText; }
+  html .atlr-article mark.atl:not(.is-off, [data-status="unresolved"]) a[href], html .atlr-article a[href]:has(mark.atl:not(.is-off, [data-status="unresolved"])) { text-decoration-color: MarkText; }
+  /* Without its ground a highlight takes the page's colours back: the browser's own letters for one are black. */
+  mark.atl:is(.is-off, [data-status="unresolved"]) { color: CanvasText; }
+  html .atlr-article mark.atl:is(.is-off, [data-status="unresolved"]) a[href], html .atlr-article a[href] mark.atl:is(.is-off, [data-status="unresolved"]) { color: LinkText; }
+  .atlr-mbar { forced-color-adjust: none; background: Highlight; }
   mark.atl math:not([display="block"]), mark.atl img.mwe-math-fallback-image-inline,
   mark.atl.is-sel math:not([display="block"]), mark.atl.is-sel img.mwe-math-fallback-image-inline {
     forced-color-adjust: none; background: Mark; color: MarkText; border-bottom: 1px var(--st-line) MarkText; margin-bottom: calc(-1px - var(--atl-foot, 0px)); }
   mark.atl[data-status="partial"] math:not([display="block"]), mark.atl[data-status="partial"] img.mwe-math-fallback-image-inline { border-bottom-width: 2px; margin-bottom: calc(-2px - var(--atl-foot, 0px)); }
   mark.atl[data-status="not_formalized"] math:not([display="block"]), mark.atl[data-status="not_formalized"] img.mwe-math-fallback-image-inline { border-bottom-width: 3px; margin-bottom: calc(-3px - var(--atl-foot, 0px)); }
   /* A display formula's stroke takes the place of the last 2px of its foot, so its paragraph keeps
-     its height (a border added under the padding once grew every paragraph holding one). */
-  mark.atl .mwe-math-element-block { border-bottom: 2px var(--st-line) CanvasText; padding-bottom: .2em; }
+     its height (a border added under the padding once grew every paragraph holding one). It stands above its
+     paragraph: Chrome lays a plate in the page's colour under the paragraph's words, which would cover its ground. */
+  mark.atl:not(.is-off, [data-status="unresolved"]) .mwe-math-element-block { position: relative; forced-color-adjust: none; }
+  mark.atl .mwe-math-element-block { border-bottom: 2px var(--st-line) MarkText; padding-bottom: .2em; }
   /* A double rule needs 3px to show two lines; the extra pixel comes off the top padding (a margin
      would collapse with the paragraph's and leave the paragraph a pixel taller). */
   mark.atl[data-status="not_formalized"] .mwe-math-element-block { border-bottom-width: 3px; padding-top: 1px; }
@@ -342,6 +443,7 @@ mark.atl[data-status="unresolved"] math, mark.atl[data-status="unresolved"] .mwe
 /* "Dim other text": the prose outside the passages turns quiet, the passages stay ink. */
 .atlr-dim .atlr-article .mw-parser-output { color: var(--muted); }
 .atlr-dim .atlr-article mark.atl:not(.is-off) { color: var(--ink); }
+.atlr-dim .atlr-article mark.atl.is-off { color: inherit; }
 .atlr-dim .atlr-article img { opacity: .6; }
 /* The viewer's margin bar: the selected passage, first line to last, in the article's left padding. */
 .atlr-mbar { position: absolute; left: 10px; width: 4px; border-radius: 2px; background: var(--accent); pointer-events: none; }
@@ -362,6 +464,7 @@ mark.atl[data-status="unresolved"] math, mark.atl[data-status="unresolved"] .mwe
    buttons, frameless and in the accent (8:1 on paper), as the page's other text buttons are. */
 .atlr-back, .atlr-stepbtn, .atlr-copy { font: var(--t-xs)/1.6 var(--sans); color: var(--accent); background: none; border: 0; border-radius: 3px; padding: 3px 8px; cursor: pointer; }
 .atlr-back { margin-left: -8px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.atlr-back.is-whole { flex: none; }
 .atlr-back:hover, .atlr-stepbtn:hover, .atlr-copy:hover { background: var(--accent-soft); color: var(--ink); }
 .atlr-back:focus-visible, .atlr-stepbtn:focus-visible, .atlr-copy:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 /* The stepper keeps its width while it shows only the count, so a long section name in the
@@ -460,9 +563,15 @@ mark.atl[data-status="unresolved"] math, mark.atl[data-status="unresolved"] .mwe
 .atlr-pp .articles-p-h:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .atlr-clamp:not(.is-open) .articles-quote { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
 .atlr-clamp:not(.is-open) .articles-math-display { display: inline; }
+/* Three lines of tall formulas are a screen high. */
+.atlr-clamp:not(.is-open) .articles-quote { max-height: 9em; }
 /* Clamped, the panel shows the passage itself; the sentence around it (grey) comes with "Show
-   all", and the article shows it around the highlight. */
-.atlr-clamp:not(.is-open) .articles-affix { display: none; }
+   all", and the article shows it around the highlight. The sign that the passage goes on stays. */
+.atlr-clamp:not(.is-open) .articles-affix:not([data-quote-cut]) { display: none; }
+/* Shown whole, one with a long formula scrolls in its own box, and fades out where it goes on. */
+.atlr-clamp.is-open .articles-quote { margin-block: 6px 2px; padding-block: 2px; overflow: auto hidden; }
+.atlr-clamp.is-open .articles-quote.atlr-on-right:not(:focus-visible) { --atlr-r: min(2.4em, var(--atlr-on-right, 0px)); -webkit-mask-image: linear-gradient(to left, transparent, #000 var(--atlr-r)); mask-image: linear-gradient(to left, transparent, #000 var(--atlr-r)); }
+.atlr-clamp.is-open .articles-quote:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .atlr-more { margin: 2px 0 0; padding: 1px 8px; font-size: 12px; }
 .atlr-related { margin: 12px 0 0; }
 .atlr-related > summary { cursor: pointer; width: max-content; max-width: 100%; }
@@ -496,8 +605,14 @@ mark.atl[data-status="unresolved"] math, mark.atl[data-status="unresolved"] .mwe
   /* The panel is the bottom sheet here, so there is no column to hide. */
   .atlr-panel-toggle { display: none; }
   .atlr-body.atlr-no-panel .atlr-panel { display: block; }
-  .atlr-js .atlr-panel { position: fixed; left: 0; right: 0; bottom: 0; top: auto; z-index: 140; height: 46vh; overflow-y: auto; padding: 0 16px 20px; border-top: 1px solid var(--line-strong); border-radius: 12px 12px 0 0; box-shadow: 0 -6px 18px rgba(40, 30, 10, .18); transform: translateY(105%); visibility: hidden; transition: transform .2s ease, visibility 0s linear .2s; }
-  .atlr-js.atlr-sheet-open .atlr-panel { transform: none; visibility: visible; transition: transform .2s ease; }
+  .atlr-js .atlr-panel { position: fixed; left: 0; right: 0; bottom: 0; top: auto; z-index: 140; height: 46vh; overflow-y: auto; overscroll-behavior: contain; padding: 0 16px 20px; border-top: 1px solid var(--line-strong); border-radius: 12px 12px 0 0; box-shadow: 0 -6px 18px rgba(40, 30, 10, .18); transform: translateY(105%); visibility: hidden; }
+  .atlr-js.atlr-sheet-open .atlr-panel { transform: none; visibility: visible; }
+  /* It slides once the page stands: the script says when. */
+  .atlr-js.atlr-slides .atlr-panel { transition: transform .2s ease, visibility 0s linear .2s; }
+  .atlr-js.atlr-slides.atlr-sheet-open .atlr-panel { transition: transform .2s ease; }
+  /* Room below the page: for the last links beside the button, and for the last passage above the sheet. */
+  .atlr-js .articles-foot { margin-bottom: 68px; }
+  .atlr-js.atlr-sheet-open .articles-foot { margin-bottom: 56vh; }
   /* The sheet's top strip is one row: the handle over it, the nav (or the index heading) and ✕. */
   .atlr-js .atlr-sheet-head { position: sticky; top: 0; z-index: 3; display: block; height: 0; margin: 0 -16px; }
   .atlr-js .atlr-handle { position: absolute; left: 50%; top: 5px; width: 40px; height: 4px; margin-left: -20px; border-radius: 2px; background: var(--line-strong); }
@@ -505,8 +620,9 @@ mark.atl[data-status="unresolved"] math, mark.atl[data-status="unresolved"] .mwe
   .atlr-js .atlr-nav { top: 0; margin: 0 -16px 8px; padding: 14px 54px 6px 16px; }
   .atlr-js .atlr-index { padding-top: 14px; }
   .atlr-js .atlr-index .atlr-index-head { padding-right: 44px; }
-  /* With the sheet open the header keeps its one row; the strip comes back when it closes. */
-  .atlr-js.atlr-sheet-open .atlr-body .wl-ctx { display: none; }
+  /* With the sheet open the header keeps its one row: the strip scrolls away with the text, and so takes no room in the
+     window. (Taken out of the page, it moved the text under the finger by its own height, except where the browser makes up for that.) */
+  .atlr-js.atlr-sheet-open .atlr-body .wl-ctx { position: static; }
   .atlr-js .atlr-fab { position: fixed; right: 16px; bottom: 16px; z-index: 130; display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; border: 1px solid var(--accent); border-radius: 999px; background: var(--accent); color: var(--surface); font: 600 14px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; box-shadow: 0 2px 8px rgba(40, 30, 10, .25); cursor: pointer; }
   .atlr-js .atlr-fab[hidden], .atlr-js.atlr-sheet-open .atlr-fab { display: none; }
   .atlr-peek { display: none; }
@@ -530,8 +646,28 @@ mark.atl[data-status="unresolved"] math, mark.atl[data-status="unresolved"] .mwe
   .atlr-article .sidebar.nomobile { display: none; }
   .atlr-article :is([style*="nowrap"], .texhtml) { white-space: normal !important; }
 }
+/* In a low window (a phone on its side, a page at 400 %) the header scrolls away with the text. It keeps its hold, out of
+   sight: turned, Chrome goes to where that stands which was at the top of the screen, and without it to the page's top.
+   (Further out than it is high, which with a long title in a narrow window is 151px.) */
+@media (max-height: 420px) {
+  .atlr-body .wl-header, .atlr-body .wl-ctx { top: -240px; }
+}
 @media (prefers-reduced-motion: reduce) {
-  mark.atl, .atlr-js .atlr-panel { transition: none; }
+  mark.atl, .atlr-js.atlr-slides .atlr-panel, .atlr-js.atlr-slides.atlr-sheet-open .atlr-panel { transition: none; }
+}
+/* On paper: the article, without what one presses (the script puts the page in the light theme). */
+@media print {
+  .atlr-body .wl-header, .atlr-js .atlr-panel, .atlr-js .atlr-fab, .atlr-peek, .atlr-mbar, .atlr-switch, .atlr-panel-toggle, .atlr-to-panel, .atlr-fold { display: none !important; }
+  .atlr-body .wl-ctx { position: static; }
+  .atlr-body .atlr-layout { display: block; }
+  .wl-article-body.atlr-article { max-width: none; }
+  .atlr-article :is(.atlr-on-left, .atlr-on-right) { -webkit-mask-image: none !important; mask-image: none !important; }
+  /* Without the grounds, which Chrome's print dialog leaves out at first, it paints them white, and over a small
+     fraction's bar. */
+  .atlr-article .sfrac mark.atl { background: none !important; }
+  /* A formula kept in its line beside a box goes below the box on paper, where nothing scrolls. */
+  .atlr-article .mwe-math-element-inline.atlr-wide { max-width: 100% !important; }
+  .atlr-js .articles-foot { margin-bottom: 0; }
 }
 @media (prefers-contrast: more) {
   .atlr-panel, .atlr-pp.articles-passage, .atlr-switch { border-color: var(--ink); }
