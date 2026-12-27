@@ -338,8 +338,8 @@ describe("articles pages with the fixture store", () => {
       expect(html).toContain(`<div class="articles-table-wrap" role="region" tabindex="0" aria-label="Table: ${name}">`);
     }
     expect(html).toContain('<a class="wl-navlink" href="/articles" aria-current="page">Articles</a>');
-    expect(html).toContain('<script src="/assets/articles.js?v=38"></script>');
-    expect(html).toContain('<link rel="stylesheet" href="/assets/articles.css?v=33">');
+    expect(html).toContain('<script src="/assets/articles.js?v=39"></script>');
+    expect(html).toContain('<link rel="stylesheet" href="/assets/articles.css?v=34">');
     expect(html).not.toMatch(/\son[a-z]+=/i); // no inline event handlers
     expect(html).not.toMatch(/\bAI\b|pipeline/); // no generic label anywhere a reader sees
   });
@@ -818,6 +818,37 @@ describe("articles pages with the fixture store", () => {
     const js = readFileSync(new URL("../../site/assets/articles.js", import.meta.url), "utf8");
     expect(js).toContain('"This article has no passage with a status yet"');
     expect(js).toMatch(/checked === 0 && notChecked === 0/);
+  });
+
+  it("an article with nothing formalized says so in one breath, in its description and in the list", async () => {
+    const articleKey = `articles/v1/articles/${WIDGET_PAGEID}.json`, shardKey = "articles/v1/index/1.json";
+    const with_ = (counts: Record<string, number>) => {
+      const files = articlesFixtureFiles();
+      const doc = JSON.parse(files.get(articleKey)!);
+      doc.summary.by_status = { formalized: 0, statement_only: 0, partial: 0, not_formalized: 0, ...counts };
+      doc.summary.unresolved = 0;
+      files.set(articleKey, JSON.stringify(doc));
+      const shard = JSON.parse(files.get(shardKey)!), at = (name: string) => shard.fields.indexOf(name);
+      for (const row of shard.articles as unknown[][]) {
+        for (const name of ["formalized", "statement_only", "partial", "not_formalized"]) row[at(name)] = counts[name] ?? 0;
+        row[at("unresolved")] = 0;
+        row[at("libraries")] = [];
+      }
+      files.set(shardKey, JSON.stringify(shard));
+      const h = setup();
+      bindArticles(h.env, files);
+      return h.env;
+    };
+    const described = async (counts: Record<string, number>) =>
+      /<meta name="description" content="([^"]*)"/.exec(await (await get(with_(counts), WIDGET_PATH)).text())![1];
+    expect(await described({ formalized: 2, not_formalized: 3 })).toBe("Where Widget lemma is formalized in Lean: 2 of 5 passages formalized.");
+    expect(await described({ statement_only: 1, not_formalized: 25 }))
+      .toBe("Widget lemma, checked against Lean libraries: none of its 26 passages is formalized yet.");
+    expect(await described({ not_formalized: 1 })).toBe("Widget lemma, checked against Lean libraries: its one passage is not formalized yet.");
+    // "0 of 5 searched" would read as if no library had been asked.
+    const list = await (await get(with_({ not_formalized: 7 }), "/articles")).text();
+    expect(list).toContain("none (5 searched)</span>");
+    expect(list).not.toMatch(/\b0 of 5 searched/);
   });
 
   it("an article coverage page renders every outcome", async () => {
@@ -2322,7 +2353,7 @@ describe("a store built with the optional side files", () => {
       `1 Nov 2026, 03:19–14:25 UTC: worker ${M}, reviewer ${R}. In this article it re-checked every Lean location and absence ` +
       "on a central or subject passage (2 locations and 1 absence); on supporting passages, a seeded sample (seed 0; drawn at 0.5 " +
       "for strong matches, 0.2 for weaker links and 0.25 for absences): 1 of 1 locations. In all, 3 of 3 Lean locations (100%) and " +
-      "1 of 1 absences (100%) were re-checked.</li><li>Passage text: 1 of 3 passages shown in full");
+      "1 of 1 absences (100%) were re-checked.</li><li>Passage text: 1 of 3 passages with their verified text in the store, each the slice");
     expect(html).toContain("<li>Lean code: each declaration&#x27;s type, from the declaration corpus of universe " +
       `u-fixture (built 18 Oct 2026, sha256 <code title="${"c".repeat(64)}">cccccccccccc</code>), at the commit its card links.</li>`);
     expect(html).not.toContain("does not record the model");
@@ -2332,6 +2363,13 @@ describe("a store built with the optional side files", () => {
     const open = outsideAbout(html);
     expect(open).not.toContain("Model X");
     expect(open).not.toContain("alice");
+  });
+
+  it("an article with none of its passages' text in the store has no line about it: the full article shows them all", async () => {
+    // Every article added after the first build is one: "0 of 66 passages shown in full" stood under the whole article.
+    const html = await page(WIDGET_PATH, supplementedStore((article) => { for (const p of article.passages) delete p.text; }));
+    expect(html).not.toContain("Passage text:");
+    expect(html).toContain("<li>Lean code: each declaration&#x27;s type");
   });
 
   it("the About folds cite the inventory run that chose the passages, when the store names one", async () => {
@@ -2364,7 +2402,7 @@ describe("a store built with the optional side files", () => {
     expect(html).toContain(`<li>Challenge run <code>chal-fx</code>, run by alice, 1 Nov 2026, 03:19–14:25 UTC: worker ${M}, ` +
       `reviewer ${R}. It sampled with seed 0, at 0.5 for strong matches, 0.2 for weaker links and 0.25 for absences.</li>` +
       `<li>Locate run <code>loc-fx</code>, run by alice, 30 Oct 2026, 23:50 – 31 Oct 2026, 04:48 UTC: worker ${M}, ` +
-      `reviewer ${R}.</li><li>Passage text: 1 of 6 passages shown in full`);
+      `reviewer ${R}.</li><li>Passage text: 1 of 6 passages with their verified text in the store, each the slice`);
     expect(html).not.toContain("does not record the model");
     // With the build's own tallies (build_store recheck_tallies), it says what the challenge re-checked across the build.
     const files = supplementedStore();
@@ -2683,7 +2721,7 @@ describe("articles security headers and CSP", () => {
       expect(urls.filter((url) => !sameOrigin(url)), path).toEqual([]);
       expect(embeds, path).toEqual([]);
       expect(handlers, path).toEqual([]);
-      expect(html, path).toContain('<script src="/assets/articles.js?v=38"></script>');
+      expect(html, path).toContain('<script src="/assets/articles.js?v=39"></script>');
     }
     const article = await (await get(h.env, `/${SLUG}`)).text();
     const start = article.indexOf('<link rel="stylesheet" href="/assets/articles.css');
@@ -2691,7 +2729,7 @@ describe("articles security headers and CSP", () => {
     expect(start).toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(start);
     const box = loads(article.slice(start, end));
-    expect(box.urls).toEqual(["/assets/articles.css?v=33"]);
+    expect(box.urls).toEqual(["/assets/articles.css?v=34"]);
     expect(box.embeds).toEqual([]);
     expect(box.handlers).toEqual([]);
   });
@@ -2831,6 +2869,13 @@ describe("articles security headers and CSP", () => {
     }
   });
 
+  it("no rule looks for the last or the nth element of a kind: Safari checks the whole list again for each row that a search hides", () => {
+    for (const name of ["articles.css", "articles-reader.css"]) {
+      const css = readFileSync(new URL(`../../site/assets/${name}`, import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+      expect(css, name).not.toMatch(/:nth-(last-)?child\([^)]*\bof\b/);
+    }
+  });
+
   it("articles.js fetches only same-origin paths and never evaluates strings; articles.css loads nothing", () => {
     const js = readFileSync(new URL("../../site/assets/articles.js", import.meta.url), "utf8");
     const css = readFileSync(new URL("../../site/assets/articles.css", import.meta.url), "utf8");
@@ -2883,8 +2928,8 @@ describe("article page summary box", () => {
     expect(html.indexOf("wl-articles-box")).toBeLessThan(html.indexOf('<main class="wl-article-body">'));
     // The publish switch and one index shard, nothing else from the store (each kept a minute).
     expect(h.gets).toEqual(["articles/v1/current.json", "articles/v1/index/1.json"]);
-    // The cached base page (render:v26) does not carry the box.
-    const cached = [...h.renderCache.store.entries()].filter(([key]) => key.startsWith("render:v26:"));
+    // The cached base page (render:v27) does not carry the box.
+    const cached = [...h.renderCache.store.entries()].filter(([key]) => key.startsWith("render:v27:"));
     expect(cached).toHaveLength(1);
     expect(String(cached[0][1])).not.toContain("wl-articles-box");
   });
@@ -3766,7 +3811,8 @@ describe("the article reader", () => {
     // reader scrolled away from the selected passage), and the list's redraw redraws the strip.
     expect(js).toContain('if (current && !named) pos.appendChild(el("span", "articles-sr", " in " + name));');
     expect(js).toContain("var named = !!current && (listAll || !sec || sec !== inView);");
-    expect(js).toContain("    backBtn.textContent = backWords();\n    // A selected passage scrolled out of view");
+    expect(js).toContain("    nameBack();\n    // A selected passage scrolled out of view");
+    expect(js).toContain('backBtn.textContent = "\\u2190 " + (listAll ? "All " + noun : inView.label);');
     expect(js).toContain("    if (current) updateStepper();\n");
     expect(js).toContain('pos.parentNode.classList.toggle("is-named", named);');
     // Only a stepper that names its section may shrink; the count alone keeps its width.
@@ -3942,7 +3988,7 @@ describe("the article reader", () => {
     const scripts = [...html.matchAll(/<script\b[^>]*\ssrc="([^"]*)"/g)].map((m) => m[1]);
     expect(scripts).toEqual([ARTICLES_JS, ARTICLES_READER_JS]);
     const sheets = [...html.matchAll(/<link\b[^>]*\srel="stylesheet"[^>]*\shref="([^"]*)"/g)].map((m) => m[1]);
-    expect(sheets).toEqual(["/assets/style.css?v=13", "/assets/articles.css?v=33", ARTICLES_READER_CSS]);
+    expect(sheets).toEqual(["/assets/style.css?v=13", "/assets/articles.css?v=34", ARTICLES_READER_CSS]);
     expect([...html.matchAll(/<[a-z][^>]*\s(on[a-z]+)\s*=/gi)]).toEqual([]);
     const js = readFileSync(new URL("../../site/assets/articles-reader.js", import.meta.url), "utf8");
     const css = readFileSync(new URL("../../site/assets/articles-reader.css", import.meta.url), "utf8");
@@ -3983,6 +4029,8 @@ describe("the article reader", () => {
     // A capped head is cut, and says so with the one ellipsis (14 words, over the cap).
     expect(plainHead({ quote: { exact: "the gadget weight g ( w ) = w 3 {\\displaystyle g(w)=w^{3}} is odd" } }))
       .toBe("the gadget weight g(w)=w^{3} is odd…");
+    // A letter that takes two places is never cut in half, whichever place the cut falls on.
+    for (const max of [30, 31]) expect(plainHead({ quote: { exact: "𝜃".repeat(40) } }, max)).toMatch(/^(?:𝜃)+…$/u);
     const long = plainHead({ quote: { exact: "word ".repeat(40).trim() } }, 30);
     expect(long.endsWith("…")).toBe(true);
     expect(long.length).toBeLessThanOrEqual(31);
