@@ -3372,13 +3372,16 @@ test.describe("the article reader", () => {
     expect(Math.abs(await topOf(page, "one") - header - 4)).toBeLessThanOrEqual(2);
   });
 
-  // The first request for a picture waits until refuse() is called, and fails; the second one is answered.
-  async function refusedOnce(page: Page, width: number, height: number): Promise<() => void> {
+  // The first request for a picture waits until refuse() is called, and fails; the second one is answered, when again() is done.
+  async function refusedOnce(page: Page, width: number, height: number, again: () => Promise<void> = async () => {}): Promise<() => void> {
     let refuse = () => {}, asked = 0;
     const wait = new Promise<void>((go) => { refuse = go; });
     await page.unroute("https://upload.wikimedia.org/**");
     await page.route("https://upload.wikimedia.org/**", async (route) => {
-      if ((asked += 1) > 1) return route.fulfill({ contentType: "image/svg+xml", body: `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"/>` });
+      if ((asked += 1) > 1) {
+        await again();
+        return route.fulfill({ contentType: "image/svg+xml", body: `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"/>` });
+      }
       await wait;
       return route.abort();
     });
@@ -3410,6 +3413,58 @@ test.describe("the article reader", () => {
     }
   });
 
+  test("a phone turned at the moment when a refused picture comes after all keeps the reader's place, at the words that stood for it and beside them", async ({ page }) => {
+    const words = page.locator("#atlr-article .atlr-img-alt"), at = () => page.evaluate("scrollY") as Promise<number>;
+    // At 240 px of the picture its words are in the window, at 480 px they are above it.
+    for (const far of [240, 480]) {
+      let there = 0;
+      for (const during of [false, true]) {
+        let asked = () => {}, answer = () => {};
+        const again = new Promise<void>((go) => { asked = go; }), wait = new Promise<void>((go) => { answer = go; });
+        await page.setViewportSize({ width: 844, height: 390 });
+        const refuse = await refusedOnce(page, 700, 900, () => { asked(); return wait; });
+        await withParts(page, LONG.replace('<p id="long-9">', '<p><img id="tall" alt="A gizmo from top to toe" width="700" height="900" loading="lazy" src="https://upload.wikimedia.org/wikipedia/commons/a/ab/Tall.svg"></p><p id="long-9">'));
+        await wheelTick(page, 1);
+        await page.evaluate(`window.scrollBy(0, document.getElementById("tall").getBoundingClientRect().top + ${far})`);
+        await page.waitForTimeout(400);
+        refuse();
+        await expect(words).toHaveCount(1);
+        await again;
+        if (!during) {
+          answer();
+          await expect(words).toHaveCount(0);
+          await page.waitForTimeout(400);
+        }
+        await page.setViewportSize({ width: 390, height: 844 });
+        answer();
+        await expect(words).toHaveCount(0);
+        await page.waitForTimeout(400);
+        if (during) expect(Math.abs(await at() - there), `${far}`).toBeLessThanOrEqual(2);
+        else there = await at();
+      }
+    }
+  });
+
+  test("the reader's place is not looked for in what is hidden meanwhile", async ({ page }) => {
+    await page.setViewportSize({ width: 844, height: 390 });
+    const refuse = await refusedOnce(page, 240, 120), words = page.locator("#atlr-article .atlr-img-alt"), at = () => page.evaluate("scrollY") as Promise<number>;
+    await withParts(page, LONG.replace('<p id="long-9">', '<p><img alt="A plot of the gizmo" width="240" height="120" loading="lazy" src="https://upload.wikimedia.org/wikipedia/commons/a/ab/Gizmo.svg"></p><p id="long-9">'));
+    await readAt(page, "long-12", 0);
+    await page.waitForTimeout(400);
+    // As in Safari, which does not keep the page in its place by itself.
+    await page.evaluate(`for (const box of [document.documentElement, document.body]) box.style.overflowAnchor = "none"`);
+    // Turned, the page is put back at a letter of the paragraph, which then goes.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(400);
+    await page.evaluate(`document.getElementById("long-12").style.display = "none"`);
+    await page.waitForTimeout(400);
+    const there = await at();
+    refuse();
+    await expect(words).toHaveCount(1);
+    await page.waitForTimeout(400);
+    expect(Math.abs(await at() - there)).toBeLessThanOrEqual(2);
+  });
+
   test("a formula that was scrolled sideways in a box of one column stays there when a picture is refused, and when it comes after all", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     const refuse = await refusedOnce(page, 240, 120), words = page.locator("#atlr-article .atlr-img-alt");
@@ -3425,6 +3480,19 @@ test.describe("the article reader", () => {
     await expect(words).toHaveCount(0, { timeout: 8_000 });
     await page.waitForTimeout(400);
     expect(await across()).toBe(70);
+  });
+
+  test("a table that was scrolled sideways stays there when the phone is turned, and when it is turned back", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await withParts(page, `<table class="wikitable" id="weights"><tbody><tr>${Array.from({ length: 24 }, (_, i) => `<td>gizmo ${i}</td>`).join("")}</tr></tbody></table>`);
+    const across = (to?: number) => page.locator("#weights").evaluate((node, left) => { const box = node as unknown as { scrollLeft: number }; if (left !== undefined) box.scrollLeft = left; return box.scrollLeft; }, to);
+    expect(await across(300)).toBe(300);
+    // On its side the table scrolls by its class (atlr-wide), upright by the style rule for phones.
+    for (const [width, height] of [[844, 390], [390, 844]]) {
+      await page.setViewportSize({ width: width!, height: height! });
+      await page.waitForTimeout(400);
+      expect(await across(), `${width}`).toBe(300);
+    }
   });
 
   test("a table that grows because words stand in for its signs scrolls in its own box, and leaves the reader's place alone", async ({ page }) => {

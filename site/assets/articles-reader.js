@@ -897,8 +897,9 @@
     if (document.caretPositionFromPoint) at = document.caretPositionFromPoint(x, y);
     else if (document.caretRangeFromPoint) at = document.caretRangeFromPoint(x, y);
     var node = at && (at.offsetNode || at.startContainer);
-    // In the article, or above or below it, but not in the header or the panel, which stand still.
-    if (!node || node.nodeType !== 3 || !node.parentNode.closest("#atlr-main, .atlr-foot")) return null;
+    // In the article, or above or below it, but not in the header or the panel, which stand still. The words that stand
+    // for a picture go when it comes: there the place is their box, which the picture takes over.
+    if (!node || node.nodeType !== 3 || !node.parentNode.closest("#atlr-main, .atlr-foot") || node.parentNode.closest(".atlr-img-alt")) return null;
     var letter = { node: node, offset: at.offsetNode ? at.offset : at.startOffset }, box = boxOf(letter);
     return box.height && Math.abs(box.top - y) < 40 ? letter : null;
   }
@@ -1972,7 +1973,8 @@
     // Only a box that has something to scroll to is a stop for the keyboard. (One that still has keeps it throughout, or
     // it would lose the focus.)
     wide.forEach(function (box) { if (over.indexOf(box) === -1 || box.scrollWidth <= box.clientWidth + 1) box.removeAttribute("tabindex"); });
-    wide.forEach(function (box, i) { if (box.scrollLeft !== across[i]) box.scrollLeft = across[i]; });
+    // (A table that scrolls again after the phone was turned has its place back from the browser: it was noted as 0.)
+    wide.forEach(function (box, i) { if (box.scrollLeft < across[i]) box.scrollLeft = across[i]; });
     over.forEach(function (box) {
       if (box.scrollWidth <= box.clientWidth + 1) return;
       if (box.matches("mark.atl .mwe-math-element-inline")) under(box);
