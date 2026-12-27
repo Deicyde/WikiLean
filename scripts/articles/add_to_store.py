@@ -49,6 +49,18 @@ its universe object by the sha256 current.json names and manifest.json records. 
 campaign is its one seal's (a single-set build) takes no add: a combined build has its own
 campaign id, never a run token.
 
+``attach`` gives articles of the store their marked revisions, the pages the reader shows
+(build_store.py's --reader-html side file), which neither kind of add brings. Each is held to the
+builder's own check (build_store.reader_entry) against the article and the records the store holds.
+An article gains ``reader`` and nothing else of it changes. With H one side file for all of them,
+
+    attach(build(R + L, F), H) == build(R + L, F + H)
+
+but for the sha256 the articles and current.json give their side file (``supplements.reader_html``): it
+stays the last full build's, and current.json's counts beside it are of every marked revision. An
+article whose statements nothing has searched takes none: a record set replaces it only while it is
+byte for byte what its statement set built.
+
     python3 scripts/articles/add_to_store.py --base <store dir> --statement-set <dir> ... --out <dir>
     python3 scripts/articles/add_to_store.py --base <store dir> --statement-set <dir> ... --out <dir> --check
     python3 scripts/articles/add_to_store.py --base <store dir> --located <record set> <statement set> --out <dir>
@@ -65,7 +77,7 @@ import shutil
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Sequence
+from typing import Callable, Mapping, Sequence
 
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
@@ -533,14 +545,8 @@ def add(base: Base, sets: list[Path], located: Sequence[Located] = ()) -> Added:
     new_current["record_sets"] = [entry for entry, _ in ordered]
     objects[CURRENT_KEY] = bs.canonical(new_current)
 
-    files = {key: dict(value) for key, value in base.files.items()}
-    for key, data in objects.items():
-        files[key] = {"bytes": len(data), "sha256": bs.sha256_hex(data)}
-    new_manifest = dict(manifest)
-    new_manifest["record_set"] = ordered[0][1]
-    new_manifest["record_sets"] = [sha for _, sha in ordered]
-    new_manifest["files"] = dict(sorted(files.items()))
-    objects[MANIFEST_KEY] = bs.canonical(new_manifest)
+    objects[MANIFEST_KEY] = _manifest(base, objects, record_set=ordered[0][1],
+                                      record_sets=[sha for _, sha in ordered])
 
     new = sorted(key for key in objects if key not in base.files and key != MANIFEST_KEY)
     changed = sorted(key for key in objects if key in base.files or key == MANIFEST_KEY)
@@ -551,6 +557,12 @@ def add(base: Base, sets: list[Path], located: Sequence[Located] = ()) -> Added:
                  for item in built]
     return Added(objects=objects, new=new, changed=changed, stamped=stamped, sets=described,
                  replaced=sorted(f"{PREFIX}articles/{pageid}.json" for pageid in replaced))
+
+
+def _manifest(base: Base, objects: Mapping[str, bytes], **changes: object) -> bytes:
+    """The base's manifest.json with ``objects`` listed as they are now, and ``changes`` to its other fields."""
+    files = base.files | {key: {"bytes": len(data), "sha256": bs.sha256_hex(data)} for key, data in objects.items()}
+    return bs.canonical({**base.manifest, **changes, "files": dict(sorted(files.items()))})
 
 
 def _count(totals: dict, summary: dict, importance: str | None, sign: int = 1) -> None:
@@ -578,6 +590,61 @@ def _count(totals: dict, summary: dict, importance: str | None, sign: int = 1) -
     bucket["passages"] += sign * summary["passages"]
     for status, count in summary["by_status"].items():
         bucket["by_status"][status] += sign * count
+
+
+# ---- the marked revisions ------------------------------------------------------------------
+
+
+def attach(base: Base, entries: Mapping[str, object]) -> Added:
+    """The objects of base with the marked revision ``entries`` (a --reader-html side file's ``articles``)
+    gives each article (see the module docstring); Refused, naming the first 20 problems, when one does not check."""
+    readers: dict[int, tuple[dict, bytes]] = {}
+    problems = [] if entries else ["the side file names no article"]
+    for name, entry in sorted(entries.items()):
+        key = f"{PREFIX}articles/{name}.json"
+        if key not in base.files:
+            problems.append(f"page {name}: not in the store")
+            continue
+        view = base.json(key)
+        where = f"page {name} ({view['title']})"
+        if view.get("checked") is False:
+            problems.append(f"{where}: nothing has searched for its statements. Put its record set in first (locate)")
+            continue
+        rows = bs.record_rows(base.get(f"{PREFIX}records/{name}.jsonl"))
+        reader, data, _, found = bs.reader_entry(entry, view, rows)
+        problems += [f"{where}: {message}" for message in found]
+        if reader is not None:
+            readers[view["pageid"]] = (reader, data)
+    if problems:
+        more = [f"and {len(problems) - 20} more"] if len(problems) > 20 else []
+        raise Refused("the marked revisions do not check out:\n  " + "\n  ".join(problems[:20] + more))
+    return with_readers(base, readers)
+
+
+def with_readers(base: Base, readers: Mapping[int, tuple[dict, bytes]]) -> Added:
+    """The objects of base with each article of ``readers`` (page id -> its ``reader`` and the file it names,
+    both checked already) given them: only what differs, with current.json and manifest.json."""
+    objects: dict[str, bytes] = {}
+    current = json.loads(base.current_bytes)
+    counts = (current.get("supplements") or {}).get("reader_html")
+    described = {"pageids": [], "titles": []}
+    for pageid, (reader, data) in sorted(readers.items()):
+        key = f"{PREFIX}articles/{pageid}.json"
+        view = base.json(key)
+        before = view.get("reader")
+        if counts is not None:
+            counts["articles"] += before is None
+            for count in ("passages", "marks"):
+                counts[count] += reader[count] - (before[count] if before else 0)
+        described["pageids"].append(pageid)
+        described["titles"].append(view["title"])
+        for name, value in ((key, bs.canonical({**view, "reader": reader})), (f"{PREFIX}reader/{pageid}.html", data)):
+            if base.files.get(name) != {"bytes": len(value), "sha256": bs.sha256_hex(value)}:
+                objects[name] = value
+    objects[CURRENT_KEY] = bs.canonical(current)
+    objects[MANIFEST_KEY] = _manifest(base, objects)
+    return Added(objects=objects, new=sorted(key for key in objects if key not in base.files and key != MANIFEST_KEY),
+                 changed=sorted(key for key in objects if key in base.files or key == MANIFEST_KEY), sets=[described])
 
 
 # ---- the check -----------------------------------------------------------------------------

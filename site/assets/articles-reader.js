@@ -12,10 +12,11 @@
 // by library and by prominence (the fold beside it), hides and shows the panel itself and
 // remembers which, peeks on hover, and on a phone turns the panel into a bottom sheet. It
 // also draws the revision's MathML the way Wikipedia does where MathML Core leaves
-// something out (fixMath).
+// something out (fixMath), and shows a passage's formulas in the panel as the text has them where
+// the store's quote cannot (rowAsInText).
 //
-// XSS: it reads data attributes and writes with textContent, setAttribute, style, classList
-// and MathML elements it creates itself; nothing is parsed as HTML.
+// XSS: it reads data attributes and writes with textContent, setAttribute, style, classList,
+// MathML elements it creates itself and copies of the revision's own nodes; nothing is parsed as HTML.
 
 (function () {
   "use strict";
@@ -102,6 +103,9 @@
   // the page only, after the builder has proved the served HTML: a double-struck R becomes
   // U+211D and so on, each named space its length, each table cell its alignment and padding,
   // and the operator names get TeX's thin space. The TeX annotation is untouched.
+  // Wikipedia's newer format, in which the math element is itself .mwe-math-element, writes its
+  // letters and spaces out and names its tables' alignment by class (articles-reader.css draws
+  // those); its operators, bars, primes and negative spaces still need this pass.
   // The MathML namespace is read off the page (the script names no URL).
   var MATHML_NS = (art.querySelector("math") || {}).namespaceURI;
   var THIN = "0.1667em";
@@ -177,7 +181,8 @@
     each(art.querySelectorAll("math [width], math [lspace], math [rspace], math [height], math [depth]"), function (node) {
       ["width", "lspace", "rspace", "height", "depth"].forEach(function (name) {
         var v = node.getAttribute(name);
-        if (!v || !/mathspace/.test(v)) return;
+        var back = node.localName === "mspace" && name === "width" && /^\s*-/.test(v || "");
+        if (!v || !(back || /mathspace/.test(v))) return;
         var length = mathLength(v);
         if (length === null) return;
         // MathML Core gives mspace no negative width: \! pulls its neighbours together by a margin.
@@ -211,8 +216,10 @@
     // bracket, a comma or another operator (\{+1,-1\}).
     each(art.querySelectorAll("mo"), function (mo) {
       var t = mo.textContent.trim(), parent = mo.parentNode;
-      var ord = parent && parent.localName === "mrow" && parent.children.length === 1 && / MJX-TeXAtom-ORD /.test(" " + parent.getAttribute("class") + " ");
-      var bar = (t === "|" || t === "\u2016") && mo.getAttribute("fence") === "false";
+      var ord = parent && parent.localName === "mrow" && parent.children.length === 1 &&
+        (parent.getAttribute("data-mjx-texclass") === "ORD" || / MJX-TeXAtom-ORD /.test(" " + parent.getAttribute("class") + " "));
+      var bar = (t === "|" || t === "\u2016") && (mo.getAttribute("fence") === "false" ||
+        (mo.getAttribute("stretchy") === "false" && !mo.hasAttribute("fence") && !mo.hasAttribute("lspace") && !mo.hasAttribute("data-mjx-texclass")));
       var sign = false;
       if (/^[+\u2212\u00b1\u2213-]$/.test(t)) {
         var prev = mo.previousElementSibling, tail = prev && edgeToken(prev, false);
@@ -240,6 +247,8 @@
       sup.parentNode.removeChild(sup);
     });
     each(art.querySelectorAll("mtable"), function (table) {
+      // The newer format's tables carry classes, and the row gaps of the TeX as padding: the stylesheet's.
+      if (table.closest("math.mwe-math-element")) return;
       var align = words(table.getAttribute("columnalign"));
       var cs = words(table.getAttribute("columnspacing")).map(mathLength).filter(Boolean);
       var rs = words(table.getAttribute("rowspacing")).map(mathLength).filter(Boolean);
@@ -251,7 +260,8 @@
         var cells = kids(row, "mtd");
         cells.forEach(function (cell, j) {
           var s = cell.style, a = nth(align, j);
-          if (a === "left" || a === "right" || a === "center") s.textAlign = a;
+          // Chromium moves a cell's formula only by the -webkit- values (articles-reader.css, mtd).
+          if (a === "left" || a === "right" || a === "center") { s.textAlign = a; s.textAlign = "-webkit-" + a; }
           s.paddingTop = i === 0 ? "0px" : "calc(" + nth(rs, i - 1) + " / 2)";
           s.paddingBottom = i === rows.length - 1 ? "0px" : "calc(" + nth(rs, i) + " / 2)";
           s.paddingLeft = j === 0 ? "0px" : "calc(" + nth(cs, j - 1) + " / 2)";
@@ -262,6 +272,64 @@
       });
     });
   }
+
+  // ---- the revision in the dark theme ----
+  // Wikipedia's templates bring dark styles of their own, which wait for the class Wikipedia puts
+  // on the root element. And a box, a row or a word to which the article itself gives a light
+  // colour keeps it, so its text has to be dark there (atlr-lit); a picture larger than an icon,
+  // often dark lines on nothing, stands on a light ground (atlr-lit-img) unless Wikipedia marks it
+  // to be inverted. A word the article writes in navy or maroon gets a lighter tone of its colour
+  // (atlr-deep). What is light is read off the page, once, when the dark theme is first on. The site's
+  // dark theme takes the ground of every cell of a data table away (style.css), also where the text
+  // says what a colour means ("the residues are highlighted in yellow"): a cell keeps its own. (On a
+  // heading of such a table the bgcolor attribute shows in no theme, here or on Wikipedia.)
+  var lit = false;
+  // Above this luminance dark ink reads better than light on a colour.
+  var LIGHT = 0.18;
+  function luminance(colour) {
+    var m = /^rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)$/.exec(colour);
+    if (!m || (m[4] !== undefined && Number(m[4]) < 0.5)) return NaN;
+    var c = [m[1], m[2], m[3]].map(function (v) {
+      v = Number(v) / 255;
+      return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  }
+  function followTheme() {
+    var dark = html.getAttribute("data-theme") === "dark";
+    html.classList.toggle("skin-theme-clientpref-night", dark);
+    if (!dark || lit) return;
+    lit = true;
+    var cells = Array.prototype.filter.call(art.querySelectorAll('td[style*="background"], th[style*="background"], td[bgcolor], table:not(.wikitable) th[bgcolor]'), function (cell) {
+      var own = cell.style.backgroundColor || cell.style.background || cell.getAttribute("bgcolor");
+      if (own) cell.style.setProperty("background-color", own, "important");
+      return own;
+    });
+    // A light grey is shading, not a colour with a meaning: it takes this page's own tone, and white none, or
+    // they would glare out of the dark page.
+    cells.map(function (cell) {
+      var c = (/^rgb\((\d+), (\d+), (\d+)\)$/.exec(getComputedStyle(cell).backgroundColor) || []).slice(1).map(Number);
+      return c.length && Math.max.apply(null, c) - Math.min.apply(null, c) < 12 ? Math.min.apply(null, c) : 0;
+    }).forEach(function (grey, i) {
+      if (grey <= 128) return;
+      cells[i].style.setProperty("background-color", cells[i].style.backgroundColor);
+      if (grey < 240) cells[i].classList.add("atlr-shade");
+    });
+    each(art.querySelectorAll('[style*="background"], [bgcolor]'), function (box) {
+      if (luminance(getComputedStyle(box).backgroundColor) > LIGHT) box.classList.add("atlr-lit");
+    });
+    each(art.querySelectorAll('[style*="color"], [mathcolor], font[color]'), function (word) {
+      var own = getComputedStyle(word).color;
+      if (!(luminance(own) < LIGHT) || word.closest(".atlr-lit")) return;
+      word.style.setProperty("--atlr-own", own);
+      word.classList.add("atlr-deep");
+    });
+    each(art.querySelectorAll("img"), function (img) {
+      if (Number(img.getAttribute("width")) > 60 && !img.closest(".skin-invert, .skin-invert-image")) img.classList.add("atlr-lit-img");
+    });
+  }
+  followTheme();
+  if (typeof MutationObserver === "function") new MutationObserver(followTheme).observe(html, { attributes: true, attributeFilter: ["data-theme"] });
 
   // ---- the revision's own tables: a header cell with nothing in it ----
   // A pinned Wikipedia table often opens with a blank corner cell above the column of
@@ -364,7 +432,175 @@
     }
   });
 
-  try { fixMath(); } catch (e) { /* the formulas stay as MathML Core draws them */ }
+  // In Wikipedia's newer format the math element is its own box. Safari scrolls no math element and gives
+  // it the width of what is in it, so on a phone a long formula ran on past the article's edge, out of
+  // reach. The box becomes a span around it, as in the older format.
+  function boxMath() {
+    each(art.querySelectorAll("math.mwe-math-element-block, math.mwe-math-element-inline"), function (math) {
+      var kind = math.classList.contains("mwe-math-element-block") ? "mwe-math-element-block" : "mwe-math-element-inline";
+      var box = document.createElement("span");
+      box.className = "mwe-math-element " + kind;
+      math.classList.remove(kind);
+      math.parentNode.insertBefore(box, math);
+      box.appendChild(math);
+    });
+  }
+  try { boxMath(); fixMath(); } catch (e) { /* the formulas stay as MathML Core draws them */ }
+
+  // ---- a passage's words in the panel, as the text has them ----
+  // The panel's words are the store's quote: plain text, its formulas drawn from their TeX. Wikipedia's
+  // newer format has no TeX, and a letter raised in the text has none either, so there the quote holds
+  // bare letters: "2 to the power of 3 gives 8: 23=8". The row of such a passage, its title and, once it
+  // is selected, the sheet's quote are copied from the text instead (after fixMath, so formulas are
+  // drawn alike; the TeX the older format keeps beside a formula is not among its words).
+  var PIECE = "p, li, dt, dd, th, td, caption, figcaption, div";
+  var NOTE = "sup.reference, sup.noprint, .harv-error";
+  // The older format sets a formula out over many lines, with its TeX beside it: neither is read.
+  function lettersOf(node) {
+    var n = node.textContent.replace(/\s+/g, "").length;
+    each(node.querySelectorAll("annotation"), function (tex) { n -= tex.textContent.replace(/\s+/g, "").length; });
+    return n;
+  }
+  function copyOf(p, most) {
+    var out = document.createElement("span"), last = null, open = [];
+    out.className = "atlr-words";
+    p.marks.forEach(function (mark) {
+      // A footnote's number and a note to editors are not the passage's words. Past ``most`` nothing is read.
+      if (most < 0 || mark.closest(NOTE)) return;
+      most -= lettersOf(mark);
+      // A highlight stands inside the element that raises or slants it: x<sup><mark>2</mark></sup>.
+      var chain = [], at = out, i = 0, box;
+      for (var up = mark.parentElement; up && up !== art && !up.matches(PIECE); up = up.parentElement) {
+        if (/^(sup|sub|i|b|em|strong)$/.test(up.localName)) chain.unshift(up);
+      }
+      while (i < chain.length && i < open.length && open[i].from === chain[i]) at = open[i++].to;
+      open.length = i;
+      if (last) {
+        var gap = document.createRange();
+        gap.setStartAfter(last);
+        gap.setEndBefore(mark);
+        if (/\s/.test(gap.toString()) || last.closest(PIECE) !== mark.closest(PIECE)) at.appendChild(document.createTextNode(" "));
+      }
+      for (; i < chain.length; i++) {
+        box = document.createElement(chain[i].localName);
+        at.appendChild(box);
+        open.push({ from: chain[i], to: box });
+        at = box;
+      }
+      each(mark.childNodes, function (node) { at.appendChild(node.cloneNode(true)); });
+      last = mark;
+    });
+    each(out.querySelectorAll(NOTE + ", style, img, video, audio, annotation, annotation-xml"), function (node) { node.parentNode.removeChild(node); });
+    // A row is a link already, and an id is the text's own.
+    each(out.querySelectorAll("a"), function (a) {
+      while (a.firstChild) a.parentNode.insertBefore(a.firstChild, a);
+      a.parentNode.removeChild(a);
+    });
+    each(out.querySelectorAll("[id], [tabindex]"), function (node) { node.removeAttribute("id"); node.removeAttribute("tabindex"); });
+    // In a line of the panel a display formula is set as TeX sets one in a line of text.
+    each(out.querySelectorAll("math, .mwe-math-element"), function (node) { node.removeAttribute("display"); node.removeAttribute("class"); });
+    each(out.querySelectorAll("[displaystyle]"), function (node) { node.setAttribute("displaystyle", "false"); });
+    return out;
+  }
+  // A row has a passage's first words, as the store's quote has. What goes past ``most`` characters is taken
+  // out, a formula whole; returns whether anything was.
+  function firstWords(copy, most) {
+    var more = false;
+    (function walk(node) {
+      each(Array.prototype.slice.call(node.childNodes), function (child) {
+        if (most <= 0) {
+          more = more || /\S/.test(child.textContent);
+          node.removeChild(child);
+        } else if (child.nodeType === 1 && child.localName !== "math") {
+          walk(child);
+        } else if (child.nodeType === 3 && child.data.length > most) {
+          child.data = child.data.slice(0, most).replace(/(\s)\S*$/, "$1");
+          most = 0;
+          more = true;
+        } else {
+          most -= child.nodeType === 1 ? lettersOf(child) : child.textContent.length;
+        }
+      });
+    })(copy);
+    return more;
+  }
+  // The same on one line, for a title: 2^3, (a+b)/c, the root sign and what is under it.
+  function inWords(node) {
+    if (node.nodeType !== 1) return node.nodeType === 3 ? node.data : "";
+    var name = node.localName, math = node.namespaceURI === MATHML_NS;
+    if (/^annotation/.test(name)) return "";
+    if (name === "mspace") return " ";
+    if (/^m([ions]|text)$/.test(name)) return node.textContent.trim();
+    var k = Array.prototype.map.call(math ? node.children : node.childNodes, inWords), all = k.join("");
+    function part(s) { s = (s || "").trim(); return Array.from(s).length > 1 ? "(" + s + ")" : s; }
+    switch (name) {
+      // A sign alone is no exponent: the circled i after a word's pronunciation.
+      case "sup": return /[\p{L}\p{N}]/u.test(all) ? "^" + part(all) : all;
+      case "sub": return "_" + part(all);
+      case "msup": return k[0] + (/^[\u2032-\u2037]+$/.test(k[1]) ? k[1] : "^" + part(k[1]));
+      case "mover": return k[0] + (/^[^\p{L}\p{N}]$/u.test(k[1]) ? k[1] : "^" + part(k[1]));
+      case "msub": case "munder": return k[0] + "_" + part(k[1]);
+      case "msubsup": case "munderover": return k[0] + "_" + part(k[1]) + "^" + part(k[2]);
+      case "mfrac": return part(k[0]) + "/" + part(k[1]);
+      case "msqrt": return "\u221a" + part(all);
+      case "mroot": return "\u221a[" + k[1] + "]" + part(k[0]);
+      case "mtable": return k.join("; ");
+      case "mtr": return k.join(" ");
+    }
+    return all;
+  }
+  function plain(node) {
+    // A function's name stands apart from its letter (sin x), never from a bracket.
+    return inWords(node).replace(/\u2061\s*(?=[^\s([{|])/g, " ").replace(/[\u2060-\u2064]/g, "").replace(/\s+/g, " ").trim();
+  }
+  var RAISED = "sup:not(.reference):not(.noprint), sub";
+  function quoteOf(p) { return p.el.querySelector(".atlr-clamp .articles-quote"); }
+  function losesShape(p) {
+    // Where the store has a passage's verified text ("full"), its formulas are drawn from their TeX in either format.
+    var quote = quoteOf(p), bare = (quote && quote.getAttribute("data-quote") === "full" ? "" : "math.mwe-math-element, ") + RAISED;
+    return !!quote && p.marks.some(function (mark) { return mark.closest(RAISED) || mark.querySelector(bare); });
+  }
+  function rowAsInText(p) {
+    var box = p.row && p.row.querySelector(".atlr-row-text"), status = box && box.querySelector(".articles-sr");
+    if (!box || !losesShape(p)) return;
+    var copy = copyOf(p, 400), more = firstWords(copy, 120), title = plain(copy);
+    if (!title) return;
+    each(copy.querySelectorAll("math"), function (math) {
+      var words = plain(math);
+      // More than two rows do not fit a line of the list: 1 0 0; 0 1 0; 0 0 1.
+      if (math.querySelectorAll("mtr").length > 2) math.parentNode.replaceChild(document.createTextNode(words), math);
+      // A row's name is read off its contents, where a formula would be its bare letters again.
+      else math.setAttribute("aria-label", words);
+    });
+    box.classList.add("is-words");
+    box.textContent = "";
+    if (status) box.appendChild(status);
+    box.appendChild(copy);
+    if (more) {
+      var dots = document.createElement("span"), said = document.createElement("span");
+      dots.setAttribute("aria-hidden", "true");
+      dots.textContent = "\u00a0\u2026";
+      said.className = "articles-sr";
+      said.textContent = " (the passage continues)";
+      box.appendChild(dots);
+      box.appendChild(said);
+    }
+    box.setAttribute("title", title + (more ? "\u2026" : ""));
+  }
+  function quoteAsInText(p) {
+    var quote = !p.quoted && losesShape(p) ? quoteOf(p) : null;
+    p.quoted = true;
+    if (!quote) return;
+    // Verified text that is a whole sentence has no words beside it, and so no highlight.
+    var copy = copyOf(p, Infinity), shown = quote.querySelector("mark");
+    if (!copy.textContent.trim()) return;
+    quote.textContent = "";
+    if (!shown) { quote.appendChild(copy); return; }
+    shown.textContent = "";
+    shown.appendChild(copy);
+    quote.appendChild(shown);
+  }
+  order.forEach(function (p) { try { rowAsInText(p); } catch (e) { /* the quote stays */ } });
 
   // ---- the revision's markup, for assistive technology ----
   // Wikipedia indents with a <dl> of <dd>s alone (no term is defined), and leaves many images
@@ -427,8 +663,17 @@
     if (Math.abs(y - window.pageYOffset) > 4) window.scrollTo({ top: y, behavior: "auto" });
     placeBar();
   }
+  // In a table that scrolls sideways in its own box, it comes into view there too: in the middle, or
+  // from its start where it is wider than the box.
+  function bringAcross(mark) {
+    for (var box = mark.parentElement; box && box !== art; box = box.parentElement) {
+      var m = mark.getBoundingClientRect(), b = box.getBoundingClientRect();
+      if (box.scrollWidth > box.clientWidth + 1 && (m.left < b.left || m.right > b.right)) box.scrollLeft += m.left - b.left - Math.max(16, (b.width - m.width) / 2);
+    }
+  }
   function scrollToPassage(p, smooth) {
     if (!p.marks.length) return;
+    bringAcross(p.marks[0]);
     var glide = smooth && !calm.matches;
     window.scrollTo({ top: passageTop(p), behavior: glide ? "smooth" : "auto" });
     settling = glide ? p : null;
@@ -657,8 +902,9 @@
     // A heading the page hides (inside a navigation box) is no section.
     if (!head.getClientRects().length) return;
     var copy = head.cloneNode(true);
-    each(copy.querySelectorAll(".mw-editsection"), function (n) { n.parentNode.removeChild(n); });
-    var name = copy.textContent.replace(/\s+/g, " ").trim();
+    // Without its edit link, and without the style element a formula set in HTML can bring along.
+    each(copy.querySelectorAll(".mw-editsection, style"), function (n) { n.parentNode.removeChild(n); });
+    var name = plain(copy);
     if (!name) return;
     var label = head.localName === "h2" ? (h2Label = name) : (h2Label ? h2Label + " \u203a " + name : name);
     sections.push({ label: label, id: head.id || "", head: head, passages: [], at: sections.length });
@@ -912,6 +1158,7 @@
       var href = a.getAttribute("href"), at = href.indexOf("returnTo=");
       if (at >= 0) a.setAttribute("href", href.slice(0, at + 9) + encodeURIComponent(self + "#p-" + p.hex));
     });
+    try { quoteAsInText(p); } catch (e) { /* the store's quote stays */ }
     p.el.hidden = false;
     if (p.row) p.row.setAttribute("aria-current", "true");
     index.hidden = true;
@@ -1148,12 +1395,17 @@
   window.addEventListener("hashchange", function () { fromHash(true); });
 
   // ---- images that do not load (offline) give way to their description ----
-  // The description takes the image's own box (its width and height), so nothing below it moves.
+  // The description takes the image's own box (its width and height), so nothing below it moves. An icon
+  // has no room for words: it keeps its place in the line, as its own short description or an empty box.
   function imageOff(img) {
     if (!img || img.tagName !== "IMG" || img.classList.contains("atlr-img-off")) return;
     var w = Number(img.getAttribute("width")), h = Number(img.getAttribute("height"));
-    var alt = el("span", "atlr-img-alt", img.getAttribute("alt") || "Image not loaded (it loads from Wikimedia when online).");
-    if (w > 0 && h > 0) {
+    var sized = w > 0 && h > 0, icon = sized && (w < 48 || h < 24), said = img.getAttribute("alt");
+    var alt = el("span", "atlr-img-alt", said || (icon ? "" : "Image not loaded (it loads from Wikimedia when online)."));
+    if (icon) {
+      alt.classList.add("is-icon");
+      if (!said) { alt.style.width = w + "px"; alt.style.height = h + "px"; }
+    } else if (sized) {
       alt.classList.add("is-sized");
       alt.style.width = w + "px";
       alt.style.aspectRatio = w + " / " + h;
@@ -1165,27 +1417,72 @@
   // An image that failed before this script ran.
   each(art.querySelectorAll("img"), function (img) { if (img.complete && !img.naturalWidth) imageOff(img); });
 
-  // ---- formulas wider than the column scroll in their own box (and take keyboard focus) ----
-  var wide = [];
+  // A picture may shrink to its cell, so it counts for no width when a table sets its columns, and between
+  // wide formulas a plot was left a strip of 28px. It keeps three fifths of its own width, up to 160px, and
+  // an icon all of it; a table that has no room for that scrolls.
+  each(art.querySelectorAll("td img[width], th img[width]"), function (img) {
+    var own = Number(img.getAttribute("width"));
+    if (own) img.style.minWidth = Math.min(own, Math.max(48, Math.min(own * 0.6, 160))) + "px";
+  });
+
+  // ---- formulas and tables wider than the column scroll in their own box (and take keyboard focus) ----
+  var wide = [], broad = [];
   function fitWide() {
     wide.forEach(function (box) { box.classList.remove("atlr-wide"); box.removeAttribute("tabindex"); });
+    broad.forEach(function (box) { box.classList.remove("atlr-broad"); });
     var style = getComputedStyle(art);
-    var right = art.getBoundingClientRect().left + art.clientWidth - parseFloat(style.paddingRight) + 1;
+    var edge = art.getBoundingClientRect().left;
+    var left = edge + parseFloat(style.paddingLeft) - 1;
+    var right = edge + art.clientWidth - parseFloat(style.paddingRight) + 1;
+    // A box beside the text that takes most of the column (two drawings side by side, a table) left the
+    // lines next to it a few letters each, words broken in the middle; so did boxes on the left and on the
+    // right at the same height. Such a box, the later of several, stands above the text instead.
+    broad = [];
+    var beside = [], column = right - left;
+    each(art.querySelectorAll('.infobox, .sidebar, .floatright, .floatleft, .tright, .tleft, figure, table, [style*="float"]'), function (box) {
+      var r = box.getBoundingClientRect();
+      if (getComputedStyle(box).float === "none" || !r.width || box.parentNode.closest("td, th, figure") ||
+          beside.concat(broad).some(function (other) { return other.contains(box); })) return;
+      // A float never starts above an earlier one, so any that ends below this one's top stands beside it.
+      var room = beside.reduce(function (free, other) {
+        var q = other.getBoundingClientRect();
+        return q.top < r.bottom && r.top < q.bottom ? free - q.width : free;
+      }, column - r.width);
+      if (r.width > column * 0.6 || room < Math.min(200, column * 0.4)) {
+        box.classList.add("atlr-broad");
+        broad.push(box);
+      } else beside.push(box);
+    });
     var over = [];
+    function scrolls(box) { return /^(auto|scroll)$/.test(getComputedStyle(box).overflowX); }
+    // What sticks out inside something that scrolls can be reached there already.
+    function reached(box) {
+      for (var up = box.parentElement; up && up !== art; up = up.parentElement) if (over.indexOf(up) !== -1 || scrolls(up)) return true;
+      return false;
+    }
+    function mark(box) { box.classList.add("atlr-wide"); }
+    // A table (or a box Wikipedia lays out as one) wider than the column was cut at the article's edge,
+    // whole cells of it out of reach: the outermost one gets a box of its own to scroll in.
+    each(art.querySelectorAll("table, .equation-box, .thumbinner"), function (box) {
+      if (!box.getClientRects().length || scrolls(box)) return;
+      var r = box.getBoundingClientRect();
+      if ((r.right > right || r.left < left) && !reached(box)) over.push(box);
+    });
+    over.forEach(mark);
     // A formula's MathML can reach past its own box, so its extent is that of its contents.
     var range = document.createRange();
-    each(art.querySelectorAll(".mwe-math-element-inline"), function (box) {
+    var formulas = Array.prototype.filter.call(art.querySelectorAll(".mwe-math-element-inline"), function (box) {
       range.selectNodeContents(box);
-      if (Math.max(box.getBoundingClientRect().right, range.getBoundingClientRect().right) > right) over.push(box);
+      return Math.max(box.getBoundingClientRect().right, range.getBoundingClientRect().right) > right && !reached(box);
     });
+    formulas.forEach(mark);
+    over = over.concat(formulas);
     // Display formulas, and on a phone tables and code, scroll sideways in their own box.
     each(art.querySelectorAll(".mwe-math-element-block, table, pre, .mw-highlight, .numblk"), function (box) {
-      if (box.scrollWidth > box.clientWidth + 1 && getComputedStyle(box).overflowX !== "visible") over.push(box);
+      if (over.indexOf(box) === -1 && box.scrollWidth > box.clientWidth + 1 && getComputedStyle(box).overflowX !== "visible") over.push(box);
     });
-    over.forEach(function (box) {
-      if (box.classList.contains("mwe-math-element-inline")) box.classList.add("atlr-wide");
-      box.setAttribute("tabindex", "0");
-    });
+    // Only a box that has something to scroll to is a stop for the keyboard.
+    over.forEach(function (box) { if (box.scrollWidth > box.clientWidth + 1) box.setAttribute("tabindex", "0"); });
     wide = over;
   }
 

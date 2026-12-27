@@ -60,6 +60,7 @@ can be restored:
                                                (a statement set's: the one its package names)
     auto-publish/versions/<n>/skim.md          the set's statements, as collect_statement_sets.py
                                                writes them
+    auto-publish/versions/<n>/reader-html.json a reader version's side file, less the pages in written/
 
 pending.json carries a lease (lease_until, about LEASE_SECONDS ahead), which its publisher renews
 while it writes, If-Match the pending.json it last wrote, and checks against its own clock before
@@ -84,8 +85,8 @@ that count, so neither holds up the others.
 The operator's tools run from the Mac with upload_store.py's credential rules, each a dry run
 until --execute: status, plan (a whole pass against the live bucket and site that writes
 nothing), publish (one pass, of one set, with no container clock or replace limit), recover [--abandon],
-rollback --to <version>, drop --run <run>, locate, unlocate, rebuild-inputs, enroll, enrollment and
-forget.
+rollback --to <version>, drop --run <run>, locate, unlocate, reader, rebuild-inputs, enroll, enrollment
+and forget.
 
 locate --record-set <dir> puts a sealed record set in place of the live statement set its locate run
 was planned from (add_to_store.Located): the articles' "not checked" statements get their results.
@@ -94,6 +95,12 @@ statement set's run, and that statement set's sealed files stay in the journal, 
 <run> can put it back without touching what was published since. An unlocate and a drop build the
 store again, so the pages that hold no statement, which the builder makes no more, go with either,
 whichever run they are of, and so does a statement set left with no page: the dry run names each.
+
+reader --reader-html <file> gives live articles their marked revisions, so that their pages show the
+whole article (add_to_store.attach; the file is the builder's own --reader-html side file). Neither a
+pass nor a locate brings one, so this comes after an article's locate. Each file is a version of its
+own, which keeps what the file says of each page beside it (reader-html.json, without the pages
+themselves) for rebuild-inputs. A drop or an unlocate keeps every page whose article it leaves as it was.
 
 Exit codes: 0 done (or nothing to do, or the dry run printed); 1 the bucket did not match after
 writing began, or the publisher lost its lease; 2 refused before writing (the store is not as
@@ -669,14 +676,11 @@ class Journal:
 
 def version_records(store: Store) -> dict[int, dict]:
     """Every journaled version's version.json, by number."""
-    out = {}
-    for key in store.list(VERSIONS_PREFIX):
-        match = re.fullmatch(re.escape(VERSIONS_PREFIX) + r"([0-9]+)/version\.json", key)
-        if match:
-            record = parse(store.get(key), key)
-            if record is not None and record.get("schema") == VERSION_SCHEMA:
-                out[int(match[1])] = record
-    return out
+    number = {key: int(match[1]) for key in store.list(VERSIONS_PREFIX)
+              if (match := re.fullmatch(re.escape(VERSIONS_PREFIX) + r"([0-9]+)/version\.json", key))}
+    records = {number[key]: parse(data, key) for key, data in read_each(store, number)}
+    return {n: record for n, record in sorted(records.items())
+            if record is not None and record.get("schema") == VERSION_SCHEMA}
 
 
 class Objects:
@@ -692,14 +696,19 @@ class Objects:
                     self.where.setdefault((key, sha), f"{version_dir(n)}{folder}/{key}")
 
     def get(self, key: str, sha: str) -> bytes:
-        live = self.store.get(key)
-        if live is not None and sha256_hex(live) == sha:
-            return live
-        where = self.where.get((key, sha))
-        data = self.store.get(where) if where else None
-        if data is None or sha256_hex(data) != sha:
-            raise Refused(f"{key} at sha256 {sha} is neither live nor in the journal")
-        return data
+        return self.read({key: sha})[key]
+
+    def read(self, wanted: Mapping[str, str]) -> dict[str, bytes]:
+        """The bytes of every key of ``wanted`` at the sha256 it gives, READERS at a time."""
+        found = {key: data for key, data in read_each(self.store, wanted)
+                 if data is not None and sha256_hex(data) == wanted[key]}
+        old = {self.where.get((key, sha)): key for key, sha in wanted.items() if key not in found}
+        found.update((old[where], data) for where, data in read_each(self.store, filter(None, old))
+                     if data is not None and sha256_hex(data) == wanted[old[where]])
+        for key, sha in wanted.items():
+            if key not in found:
+                raise Refused(f"{key} at sha256 {sha} is neither live nor in the journal")
+        return {key: found[key] for key in wanted}
 
 
 # ---- the live store ------------------------------------------------------------------------
@@ -719,9 +728,10 @@ class Live:
     def etag(self, key: str) -> str:
         return self.listing[key].etag
 
-    def base(self) -> add_to_store.Base:
-        """The live store as an add's base: every object read on demand and held to the manifest."""
-        fixed = {CURRENT_KEY: self.current, MANIFEST_KEY: self.manifest}
+    def base(self, read: Mapping[str, bytes | None] = {}) -> add_to_store.Base:
+        """The live store as an add's base: every object read on demand, unless ``read`` has it already, and
+        held to the manifest."""
+        fixed = {**read, CURRENT_KEY: self.current, MANIFEST_KEY: self.manifest}
         return add_to_store.Base(lambda key: fixed[key] if key in fixed else self.store.get(key))
 
 
@@ -841,6 +851,28 @@ def remember(store: Store, verified: Mapping[str, tuple[str, str]], base: add_to
                 f"{VERIFIED_KEY}")
 
 
+def read_each(store: Store, keys: Iterable[str], check: Callable[[], None] = lambda: None
+              ) -> Iterator[tuple[str, bytes | None]]:
+    """Each of ``keys`` and its bytes, in the order they come, READERS at a time; whoever uses them checks
+    them. ``check`` is called throughout, and raises to stop."""
+    def going_on() -> bool:
+        check()
+        return True
+    keys, read = list(dict.fromkeys(keys)), 0
+    for key, data, error in in_parallel(keys, store.reading, min(READERS, len(keys)), more=going_on):
+        if error is not None:
+            raise error
+        read += 1
+        yield key, data
+    if read != len(keys):
+        raise Transient(f"{len(keys) - read} objects were not read")
+
+
+def read_all(store: Store, keys: Iterable[str]) -> dict[str, bytes | None]:
+    """read_each's, all of them at once."""
+    return dict(read_each(store, keys))
+
+
 # ---- publishing a version ------------------------------------------------------------------
 
 
@@ -874,14 +906,13 @@ def publish(store: Store, journal: Journal, live: Live, version: Version, consol
     state = journal.state
     n = state["next_version"]
     replaced = {key: live.etag(key) for key in replaced_keys(live, version)}
-    held = held or {}
-    old_bytes = {}
-    for key in list(replaced) + version.deletes:
-        data = (live.current if key == CURRENT_KEY else live.manifest if key == MANIFEST_KEY
-                else held[key] if key in held else store.get(key))
+    held = {**(held or {}), CURRENT_KEY: live.current, MANIFEST_KEY: live.manifest}
+    old = [*replaced, *version.deletes]
+    read = read_all(store, (key for key in old if key not in held))
+    old_bytes = {key: held[key] if key in held else read[key] for key in old}
+    for key, data in old_bytes.items():
         if data is None or md5_hex(data) != live.etag(key):
             raise Refused(f"{key} changed while this publish read it")
-        old_bytes[key] = data
     new_current = version.writes[CURRENT_KEY]
     record = {"schema": VERSION_SCHEMA, "version": n, "kind": version.kind, "at": now_iso(),
               "previous": state.get("version"), "previous_current_sha256": live.current_sha,
@@ -950,7 +981,14 @@ def write_version(store: Store, journal: Journal, live: Live, version: Version, 
                      + [(f"{prefix}written/{key}", data, None) for key, data in sorted(version.writes.items())]
                      + [(prefix + rel, data, None) for rel, data in sorted(version.files.items())])
     write_together(store, lease, check, journal_files)
-    write_together(store, lease, check, [(prefix + "version.json", canonical(record), None)])
+    said = [(prefix + "version.json", canonical(record), None)]
+    # A marked revision given again, or a rollback past one, can leave current.json as it is and still write
+    # objects. The container's older pass then takes version.json alone as proof that they are there too
+    # (reached_current), so it comes after them.
+    last = (version.writes[CURRENT_KEY] == live.current
+            and version.writes.keys() > {CURRENT_KEY, MANIFEST_KEY})
+    if not last:
+        write_together(store, lease, check, said)
     console.say(f"journal   version {n} at {prefix}")
     # 3. The store, upload_store's order: nothing before what it refers to, current.json last. Those
     #    of one rank (the articles, then the index shards, then manifest.json) do not refer to each
@@ -959,6 +997,8 @@ def write_version(store: Store, journal: Journal, live: Live, version: Version, 
                                key=lambda key: us.upload_rank(key)[0]):
         write_together(store, lease, check, [(key, version.writes[key], replaced.get(key)) for key in keys],
                        lambda key: console.say(f"put       {key}  ok"))
+    if last:
+        write_together(store, lease, check, said)
     # 4. Nothing else moved: the store is exactly the plan but for current.json.
     listing = store.list(PREFIX)
     target = set(json.loads(version.writes[MANIFEST_KEY])["files"]) | {MANIFEST_KEY}
@@ -1015,15 +1055,15 @@ def finish(store: Store, journal: Journal, console: us.Console, lease: Lease) ->
     pending = journal.pending
     assert pending is not None
     record = pending["record"]
-    for key, sha in record["written"].items():
-        lease.check()
-        data = store.get(key)
-        if data is None or sha256_hex(data) != sha:
+    for key, data in read_each(store, record["written"], lease.check):
+        if data is None or sha256_hex(data) != record["written"][key]:
             raise us.Mismatch(f"{key} does not read back as version {record['version']} wrote it (another writer "
                               "wrote over it: read `auto_publish.py status`, then `recover --abandon`)")
-    for key in record["deleted"]:
-        store.delete(key)
-        console.say(f"delete    {key}  ok")
+    # What a finish before this one deleted is gone already: one stopped again and again still gets there.
+    left = sorted(record["deleted"].keys() & store.list(PREFIX).keys(), key=us.delete_rank) if record["deleted"] else []
+    for _rank, keys in groupby(left, key=lambda key: us.delete_rank(key)[0]):
+        write_together(store, lease, lambda: None, [(key, None, None) for key in keys],
+                       lambda key: console.say(f"delete    {key}  ok"))
     target = set(json.loads(store.get(MANIFEST_KEY) or b'{"files":{}}')["files"]) | {MANIFEST_KEY}
     extra = sorted(set(store.list(PREFIX)) - target)
     if extra:
@@ -1051,13 +1091,15 @@ def finish(store: Store, journal: Journal, console: us.Console, lease: Lease) ->
 
 
 def reached_current(store: Store, live: Live, pending: Mapping) -> bool:
-    """Whether the publish of ``pending`` got as far as its current.json. One that changes nothing (a
-    rollback to the live version) finds it there from the start: that one counts from its
-    version.json on, which is written before any object of the store."""
+    """Whether the publish of ``pending`` got as far as its current.json. One that leaves current.json as it is
+    (a rollback to the live version, a marked revision given again) finds it there from the start: that one
+    counts once its version.json and every object it writes are there."""
     if live.current_sha != pending["new_current_sha256"]:
         return False
     return (pending["new_current_sha256"] != pending["base_current_sha256"]
-            or store.get(version_dir(pending["version"]) + "version.json") == canonical(pending["record"]))
+            or (all(key in live.listing and live.etag(key) == write["new_md5"]
+                    for key, write in pending["writes"].items())
+                and store.get(version_dir(pending["version"]) + "version.json") == canonical(pending["record"])))
 
 
 def recover(store: Store, journal: Journal, live: Live, console: us.Console, lease: Lease, *,
@@ -1702,19 +1744,26 @@ def sets_put_in(versions: Iterable[dict], records: Mapping[int, dict], set_ids: 
     return located, newest(versions, "add", {*set_ids, *(r["replaces"]["set_id"] for r in located.values())})
 
 
-def journal_set(store: Store, record: dict, into: Path) -> Path:
-    """The sealed set version ``record`` put in, copied from the journal to ``into``. The universe.json
-    beside a statement set is its package's and no file of the set; a record set holds its own."""
-    prefix = version_dir(record["version"]) + "set/"
-    for key in store.list(prefix):
-        rel = key[len(prefix):]
-        if rel != "universe.json" or record["kind"] == "locate":
-            (into / rel).parent.mkdir(parents=True, exist_ok=True)
-            (into / rel).write_bytes(store.get(key) or b"")
-    seal = into / "SEAL.json"
-    if not seal.is_file() or sha256_hex(seal.read_bytes()) != record.get("seal_sha256"):
-        raise Refused(f"the journal's copy of version {record['version']}'s set is not the set it published")
-    return into
+def journal_sets(store: Store, wanted: Mapping[Path, dict]) -> None:
+    """The sealed set each version of ``wanted`` (folder -> its version.json) put in, copied from the journal to
+    that folder. The universe.json beside a statement set is its package's and no file of the set; a record set
+    holds its own."""
+    if not wanted:
+        return
+    folder = {version_dir(record["version"]) + "set/": into for into, record in wanted.items()}
+    files = {}
+    for key in store.list(os.path.commonprefix(list(folder))):      # one version's files, or the journal's
+        prefix, found, rel = key.partition("/set/")
+        into = folder.get(prefix + found)
+        if into is not None and (rel != "universe.json" or wanted[into]["kind"] == "locate"):
+            files[key] = into / rel
+    for key, data in read_each(store, files):
+        files[key].parent.mkdir(parents=True, exist_ok=True)
+        files[key].write_bytes(data or b"")
+    for into, record in wanted.items():
+        seal = into / "SEAL.json"
+        if not seal.is_file() or sha256_hex(seal.read_bytes()) != record.get("seal_sha256"):
+            raise Refused(f"the journal's copy of version {record['version']}'s set is not the set it published")
 
 
 def read_pages(record_set: Path) -> tuple[str, set[int]]:
@@ -1748,7 +1797,8 @@ def locate_version(store: Store, journal: Journal, live: Live, base: add_to_stor
         raise Refused(f"no live statement set the journal published holds the articles of {set_id} (pages "
                       f"{', '.join(map(str, sorted(pages)))})")
     with tempfile.TemporaryDirectory(prefix="wikilean-locate-") as scratch:
-        pair = [add_to_store.Located(record_set, journal_set(store, old, Path(scratch)))]
+        journal_sets(store, {Path(scratch): old})
+        pair = [add_to_store.Located(record_set, Path(scratch))]
         added = add_to_store.add(base, [], pair)
         problems = add_to_store.check_add(base, [], added.objects, pair)
     if problems:
@@ -1759,13 +1809,52 @@ def locate_version(store: Store, journal: Journal, live: Live, base: add_to_stor
                            "replaces": {key: old[key] for key in ("version", "set_id", "seal_sha256")}})
 
 
+def page_keys(pages: Iterable[str]) -> list[str]:
+    """An article's three objects, for each page id."""
+    return [f"{PREFIX}{where}" for page in pages
+            for where in (f"articles/{page}.json", f"records/{page}.jsonl", f"reader/{page}.html")]
+
+
+def reader_version(store: Store, live: Live, side_file: Path) -> tuple[Version, add_to_store.Base]:
+    """The version giving live articles the marked revisions of ``side_file``, and the base it was made on."""
+    try:
+        entries = bs.read_supplement(side_file, "reader_html")[0].get("articles")
+    except bs.ArticlesError as exc:
+        raise Refused(str(exc)) from None
+    if not isinstance(entries, dict):
+        raise Refused(f"{side_file}: articles must be an object of entries keyed by page id")
+    base = live.base(read_all(store, (key for key in page_keys(entries) if key in live.listing)))
+    added = add_to_store.attach(base, entries)
+    said = {page: {key: value for key, value in entry.items() if key != "html"} for page, entry in entries.items()}
+    return Version("reader", writes=added.objects, deletes=[], record=added.sets[0],
+                   files={"reader-html.json": canonical({"schema": bs.READER_HTML_SCHEMA, "articles": said})}), base
+
+
+def readers_kept(store: Store, live: Live, target: Mapping[str, bytes]) -> dict[int, tuple[dict, bytes]]:
+    """The live marked revisions ``target`` has not, or has with other credits, of each article it holds as the
+    live store does but for them (page id -> the article's ``reader`` and the file), for
+    add_to_store.with_readers."""
+    base = live.base()
+    pages = [key[len(PREFIX + "reader/"):-len(".html")] for key in base.files if key.startswith(PREFIX + "reader/")]
+    pages = [page for page in pages for key in [f"{PREFIX}articles/{page}.json"]
+             if key in target and base.files[key]["sha256"] != sha256_hex(target[key])]
+    keys = [f"{PREFIX}{where}" for page in pages for where in (f"articles/{page}.json", f"reader/{page}.html")]
+    read = {key: base.check(key, data) for key, data in read_all(store, keys).items()}
+    out = {}
+    for page in pages:
+        key = f"{PREFIX}articles/{page}.json"
+        view, built = json.loads(read[key]), json.loads(target[key])
+        if {**view, "reader": None} == {**built, "reader": None}:
+            out[view["pageid"]] = (view["reader"], read[f"{PREFIX}reader/{page}.html"])
+    return out
+
+
 def target_objects(store: Store, records: Mapping[int, dict], manifest: bytes, current: bytes) -> dict[str, bytes]:
     """Every object of a version, by its manifest: from the live bucket or the journal, each held to its sha."""
-    objects = Objects(store, records)
     files = json.loads(manifest)["files"]
-    out = {MANIFEST_KEY: manifest}
+    read = Objects(store, records).read({key: entry["sha256"] for key, entry in files.items() if key != CURRENT_KEY})
+    out = {MANIFEST_KEY: manifest, **{key: current if key == CURRENT_KEY else read[key] for key in files}}
     for key, entry in files.items():
-        out[key] = current if key == CURRENT_KEY else objects.get(key, entry["sha256"])
         if len(out[key]) != entry["bytes"]:
             raise Refused(f"{key} is not the size its manifest says")
     return out
@@ -1803,17 +1892,22 @@ def plan_rollback(store: Store, journal: Journal, live: Live, to: int) -> Versio
     return full_version("rollback", live, target, {"restores": to}, runs)
 
 
-def holds_no_statement(store: Store, statement_set: Path) -> bool:
-    """Whether every live page still naming this statement set holds nothing: a page of a cut with no published
-    statement. A builder that makes no such page (build_store.statement_passages) cannot build the set back in."""
-    seal_sha = sha256_hex((statement_set / "SEAL.json").read_bytes())
-    for line in (statement_set / "sources.jsonl").read_text(encoding="utf-8").split("\n"):
-        if line.strip():
-            key = f"{PREFIX}articles/{json.loads(line)['pageid']}.json"
-            page = parse(store.get(key), key) or {}
-            if page.get("record_set") == seal_sha and page.get("passages"):
-                return False
-    return True
+def without_statement(store: Store, statement_sets: Iterable[Path]) -> set[Path]:
+    """Those of these statement sets no live page shows a statement of: every page still naming one holds
+    nothing, as a page of a cut with no published statement did. A builder that makes no such page
+    (build_store.statement_passages) cannot build the set back in."""
+    bare = set(statement_sets)
+    of: dict[str, dict[str, Path]] = {}             # an article's key -> the seals of the sets it may name
+    for folder in bare:
+        seal_sha = sha256_hex((folder / "SEAL.json").read_bytes())
+        for line in (folder / "sources.jsonl").read_text(encoding="utf-8").split("\n"):
+            if line.strip():
+                of.setdefault(f"{PREFIX}articles/{json.loads(line)['pageid']}.json", {})[seal_sha] = folder
+    for key, data in read_each(store, of):
+        page = parse(data, key) or {}
+        if page.get("passages"):
+            bare.discard(of[key].get(page.get("record_set")))
+    return bare
 
 
 def plan_drop(store: Store, journal: Journal, live: Live, run: str, *, unlocate: bool = False) -> tuple[Version, int]:
@@ -1838,27 +1932,22 @@ def plan_drop(store: Store, journal: Journal, live: Live, run: str, *, unlocate:
     base_record = records[base_n]
     objects = Objects(store, records)
     base_manifest = objects.get(MANIFEST_KEY, base_record["manifest_sha256"])
-    base_files = json.loads(base_manifest)["files"]
-
-    def read(key: str) -> bytes | None:
-        if key == MANIFEST_KEY:
-            return base_manifest
-        entry = base_files.get(key)
-        return objects.get(key, entry["sha256"]) if entry else None
-    base = add_to_store.Base(read)
-    target = {MANIFEST_KEY: base_manifest, **{key: base.get(key) for key in base_files}}
+    target = {MANIFEST_KEY: base_manifest,
+              **objects.read({key: entry["sha256"] for key, entry in json.loads(base_manifest)["files"].items()})}
+    base = add_to_store.Base(target.get)
+    swapped = [r for r in located.values() if r["run"] != run]
     with tempfile.TemporaryDirectory(prefix="wikilean-drop-") as scratch:
-        dirs = [journal_set(store, records[v["version"]], Path(scratch) / v["set_id"]) for v in keep]
+        needed = {v["version"] for v in keep} | {n for r in swapped for n in (r["version"], r["replaces"]["version"])}
+        at = {n: Path(scratch) / str(n) / records[n]["set_id"] for n in needed}
+        journal_sets(store, {folder: records[n] for n, folder in at.items()})
+        dirs = [at[v["version"]] for v in keep]
         # A set the builder makes no page of is left out whole: built in, it would be listed with none.
         universe = f"{PREFIX}universes/{base.current['universe']['sha256']}.json"
         bare = {built.seal["set_id"] for built in add_to_store.built_sets(dirs, base.json(universe), base.get(universe))
                 if not built.articles}
         dirs = [d for d in dirs if d.name not in bare]
         keep = [v for v in keep if v["set_id"] not in bare]
-        pairs = [add_to_store.Located(journal_set(store, r, Path(scratch) / f"{r['run']}-located"),
-                                      journal_set(store, records[r["replaces"]["version"]],
-                                                  Path(scratch) / f"{r['run']}-replaced"))
-                 for r in located.values() if r["run"] != run]
+        pairs = [add_to_store.Located(at[r["version"]], at[r["replaces"]["version"]]) for r in swapped]
         for sets, swaps in ((dirs, []), ([], pairs)):       # every statement set, then the record sets
             if sets or swaps:
                 added = add_to_store.add(base, sets, swaps)
@@ -1868,15 +1957,16 @@ def plan_drop(store: Store, journal: Journal, live: Live, run: str, *, unlocate:
                 target = added.tree(base)
                 base = add_to_store.Base(target.get)
         built = sets_of(target[CURRENT_KEY])
-        emptied = bare | {r["replaces"]["set_id"] for r in located.values()
-                          if r["run"] != run and r["replaces"]["set_id"] not in built
-                          and holds_no_statement(store, Path(scratch) / f"{r['run']}-replaced")}
+        emptied = bare | {folder.name for folder in without_statement(
+            store, [at[r["replaces"]["version"]] for r in swapped if r["replaces"]["set_id"] not in built])}
     record_set, statement_set = located.get(run, {}).get("set_id"), entry["set_id"]
     meant = (set(set_ids) - {record_set, statement_set} - emptied) | ({statement_set} if unlocate else set())
     wrong = sorted(meant ^ set(built))
     if wrong:
         raise Refused(f"this would also take out or put back {', '.join(wrong[:5])}: the journal does not build the "
                       "live store again; nothing was written")
+    # What was built has the base's marked revisions alone: those attached since are put back on.
+    target.update(add_to_store.with_readers(add_to_store.Base(target.get), readers_kept(store, live, target)).objects)
     version = full_version("unlocate" if unlocate else "drop", live, target,
                            {"run": run, "set_id": record_set if unlocate else statement_set,
                             "keeps": [v["run"] for v in keep]},
@@ -1886,7 +1976,8 @@ def plan_drop(store: Store, journal: Journal, live: Live, run: str, *, unlocate:
 
 def also_out(store: Store, journal: Journal, live: Live, version: Version, run: str, *, unlocate: bool) -> list[str]:
     """What plan_drop's ``version`` takes out that nobody asked for, a line each: the pages with no statement
-    (another run's, or ``run``'s own in an unlocate), and other runs' statement sets left with no page."""
+    (another run's, or ``run``'s own in an unlocate), other runs' statement sets left with no page, and, in one
+    line, the marked revisions of other runs' articles that stay (readers_kept)."""
     runs = {v["set_id"]: v["run"] for v in journal.state["versions"] if "set_id" in v}
     sets = sets_of(live.current)
     of = {seal_sha: runs.get(set_id) for set_id, seal_sha in sets.items()}
@@ -1896,9 +1987,21 @@ def also_out(store: Store, journal: Journal, live: Live, version: Version, run: 
         if page and not page["passages"] and (unlocate or of.get(page["record_set"]) != run):
             said.append(f"page {page['pageid']} ({page['title']}) of {of.get(page['record_set'])}: it holds no "
                         "statement, and the builder makes no such page any more")
+    stay = {article for key in version.deletes if key.startswith(PREFIX + "reader/")
+            and (article := f"{PREFIX}articles/{Path(key).stem}.json") not in version.deletes}
+    lost = sum(of.get((parse(data, key) or {}).get("record_set")) != run for key, data in read_each(store, stay))
+    if lost:
+        said.append(f"the marked revisions of {lost} articles of other runs: the builder makes these articles "
+                    "differently now. Give `reader` their files again afterwards")
     return said + [f"statement set {set_id} of {runs.get(set_id)}: no page of it is left"
                    for set_id in sorted(sets.keys() - sets_of(version.writes[CURRENT_KEY]).keys())
                    if runs.get(set_id) != run]
+
+
+def reading_line(journal: Journal) -> str:
+    """Said before a command that reads the whole journal, whose next line may be some 20 minutes away."""
+    return (f"reading   the journal of {len(journal.state['versions'])} versions, before anything else is said "
+            "(some 20 minutes with a thousand)")
 
 
 def rebuild_inputs(store: Store, journal: Journal, live: Live, out: Path, console: us.Console) -> list[str]:
@@ -1908,16 +2011,18 @@ def rebuild_inputs(store: Store, journal: Journal, live: Live, out: Path, consol
     records = version_records(store)
     args: list[str] = []
     universe = None
+    put_in = {kind: {out / "sets" / v["set_id"]: v for v in newest(journal.state["versions"], kind, set_ids).values()}
+              for kind in ("add", "locate")}
+    for target, v in [*put_in["add"].items(), *put_in["locate"].items()]:
+        if target.exists():
+            raise Refused(f"{target} exists; give an empty --out")
+        if records[v["version"]]["seal_sha256"] != set_ids[v["set_id"]]:
+            raise Refused(f"the journal's copy of {v['set_id']} is not the set the live store names")
+    journal_sets(store, {target: records[v["version"]] for some in put_in.values() for target, v in some.items()})
+    bare = without_statement(store, put_in["add"])
     for kind, flag in (("add", "--statement-set"), ("locate", "--record-set")):
-        for v in newest(journal.state["versions"], kind, set_ids).values():
-            target = out / "sets" / v["set_id"]
-            if target.exists():
-                raise Refused(f"{target} exists; give an empty --out")
-            record = records[v["version"]]
-            journal_set(store, record, target)
-            if record["seal_sha256"] != set_ids[v["set_id"]]:
-                raise Refused(f"the journal's copy of {v['set_id']} is not the set the live store names")
-            if kind == "add" and holds_no_statement(store, target):
+        for target, v in put_in[kind].items():
+            if target in bare:
                 console.say(f"left out  {v['set_id']} (run {v['run']}, version {v['version']}): no live page shows a "
                             "statement of it, so the build does not need it")
                 continue
@@ -1931,6 +2036,28 @@ def rebuild_inputs(store: Store, journal: Journal, live: Live, out: Path, consol
     if universe is not None:
         (out / "tagging-universe.json").write_bytes(universe)
         args += ["--tagging-universe", str(out / "tagging-universe.json")]
+    marked = {}
+    listed = json.loads(live.manifest)["files"]
+    for n, record in sorted(live_versions(store, journal).items()):
+        if record["kind"] == "reader":
+            given = parse(store.get(version_dir(n) + "reader-html.json"), f"version {n}")["articles"]
+            put = {page: key for page in given
+                   if (key := f"{PREFIX}articles/{page}.json") in listed and key in record["written"]}
+            # An article names its page by sha256 and has the credits, in its ``reader``: all that is compared of
+            # one written again since (the first statement set stamps every article).
+            again = {page: key for page, key in put.items() if listed[key]["sha256"] != record["written"][key]}
+            read = read_all(store, (where + key for key in again.values() for where in ("", version_dir(n) + "written/")))
+            now, then = ({page: parse(read[where + key], key).get("reader") for page, key in again.items()}
+                         for where in ("", version_dir(n) + "written/"))
+            marked.update((page, given[page]) for page in put if now.get(page) == then.get(page))
+    if marked:
+        base = live.base(read_all(store, (f"{PREFIX}reader/{page}.html" for page in marked)))
+        marked = {page: {**entry, "html": base.get(f"{PREFIX}reader/{page}.html").decode("utf-8")}
+                  for page, entry in marked.items()}
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "reader-html.json").write_bytes(canonical({"schema": bs.READER_HTML_SCHEMA, "articles": marked}))
+        console.say(f"reader    {len(marked)} marked revisions attached since -> {out / 'reader-html.json'}: give the "
+                    "build one --reader-html file with these and the last full build's")
     return args
 
 
@@ -2102,16 +2229,21 @@ def operator(args: argparse.Namespace, environ: Mapping[str, str], console: us.C
                         f"{time.monotonic() - started:.0f} s from here, for every done run")
             return EXIT_OK
         if args.command == "rebuild-inputs":
+            console.say(reading_line(journal))
             out_args = rebuild_inputs(store, journal, live, args.out, console)
             console.say("builder   add these to the full build's arguments (build_store.py; upload_store.py after --):")
             console.say("          " + shlex.join(out_args))
             return EXIT_OK
         if journal.pending is not None:
-            raise Refused("a publish is unfinished (pending.json): let a pass finish or undo it first")
+            raise Refused("a publish is unfinished (pending.json): let a pass finish or undo it first, or, when no "
+                          "pass does, run `recover --execute` from here")
         if journal.state["current_sha256"] != live.current_sha:
             raise Refused("the live store is not the journal's latest version; let a pass take it as a base first")
         if args.command == "locate":
             return locate(store, journal, live, args.record_set, args.execute, console)
+        if args.command == "reader":
+            return attach_readers(store, journal, live, args.reader_html, args.execute, console)
+        console.say(reading_line(journal))
         if args.command == "rollback":
             version = plan_rollback(store, journal, live, args.to)
         else:
@@ -2178,6 +2310,40 @@ def locate(store: Store, journal: Journal, live: Live, record_sets: Sequence[Pat
         live = read_live(store)
         if not consistent(live) or journal.state["current_sha256"] != live.current_sha:
             raise Refused("another publisher published after this version; nothing more was written: run it again")
+    if not execute:
+        console.say("dry run   nothing was written; add --execute")
+    return EXIT_REFUSED if refused else EXIT_OK
+
+
+def attach_readers(store: Store, journal: Journal, live: Live, side_files: Sequence[Path], execute: bool,
+                   console: us.Console) -> int:
+    """The marked revisions of each side file on their live articles, a version each, the whole store checked
+    before each. A page that does not check refuses its file, and the next one is tried."""
+    verified: dict[str, tuple[str, str]] = {}
+    refused = 0
+    for side_file in side_files:
+        try:
+            version, base = reader_version(store, live, side_file)
+        except add_to_store.BaseRefused as exc:
+            raise Refused(f"the live store is not as an add needs it: {exc}") from None
+        except (Refused, add_to_store.Refused) as exc:
+            refused += 1
+            console.warn(f"refused   {side_file}: {us.shown(str(exc), 1500)}")
+            continue
+        new = sum(key.startswith(PREFIX + "articles/") for key in version.writes)      # the credits are in there
+        console.say(f"reader    {side_file}: {len(version.record['pageids'])} articles, {new} of their marked "
+                    f"revisions new or changed")
+        problems = base_problems(live, base, None, verified)
+        if problems:
+            raise Refused("the live store is not its manifest: " + "; ".join(problems[:5]) + repair_hint(journal, live))
+        if not new:
+            console.say("done      nothing to write: every one is live already")
+        elif execute:
+            record = publish(store, journal, live, version, console, held=base.held(), lease=Lease("the Mac's reader"))
+            console.say(f"done      version {record['version']}: {new} marked revisions are live")
+            live = read_live(store)
+            if not consistent(live) or journal.state["current_sha256"] != live.current_sha:
+                raise Refused("another publisher published after this version; nothing more was written: run it again")
     if not execute:
         console.say("dry run   nothing was written; add --execute")
     return EXIT_REFUSED if refused else EXIT_OK
@@ -2376,6 +2542,12 @@ def parse_arguments(argv: Sequence[str]) -> argparse.Namespace:
                                         "its statements not checked again")
     bucket_args(p)
     p.add_argument("--run", dest="run_id", required=True)
+    p.add_argument("--execute", action="store_true")
+    p = sub.add_parser("reader", help="give live articles their marked revisions, so their pages show the whole "
+                                      "article: a version for each file")
+    bucket_args(p)
+    p.add_argument("--reader-html", type=Path, action="append", required=True,
+                   help=f"a {bs.READER_HTML_SCHEMA} side file; repeatable")
     p.add_argument("--execute", action="store_true")
     p = sub.add_parser("forget", help="let the next pass look again at a refused, conflicting, failing or "
                                       "rolled-back run")
