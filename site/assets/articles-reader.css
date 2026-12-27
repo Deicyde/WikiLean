@@ -423,7 +423,7 @@ mark.atl[data-status="unresolved"] math, mark.atl[data-status="unresolved"] .mwe
   /* Without its ground a highlight takes the page's colours back: the browser's own letters for one are black. */
   mark.atl:is(.is-off, [data-status="unresolved"]) { color: CanvasText; }
   html .atlr-article mark.atl:is(.is-off, [data-status="unresolved"]) a[href], html .atlr-article a[href] mark.atl:is(.is-off, [data-status="unresolved"]) { color: LinkText; }
-  .atlr-mbar { forced-color-adjust: none; background: Highlight; }
+  html .atlr-mbar { forced-color-adjust: none; background: Highlight; }
   mark.atl math:not([display="block"]), mark.atl img.mwe-math-fallback-image-inline,
   mark.atl.is-sel math:not([display="block"]), mark.atl.is-sel img.mwe-math-fallback-image-inline {
     forced-color-adjust: none; background: Mark; color: MarkText; border-bottom: 1px var(--st-line) MarkText; margin-bottom: calc(-1px - var(--atl-foot, 0px)); }

@@ -1812,6 +1812,8 @@
     // in the address itself, as when the form is sent, and the server answers them; the rest is beside it.
     var remember = function () {
       var q = input.value.trim();
+      // Safari sets the box back to its first value when it brings the page back.
+      input.defaultValue = q;
       try {
         history.replaceState({ status: active.status, library: active.library, sort: sortKey, dir: sortDir }, "",
           location.pathname + (q ? "?q=" + encodeURIComponent(q) : ""));

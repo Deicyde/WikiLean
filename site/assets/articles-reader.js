@@ -622,7 +622,9 @@
         var gap = document.createRange();
         gap.setStartAfter(last);
         gap.setEndBefore(mark);
-        if (/\s/.test(gap.toString()) || last.closest(PIECE) !== mark.closest(PIECE) || gap.cloneContents().querySelector("br")) at.appendChild(document.createTextNode(" "));
+        // The line break between a raised letter and the lowered one under it parts no words: P<sup>1</sup><br><sub>1</sub>.
+        var cut = gap.cloneContents();
+        if (/\s/.test(gap.toString()) || last.closest(PIECE) !== mark.closest(PIECE) || cut.querySelectorAll("br").length > cut.querySelectorAll("sup + br + sub").length) at.appendChild(document.createTextNode(" "));
       }
       for (; i < chain.length; i++) {
         box = document.createElement(chain[i].localName);
@@ -886,8 +888,9 @@
     return range.getBoundingClientRect();
   }
   function topOf(at) { var r = boxOf(at); return r.top + (at.part || 0) * r.height; }
-  // The words that stood for a picture are gone once it has come.
-  function stands(at) { return !!at && (at.mark || at.box || at.node).isConnected; }
+  // The words that stood for a picture are gone once it has come, and what is hidden meanwhile (a side list folded up)
+  // stands nowhere.
+  function stands(at) { return !!at && (at.mark || at.box || at.node).isConnected && boxOf(at).height > 0; }
   // The letter at a point of the window. Where a picture or a gap is, the browser names some letter far off, or none.
   function letterAt(x, y) {
     var at = null;
@@ -1787,11 +1790,14 @@
     }
     img.classList.add("atlr-img-off");
     img.parentNode.insertBefore(alt, img.nextSibling);
+    // One who had the picture before him, and no letter beside it, has its description there now.
+    if (place && place.box === img) place.box = alt;
     refit();
     // Wikimedia now and then refuses one of the many pictures a page asks for at once: it is asked for once more.
     setTimeout(function () {
       img.addEventListener("load", function () {
         img.classList.remove("atlr-img-off");
+        if (place && place.box === alt) place.box = img;
         if (alt.parentNode) alt.parentNode.removeChild(alt);
         refit();
       }, { once: true });
@@ -1835,6 +1841,8 @@
   }
   var wide = [], broad = [], below = [], single = [];
   function fitWide() {
+    // A box inside another one that is measured anew has nothing to scroll for that moment, and would start over.
+    var across = wide.map(function (box) { return box.scrollLeft; });
     wide.forEach(function (box) {
       box.classList.remove("atlr-wide", "atlr-on-left", "atlr-on-right");
       if (box.parentNode.classList.contains("atlr-under")) box.parentNode.classList.remove("is-wide");
@@ -1964,6 +1972,7 @@
     // Only a box that has something to scroll to is a stop for the keyboard. (One that still has keeps it throughout, or
     // it would lose the focus.)
     wide.forEach(function (box) { if (over.indexOf(box) === -1 || box.scrollWidth <= box.clientWidth + 1) box.removeAttribute("tabindex"); });
+    wide.forEach(function (box, i) { if (box.scrollLeft !== across[i]) box.scrollLeft = across[i]; });
     over.forEach(function (box) {
       if (box.scrollWidth <= box.clientWidth + 1) return;
       if (box.matches("mark.atl .mwe-math-element-inline")) under(box);

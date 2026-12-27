@@ -640,6 +640,9 @@ test("the list keeps what was typed, filtered and sorted by when one comes back 
   await expect(row).toHaveCount(1);
   await search.fill("w");
   await expect(page).toHaveURL(/\/articles\?q=w$/);
+  // Safari sets the box back to its first value when it brings the page back from its cache.
+  const first = () => search.evaluate((node) => (node as unknown as { defaultValue: string }).defaultValue);
+  expect(await first()).toBe("w");
   await row.locator("a").first().click();
   await expect(page).toHaveURL(/\/articles\/\d+/);
   await page.goBack();
@@ -652,6 +655,7 @@ test("the list keeps what was typed, filtered and sorted by when one comes back 
   }
   await page.locator("#articles-list-clear").click();
   await expect(page).toHaveURL(/\/articles$/);
+  expect(await first()).toBe("");
   await page.reload();
   await expect(chip).toHaveAttribute("aria-pressed", "false");
   await expect(row).toHaveCount(2);
@@ -3147,7 +3151,7 @@ test.describe("the article reader", () => {
         const seen = g.getComputedStyle(probe).color; probe.remove(); return seen; };
       const name = (colour: string) => ["MarkText", "CanvasText", "LinkText"].find((n) => named(n) === colour) ?? colour;
       const s = g.getComputedStyle(node);
-      return { colour: name(s.color), line: name(s.textDecorationColor), adjust: s.forcedColorAdjust, position: s.position, ground: s.backgroundColor === named("Mark") };
+      return { colour: name(s.color), line: name(s.textDecorationColor), adjust: s.forcedColorAdjust, position: s.position, ground: s.backgroundColor === named("Mark"), chosen: s.backgroundColor === named("Highlight") };
     }));
     // All chosen: words, links and their underlines in the highlight's own colour, on its ground.
     for (const id of ["#left", "#kept"]) {
@@ -3172,6 +3176,12 @@ test.describe("the article reader", () => {
     await page.goto(`${MATRIX}#p-9a01c0de`);
     await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-9a01c0de");
     expect((await look("#atlr-pp-9a01c0de .atlr-clamp .articles-quote mark math"))[0]).toMatchObject({ colour: "MarkText", ground: true, adjust: "none" });
+    // The bar beside the chosen passage has the system's colour for what is chosen, in the page's light theme and in its dark one.
+    await expect(page.locator("#atlr-mbar")).toBeVisible();
+    for (const theme of ["light", "dark"]) {
+      await page.evaluate(`document.documentElement.setAttribute("data-theme", "${theme}")`);
+      expect((await look("#atlr-mbar"))[0], theme).toMatchObject({ chosen: true });
+    }
   });
 
   test("a highlight that shows all of its passage's words does not have them read a second time", async ({ page }) => {
@@ -3220,6 +3230,12 @@ test.describe("the article reader", () => {
     const words = page.locator('.atlr-row[data-p="9a02c0de"] .atlr-row-text');
     await expect(words).toContainText("Scalene gizmo p2 symmetry");
     await expect(words).toHaveAttribute("title", /^Scalene gizmo p2 symmetry/);
+  });
+
+  test("a raised letter and the lowered one under it have no space between them in the panel, and any other line break is one", async ({ page }) => {
+    await definedAs(page, (mark) => `${mark("Provable by Π")}<sup>${mark("1")}</sup><br><sub>${mark("1")}</sub>${mark("-comprehension")}<br>${mark("for every n")}<sup>${mark("2")}</sup><br>${mark("in the set")}`);
+    await expect(panelPassage(page).locator(".atlr-clamp .articles-quote")).toContainText("Provable by Π11-comprehension for every n2 in the set");
+    await expect(page.locator('.atlr-row[data-p="9a02c0de"] .atlr-row-text')).toHaveAttribute("title", /^Provable by Π\^1_1-comprehension for every n\^2 in the set/);
   });
 
   test("a click on a passage leaves the keys to the article, and its words can be marked from the first letter", async ({ page }) => {
@@ -3354,6 +3370,61 @@ test.describe("the article reader", () => {
     await page.waitForTimeout(300);
     expect(await page.evaluate("scrollY")).toBe(from);
     expect(Math.abs(await topOf(page, "one") - header - 4)).toBeLessThanOrEqual(2);
+  });
+
+  // The first request for a picture waits until refuse() is called, and fails; the second one is answered.
+  async function refusedOnce(page: Page, width: number, height: number): Promise<() => void> {
+    let refuse = () => {}, asked = 0;
+    const wait = new Promise<void>((go) => { refuse = go; });
+    await page.unroute("https://upload.wikimedia.org/**");
+    await page.route("https://upload.wikimedia.org/**", async (route) => {
+      if ((asked += 1) > 1) return route.fulfill({ contentType: "image/svg+xml", body: `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"/>` });
+      await wait;
+      return route.abort();
+    });
+    return refuse;
+  }
+
+  test("a page stays where it is when the picture that fills the window is refused, also while the phone is turned, and when it comes after all", async ({ page }) => {
+    const words = page.locator("#atlr-article .atlr-img-alt"), at = () => page.evaluate("scrollY") as Promise<number>;
+    let there = 0;
+    for (const during of [false, true]) {
+      await page.setViewportSize({ width: 844, height: 390 });
+      const refuse = await refusedOnce(page, 700, 900);
+      await withParts(page, LONG.replace('<p id="long-9">', '<p><img id="tall" alt="A gizmo from top to toe" width="700" height="900" loading="lazy" src="https://upload.wikimedia.org/wikipedia/commons/a/ab/Tall.svg"></p><p id="long-9">'));
+      await wheelTick(page, 1);
+      await page.evaluate(`window.scrollBy(0, document.getElementById("tall").getBoundingClientRect().top + 240)`);
+      await page.waitForTimeout(400);
+      await page.setViewportSize({ width: 390, height: 844 });
+      if (!during) {
+        await page.waitForTimeout(400);
+        there = await at();
+      }
+      refuse();
+      await expect(words).toHaveCount(1);
+      await page.waitForTimeout(400);
+      expect(Math.abs(await at() - there), `refused, ${during}`).toBeLessThanOrEqual(2);
+      await expect(words).toHaveCount(0, { timeout: 8_000 });
+      await page.waitForTimeout(400);
+      expect(Math.abs(await at() - there), `come, ${during}`).toBeLessThanOrEqual(2);
+    }
+  });
+
+  test("a formula that was scrolled sideways in a box of one column stays there when a picture is refused, and when it comes after all", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const refuse = await refusedOnce(page, 240, 120), words = page.locator("#atlr-article .atlr-img-alt");
+    await withParts(page, `<table class="wikitable" id="proof"><tbody><tr><td><p>The weights add up:</p>${newMath(true, Array(24).fill("<mi>u</mi>").join("<mo>+</mo>"))}</td></tr></tbody></table>`
+      + '<p><img alt="A plot of the gizmo" width="240" height="120" loading="lazy" src="https://upload.wikimedia.org/wikipedia/commons/a/ab/Gizmo.svg"></p>');
+    const formula = page.locator("#proof .mwe-math-element-block").first();
+    const across = (to?: number) => formula.evaluate((node, left) => { const box = node as unknown as { scrollLeft: number }; if (left !== undefined) box.scrollLeft = left; return box.scrollLeft; }, to);
+    expect(await across(70)).toBe(70);
+    refuse();
+    await expect(words).toHaveCount(1);
+    await page.waitForTimeout(400);
+    expect(await across()).toBe(70);
+    await expect(words).toHaveCount(0, { timeout: 8_000 });
+    await page.waitForTimeout(400);
+    expect(await across()).toBe(70);
   });
 
   test("a table that grows because words stand in for its signs scrolls in its own box, and leaves the reader's place alone", async ({ page }) => {

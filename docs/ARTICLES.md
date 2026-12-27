@@ -2356,7 +2356,8 @@ list, which `?view=cards` always gives.
   cell, a long word broken if need be; an icon keeps its place in the line, as its short description or an empty
   box). Wikimedia now and then refuses one of the many
   pictures a page asks for at once, so each is asked for once more, two to four seconds later. A box that is
-  scrolled with the keys meanwhile keeps the focus.
+  scrolled with the keys meanwhile keeps the focus, what was scrolled sideways stays where it was, and so does a
+  page read where a picture fills the window.
 - **On paper.** Only the article is printed, over the whole width, without the header, the panel and the page's
   buttons, and dark on white whatever the theme: the script puts the page in the light theme for as long as the
   browser prints. Nothing fades out there, since nothing scrolls, and the numbers of a small fraction lose their
