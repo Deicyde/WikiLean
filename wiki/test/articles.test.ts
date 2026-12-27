@@ -3007,17 +3007,19 @@ describe("the plane's licence statements", () => {
     expect(foot).toContain(`<p>This page is an adaptation of <a href="${REVISION}">revision 2002</a> of “Widget lemma” on ` +
       `<a href="https://en.wikipedia.org/">Wikipedia</a>, by <a href="${HISTORY}">its contributors</a>, and is shared under ` +
       `<a href="https://creativecommons.org/licenses/by-sa/4.0/" rel="license">CC BY-SA 4.0</a>, the revision&#x27;s licence.`);
-    // The changes: the highlights, the cards and links added, the links pointed, the images removed,
-    // and what the reader's stylesheet hides (articles-reader.css: .navbox, .mw-editsection).
+    // The changes: the highlights, the cards and links added, the links pointed, the images left out,
+    // and what the reader's stylesheet hides (articles-reader.css: .navbox, .toc, .mw-editsection, .navbar).
     for (const change of ["highlights the revision&#x27;s formal passages", "adds a panel of Lean cards beside them with links to the Lean declarations",
-      "points the revision&#x27;s links to Wikipedia", "removes the Wikimedia logos and any image that is not free",
-      "hides the revision&#x27;s navigation boxes (rows of links to other articles) and any section edit links",
+      "points the revision&#x27;s links to Wikipedia", "leaves out the Wikimedia logos and any image that is not free, or whose licence asks for an author&#x27;s name",
+      "hides the revision&#x27;s navigation boxes (rows of links to other articles), its list of contents, any section edit links and notes meant for Wikipedia&#x27;s editors",
       "Images and media keep their own licences"]) {
       expect(foot).toContain(change);
     }
     const css = readFileSync(new URL("../../site/assets/articles-reader.css", import.meta.url), "utf8");
     expect(css).toMatch(/\.atlr-article \.navbox[^{]*\{ display: none; \}/);
     expect(css).toMatch(/\.atlr-article \.mw-editsection \{ display: none; \}/);
+    expect(css).toMatch(/\.atlr-article \.toc \{ display: none; \}/);
+    expect(css).toMatch(/\.atlr-article \.cs1-visible-error,[^{]*\.atlr-article \.navbar \{ display: none !important; \}/);
     // The mapping is CC0, apart from the text and the Lean code; only the page's own licence is rel="license".
     expect(foot).toContain('is released under <a href="https://creativecommons.org/publicdomain/zero/1.0/">CC0</a>');
     expect(foot).toContain("it is distinct from the article text, which keeps its own licence.");
@@ -3054,20 +3056,22 @@ describe("the plane's licence statements", () => {
         licence_url: "https://creativecommons.org/licenses/by-sa/4.0/", author: "A. <i>Widgetmaker</i>" },
       { file: "Spin.webm", project: "commons", licence: null },
       { file: "Lens.svg", project: "commons", licence: "CC BY-SA 3.0", licence_url: "http://creativecommons.org/licenses/by-sa/3.0/",
-        author: "C. Lens" },
+        author: "C. Lens, http://lens.example/Lens.php?a=1&b=<2>." },
       { file: "Elsewhere.png", project: "de", licence: "PD" }, "x", null,
     ];
     files.set(key, JSON.stringify(article));
     bindArticles(h.env, files);
     const foot = footer(await (await get(h.env, WIDGET_PATH)).text());
     expect(foot).toContain("Images and media keep their own licences: each is listed below, linked to its file page, with its author where that page names one, and its licence.");
-    // The author is text, the licence links its own page (https only), and a store without them names the file page.
+    // The author is text, with any address in it linked, the licence links its own page (https only), and a store
+    // without them names the file page.
     expect(foot).toContain('<details class="atlr-images"><summary>Images and media in this revision (4), each under its own licence</summary><ul>' +
       '<li><a href="https://en.wikipedia.org/wiki/File:Gadget_icon.svg">Gadget icon.svg</a> (English Wikipedia): Public domain</li>' +
       '<li><a href="https://commons.wikimedia.org/wiki/File:Newton&#x27;s_%3Cb%3Etelescope%3C%2Fb%3E.jpg">Newton\'s &lt;b&gt;telescope&lt;/b&gt;.jpg</a> by A. &lt;i&gt;Widgetmaker&lt;/i&gt; (Wikimedia Commons): ' +
       '<a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a></li>' +
       '<li><a href="https://commons.wikimedia.org/wiki/File:Spin.webm">Spin.webm</a> (Wikimedia Commons): its licence on its file page</li>' +
-      '<li><a href="https://commons.wikimedia.org/wiki/File:Lens.svg">Lens.svg</a> by C. Lens (Wikimedia Commons): CC BY-SA 3.0</li></ul></details>');
+      '<li><a href="https://commons.wikimedia.org/wiki/File:Lens.svg">Lens.svg</a> by C. Lens, ' +
+      '<a href="http://lens.example/Lens.php?a=1&amp;b=&lt;2&gt;" rel="nofollow">http://lens.example/Lens.php?a=1&amp;b=&lt;2&gt;</a>. (Wikimedia Commons): CC BY-SA 3.0</li></ul></details>');
     expect(foot).not.toContain("Elsewhere");
     // Without the list the footer says where the licences are, and lists nothing.
     bindArticles(h.env, articlesReaderFiles());

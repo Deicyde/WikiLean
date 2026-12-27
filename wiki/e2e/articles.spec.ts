@@ -1897,6 +1897,8 @@ test.describe("the article reader", () => {
     const v = value.trim();
     const hex = /^#([0-9a-f]{6})$/i.exec(v);
     if (hex) return [0, 2, 4].map((i) => Number.parseInt(hex[1].slice(i, i + 2), 16)) as [number, number, number];
+    const mixed = /^color\(srgb ([\d.]+) ([\d.]+) ([\d.]+)\)$/.exec(v);
+    if (mixed) return [1, 2, 3].map((i) => Number(mixed[i]) * 255) as [number, number, number];
     const rgb = /rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)/.exec(v);
     if (!rgb) throw new Error(`not a colour: ${v}`);
     return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
@@ -1994,6 +1996,536 @@ test.describe("the article reader", () => {
     });
   }
 
+  test("the stroke under a formula with nothing below its line runs under its letters, not through them", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
+    await page.goto(MATRIX);
+    // The matrix's formula cut down to "u = 1" among words, in the shape Wikipedia writes today: the
+    // math element itself, with no wrapper and no TeX inside.
+    const mark = page.locator('#atlr-article mark.atl[data-p="9a01c0de"]');
+    await mark.evaluate((node) => {
+      (node as unknown as { innerHTML: string }).innerHTML = 'so that <math class="mwe-math-element mwe-math-element-inline" '
+        + 'xmlns="http://www.w3.org/1998/Math/MathML"><mrow><mi>u</mi><mo>=</mo><mn>1</mn></mrow></math> holds';
+    });
+    for (const status of STATUSES) {
+      const m = await mark.evaluate((node, st) => {
+        const g = globalThis as unknown as { getComputedStyle(e: unknown): Record<string, string> };
+        type El = { setAttribute(a: string, v: string): void; querySelector(s: string): El; closest(s: string): El; style: Record<string, string>;
+          getBoundingClientRect(): { top: number; bottom: number; height: number } };
+        const mk = node as unknown as El, math = mk.querySelector("math"), line = mk.closest("dd");
+        mk.setAttribute("data-status", st);
+        const height = line.getBoundingClientRect().height, box = math.getBoundingClientRect(), text = mk.getBoundingClientRect();
+        const foot = Number.parseFloat(g.getComputedStyle(math).paddingBottom);
+        // The same line with the formula's box ending at its glyphs again.
+        Object.assign(math.style, { paddingBottom: "0", marginBottom: "0" });
+        const bare = line.getBoundingClientRect().height;
+        Object.assign(math.style, { paddingBottom: "", marginBottom: "" });
+        return { height, bare, foot, below: box.bottom - text.bottom };
+      }, status);
+      // The widest stroke is 3px: it lies in the foot, below the glyphs, and level with the text's own.
+      expect(m.foot, status).toBeGreaterThanOrEqual(3);
+      expect(Math.abs(m.below), status).toBeLessThanOrEqual(3);
+      expect(m.height, status).toBe(m.bare);
+    }
+  });
+
+  // ---- what real revisions hold and the made-up articles do not ----
+  //
+  // Each test puts a few such parts, in Wikipedia's own markup with made-up words, at the head of the
+  // Matrix gizmo's revision as it is served, and measures what the stylesheet and the script make of them.
+  async function withParts(page: Page, parts: string): Promise<void> {
+    await page.route(`**${MATRIX}`, async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({ response, body: (await response.text()).replace('<div class="mw-parser-output">', (open) => open + parts) });
+    });
+    await page.goto(MATRIX);
+    await expect(page.locator("#atlr-article mark.atl").first()).toBeVisible();
+  }
+  const shown = (page: Page, selector: string, pseudo?: string) =>
+    page.locator(`#atlr-article ${selector}`).evaluateAll((nodes, part) => nodes.map((node) => {
+      const n = node as unknown as { getBoundingClientRect(): { left: number; right: number; top: number; bottom: number };
+        getAttribute(name: string): string | null; scrollWidth: number; clientWidth: number; scrollHeight: number; clientHeight: number };
+      const s = (globalThis as unknown as { getComputedStyle(e: unknown, p?: string): Record<string, string> }).getComputedStyle(node, part);
+      const { left, right, top, bottom } = n.getBoundingClientRect();
+      return { left, right, top, bottom, width: right - left, hidden: n.scrollWidth - n.clientWidth, below: n.scrollHeight - n.clientHeight, stop: n.getAttribute("tabindex"),
+        float: s.float, display: s.display, overflow: s.overflowX, content: s.content, colour: s.color, weight: s.fontWeight, line: s.textDecorationLine,
+        ground: s.backgroundColor, filter: s.filter, wrap: s.whiteSpace, size: Number.parseFloat(s.fontSize), marginBottom: Number.parseFloat(s.marginBottom),
+        paddingBottom: Number.parseFloat(s.paddingBottom), borderRight: Number.parseFloat(s.borderRightWidth),
+        marginLeft: Number.parseFloat(s.marginLeft), marginRight: Number.parseFloat(s.marginRight), bullet: s.listStyleType };
+    }), pseudo);
+  const newMath = (block: boolean, body: string) => `<math class="mwe-math-element mwe-math-element-${block ? 'block" display="block' : "inline"}" `
+    + `xmlns="http://www.w3.org/1998/Math/MathML"><mrow data-mjx-texclass="ORD"><mstyle displaystyle="true" scriptlevel="0">${body}</mstyle></mrow></math>`;
+
+  test("the dark theme brings Wikipedia's own dark styles, and a box the article paints light keeps dark words", async ({ page }) => {
+    await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
+    const drawn = (id: string, size: number) => `<img id="${id}" alt="" width="${size}" height="${size}" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">`;
+    await withParts(page, '<p id="plain">Plain words.</p><p id="light" style="background:#ffffcc">Words on light yellow.</p>'
+      + '<p id="deep" style="background-color:#223344;color:#eeeeee">Words on deep blue.</p>'
+      + '<p>A <span id="navy" style="color:#000080">navy</span> gizmo.</p><p style="background:#ffffcc">A <span id="ink" style="color:#000080">navy</span> gizmo.</p>'
+      + '<table class="wikitable"><tbody><tr><td id="yellow" style="background:#ffff66">1</td><td id="pink" bgcolor="#ffcccc">2</td><td id="bare">3</td><th id="head" bgcolor="#e7dcc3">4</th>'
+      + '<td id="grey" style="background:gainsboro">5</td><td id="white" bgcolor="#ffffff">6</td></tr></tbody></table>'
+      + '<p id="named" style="background:var(--background-color-neutral-subtle, #f8f9fa);color:var(--color-base, #202122)">A box in the colours Wikipedia gives a name.</p>'
+      + `<p>${drawn("line-art", 120)} ${drawn("tick", 20)} <span class="skin-invert-image">${drawn("turned", 120)}</span></p>`);
+    const mean = (value: string) => cssColour(value).reduce((sum, v) => sum + v, 0) / 3;
+    const brightness = async (id: string) => mean((await shown(page, id))[0].colour);
+    const root = page.locator("html"), night = /(^| )skin-theme-clientpref-night( |$)/;
+    await expect(root).not.toHaveClass(night);
+    expect(await brightness("#plain")).toBeLessThan(90);
+    await page.locator("#wl-theme-toggle").click();
+    await expect(root).toHaveAttribute("data-theme", "dark");
+    await expect(root).toHaveClass(night);
+    expect(await brightness("#plain")).toBeGreaterThan(165);
+    expect(await brightness("#light")).toBeLessThan(90);
+    expect(await brightness("#deep")).toBeGreaterThan(165);
+    // Navy words: a lighter blue on the dark ground, as they are on a light one.
+    expect(await brightness("#navy")).toBeGreaterThan(130);
+    expect(await brightness("#ink")).toBeLessThan(60);
+    // A cell of a data table keeps the colour the text speaks of; the others stand on the dark ground.
+    for (const [id, own] of [["#yellow", "rgb(255, 255, 102)"], ["#pink", "rgb(255, 204, 204)"]]) {
+      expect((await shown(page, id))[0].ground, id).toBe(own);
+      expect(await brightness(id), id).toBeLessThan(90);
+    }
+    const [bare] = await shown(page, "#bare");
+    expect(mean(bare.colour)).toBeGreaterThan(165);
+    for (const id of ["#head", "#white"]) expect((await shown(page, id))[0].ground, id).toBe(bare.ground);
+    // Light grey is shading: a tone of the dark page, with its light words.
+    const [grey] = await shown(page, "#grey");
+    expect(grey.ground).not.toBe(bare.ground);
+    expect(mean(grey.ground)).toBeLessThan(90);
+    expect(mean(grey.colour)).toBeGreaterThan(165);
+    // Wikipedia's names for its colours stand for this page's.
+    expect(mean((await shown(page, "#named"))[0].ground)).toBeLessThan(90);
+    expect(await brightness("#named")).toBeGreaterThan(165);
+    // A picture stands on a light ground, a little dimmed; one Wikipedia marks for it is inverted; an icon stays.
+    expect((await shown(page, "#line-art"))[0]).toMatchObject({ ground: "rgb(255, 255, 255)", filter: "brightness(0.8)" });
+    expect((await shown(page, "#turned"))[0].filter).toMatch(/^invert\(1\)/);
+    expect((await shown(page, "#tick"))[0].filter).toBe("none");
+    await page.locator("#wl-theme-toggle").click();
+    await expect(root).not.toHaveClass(night);
+    expect(await brightness("#plain")).toBeLessThan(90);
+    expect(await brightness("#navy")).toBeLessThan(60);
+    // In the light theme every cell is as the article has it.
+    for (const [id, own] of [["#yellow", "rgb(255, 255, 102)"], ["#grey", "rgb(220, 220, 220)"], ["#white", "rgb(255, 255, 255)"]]) expect((await shown(page, id))[0].ground, id).toBe(own);
+  });
+
+  for (const width of [1440, 390]) {
+    test(`what is wider than the article scrolls in its own box, and nothing narrower does, at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 844 });
+      const cells = (n: number, last: string) => `<tbody><tr>${"<td>a&nbsp;row&nbsp;of&nbsp;gizmo&nbsp;weights</td>".repeat(n)}<td id="${last}">`
+        + `${newMath(false, "<mi>u</mi><mo>+</mo><mi>v</mi><mo>=</mo><mn>1</mn>")}</td></tr></tbody>`;
+      const drawing = "https://upload.wikimedia.org/wikipedia/commons/a/ab/Gizmo_plot.svg";
+      await page.route(drawing, (route) => route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="250" height="100"/>' }));
+      const plot = `<td><figure typeof="mw:File"><img id="plot" alt="A plot" width="250" height="100" src="${drawing}"></figure></td>`;
+      const long = `<p><mark class="atl" data-p="0" data-status="formalized"><span id="long" class="mwe-math-element mwe-math-element-inline"><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow>${"<mi>u</mi><mo>+</mo>".repeat(60)}<mi>v</mi></mrow></math></span></mark></p>`;
+      // The newer format's math element is its own box, which Safari does not scroll: the script puts one around it.
+      const sum = `${"<mi>u</mi><mo>+</mo>".repeat(60)}<mi>v</mi>`;
+      const newer = `<p id="newer">${newMath(false, sum)}</p><p id="newer-block">${newMath(true, sum)}</p>`;
+      // A row of pictures that Wikipedia gives a width of its own, which no part of the row can go below.
+      const trio = '<div class="thumb tmulti floatright"><div class="thumbinner multiimageinner" id="trio" style="width:1900px;max-width:1900px">'
+        + '<div class="trow" style="display:flex;width:1880px">Three pictures side by side</div></div></div>';
+      const inner = `<td><table id="inner">${cells(1, "within")}</table></td>`;
+      // One that hangs out at the left only has to come in, and has nothing to scroll to.
+      const hung = '<table id="hung" style="margin-left:-90px"><tbody><tr><td>Hung out</td></tr></tbody></table>';
+      const equation = `<div class="equation-box" id="equation" style="display:table;margin:0">${newMath(false, sum)}</div>`;
+      await withParts(page, `${long}${newer}${trio}${hung}${equation}<table id="wide" style="width:200px">${cells(12, "end").replace("</td>", `</td>${plot}`).replace("</tr>", `${inner}</tr>`)}</table><table id="narrow">${cells(1, "near")}</table>`);
+      const [article] = await shown(page, ".mw-parser-output");
+      const [wide] = await shown(page, "#wide"), [narrow] = await shown(page, "#narrow");
+      expect(wide).toMatchObject({ overflow: "auto", stop: "0" });
+      expect(wide.hidden).toBeGreaterThan(100);
+      expect(wide.right).toBeLessThanOrEqual(article.right + 1);
+      expect(wide.width).toBeGreaterThan(article.width - 2);
+      // A table in one of its cells is reached by scrolling it, and gets no box of its own.
+      expect((await shown(page, "#inner"))[0]).toMatchObject({ stop: null, ...(width > 767 && { overflow: "visible" }) });
+      const [hanging] = await shown(page, "#hung"), [equals] = await shown(page, "#equation");
+      expect(hanging.left).toBeGreaterThanOrEqual(article.left - 1);
+      expect(hanging.stop).toBeNull();
+      expect(equals).toMatchObject({ overflow: "auto", stop: "0" });
+      expect(equals.right).toBeLessThanOrEqual(article.right + 1);
+      expect((await shown(page, "#equation .mwe-math-element-inline"))[0].stop).toBeNull();
+      // A picture among wide cells is not squeezed to a strip of itself.
+      expect((await shown(page, "#plot"))[0].width).toBeGreaterThanOrEqual(149);
+      expect(narrow).toMatchObject({ stop: null });
+      expect(narrow.hidden).toBeLessThanOrEqual(1);
+      // A highlighted formula that scrolls keeps the status's stroke, at its foot, inside its box.
+      expect((await shown(page, "#long"))[0]).toMatchObject({ overflow: "auto", stop: "0" });
+      expect((await shown(page, "#long math"))[0].bottom).toBeLessThanOrEqual((await shown(page, "#long"))[0].bottom + 0.5);
+      expect((await shown(page, "#long math"))[0].marginBottom).toBe(0);
+      for (const [id, kind] of [["#newer", "inline"], ["#newer-block", "block"]]) {
+        await expect(page.locator(`#atlr-article ${id} math.mwe-math-element-${kind}`)).toHaveCount(0);
+        const [box] = await shown(page, `${id} span.mwe-math-element-${kind}`);
+        expect(box, id).toMatchObject({ overflow: "auto", stop: "0" });
+        expect(box.hidden, id).toBeGreaterThan(100);
+        expect(box.right, id).toBeLessThanOrEqual(article.right + 1);
+      }
+      const [row] = await shown(page, "#trio");
+      expect(row).toMatchObject({ overflow: "auto", stop: "0" });
+      expect(row.left).toBeGreaterThanOrEqual(article.left - 1);
+      expect(row.right).toBeLessThanOrEqual(article.right + 1);
+      // The formula in the last cell is reached by scrolling the table, and has no box of its own to scroll.
+      const [formula] = await shown(page, "#end math");
+      expect(formula).toMatchObject({ stop: null });
+      expect(formula.overflow).not.toBe("auto");
+      await page.locator("#wide").focus();
+      await page.locator("#wide").evaluate((node) => { (node as unknown as { scrollLeft: number }).scrollLeft = 99_999; });
+      const [end] = await shown(page, "#end"), [last] = await shown(page, "#inner");
+      expect(end.right).toBeLessThanOrEqual(wide.right + 1);
+      expect(last.right).toBeLessThanOrEqual(wide.right + 1);
+      // The page itself never scrolls sideways.
+      expect(await page.locator("html").evaluate((root) => root.scrollWidth)).toBeLessThanOrEqual(width);
+    });
+  }
+
+  test("a picture that does not load leaves its words in its own box, and an icon keeps its place in the line", async ({ page }) => {
+    const picture = (w: number, h: number, alt = "") =>
+      `<img width="${w}" height="${h}"${alt && ` alt="${alt}"`} src="https://upload.wikimedia.org/wikipedia/commons/a/ab/Gone.svg">`;
+    await page.route("https://upload.wikimedia.org/**", (route) => route.abort());
+    await withParts(page, `<p id="row">The diagram ${picture(6, 23).repeat(9)} is one: ${picture(13, 13, "Yes")}</p><p id="big">${picture(240, 120, "A plot of the gizmo")}</p>`
+      + `<table><tbody><tr><td style="width:20px"><span id="diagram" style="display:inline-block;">${`<span typeof="mw:File"><span>${picture(13, 23)}</span></span>`.repeat(5)}</span></td></tr></tbody></table>`);
+    // In a cell with less room than the diagram needs, too.
+    const nodes = await shown(page, "#diagram .atlr-img-alt");
+    expect(nodes).toHaveLength(5);
+    expect(new Set(nodes.map((node) => node.top)).size).toBe(1);
+    await expect(page.locator("#atlr-article #row .atlr-img-alt")).toHaveCount(10);
+    const icons = await shown(page, "#row .atlr-img-alt"), [big] = await shown(page, "#big .atlr-img-alt");
+    // Nine nodes of one diagram: side by side in one line, each the size of its picture.
+    for (const [i, icon] of icons.slice(0, 9).entries()) {
+      expect([icon.width, icon.bottom - icon.top, icon.top]).toEqual([6, 23, icons[0].top]);
+      if (i) expect(icon.left).toBeGreaterThanOrEqual(icons[i - 1].right - 0.5);
+    }
+    await expect(page.locator("#atlr-article #row")).toHaveText(/^The diagram\s+is one: Yes$/);
+    expect([big.width, big.bottom - big.top]).toEqual([240, 120]);
+    await expect(page.locator("#atlr-article #big")).toHaveText("A plot of the gizmo");
+  });
+
+  test("on a phone no box stands beside the words, and the lists of other articles Wikipedia hides there are hidden", async ({ page }) => {
+    const parts = '<table class="infobox" id="box" style="float:right;width:22em"><tbody><tr><td>What a gizmo weighs</td></tr></tbody></table>'
+      + '<div class="floatleft" id="aside" style="width:200px">Set aside</div><table class="sidebar nomobile" id="side"><tbody><tr><td>More gizmos</td></tr></tbody></table>'
+      + `<p id="beside">${"The words of the article run beside a box only where there is room for both. ".repeat(4)}</p>`
+      + '<p><span id="line" style="white-space:nowrap">A gizmo that weighs as much as every other gizmo of its size</span> or <span class="nowrap" id="kept">x = 1</span></p>'
+      + '<style>@media(min-width:420px){.mw-parser-output .texhtml{white-space:nowrap}}</style><p><span class="texhtml" id="texhtml">gcd(u, v, w) = gcd(u, gcd(v, w)) = gcd(gcd(u, v), w) = gcd(gcd(u, w), v)</span></p>'
+      + '<div class="mw-stack" id="stack" style="width:700px">Two gizmos, one on the other</div>'
+      + '<table><tbody><tr><td style="width:220px"><figure typeof="mw:File/Thumb" id="celled"><a><img alt="" width="180" height="40" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></a><figcaption>A gizmo</figcaption></figure></td></tr></tbody></table>';
+    await page.setViewportSize({ width: 390, height: 844 });
+    await withParts(page, parts);
+    const [article] = await shown(page, ".mw-parser-output"), [words] = await shown(page, "#beside");
+    for (const id of ["#box", "#aside"]) {
+      const [box] = await shown(page, id);
+      expect(box.float, id).toBe("none");
+      expect(box.bottom, id).toBeLessThanOrEqual(words.top + 1);
+      expect(box.right, id).toBeLessThanOrEqual(article.right + 1);
+    }
+    expect((await shown(page, "#side"))[0].display).toBe("none");
+    for (const id of ["#line", "#stack"]) expect((await shown(page, id))[0].right, id).toBeLessThanOrEqual(article.right + 1);
+    // On a large phone Wikipedia's style keeps a formula written as text on one line, wider than the screen.
+    await page.setViewportSize({ width: 430, height: 932 });
+    expect((await shown(page, "#texhtml"))[0].right).toBeLessThanOrEqual((await shown(page, ".mw-parser-output"))[0].right + 1);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    expect((await shown(page, "#kept"))[0].wrap).toBe("nowrap");
+    // A framed picture in a cell has the cell's room, not a part of it.
+    expect((await shown(page, "#celled"))[0].width).toBeGreaterThan(150);
+    expect((await shown(page, "#box"))[0].float).toBe("right");
+    expect((await shown(page, "#aside"))[0].float).toBe("left");
+    expect((await shown(page, "#side"))[0].display).not.toBe("none");
+  });
+
+  test("on a tablet a framed picture stands beside a box that floats, and not under it", async ({ page }) => {
+    await page.setViewportSize({ width: 800, height: 1000 });
+    await withParts(page, '<table class="infobox" id="box" style="float:right;width:300px;height:400px"><tbody><tr><td>What a gizmo weighs</td></tr></tbody></table>'
+      + '<figure id="frame" class="mw-default-size mw-halign-left" typeof="mw:File/Thumb"><a href="https://en.wikipedia.org/wiki/File:Gizmo.png"><img alt="A gizmo" width="250" height="250" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="></a>'
+      + "<figcaption>A gizmo, seen from the side on which its weight is given</figcaption></figure>");
+    const [box] = await shown(page, "#box"), [frame] = await shown(page, "#frame");
+    expect(frame.top).toBeLessThan(box.bottom);
+    expect(frame.right).toBeLessThanOrEqual(box.left + 1);
+    expect(frame.right - frame.left).toBeGreaterThan(250);
+  });
+
+  test("a box stands beside the words where both have room, and above them where the words would be a strip", async ({ page }) => {
+    const words = (id: string) => `<p id="${id}">${"The words of the article run beside a box only where there is room for both. ".repeat(3)}</p>`;
+    const box = (id: string, kind: string, width: number) => `<div class="${kind}" id="${id}" style="width:${width}px;height:120px">A gizmo</div>`;
+    const beside = async (id: string, side: string) => {
+      const [it] = await shown(page, `#${id}`), [text] = await shown(page, `#by-${id}`);
+      expect(it.float, id).toBe(side);
+      expect(text.top, id).toBeLessThan(it.bottom - 60);
+    };
+    const above = async (id: string) => {
+      const [it] = await shown(page, `#${id}`), [text] = await shown(page, `#by-${id}`);
+      expect(it.float, id).toBe("none");
+      expect(text.top, id).toBeGreaterThanOrEqual(it.bottom - 1);
+    };
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await withParts(page, [box("small", "floatright", 200) + words("by-small"), box("half", "tright", 440) + words("by-half"),
+      box("broad", "thumb tmulti floatright", 600) + words("by-broad"),
+      // One on each side has room alone; both at once have not. The later one gives way.
+      box("left", "floatleft", 320) + box("right", "floatright", 320) + words("by-right"),
+      // What floats inside a box, or in a cell, is that box's own affair.
+      `<div class="floatright" id="outer" style="width:400px;height:120px">${box("inner", "floatleft", 300)}</div>${words("by-outer")}`,
+      `<table style="width:100%"><tbody><tr><td>${box("celled", "floatright", 560)}Words in the cell</td></tr></tbody></table>`].join('<div style="clear:both"></div>'));
+    await beside("small", "right");
+    await beside("half", "right");
+    await beside("outer", "right");
+    await above("broad");
+    await above("right");
+    for (const [id, side] of [["#left", "left"], ["#inner", "left"], ["#celled", "right"]]) expect((await shown(page, id))[0].float, id).toBe(side);
+    // In a narrower column the half is too much, and in the wider one it goes back beside the words.
+    await page.setViewportSize({ width: 1024, height: 900 });
+    await expect(page.locator("#half")).toHaveCSS("float", "none");
+    await above("half");
+    await beside("small", "right");
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await expect(page.locator("#half")).toHaveCSS("float", "right");
+    await beside("half", "right");
+  });
+
+  for (const width of [1440, 800, 390]) {
+    test(`a table is as large as its cells need, whatever size the article gives it, at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 844 });
+      const cells = `<tbody>${`<tr>${"<td>a&nbsp;gizmo's&nbsp;weight</td>".repeat(2)}</tr>`.repeat(3)}</tbody>`;
+      await withParts(page, `<table id="attribute" width="90">${cells}</table><table id="style" style="width:90px;height:40px">${cells}</table>`
+        + `<table id="broader" style="width:90px;height:40px"><tbody>${`<tr>${"<td>a&nbsp;gizmo's&nbsp;weight</td>".repeat(12)}</tr>`.repeat(3)}</tbody></table>`);
+      for (const id of ["#attribute", "#style"]) {
+        const [table] = await shown(page, id);
+        expect(table.width, id).toBeGreaterThan(180);
+        expect(table.hidden, id).toBeLessThanOrEqual(1);
+        expect(table.below, id).toBeLessThanOrEqual(1);
+      }
+      // One wider than the column scrolls sideways, and hides no row.
+      const [broader] = await shown(page, "#broader");
+      expect(broader.hidden).toBeGreaterThan(100);
+      expect(broader.bottom - broader.top).toBeGreaterThan(75);
+    });
+  }
+
+  test("without scripts a formula on its own line is centred, and a wide table scrolls on a tablet", async ({ browser, baseURL }) => {
+    const page = await browser.newPage({ javaScriptEnabled: false, baseURL, viewport: { width: 800, height: 1000 } });
+    await withParts(page, `<p id="own">${newMath(true, "<mi>u</mi><mo>=</mo><mn>1</mn>")}</p><table id="wide"><tbody><tr>${"<td>a&nbsp;row&nbsp;of&nbsp;gizmo&nbsp;weights</td>".repeat(6)}</tr></tbody></table>`);
+    const [article] = await shown(page, ".mw-parser-output"), [row] = await shown(page, "#own mstyle"), [wide] = await shown(page, "#wide");
+    expect(Math.abs((row.left - article.left) - (article.right - row.right))).toBeLessThanOrEqual(3);
+    expect(row.left - article.left).toBeGreaterThan(100);
+    expect(wide.overflow).toBe("auto");
+    expect(wide.right).toBeLessThanOrEqual(article.right + 1);
+    await page.close();
+  });
+
+  test("a formula in Wikipedia's newer format is centred, its columns aligned, its rows and signs spaced as in TeX", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const row = (left: string, right: string, gap = "") => `<mtr><mtd${gap} class="mwe-math-columnalign-r"><mrow class="l">${left}</mrow></mtd>`
+      + `<mtd${gap} class="mwe-math-columnalign-l"><mrow class="r"><mo stretchy="false">=</mo>${right}</mrow></mtd></mtr>`;
+    const pair = (gap = "") => '<mtable class="mwe-math-columnspacing-0em-2em" displaystyle="true">'
+      + `${row("<mi>u</mi>", "<mi>v</mi>", gap)}${row("<mi>u</mi><mo>+</mo><mi>v</mi><mo>+</mo><mi>w</mi>", "<mi>v</mi><mo>+</mo><mn>12345</mn>")}</mtable>`;
+    const cells = (first: string) => `<mtr><mtd${first}><mn>1</mn></mtd><mtd><mn>2</mn></mtd></mtr>`;
+    await withParts(page, `<p id="pair">${newMath(true, pair())}</p><p id="gap">${newMath(true, pair(' style="padding-bottom: 2em;"'))}</p>`
+      + `<p id="bars">${newMath(false, '<mo stretchy="false">|</mo><mi>u</mi><mo stretchy="false">|</mo><mspace width="-0.167em"></mspace><mi>v</mi><mrow data-mjx-texclass="ORD"><mo>/</mo></mrow><mi>w</mi>')}</p>`
+      + `<p id="split">${newMath(false, `<mtable class="mwe-math-matrix">${cells(' class="mwe-math-matrix-right"')}</mtable><mtable class="mwe-math-smallmatrix">${cells("")}</mtable>`)}</p>`);
+    const [block] = await shown(page, "#pair math"), [table] = await shown(page, "#pair mtable");
+    expect(Math.abs((table.left - block.left) - (block.right - table.right))).toBeLessThanOrEqual(2);
+    expect(table.left - block.left).toBeGreaterThan(50);
+    const left = await shown(page, "#pair mrow.l"), right = await shown(page, "#pair mrow.r");
+    expect(Math.abs(left[0].right - left[1].right)).toBeLessThanOrEqual(1);
+    expect(left[0].left - left[1].left).toBeGreaterThan(10);
+    expect(Math.abs(right[0].left - right[1].left)).toBeLessThanOrEqual(1);
+    // The cell's alignment is not handed on to what is in it: Safari would pull the formula's letters apart by it.
+    expect(new Set(await page.locator("#atlr-article #pair mrow").evaluateAll((nodes) => nodes.map((node) =>
+      (globalThis as unknown as { getComputedStyle(e: unknown): { textAlign: string } }).getComputedStyle(node).textAlign)))).toEqual(new Set(["start", "center"]));
+    // The aligned pair is one formula: nothing but the sign's own space stands between its columns.
+    expect(right[1].left - left[1].right).toBeLessThanOrEqual(2);
+    // The gap TeX writes as \\[1.5em] is in the cells of the row above it.
+    const apart = async (id: string) => { const rows = await shown(page, `${id} mrow.l`); return rows[1].top - rows[0].top; };
+    expect(await apart("#gap") - await apart("#pair")).toBeGreaterThan(15);
+    // A bar round a letter is a fence, and a braced / a letter among letters, with no operator's space on either side; \! pulls its neighbours together.
+    const bars = page.locator("#atlr-article #bars mo");
+    for (const side of ["lspace", "rspace"]) expect(await bars.evaluateAll((nodes, name) => nodes.map((node) => node.getAttribute(name)), side), side).toEqual(["0px", "0px", "0px"]);
+    const [space] = await shown(page, "#bars mspace");
+    expect(space.marginLeft + space.marginRight).toBeLessThan(-1);
+    // The line that parts a matrix, and a small matrix's smaller entries.
+    const [parted, plain, small] = await shown(page, "#split mtd").then(([a, b, c]) => [a, b, c]);
+    expect(parted.borderRight).toBeGreaterThan(0.5);
+    expect(plain.borderRight).toBe(0);
+    expect(small.size).toBeLessThan(plain.size * 0.85);
+    // The foot that keeps a deep formula's ink inside its box.
+    expect((await shown(page, "#pair .mwe-math-element-block"))[0].paddingBottom).toBeGreaterThan(2);
+  });
+
+  test("a formula in Wikipedia's older format has its rows meet at the sign, too", async ({ page }) => {
+    const row = (left: string, right: string) => `<mtr><mtd>${left}</mtd><mtd><mi></mi><mo>=</mo>${right}</mtd></mtr>`;
+    await withParts(page, '<p id="older"><span class="mwe-math-element mwe-math-element-block"><span class="mwe-math-mathml-display mwe-math-mathml-a11y">'
+      + '<math display="block" xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow class="MJX-TeXAtom-ORD"><mstyle displaystyle="true" scriptlevel="0">'
+      + '<mtable columnalign="right left" columnspacing="0em 2em" rowspacing="3pt" displaystyle="true">'
+      + `${row("<mi>u</mi><mo>+</mo><mi>v</mi><mo>+</mo><mi>w</mi>", "<mn>1</mn>")}${row("<msub><mi>u</mi><mn>1</mn></msub>", "<mn>12345</mn>")}</mtable>`
+      + '</mstyle></mrow><annotation encoding="application/x-tex">u+v+w</annotation></semantics></math></span></span></p>');
+    const left = await shown(page, "#older mtd:first-child > :last-child"), signs = await shown(page, "#older mtd:last-child > mo");
+    expect(Math.abs(left[0].right - left[1].right)).toBeLessThanOrEqual(1);
+    expect(Math.abs(signs[0].left - signs[1].left)).toBeLessThanOrEqual(1);
+  });
+
+  test("a highlight has its own colour from the start, and does not fade into it from the browser's yellow", async ({ page }) => {
+    await page.goto(MATRIX);
+    const fades = await page.locator("#atlr-article mark.atl").evaluateAll((nodes) => nodes.map((node) =>
+      (globalThis as unknown as { getComputedStyle(e: unknown): { transitionProperty: string } }).getComputedStyle(node).transitionProperty));
+    expect(fades.length).toBeGreaterThan(0);
+    expect(new Set(fades)).toEqual(new Set(["filter"]));
+  });
+
+  test("a passage in a table that scrolls sideways comes into view there, from the list and by its own link", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const cells = "<td>a&nbsp;row&nbsp;of&nbsp;gizmo&nbsp;weights</td>".repeat(4);
+    const table = (words: string) => `<table id="wide"><tbody><tr>${cells}<td><mark class="atl" data-p="9a01c0de" data-status="formalized" id="far">${words}</mark></td>${cells}</tr></tbody></table>`;
+    const inside = async () => {
+      const [far] = await shown(page, "#far"), [wide] = await shown(page, "#wide");
+      return [far.left >= wide.left, far.right <= wide.right];
+    };
+    const choose = async () => {
+      const row = page.locator('.atlr-row[data-p="9a01c0de"]').first();
+      if (!await row.isVisible()) await page.locator("#atlr-scope").click();
+      await row.click();
+      await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-9a01c0de");
+    };
+    await withParts(page, table("A gizmo weighs something."));
+    expect(await inside()).toEqual([true, false]);
+    await page.locator("#atlr-fab").click();
+    await choose();
+    await expect.poll(inside).toEqual([true, true]);
+    // One in view already stays where the reader has put it.
+    const across = () => page.locator("#wide").evaluate((node) => (node as unknown as { scrollLeft: number }).scrollLeft);
+    await page.locator("#wide").evaluate((node) => { (node as unknown as { scrollLeft: number }).scrollLeft -= 20; });
+    const put = await across();
+    await page.keyboard.press("Escape");
+    await choose();
+    expect(await across()).toBe(put);
+    // One wider than the screen shows from its start.
+    await page.unroute(`**${MATRIX}`);
+    await withParts(page, table("A&nbsp;gizmo&nbsp;weighs&nbsp;something&nbsp;and&nbsp;goes&nbsp;on&nbsp;for&nbsp;longer&nbsp;than&nbsp;the&nbsp;screen."));
+    await page.goto(`${MATRIX}#p-9a01c0de`);
+    await page.reload();
+    await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-9a01c0de");
+    expect(await inside()).toEqual([true, false]);
+    expect(await across()).toBeGreaterThan(0);
+  });
+
+  test("a passage's formulas and raised letters keep their shape in the panel", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const mark = (body: string) => `<mark class="atl" data-p="9a01c0de" data-status="formalized">${body}</mark>`;
+    const power = newMath(false, "<msup><mn>2</mn><mn>3</mn></msup><mo>=</mo><mn>8</mn>");
+    const cells = (...row: number[]) => `<mtr>${row.map((n) => `<mtd><mn>${n}</mn></mtd>`).join("")}</mtr>`;
+    const matrix = newMath(false, `<mrow><mo>(</mo><mtable>${cells(1, 0, 0)}${cells(0, 1, 0)}${cells(0, 0, 1)}</mtable><mo>)</mo></mrow>`);
+    await withParts(page, `<p>${mark(`Raising 2 to the power of 3 gives 8: ${power} and x`)}<sup>${mark("2")}</sup><sup class="reference">${mark("[7]")}</sup>`
+      + `${mark(` weighs <a href="https://en.wikipedia.org/wiki/Gizmo">gizmo</a> ${matrix} `)}</p><p>${mark("and the words after them go on for longer than a row of the list has room. ".repeat(3))}</p>`);
+    const row = page.locator('.atlr-row[data-p="9a01c0de"]').first(), words = row.locator(".atlr-row-text");
+    await expect(words).toHaveClass(/(^| )is-words( |$)/);
+    // Drawn as the text draws them, without the footnote's number or a link inside the row's own, after the status only a screen reader says.
+    await expect(words.locator("math msup")).toHaveCount(1);
+    await expect(words.locator("sup")).toHaveText("2");
+    const size = (node: unknown) => Number.parseFloat((globalThis as unknown as { getComputedStyle(e: unknown): { fontSize: string } }).getComputedStyle(node).fontSize);
+    expect(await words.locator("sup").evaluate(size)).toBeLessThan(await words.evaluate(size) * 0.8);
+    await expect(words.locator("a, [id], mark")).toHaveCount(0);
+    await expect(words.locator(".articles-sr").first()).toHaveText(/: $/);
+    // On one line in the title and in the row's name, where a table of three rows would not fit the list either.
+    const said = "Raising 2 to the power of 3 gives 8: 2^3=8 and x^2 weighs gizmo (1 0 0; 0 1 0; 0 0 1) and the words";
+    const title = (await words.getAttribute("title"))!;
+    expect(title.slice(0, said.length)).toBe(said);
+    expect(title).toMatch(/ …$|\S…$/);
+    expect(title.length).toBeLessThan(160);
+    await expect(row).toHaveAccessibleName(/gives 8: 2\^3=8 and x ?2 weighs/);
+    await expect(row).toHaveAccessibleName(/\(the passage continues\)/);
+    // A row that is not in the section in view is shown by the full list.
+    if (!await row.isVisible()) await page.locator("#atlr-scope").click();
+    expect((await words.boundingBox())!.height).toBeLessThan(30);
+    // On a phone the selected passage's words are in the sheet, in full, drawn alike.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${MATRIX}#p-9a01c0de`);
+    const quote = page.locator("#atlr-pp-9a01c0de .articles-quote mark");
+    await expect(quote.locator("math", { has: page.locator("msup") }).first()).toBeAttached();
+    await expect(quote.locator("math", { has: page.locator("mtable") }).first()).toBeAttached();
+    await expect(quote).not.toContainText("[7]");
+    expect((await quote.textContent())!.match(/go on for longer/g)).toHaveLength(3);
+  });
+
+  test("what the text raises is raised too in the card of a passage whose verified text the store has", async ({ page }) => {
+    const mark = (body: string) => `<mark class="atl" data-p="9a01c0de" data-status="formalized">${body}</mark>`;
+    const square = '<span class="mwe-math-element mwe-math-element-inline"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><msup><mi>x</mi><mn>2</mn></msup>'
+      + '<annotation encoding="application/x-tex">{\\displaystyle x^{2}}</annotation></semantics></math></span>';
+    // The verified text in the card: the rest of the sentence round it, or a whole sentence and no highlight.
+    const card = { beside: '<span class="articles-affix">With 48 = 24, </span><mark>a gizmo weighs 23 = 8</mark><span class="articles-affix"> and so on.</span>', whole: "A gizmo weighs 23 = 8" };
+    for (const [form, inside] of Object.entries(card)) {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.route(`**${MATRIX}`, async (route) => {
+        const response = await route.fetch(), body = await response.text();
+        const quote = /(id="atlr-pp-9a01c0de"[\s\S]*?<div class="atlr-clamp">)<blockquote[\s\S]*?<\/blockquote>/;
+        expect(body).toMatch(quote);
+        await route.fulfill({ response, body: body.replace(quote, (_all, open: string) => `${open}<blockquote class="articles-quote articles-text" data-quote="full">${inside}</blockquote>`)
+          .replace('<div class="mw-parser-output">', (open) => `${open}<p>${mark("A gizmo weighs 2")}<sup>${mark("3")}</sup>${mark(` = 8, or ${square}`)}</p>`) });
+      });
+      await page.goto(MATRIX);
+      const words = page.locator('.atlr-row[data-p="9a01c0de"] .atlr-row-text').first();
+      await expect(words.locator("sup"), form).toHaveText("3");
+      await expect(words.locator("msup").first(), form).toBeAttached();
+      await expect(words, form).toHaveAttribute("title", /^A gizmo weighs 2\^3 = 8, or x\^2/);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto(`${MATRIX}#p-9a01c0de`);
+      const quote = page.locator("#atlr-pp-9a01c0de .articles-quote");
+      await expect(quote.locator("sup"), form).toHaveText("3");
+      await expect(quote, form).not.toContainText(/displaystyle|With 48/);
+      await expect(quote.locator("mark"), form).toHaveCount(form === "whole" ? 0 : 1);
+      await expect(quote.locator(".articles-affix, annotation"), form).toHaveCount(0);
+      await page.unroute(`**${MATRIX}`);
+    }
+  });
+
+  test("the panel names a section by its heading's words alone, and a long name stays inside the panel", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const long = "The weights and measures of gizmos in every size that has been made";
+    await withParts(page, '<h2 id="cond">The condition in <span class="texhtml"><style>.mw-parser-output .texhtml{white-space:nowrap}</style><i>L</i><sup>1</sup></span></h2>'
+      + `<p style="height:700px">Words with no statement among them.</p><h2 id="long">${long}</h2><p><mark class="atl" data-p="9a01c0de" data-status="formalized">A gizmo has a weight.</mark></p>`);
+    await page.locator("#cond").evaluate((head) => (head as unknown as { scrollIntoView(): void }).scrollIntoView());
+    await expect(page.locator("#atlr-h-index")).toHaveText("The condition in L^1");
+    const next = page.locator(".atlr-jump-btn", { hasText: long }), panel = (await page.locator("#atlr-panel").boundingBox())!;
+    await expect(next).toBeVisible();
+    const box = (await next.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(panel.x);
+    expect(box.x + box.width).toBeLessThanOrEqual(panel.x + panel.width);
+    expect(await next.evaluate((button) => button.scrollWidth - button.clientWidth)).toBeLessThanOrEqual(1);
+  });
+
+  test("galleries stand in rows, a link to the article itself is bold text, a missing picture says so, and notes to editors are hidden", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const item = (picture: string) => `<li class="gallerybox" style="width: 155px"><div class="thumb" style="width: 150px; height: 150px;"><span>${picture}</span></div>`
+      + '<div class="gallerytext">A gizmo at rest</div></li>';
+    const image = '<img alt="A gizmo" width="40" height="40" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">';
+    await withParts(page, `<ul class="gallery mw-gallery-traditional">${item(image)}${item(image)}${item("")}</ul>`
+      + '<p id="words">A <a class="mw-selflink selflink">matrix gizmo</a> and a <a class="new" title="Gizmo weight (page does not exist)">gizmo weight</a>.'
+      + '<span class="cs1-visible-error citation-comment" id="cite">Missing or empty title (help)</span></p>'
+      + '<div id="toc" class="toc" role="navigation" aria-labelledby="mw-toc-heading"><h2 id="mw-toc-heading">Contents</h2><ul><li><a href="#words">Words</a></li></ul></div>'
+      // The revision brings Wikipedia's own styles for these, further on in the page.
+      + '<style>.mw-parser-output .navbar{display:inline}.mw-parser-output .compact-ambox .ambox{display:block}</style>'
+      + '<table class="ambox box-Expand_language" id="note"><tbody><tr><td>You can help expand this article</td></tr></tbody></table><div class="navbar" id="vte">v t e</div>'
+      + '<div class="compact-ambox"><table class="ambox box-Expand_language" id="compact"><tbody><tr><td>How to translate it</td></tr></tbody></table></div>'
+      + '<strong class="error" id="error">Missing argument</strong><strong class="error" id="marked"><mark class="atl" data-p="9a01c0de" data-status="formalized">A gizmo weighs something.</mark></strong>'
+      + '<p>A gizmo <span typeof="mw:File" id="outside"></span></p><table><tbody><tr><td><span typeof="mw:File" id="in-cell"></span></td></tr></tbody></table>'
+      + `<figure class="mw-default-size" typeof="mw:File/Thumb" id="gone"><figcaption>The gizmo ${newMath(false, "<mi>u</mi>")}</figcaption></figure>`
+      + `<figure class="mw-default-size" typeof="mw:File/Thumb" id="here"><a>${image}</a><figcaption>Another gizmo</figcaption></figure>`
+      + `<div class="thumb tmulti"><div class="thumbinner multiimageinner"><div class="tsingle"><div class="thumbimage">${image}</div><div class="thumbcaption">A third gizmo</div></div></div></div>`);
+    const items = await shown(page, "li.gallerybox");
+    expect(new Set(items.map((x) => Math.round(x.top))).size).toBe(1);
+    expect(items[1].left).toBeGreaterThanOrEqual(items[0].right - 1);
+    expect((await shown(page, "ul.gallery"))[0].bullet).toBe("none");
+    const missing = '"Picture not shown here; it is in the article on Wikipedia."';
+    expect((await shown(page, ".gallerybox .thumb", "::before")).map((x) => x.content)).toEqual(["none", "none", missing]);
+    expect((await shown(page, "#gone", "::before"))[0].content).toBe(missing);
+    expect((await shown(page, "#here", "::before"))[0].content).toBe("none");
+    // A caption is small in the older kind of frame too.
+    const [newer] = await shown(page, "#here figcaption");
+    expect((await shown(page, ".thumbcaption"))[0]).toMatchObject({ size: newer.size, colour: newer.colour });
+    // Where the picture had no frame, too, and in a cell in few words.
+    expect((await shown(page, "#outside", "::before"))[0].content).toBe(missing);
+    expect((await shown(page, "#in-cell", "::before"))[0].content).toBe('"Picture not shown"');
+    const [words] = await shown(page, "#words"), [self, unwritten] = await shown(page, "#words a");
+    expect(self).toMatchObject({ colour: words.colour, line: "none", weight: "700" });
+    expect(unwritten).toMatchObject({ colour: words.colour, line: "none", weight: words.weight });
+    for (const id of ["#cite", "#note", "#vte", "#compact", "#error", "#toc"]) expect((await shown(page, id))[0].display, id).toBe("none");
+    expect((await shown(page, "#marked"))[0].display).not.toBe("none");
+    // A list of contents is no section of the article: the panel goes from the lead to the first of them.
+    await expect(page.locator("#atlr-panel")).not.toContainText("Contents");
+  });
+
   test("under forced colours a tall formula keeps its highlight and its stroke in the status's pattern, top to bottom", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(MATRIX);
@@ -2012,12 +2544,13 @@ test.describe("the article reader", () => {
       }, status);
       const style = await math.evaluate((node) => {
         const s = (globalThis as unknown as { getComputedStyle(e: unknown): Record<string, string> }).getComputedStyle(node);
-        return { line: s.borderBottomStyle, width: Number.parseFloat(s.borderBottomWidth), margin: Number.parseFloat(s.marginBottom), adjust: s.forcedColorAdjust };
+        return { line: s.borderBottomStyle, width: Number.parseFloat(s.borderBottomWidth), foot: Number.parseFloat(s.paddingBottom),
+          margin: Number.parseFloat(s.marginBottom), adjust: s.forcedColorAdjust };
       });
       expect(style.line, status).toBe(lines[status]);
       expect(style.width, status).toBeGreaterThan(0);
-      // The border's height is given back: no line moves.
-      expect(style.margin, status).toBeCloseTo(-style.width, 1);
+      // The border's height is given back, and the foot's above it: no line moves.
+      expect(style.margin, status).toBeCloseTo(-style.width - style.foot, 1);
       expect(style.adjust, status).toBe("none");
       // The display formula: its stroke in the same pattern, and its paragraph no taller.
       await page.locator('#atlr-article mark.atl[data-p="9a02c0de"]').evaluateAll((marks, st) => {
