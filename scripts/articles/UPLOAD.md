@@ -210,13 +210,23 @@ before a full build:
    live page shows a statement of. The builder makes no page that holds no statement, so the dry run
    in step 5 lists a delete for each one the live store still has: that is right.
 
+   If pages were attached with `reader`, it writes them too, to `<dir>/reader-html.json`, and says how
+   many. The build takes one `--reader-html` file, so put their `articles` and those of the last full
+   build's file into one; where both hold an article, the entry `rebuild-inputs` wrote is the newer.
+   Without them those articles go back to the card list.
+
    **If it prints any `--record-set`, the build in step 5 is refused** when it is given batch 1's
    `--provenance` or `--audit-summary`: each must describe every record set of the build, and those
    describe batch 1's alone. Unless you have made new ones, run `unlocate --run <run> --execute` for
    each run `status` shows as `located by`, run `rebuild-inputs` again into an empty directory, and
-   build and publish from the statement sets. When a pass has taken that build as its base (step 6),
+   build and publish from the statement sets. With hundreds of located runs that takes days (some 20
+   minutes each at first): when `status` lists no `add` after the first `locate`, one `rollback --to
+   <the version before it> --execute` does the same in under an hour. When a pass has taken that build as its base (step 6),
    turn the switch off and `locate` the same record sets again. Until then those articles say "Not
-   checked yet". This needs every sealed record set you have published: keep them.
+   checked yet". This needs every sealed record set you have published: keep them. It needs the first
+   run's `reader-html.json` too: the marks in its pages carry results, so leave it out of the build from
+   statement sets, which refuses it, and give it to `auto_publish.py reader` once the sets are located
+   again. The second `rebuild-inputs` does not have them.
 5. Build with them (`docs/INTAKE.md`, "By hand": one `--tagging-universe`), check, and publish
    with this script as above.
 6. Turn the switch back on. The next pass sees a store the journal did not write and takes it as
@@ -242,9 +252,38 @@ gave for example, run `unlocate --run <run> --execute` and then `locate` the oth
 one command are refused, in the dry run too. Turn the switch off first, as in steps 1 to 3 above, until the container's
 `VALIDATOR_COMMIT` has `locate` too (`docs/ARTICLES.md` section 6, "Two publishers").
 
+**The full article** goes in after its results, with `auto_publish.py reader`. Until then the page shows
+the list of its statements. The input is the builder's own `--reader-html` side file
+(`docs/ARTICLES.md` section 5), split over as many files as you like, some 200 articles to a file: each
+file is a version of its own.
+
+```bash
+"$WIKILEAN_PYTHON" scripts/articles/auto_publish.py reader --reader-html <file> [--reader-html <file> ...] \
+  --bucket wikilean-articles --account-id <account-id> --credentials-file <file>
+```
+
+This is the dry run; add `--execute` to publish. A page that does not check refuses its whole file, named
+with the reason, and the other files still go in (exit 2). Running it again is safe: a file that is live
+already says `nothing to write`. After an interruption let a pass finish or undo what is left, which it does
+once the lease has ended, or run `recover --execute` (never `--abandon`, which would leave old pages and new
+ones mixed); then give the same files again. Once a page is attached, run `drop`, `unlocate` and
+`rebuild-inputs` only from a checkout that has `reader`: an older one takes the attached pages out, or leaves
+them out.
+
+Note the live version (`status`) before the first file, and try one small file and look at its pages on the
+site before you give the rest. **The way back:**
+
+- *One page*, or a few: give a file with the page corrected. No command puts a single article back to its
+  card list.
+- *All of them*: turn the switch off, then `rollback --to <the version you noted>`. It takes out whatever else
+  was published since as well, and the store is then exactly that version. It reads several objects for
+  every page it takes out and writes every article again, some 400 MB for four thousand pages: run it where
+  the line is fast, and allow three quarters of an hour. If it is cut off, finish it with `recover --execute`
+  (again a little later, if that says a pass holds the lease); a pass has too little time for that many.
+
 The automatic path has its own tools, each a dry run until `--execute`, with this script's
 credential rules: `status`, `plan`, `publish`, `recover`, `rollback --to <version>`, `drop --run
-<run>`, `locate`, `unlocate`, `rebuild-inputs`, `enroll`, `enrollment` and `forget`
+<run>`, `locate`, `unlocate`, `reader`, `rebuild-inputs`, `enroll`, `enrollment` and `forget`
 (`site/ops/intake-container/README.md`, "Operator tools"). Do not run this script's `--rollback-to` for an automatic version: `auto_publish.py
 rollback` restores any journaled version, the base included, and keeps the journal in step. It
 needs every object of that version to be live or in the journal. The journal holds what each

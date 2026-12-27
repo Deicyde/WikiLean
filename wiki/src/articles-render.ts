@@ -62,8 +62,8 @@ export const ARTICLES_CSS = "/assets/articles.css?v=33";
 export const ARTICLES_JS = "/assets/articles.js?v=38";
 // The article reader (articlesReaderPage) and the view switch on its card list: bump with any
 // change to site/assets/articles-reader.{css,js}.
-export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=26";
-export const ARTICLES_READER_JS = "/assets/articles-reader.js?v=21";
+export const ARTICLES_READER_CSS = "/assets/articles-reader.css?v=27";
+export const ARTICLES_READER_JS = "/assets/articles-reader.js?v=22";
 // The shared layer (the restyle of 2026-11-19): the token set, the one site header and
 // the status token. home.ts and pages.ts pin the same version.
 const STYLE_CSS = "/assets/style.css?v=13";
@@ -1015,13 +1015,19 @@ const FILE_PAGES: Record<string, { host: string; label: string }> = {
   commons: { host: "https://commons.wikimedia.org/wiki/File:", label: "Wikimedia Commons" },
   en: { host: "https://en.wikipedia.org/wiki/File:", label: "English Wikipedia" },
 };
+// A credit in its file page's own words; an address in it is a link, as some licences ask ("along
+// with a link to the website").
+function creditText(author: string): string {
+  return author.split(/(https?:\/\/[^\s"')]*[^\s"'),.;:])/)
+    .map((part, i) => i % 2 ? `<a href="${attr(part)}" rel="nofollow">${text(part)}</a>` : text(part)).join("");
+}
 function readerImages(article: ArticlesArticle): string {
   const rows = list(article.reader && typeof article.reader === "object" ? article.reader.images : null)
     .filter((img) => img && typeof img === "object" && typeof img.file === "string" && img.file !== ""
       && Object.prototype.hasOwnProperty.call(FILE_PAGES, img.project))
     .map((img) => {
       const page = FILE_PAGES[img.project];
-      const author = typeof img.author === "string" && img.author ? ` by ${text(img.author)}` : "";
+      const author = typeof img.author === "string" && img.author ? ` by ${creditText(img.author)}` : "";
       const url = typeof img.licence_url === "string" ? httpsUrl(img.licence_url) : null;
       const name = typeof img.licence === "string" && img.licence ? text(img.licence) : "";
       const licence = !name ? "its licence on its file page" : url ? `<a href="${attr(url)}">${name}</a>` : name;
@@ -2873,7 +2879,7 @@ ${passages.map((p) => passageBlock(p, article, ctx, true)).join("\n")}
   const footer = `<footer class="articles-foot atlr-foot">
   <p>This page is an adaptation of ${articleCredit(article)}, and is shared under ${textLicence(article, true)}, the revision&#x27;s licence. ${downloadsLine(true)}</p>
   <details class="articles-about"><summary>Sources, licences, and adaptations</summary>
-  <p>What WikiLean changed: it highlights the revision&#x27;s formal passages by their formalization status, adds a panel of Lean cards beside them with links to the Lean declarations and their source, points the revision&#x27;s links to Wikipedia or, for an article this plane covers, to its page here, removes the Wikimedia logos and any image that is not free, and hides the revision&#x27;s navigation boxes (rows of links to other articles) and any section edit links. Its text is otherwise the revision&#x27;s, its formulas are drawn from their MathML and its images load from Wikimedia. ${images ? "Images and media keep their own licences: each is listed below, linked to its file page, with its author where that page names one, and its licence." : "Images and media keep their own licences, which their file pages on Wikimedia give."}</p>
+  <p>What WikiLean changed: it highlights the revision&#x27;s formal passages by their formalization status, adds a panel of Lean cards beside them with links to the Lean declarations and their source, points the revision&#x27;s links to Wikipedia or, for an article this plane covers, to its page here, leaves out the Wikimedia logos and any image that is not free, or whose licence asks for an author&#x27;s name that Wikimedia&#x27;s data does not give, and hides the revision&#x27;s navigation boxes (rows of links to other articles), its list of contents, any section edit links and notes meant for Wikipedia&#x27;s editors. Its text is otherwise the revision&#x27;s, its formulas are drawn from their MathML and its images load from Wikimedia. ${images ? "Images and media keep their own licences: each is listed below, linked to its file page, with its author where that page names one, and its licence." : "Images and media keep their own licences, which their file pages on Wikimedia give."}</p>
   ${images ? `${images}\n  ` : ""}${MAPPING_LICENCE}
   </details>
   <p>${SITE_TOOLS}</p>

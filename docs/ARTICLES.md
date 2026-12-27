@@ -1531,6 +1531,35 @@ leave everything published since as it is. One thing else goes, with an `unlocat
 the pages that hold no statement, of every run, since both build the store again and the builder makes
 no such page any more, and a statement set left with no page. The dry run names each.
 
+**The full article, after that.** Neither an add nor a `locate` brings an article's marked revision, so
+its page is the card list until the operator attaches one: `auto_publish.py reader --reader-html <file>`
+(a dry run until `--execute`; the pass never does this). The file is the builder's own side file (section
+5, `--reader-html`), and `add_to_store.attach` takes no page of it on trust either: each is held to the
+builder's own check, against the article and the records the live store holds. One page that fails refuses
+its file, with the reason, and the command goes on to the next file. Each file is a version of its own, so
+split many articles over several files. An article gains `reader`, and nothing else of it changes: the
+result is the store a full build gives with this side file and the last build's in one, but for the
+`sha256` under `supplements.reader_html`, which stays the last full build's
+(`scripts/articles/test_auto_reader.py`). Three things follow from what a marked revision is:
+
+- its marks carry each statement's status, so an article whose record set is replaced needs a new one;
+- an article nothing has searched (`checked: false`) takes none, because `locate` replaces such an article
+  only while it is byte for byte what its statement set built. Attach it after the `locate`;
+- a `drop` or an `unlocate` builds the store again, and then puts each attached page back on every
+  article it leaves as it was. The run it takes out or puts back loses its own. After a change to the
+  builder no article may be as it was: the dry run then says how many pages of other runs go (`also out`),
+  and `reader` puts them back from the same files.
+
+`rebuild-inputs` writes the attached pages as one side file, `reader-html.json`, for a later full build,
+which takes one `--reader-html` file: give it these and the last build's together. **A checkout from before
+`reader` does neither.** Its `drop` and `unlocate` take out every attached page, and its `rebuild-inputs`
+leaves them all out. So once a page is attached, run those three only from a checkout that has `reader`.
+The pass may be older: its adds keep every page, and it finishes or undoes an interrupted `reader`. A version
+that leaves `current.json` as it is (a page given again, a picture's credits corrected, a rollback past
+either) therefore writes its `version.json` after its objects, not before them: an older pass takes that file
+alone as proof that they are all there. The way back, for one page and for all of them, is in `scripts/articles/UPLOAD.md` ("The full
+article").
+
 **Publishing a version** follows `upload_store.py`'s order (objects, then shards and
 `manifest.json`, `current.json` last), with every write conditional (`If-None-Match` for a new
 key, `If-Match` for a replaced one, which R2 evaluates with the write). Before it writes
@@ -1557,8 +1586,9 @@ shard checked: the pass refuses it before writing and the operator runs it from 
 `current.json`, `manifest.json` and a few shards. The operator's tools, from the Mac and
 each a dry run until `--execute`: `status`, `plan`, `publish`, `recover`, `rollback --to
 <version>` (the base included), `drop --run <run>`, `locate --record-set <dir>`, `unlocate --run
-<run>`, `rebuild-inputs` (the sealed sets a later full build must include: a manual publish of a
-build without them deletes them, `scripts/articles/UPLOAD.md`), `enroll` and `forget`.
+<run>`, `reader --reader-html <file>`, `rebuild-inputs` (the sealed sets and the attached pages a later
+full build must include: a manual publish of a build without them deletes them,
+`scripts/articles/UPLOAD.md`), `enroll` and `forget`.
 
 **Two publishers.** The intent holds a second publisher off only while it exists. So a publisher looks
 again, once it holds the intent, at `state.json` and `current.json`, and backs out if another version
@@ -1953,7 +1983,9 @@ the head and the About fold above.
   Wikipedia, with its author as that page credits them (the builder requires one wherever the
   licence asks for the author's name: CC BY and BY-SA of every version, the GFDL, the GPL and
   LGPL, the Free Art Licence, the "Attribution" licence), its project and its licence, linked to
-  the licence's own page wherever the licence has a text of its own (https only).
+  the licence's own page wherever the licence has a text of its own (https only). A file page can ask to
+  be credited in words of its own (the API's `Attribution`, beside its `Artist`): the side file's author
+  is then those words, and an address in them is a link, as some of them ask.
 - **Provenance (the maintainer's display rule, 2026-10-19).** Specific, stored, and hidden
   until a reader opens it: never a generic label such as "AI pipeline". A card's Details
   name the locate run that found it (from the campaign token `run:<locate>+<challenge>`)
@@ -2124,6 +2156,34 @@ list, which `?view=cards` always gives.
   header (`scroll-padding-top`, set to its measured height), and the note a link jumped to is
   marked. Without the script the panel follows the article and `#p-<hex>` still scrolls to
   the passage's first mark.
+- **The revision's own boxes.** The builder keeps the revision's classes and its TemplateStyles; what
+  MediaWiki's own stylesheet does for them is in `articles-reader.css`: galleries stand in rows, a box or
+  picture set beside the text floats, an article's link to itself is bold. A picture the page may not show
+  leaves its frame and caption, which say so; one without a frame leaves an empty `mw:File` span, which the
+  stylesheet fills with the same notice. A table (or a box laid out as one) wider than the column
+  scrolls in a box of its own at every width (`atlr-wide`, which the script gives the outermost one, with a
+  place in the tab order); before, the page cut it at the article's edge, whole cells out of reach. A passage
+  in it, chosen from the list or opened by its link, is brought into view there too (`bringAcross`). Such a
+  box, and every table on a phone, is as large as its cells need, not as the article says: a table grows past
+  its `width="400"`, a box is cut at it. A picture in a cell keeps three fifths of its own width, up to 160px,
+  where a phone left a plot a strip of 28px. The older kind of frame (`.thumbinner`) has a small caption too. Below
+  768px nothing but a picture stands beside the text, where it left the lines a strip a few words wide. At
+  any width a box that takes more than three fifths of the column, or that leaves under 200px between it and
+  the boxes at the same height, stands above the text instead (`atlr-broad`, worked out by the script again
+  whenever the column's width changes): two drawings side by side left "Squaring the circle" lines of one
+  syllable. A sidebar that Wikipedia hides on phones (`nomobile`) is hidden there. Hidden everywhere are the navigation
+  boxes, the list of contents (the panel follows the sections), the section edit links and the notes to
+  Wikipedia's editors (how to translate an article, errors in citations and templates, the "v t e" links);
+  the page's footer names them as changes.
+- **The dark theme.** The script gives the root element the class Wikipedia uses
+  (`skin-theme-clientpref-night`), so the dark styles in the templates apply, and the stylesheet gives the
+  colour names they use this page's tones. Where the article itself paints a light ground, the words on it
+  are dark (`atlr-lit`), and a word it writes in navy or maroon gets a lighter tone of that colour
+  (`atlr-deep`); both are read off the page's colours when the dark theme is first on. `style.css` takes the
+  ground of every cell of a data table, info box and sidebar away in that theme; the script gives a cell the
+  article itself colours its own back, because the text can say what the colour means. (A light grey is only
+  shading and becomes this page's own shade, `atlr-shade`; a white cell stays on the dark ground.) A picture larger than
+  an icon stands on white, a little dimmed, unless Wikipedia marks it to be inverted.
 - **Formulas.** Each formula is its MathML, in STIX Two Math (or another font with an OpenType
   MATH table; Chromium's `math` family is Times on macOS, which stretches no bracket and
   enlarges no operator). `articles-reader.js` (`fixMath`) then draws in the page what MathML Core
@@ -2134,7 +2194,23 @@ list, which `?view=cards` always gives.
   thin space around an operator name (`\sin x`, never before a bracket), TeX's ordinary `/`,
   `|` and signs, and a prime on the line rather than raised twice; `articles-reader.css` draws
   bold operators and `menclose`. It changes only the page's DOM, after the builder has proved
-  the served bytes: the TeX annotation, the marks and the layer are untouched.
+  the served bytes: the TeX annotation, the marks and the layer are untouched. Wikipedia writes two
+  formats. In the newer one the `math` element is itself `.mwe-math-element`, with no TeX inside, its
+  letters and spaces written out, and its tables' alignment, gaps and rules named by class: those the
+  stylesheet draws, and the script leaves its tables alone. The script gives such a formula the box the
+  older format has (`boxMath`), because Safari scrolls no `math` element and a long one would run off a
+  phone's screen. A display formula is centred in both, and one wider than the column starts at its left
+  end and scrolls. A cell's alignment is written with the `-webkit-` values, the only ones by which
+  Chromium moves a formula in its cell, and set back on what is in the cell, where Safari would pull the
+  formula's letters apart by them.
+- **Formulas in the panel.** A row shows the store's quote, its formulas drawn from their TeX. A quote is
+  plain text, so one from the newer format, or one with a raised letter (`x<sup>2</sup>`, in a passage's
+  verified text as well), has lost their shape: "raising 2 to the power of 3 gives 8: 23=8". The script
+  fills the row of such a passage with a copy of its highlighted text (`rowAsInText`): the first 120
+  characters or so, each formula drawn, without footnote numbers, on one line. A formula of more than two
+  rows is written out (`1 0 0; 0 1 0; 0 0 1`), and so is every formula in the row's `title` and in its name
+  for a screen reader (`2^3=8`). The sheet's quote is copied in the same way, whole, when the passage is
+  selected. The card list still shows the plain quote.
 - **Highlights.** Each mark carries WikiLean's status wash and the plane's stroke under every
   line: formalized solid green, statement only dashed amber, partial dotted amber, not
   formalized a double red line, so status is never colour alone; a passage with no status has
@@ -2148,7 +2224,10 @@ list, which `?view=cards` always gives.
   maintainer's report of 2026-12-10: a matrix stood out of a one-line band, the stroke through
   its middle): its wash over an opaque ground that covers the mark's band behind it, and the
   stroke at its foot in the status's pattern, drawn as background layers so no line's height
-  changes; selected, the wash is three layers deep and the bar runs to the formula's foot;
+  changes. An inline formula's box goes on below its glyphs to the foot of the text's band, and a
+  negative margin gives that height back: a browser ends the box at the baseline when nothing hangs
+  below it (*x* = 1), and a stroke there went through the letters. Selected, the wash is three layers
+  deep and the bar runs to the formula's foot;
   focused, the formula has its own ring; under forced colours it takes `Mark`/`MarkText` and a
   real bottom border whose height a negative margin gives back.
 - **Panel.** With nothing selected it follows the reader, as the Formal Companions viewer's
@@ -2201,7 +2280,8 @@ list, which `?view=cards` always gives.
   card list. Esc closes the peek, then leaves the passage (focus returns to its highlight). A filter
   is kept per article for the tab's session (`atlr-filter:<pageid>`), so another article opens
   unfiltered. A smooth jump to a passage is placed again where it ends when the page moved under
-  it (an image that does not load gives way to its description, in the image's own box).
+  it (an image that does not load gives way to its description, in the image's own box; an icon keeps its
+  place in the line, as its short description or an empty box).
 - **Security.** The revision is the builder-checked html (section 5); everything around it is
   escaped as on the card list. `articles-reader.js` fetches nothing and writes only through
   `textContent`, `setAttribute`, `style`, `classList` and the MathML elements it creates
@@ -2213,8 +2293,8 @@ list, which `?view=cards` always gives.
   and the containing block of anything positioned in it, so an absolutely positioned element of
   the revision, whatever its z-index, never covers the header, the panel, the page head or the
   footer (the builder already refuses fixed and sticky positions and the page's own classes). A
-  table wider than the article is cut at its edge on a wide screen, where it ran under the panel
-  before; on a phone it scrolls in its own box, as it did.
+  table wider than the article never runs under the panel: it scrolls in a box of its own ("The
+  revision's own boxes" above).
 
 ## 9. Article pages
 

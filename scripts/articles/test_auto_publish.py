@@ -1350,16 +1350,24 @@ class LeaseTests(PassCase):
         stamping publish): reads that outlast one lease renew it, and the publish finishes."""
         self.done()
         self.enroll("ext-t-1")
-        reading = []
-        real_get = ap.Store.get
+        reading, seen, turn = [], [0.0], threading.Lock()
+        real_get, main = upload_store.Bucket.get, threading.main_thread()
 
-        def get(store, key):
+        def wall():
+            if threading.current_thread() is main:      # the publisher's thread looks at the lease
+                seen[0] = self.now[0]
+            return self.now[0]
+
+        def get(bucket, key):
             if reading and key.startswith(PREFIX):
-                self.now[0] += ap.LEASE_RENEW_SECONDS
-            return real_get(store, key)
-        patcher = patch.object(ap.Store, "get", get)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+                with turn:                              # each read takes as long as a lease goes unrenewed
+                    while threading.current_thread() is not main and seen[0] < self.now[0]:
+                        time.sleep(0.001)
+                    self.now[0] += ap.LEASE_RENEW_SECONDS
+            return real_get(bucket, key)
+        for patcher in (patch.object(upload_store.Bucket, "get", get), patch.object(ap, "wall", wall)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.s3.on_put[CURRENT] = lambda: reading.append(True)
         code, text = self.mac_publish("--execute")
         self.assertEqual(code, 0, text)

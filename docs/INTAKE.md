@@ -227,6 +227,10 @@ statement set, with the same statements, every one of them. A second check (a ch
 changed a statement's prominence, and the page then shows the new one; nothing else about a statement
 may differ (`docs/ARTICLES.md` section 6, "The one replacement").
 
+**The full article, after that.** The page still lists the statements alone. To show the whole article
+with each statement highlighted, the operator attaches its marked revision:
+`auto_publish.py reader --reader-html <file>` (`docs/ARTICLES.md` section 6, "The full article").
+
 **By hand**, the operator's store build, as before. Turn the publish switch off first
 (`scripts/articles/UPLOAD.md`, "Statement sets published automatically", has the whole
 checklist). Take the sets the container already published **only** from `auto_publish.py
