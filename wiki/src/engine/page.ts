@@ -156,13 +156,16 @@ export function renderArticlePage(input: PageInput): string {
   const wpLink = encodeURIComponent(wikipediaTitle.replaceAll(" ", "_"));
   const clientData = buildClientData(annotations);
   const data = safeJsonForScript(clientData);
-  const unresolved = annotations.flatMap((a, i) => !isNativeItem(a) || a.status === "rejected" || matched[i] ? [] : [
+  // An annotation is matched only where every one of its places was found (wrap.ts). One that is highlighted at
+  // some of them is on the page all the same: listed are those that are highlighted nowhere.
+  const highlighted = new Set([...body.matchAll(/ data-anno-indices="([\d,]+)"/g)].flatMap((m) => m[1].split(",").map(Number)));
+  const unresolved = annotations.flatMap((a, i) => !isNativeItem(a) || a.status === "rejected" || matched[i] || highlighted.has(i) ? [] : [
     `<li><strong>${htmlEscape(typeof a.label === "string" && a.label ? a.label : `Annotation ${i + 1}`, false)}</strong>: location not displayed on this page. ` +
       (clientData[i]?.formal_links ?? []).map(link => link.url
         ? `<a href="${htmlEscape(link.url, true)}" target="_blank" rel="noopener">${htmlEscape(link.label, false)}</a>`
         : `<code>${htmlEscape(link.label, false)}</code>`).join(" · ") + `</li>`
   ]);
-  const unresolvedPanel = unresolved.length ? `<aside class="wl-attribution" aria-label="Other annotation locations"><details><summary>${unresolved.length} annotations with locations not displayed</summary><ul>${unresolved.join("")}</ul></details></aside>` : "";
+  const unresolvedPanel = unresolved.length ? `<aside class="wl-attribution" aria-label="Other annotation locations"><details><summary>${unresolved.length === 1 ? "1 annotation whose location is not displayed" : `${unresolved.length} annotations with locations not displayed`}</summary><ul>${unresolved.join("")}</ul></details></aside>` : "";
 
   return `<!doctype html>
 <html lang="en">
@@ -214,6 +217,38 @@ document.documentElement.dataset.theme=t;}catch(e){}})();
 .wl-legend-pop .sw-p { background: var(--c-partial); }
 .wl-legend-pop .sw-n { background: var(--c-not_formalized); }
 .wl-legend-pop .sw-u { background: var(--c-untouched); }
+/* On a phone or a tablet nothing is wider than the page, or the box that a tap opens stands beside the screen: a
+   picture shrinks to the column (not in a table), a long address breaks, and a formula in a line of its own (<dd>)
+   scrolls there. What is wider all the same scrolls with the text under a finger, and not with the page. (In a narrow
+   window with a mouse it does scroll with the page, whose bar is at the window's foot: the text's own would be at the
+   article's end.) Not on paper, where nothing scrolls. */
+@media screen and (pointer: coarse) { main.wl-article-body { position: relative; overflow-x: auto; overflow-y: hidden; } }
+@media screen and (max-width: 640px), screen and (pointer: coarse) {
+  /* (Nothing but an address: words that may break run down the strip beside a floated box in pieces.) */
+  main.wl-article-body a.external { overflow-wrap: break-word; }
+  main.wl-article-body img { max-width: 100%; height: auto; }
+  main.wl-article-body table img { max-width: none; }
+  /* (The least width is for the same strip: with less room than that the line stands below the box. The room below is
+     for the foot of a fraction, which reaches out of its line.) */
+  main.wl-article-body dd { min-width: min(60%, 120px); overflow-x: auto; overflow-y: hidden; padding-bottom: 0.4em; margin-bottom: -0.4em; }
+}
+/* The box that a highlight opens stays in the window, 8px from its edges (12px and 14px are its own padding).
+   script.js measures it before it places it, and one squeezed afterwards grew over the words that were tapped. One
+   taller than the window scrolls, a long declaration name breaks instead of running out of it, and the notice at the
+   window's foot (pages.ts) lies below it. */
+#wl-tooltip { z-index: 5001; max-width: min(420px, calc(100vw - 44px)); max-height: calc(100vh - 40px); max-height: calc(100dvh - 40px); overflow-y: auto; overflow-wrap: break-word; }
+/* A jump to a section stops below the sticky header. How high that is depends on how its rows wrap: script.js
+   measures it, and these stand in until then. The room is that of the text's own parts. As the page's
+   (scroll-padding) it would hold for the header's field as well, and the page would run up with every letter typed there. */
+html { --below-header: 104px; }
+@media (max-width: 640px) { html { --below-header: 266px; } }
+/* (The Tab key's next stop needs room below as well: the notice at the window's foot, pages.ts, reaches 95px up. And
+   the aside above the text, the summary box of articles-render.ts, holds the stop before the first of the text.) */
+main *, body > aside *, .wl-attribution * { scroll-margin-top: var(--below-header); scroll-margin-bottom: 100px; }
+/* No style inside a formula may change with the header's height, not even one that is only handed down: Safari draws a
+   tall bracket at the size of one letter as soon as any does. So a formula that scrolls by itself, which is a stop of
+   the Tab key, has the room of a phone's header at every width (275px with a long title). */
+main math { --below-header: 0px; scroll-margin-top: 290px; }
 ${SEARCHBOX_CSS}</style>
 </head>
 <body class="show-all">
@@ -302,7 +337,7 @@ document.addEventListener("click",function(e){if(!p.hidden&&!p.contains(e.target
 document.addEventListener("keydown",function(e){if(e.key==="Escape"&&!p.hidden){set(false);b.focus();}});})();
 </script>
 ${SEARCHBOX_SCRIPT}
-<script src="/assets/script.js?v=10"></script>
+<script src="/assets/script.js?v=11"></script>
 </body>
 </html>
 `;
