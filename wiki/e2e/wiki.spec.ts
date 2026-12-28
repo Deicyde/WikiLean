@@ -168,6 +168,400 @@ for (const width of [375, 1280]) {
   });
 }
 
+// The article as served, with parts of a revision that the seeded one does not have at the head of its text.
+async function withParts(page: Page, parts: string, path = ARTICLE_PATH): Promise<void> {
+  await page.route(`**${path}`, async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, body: (await response.text()).replace('<main class="wl-article-body">', (main) => main + parts) });
+  });
+}
+
+// The review of the live site of 2026-12-27. A tap sends mouseenter ahead of its click: the one opened the
+// highlight's box and the other closed it again, so the first tap seemed to do nothing. And two of five pages
+// were wider than a phone, whose box then stood beside the screen or was cut off.
+//
+// #strip is the room beside a floated box that is as wide as a phone's: words must not run down it in pieces, nor a line of
+// its own, which could hold them, in a column a few letters wide.
+const TERMS = Array.from({ length: 40 }, (_, i) => `<msub><mi>a</mi><mn>${i}</mn></msub>`).join("<mo>+</mo>");
+const FORMULA = `<span class="mwe-math-element mwe-math-element-inline"><math xmlns="http://www.w3.org/1998/Math/MathML"><mrow>${TERMS}</mrow></math></span>`;
+const PLOT = "data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='1200'%20height='300'/%3E";
+for (const [device, width, height] of [["phone", 390, 844], ["tablet", 820, 1180]] as const) {
+  test(`on a ${device} the first tap on a highlight opens its box, whole in the window, and the second closes it`, async ({ browser, baseURL }) => {
+    const page = await browser.newPage({ baseURL, viewport: { width, height }, isMobile: true, hasTouch: true });
+    await rejectExternalRequests(page);
+    const beside = '<div style="float:right;clear:both;width:calc(100% - 60px);height:120px;background:#eee"></div>';
+    await withParts(page, `<p id="plot"><img alt="A plot" width="1200" height="300" src="${PLOT}"></p><p id="address">See <a rel="nofollow" class="external free" href="https://example.org/">https://example.org/${"address".repeat(40)}</a>.</p>`
+      + `${beside}<p id="strip">Differential calculus studies approximations.</p>${beside}<dl id="line-strip"><dd>${FORMULA}</dd></dl>`
+      + `<dl id="own-line"><dd>${FORMULA}</dd></dl><p id="in-line">So ${FORMULA} holds.</p><table id="cells"><tbody><tr>${"<td>one of many cells</td>".repeat(24)}</tr><tr><td colspan="24"><img alt="A plot" width="1200" height="300" src="${PLOT}"></td></tr></tbody></table>`);
+    await page.goto(ARTICLE_PATH);
+    // Nothing makes the page wider than the screen: the picture shrinks in its proportions, the rest scrolls in a box of its own.
+    const sizes = await page.evaluate(`(() => { const box = (s) => document.querySelector(s), room = (e) => e.scrollWidth - e.clientWidth, plot = box("#plot img").getBoundingClientRect();
+      const text = box("main"), end = () => box("#in-line math").getBoundingClientRect().right; text.scrollLeft = 1e6; const last = end(); text.scrollLeft = 0;
+      const own = box("#own-line dd"); own.scrollLeft = 1e6; const line = own.scrollLeft; own.scrollLeft = 0;
+      const words = box("#strip").firstChild, lines = [...words.data.matchAll(/\\w+/g)].map((m) => { const r = document.createRange(); r.setStart(words, m.index); r.setEnd(words, m.index + m[0].length); return r.getClientRects().length; });
+      return { page: document.documentElement.scrollWidth, plot: plot.width, shape: plot.width / plot.height, line, text: room(text), last, address: room(box("#address")), cell: box("#cells img").getBoundingClientRect().width,
+        lines, below: box("#line-strip dd").getBoundingClientRect().top - box("#line-strip").previousElementSibling.getBoundingClientRect().bottom }; })()`) as
+      { page: number; plot: number; shape: number; line: number; text: number; last: number; address: number; cell: number; lines: number[]; below: number };
+    expect(sizes.page).toBe(width);
+    expect(sizes.plot).toBeLessThan(width);
+    expect(sizes.shape).toBeCloseTo(4, 1);
+    expect(sizes.line).toBeGreaterThan(100);
+    expect(sizes.text).toBeGreaterThan(100);
+    expect(sizes.last).toBeLessThanOrEqual(width + 1);
+    expect(sizes.address, "a long address breaks").toBeLessThanOrEqual(1);
+    expect(sizes.cell, "a picture in a table").toBe(1200);
+    expect(sizes.lines, "the words beside a floated box are whole").toEqual([1, 1, 1, 1]);
+    expect(sizes.below, "a line of its own stands below the box").toBeGreaterThanOrEqual(0);
+    const box = page.locator("#wl-tooltip");
+    for (const highlight of [page.locator(".anno").first(), page.locator(".anno").last()]) {
+      for (const round of ["at first", "again"]) {
+        await highlight.tap();
+        await expect(box, round).toBeVisible();
+        const at = (await box.boundingBox())!;
+        expect(at.x, round).toBeGreaterThanOrEqual(0);
+        expect(at.y, round).toBeGreaterThanOrEqual(0);
+        expect(at.x + at.width, round).toBeLessThanOrEqual(width);
+        expect(at.y + at.height, round).toBeLessThanOrEqual(height);
+        // It stays: the leaving finger's own mouse events do not close it.
+        await page.waitForTimeout(400);
+        await expect(box, round).toBeVisible();
+        await highlight.tap();
+        await expect(box, round).toBeHidden();
+      }
+    }
+    // A tap beside it closes it too, and the next one on the highlight opens it.
+    await page.locator(".anno").first().tap();
+    await expect(box).toBeVisible();
+    await page.locator("main h2").last().tap();
+    await expect(box).toBeHidden();
+    await page.locator(".anno").first().tap();
+    await expect(box).toBeVisible();
+    // It lies over the notice at the window's foot, not under it.
+    const above = await page.evaluate(`["#wl-tooltip", "#wl-signin"].map((s) => Number(getComputedStyle(document.querySelector(s)).zIndex))`) as number[];
+    expect(above[0]).toBeGreaterThan(above[1]);
+    // On paper nothing scrolls, so there the text is as on a computer.
+    await page.emulateMedia({ media: "print" });
+    expect(await page.evaluate(`["main", "#own-line dd"].map((s) => getComputedStyle(document.querySelector(s)).overflowX)`)).toEqual(["visible", "visible"]);
+    expect((await page.locator("#plot img").boundingBox())!.width).toBe(1200);
+    await page.close();
+  });
+}
+
+// The box was measured wider than the window has room for and squeezed when it was placed, so that it grew over the words
+// that were tapped, and the second tap met the box. A phone on its side cut the foot of a tall one off, out of reach.
+test("the box of a highlight keeps clear of its words, holds a long name, and scrolls where the window is lower than it", async ({ browser, baseURL }) => {
+  const page = await browser.newPage({ baseURL, viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  await rejectExternalRequests(page);
+  const name = "InnerProductGeometry.norm_sub_sq_eq_norm_sq_add_norm_sq_sub_two_mul_norm_mul_norm_mul_cos_angle";
+  await page.route(`**${ARTICLE_PATH}`, async (route) => {
+    const response = await route.fetch();
+    const body = (await response.text()).replace('"decl":"AddCommGroup"', `"decl":"${name}","note":"${"A note that goes on for some lines of the box. ".repeat(6)}"`);
+    await route.fulfill({ response, body: body.replace('<main class="wl-article-body">', (main) => `${main}${"<p>Some words.</p>".repeat(30)}`) });
+  });
+  await page.goto(ARTICLE_PATH);
+  const box = page.locator("#wl-tooltip"), highlight = page.locator('.anno[data-anno-indices="0"]').first();
+  const look = () => page.evaluate(`(() => { const box = document.querySelector("#wl-tooltip"), at = box.getBoundingClientRect(), words = document.querySelector('.anno[data-anno-indices="0"]').getBoundingClientRect();
+    return { left: at.left, right: innerWidth - at.right, top: at.top, bottom: innerHeight - at.bottom, clear: at.bottom <= words.top || at.top >= words.bottom, across: box.scrollWidth - box.clientWidth, down: box.scrollHeight - box.clientHeight }; })()`) as
+    Promise<{ left: number; right: number; top: number; bottom: number; clear: boolean; across: number; down: number }>;
+  // Above the words and below them: 8px from the sides, nothing covered, the long name whole.
+  for (const from of [0.75, 0.35]) {
+    await page.evaluate(`window.scrollBy(0, document.querySelector('.anno[data-anno-indices="0"]').getBoundingClientRect().top - innerHeight * ${from})`);
+    await highlight.tap();
+    await expect(box).toContainText(name);
+    const at = await look();
+    expect(at.left, String(from)).toBeGreaterThanOrEqual(8);
+    expect(at.right, String(from)).toBeGreaterThanOrEqual(8);
+    expect(at.clear, String(from)).toBe(true);
+    expect([at.across, at.down], String(from)).toEqual([0, 0]);
+    await highlight.tap();
+    await expect(box).toBeHidden();
+  }
+  // Lower than the box: the whole of it is reached by scrolling it, and the next one begins at its top.
+  await page.setViewportSize({ width: 700, height: 180 });
+  for (const round of ["first", "second"]) {
+    await highlight.dispatchEvent("click");
+    await expect(box).toBeVisible();
+    const at = await look();
+    expect(at.top, round).toBeGreaterThanOrEqual(8);
+    expect(at.bottom, round).toBeGreaterThanOrEqual(8);
+    expect(at.down, round).toBeGreaterThan(20);
+    expect(await box.evaluate((node) => (node as unknown as { scrollTop: number }).scrollTop), round).toBe(0);
+    await box.evaluate((node) => { (node as unknown as { scrollTop: number }).scrollTop = 9999; });
+    await expect(box.locator(".tt-flag-link")).toBeInViewport();
+    await highlight.dispatchEvent("click");
+    await expect(box).toBeHidden();
+  }
+  await page.close();
+});
+
+// On a computer nothing of this applies: a wide picture keeps its size, and a click on a highlight leaves its box open.
+test("with a mouse a click leaves a highlight's box open, and a wide picture has its own size", async ({ page }) => {
+  await page.setViewportSize({ width: 820, height: 900 });
+  await withParts(page, `<p id="plot"><img alt="A plot" width="1200" height="300" src="${PLOT}"></p>`);
+  await page.goto(ARTICLE_PATH);
+  expect((await page.locator("#plot img").boundingBox())!.width).toBe(1200);
+  await page.locator(".anno").first().click();
+  await expect(page.locator("#wl-tooltip")).toBeVisible();
+  await page.locator(".anno").first().click();
+  await expect(page.locator("#wl-tooltip")).toBeVisible();
+});
+
+// With a mouse the page itself moves sideways: its bar is at the window's foot, and that of the text would be at the
+// article's end.
+test("in a narrow window with a mouse, what is too wide moves with the page", async ({ page }) => {
+  await page.setViewportSize({ width: 640, height: 720 });
+  await withParts(page, `<p id="in-line">So ${FORMULA} holds.</p>`);
+  await page.goto(ARTICLE_PATH);
+  expect(await page.evaluate(`getComputedStyle(document.querySelector("main")).overflowX`)).toBe("visible");
+  expect(await page.evaluate("document.documentElement.scrollWidth")).toBeGreaterThan(700);
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(() => page.evaluate("scrollX")).toBeGreaterThan(20);
+});
+
+// A jump ended with the heading under the sticky header, which is 92px high on a computer and 254 on a phone.
+test("a jump to a section stops below the sticky header, however its rows wrap", async ({ page }) => {
+  const lines = "<p>Some words of the article.</p>".repeat(80);
+  await withParts(page, `<p><a id="go" href="#Middle">To the middle</a></p>${lines}<h2 id="Middle">Middle</h2>${lines}`);
+  const under = () => page.evaluate(`document.getElementById("Middle").getBoundingClientRect().top - document.querySelector(".wl-header").getBoundingClientRect().bottom`) as Promise<number>;
+  const heights = new Set<number>();
+  for (const width of [1280, 760, 390]) {
+    // Opened at the section's own address, and by a link on the page.
+    await page.setViewportSize({ width, height: 860 });
+    await page.goto("about:blank");
+    await page.goto(`${ARTICLE_PATH}#Middle`);
+    await expect.poll(under, { message: `opened at ${width}` }).toBeGreaterThanOrEqual(0);
+    expect(await under(), `opened at ${width}`).toBeLessThan(40);
+    await page.evaluate("window.scrollTo(0, 0)");
+    await page.locator("#go").click();
+    await expect.poll(under, { message: `followed at ${width}` }).toBeLessThan(40);
+    expect(await under(), `followed at ${width}`).toBeGreaterThanOrEqual(0);
+    heights.add(Math.round((await page.locator(".wl-header").boundingBox())!.height));
+  }
+  expect(heights.size).toBe(3);
+  // The window made wider while the page is open: the header is lower, and so is the place where a jump stops.
+  await page.setViewportSize({ width: 1280, height: 860 });
+  await page.evaluate("window.scrollTo(0, 0)");
+  await page.locator("#go").click();
+  await expect.poll(under).toBeLessThan(40);
+  expect(await under()).toBeGreaterThanOrEqual(0);
+});
+
+test("a jump to a section stops below the sticky header before the page's script has measured it", async ({ page }) => {
+  const lines = "<p>Some words of the article.</p>".repeat(80);
+  await withParts(page, `${lines}<h2 id="Middle">Middle</h2>${lines}`);
+  await page.route("**/assets/script.js*", (route) => route.abort());
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 860 });
+    await page.goto("about:blank");
+    await page.goto(`${ARTICLE_PATH}#Middle`);
+    const under = await page.evaluate(`document.getElementById("Middle").getBoundingClientRect().top - document.querySelector(".wl-header").getBoundingClientRect().bottom`) as number;
+    expect(under, `at ${width}`).toBeGreaterThanOrEqual(0);
+    expect(under, `at ${width}`).toBeLessThan(40);
+  }
+});
+
+// Where the Tab key goes next, the browser brings into the window and no further. Going back, that was under the header;
+// going on, under the notice at the window's foot, which reaches 95px up on a phone. In a narrow window a long formula
+// scrolls by itself, and is such a stop too; and the stop before the first of the text is in the box above it. (A long
+// title makes the header 275px high on the narrowest phones.)
+test("the next stop of the Tab key, forwards and backwards, is clear of the header and of the notice at the window's foot", async ({ page }) => {
+  test.setTimeout(90_000);
+  const own = `<math class="mwe-math-element mwe-math-element-block" display="block" xmlns="http://www.w3.org/1998/Math/MathML"><mrow>${TERMS}</mrow></math>`;
+  await withParts(page, "<style>@media (max-width: 330px) { .wl-header { box-sizing: border-box; height: 275px; } }</style>"
+    + Array.from({ length: 60 }, (_, i) => `<p>Some <a href="#one">words</a> of the article, and <a href="#two" id="two-${i}">others</a>.</p>${i % 4 ? "" : own}`).join(""), "/Widget_lemma");
+  for (const [width, height] of [[1280, 800], [640, 480], [390, 720], [320, 720]]) {
+    await page.setViewportSize({ width, height });
+    await page.goto("/Widget_lemma");
+    if (width === 320) expect(await page.evaluate(`document.querySelector(".wl-header").getBoundingClientRect().bottom`)).toBe(275);
+    await page.locator("#two-30").focus();
+    const stops: string[] = [], covered: string[] = [];
+    const press = async (key: string) => {
+      await page.keyboard.press(key);
+      const at = await page.evaluate(`(() => { const e = document.activeElement, r = e.getBoundingClientRect();
+        return { tag: e.closest("main") ? e.localName : e.className, under: r.top - document.querySelector(".wl-header").getBoundingClientRect().bottom, over: innerHeight - r.bottom }; })()`) as { tag: string; under: number; over: number };
+      stops.push(at.tag);
+      if (at.under < 0 || at.over < 95) covered.push(`${key} to stop ${stops.length}, ${at.tag}: ${Math.round(at.under)} below the header, ${Math.round(at.over)} above the foot`);
+    };
+    for (let i = 0; i < 30; i++) await press("Tab");
+    while (stops.length < 160 && stops[stops.length - 1] !== "wl-articles-box-link") await press("Shift+Tab");
+    expect(covered, `at ${width}`).toEqual([]);
+    expect([...new Set(stops)].sort(), `at ${width}`).toEqual(width > 640 ? ["a", "wl-articles-box-link"] : ["a", "math", "wl-articles-box-link"]);
+  }
+});
+
+// Safari tells of the focus first and brings the highlight into the window afterwards. Its box was placed by then, and
+// with the page moved it lay over the words. (Chrome scrolls first, so what Safari does is done by hand here.)
+test("a highlight's box goes along when the page scrolls to the highlight after it got the focus, and not later", async ({ page }) => {
+  await page.setViewportSize({ width: 820, height: 800 });
+  await withParts(page, `<style>main { padding-bottom: 2000px !important; }</style>${"<p>Some words of the article.</p>".repeat(40)}`);
+  await page.goto(ARTICLE_PATH);
+  const words = page.locator(".anno[tabindex]").first(), box = page.locator("#wl-tooltip");
+  await page.evaluate(`window.scrollBy(0, document.querySelector(".anno[tabindex]").getBoundingClientRect().top - 300)`);
+  for (const by of [-90, 90]) {
+    await page.evaluate(`(() => { const e = document.querySelector(".anno[tabindex]"); e.blur(); e.focus({ preventScroll: true }); window.scrollBy(0, ${by}); })()`);
+    await expect(box).toBeVisible();
+    const apart = async () => { const w = (await words.boundingBox())!, b = (await box.boundingBox())!; return Math.round(b.y - w.y - w.height); };
+    await expect.poll(apart, { message: `moved by ${by}` }).toBe(8);
+    // Whoever scrolls on leaves the box where it is, as with the mouse.
+    await page.waitForTimeout(600);
+    const stood = (await box.boundingBox())!.y;
+    await page.evaluate("window.scrollBy(0, -40)");
+    await page.waitForTimeout(100);
+    expect((await box.boundingBox())!.y).toBe(stood);
+    await page.evaluate("window.scrollBy(0, 40)");
+  }
+});
+
+// A press gives the focus too, but no page moves for it. With the box going along in that first moment, whoever clicked
+// and turned the wheel had it under the pointer, and there it stayed, over the text.
+test("a click on a highlight and the wheel turned at once leave its box where it opened, and it closes", async ({ page }) => {
+  await page.setViewportSize({ width: 820, height: 800 });
+  await withParts(page, `<style>main { padding-bottom: 2000px !important; }</style>${"<p>Some words of the article.</p>".repeat(40)}`);
+  await page.goto(ARTICLE_PATH);
+  await page.evaluate(`window.scrollBy(0, document.querySelector(".anno").getBoundingClientRect().top - 300)`);
+  const box = page.locator("#wl-tooltip");
+  await page.locator(".anno").first().click({ position: { x: 8, y: 6 } });
+  await expect(box).toBeVisible();
+  for (let i = 0; i < 3; i++) await page.mouse.wheel(0, 20); // (No further: the next highlight would come under the pointer.)
+  await page.waitForTimeout(900);
+  await expect(box).toBeHidden();
+});
+
+// While somebody goes on with the Tab key, the page moves under a mouse pointer that rests on the text. What came under it
+// opened its own box, and what left it closed the one that was open: the highlight with the focus had none.
+test("a mouse pointer that rests on the text does not take the box from the highlight that the keyboard has come to", async ({ page }) => {
+  await page.setViewportSize({ width: 820, height: 800 });
+  await withParts(page, `<style>main { padding-bottom: 2000px !important; }</style>${"<p>Some words of the article.</p>".repeat(40)}`);
+  await page.goto(ARTICLE_PATH);
+  const first = page.locator(".anno").first(), box = page.locator("#wl-tooltip");
+  const focus = (nth: number, by: number) => page.evaluate(`(() => { document.querySelectorAll(".anno")[${nth}].focus({ preventScroll: true }); window.scrollBy(0, ${by}); })()`);
+  await focus(1, 0);
+  await expect(box).toBeVisible();
+  const words = await box.innerText();
+  for (const [rests, by, before] of [["on a highlight, which leaves it", 0, true], ["where a highlight comes under it", -90, false], ["on the box of the highlight before", 60, true]] as const) {
+    await page.mouse.move(2, 790);
+    await page.evaluate(`document.activeElement.blur(); window.scrollBy(0, document.querySelector(".anno").getBoundingClientRect().top - 300)`);
+    await page.waitForTimeout(600); // (In the first moment after the focus the mouse itself would say nothing.)
+    const at = (await first.boundingBox())!;
+    await page.mouse.move(at.x + 8, at.y + 6 + by);
+    if (by > 0) await focus(0, 0);
+    await page.waitForTimeout(600);
+    await expect(box, rests).toBeVisible({ visible: before });
+    if (before) expect(await box.innerText(), rests).not.toBe(words);
+    await focus(1, 90);
+    await page.waitForTimeout(800);
+    await expect(box, rests).toBeVisible();
+    expect(await box.innerText(), rests).toBe(words);
+  }
+});
+
+// Whoever goes on quickly has left a highlight before that first moment is over, and the page moves for the next stop. The box
+// that was closing went along with the words; where it came under a resting pointer, it stayed, now and then over the words with
+// the focus. (The browser tells of the pointer with the next picture that it draws: hence one stop more.)
+test("the box of a highlight that the keyboard has left does not follow the page to the next stop, and closes", async ({ page }) => {
+  await page.setViewportSize({ width: 820, height: 800 });
+  await withParts(page, `<style>main { padding-bottom: 2000px !important; }</style>${'<p>Some <a href="#one">words</a> of the article.</p>'.repeat(40)}`);
+  await page.goto(ARTICLE_PATH);
+  await page.evaluate(`window.scrollBy(0, document.querySelector(".anno").getBoundingClientRect().top - 330)`);
+  const at = (await page.locator(".anno").first().boundingBox())!, box = page.locator("#wl-tooltip");
+  await page.mouse.move(at.x + 30, at.y - 60);
+  await page.waitForTimeout(400);
+  await page.evaluate(`document.querySelector(".anno").focus({ preventScroll: true })`);
+  await expect(box).toBeVisible();
+  const stood = (await box.boundingBox())!.y;
+  await page.waitForTimeout(80);
+  await page.evaluate(`(() => { document.querySelectorAll("main p a")[38].focus({ preventScroll: true }); window.scrollBy(0, 130); })()`);
+  await page.waitForTimeout(80);
+  expect((await box.boundingBox())?.y ?? stood).toBe(stood);
+  await page.evaluate(`document.querySelectorAll("main p a")[39].focus({ preventScroll: true })`);
+  await page.waitForTimeout(700);
+  await expect(box).toBeHidden();
+});
+
+// A window or a tab that comes back gives the focus once more to the highlight that had it, and be it from a click. Nobody has
+// come to it then and no page moves for it: the mouse is heard at once, and the wheel takes no box along. (Here every page always
+// has the focus, so what Chrome tells of a window that comes back is told by hand.)
+test("in a window that comes back, the mouse opens and closes the boxes at once", async ({ page }) => {
+  await page.setViewportSize({ width: 820, height: 800 });
+  await withParts(page, `<style>main { padding-bottom: 2000px !important; }</style>${"<p>Some words of the article.</p>".repeat(40)}`);
+  await page.goto(ARTICLE_PATH);
+  await page.evaluate(`window.scrollBy(0, document.querySelector(".anno").getBoundingClientRect().top - 300)`);
+  // The second highlight has the focus: its box opens below its words, and the first stays free.
+  const box = page.locator("#wl-tooltip"), words = (nth: number) => page.evaluate(`(() => { const r = document.querySelectorAll(".anno")[${nth}].getClientRects()[0]; return [r.left + 8, r.top + r.height / 2]; })()`) as Promise<[number, number]>;
+  const back = () => page.evaluate(`(() => { window.dispatchEvent(new Event("focus")); document.activeElement.dispatchEvent(new FocusEvent("focusin", { bubbles: true })); })()`);
+  await page.mouse.click(...await words(1));
+  await expect(box).toBeVisible();
+  const its = await box.innerText();
+  expect(await page.evaluate(`document.activeElement === document.querySelectorAll(".anno")[1]`)).toBe(true);
+  await page.waitForTimeout(400);
+  await back();
+  await page.mouse.move(2, 790);
+  await page.waitForTimeout(600);
+  await expect(box).toBeHidden();
+  await back();
+  const stood = (await box.boundingBox())!.y;
+  await page.mouse.wheel(0, 30);
+  await page.waitForTimeout(200);
+  expect((await box.boundingBox())!.y).toBe(stood);
+  await back();
+  await page.mouse.move(...await words(0));
+  await page.waitForTimeout(500);
+  expect(await box.innerText()).not.toBe(its);
+});
+
+test("a half-written report stays where it is when a highlight gets the focus and the page moves", async ({ page }) => {
+  await page.setViewportSize({ width: 820, height: 800 });
+  await withParts(page, `<style>main { padding-bottom: 2000px !important; }</style>${"<p>Some words of the article.</p>".repeat(40)}`);
+  await page.goto(ARTICLE_PATH);
+  await page.evaluate(`window.scrollBy(0, document.querySelector(".anno").getBoundingClientRect().top - 300)`);
+  const box = page.locator("#wl-tooltip"), comment = box.locator(".tt-flag-comment");
+  await page.locator(".anno").first().hover();
+  await box.locator(".tt-flag-link").first().click();
+  await comment.fill("This is only");
+  const stood = await box.boundingBox();
+  for (const [whose, nth] of [["another highlight", 1], ["its own highlight", 0]] as const) {
+    await page.evaluate(`(() => { document.querySelectorAll(".anno")[${nth}].focus({ preventScroll: true }); window.scrollBy(0, 45); })()`);
+    await page.waitForTimeout(300);
+    expect(await box.boundingBox(), whose).toEqual(stood);
+  }
+  await expect(comment).toHaveValue("This is only");
+});
+
+// Safari draws a tall bracket at the size of one letter as soon as any style of it changes, and be it one that is only
+// handed down. So the number that the script writes on <html>, how high the header is, may reach no formula.
+test("what the script measures of the header changes no style inside a formula", async ({ page }) => {
+  await page.setViewportSize({ width: 820, height: 900 });
+  await withParts(page, `<p id="in-line">So ${FORMULA} holds.</p><h2 id="Middle">Middle</h2>`);
+  await page.goto(ARTICLE_PATH);
+  const styles = () => page.evaluate(`["#Middle", "#in-line math", "#in-line mo"].map((s) => [...document.querySelector(s).computedStyleMap()].map(([name, value]) => name + ": " + value).join("\\n"))`) as Promise<string[]>;
+  const measured = await styles();
+  await page.evaluate(`document.documentElement.removeAttribute("style")`);
+  const without = await styles();
+  expect(without[0], "a heading has its room from it").not.toBe(measured[0]);
+  expect(measured[1]).toContain("--below-header");
+  expect(without.slice(1)).toEqual(measured.slice(1));
+});
+
+// The first form of the repair gave the room above a jump's end to the page (scroll-padding). The header's own field stands
+// in that room: with every letter typed there the page ran up, and with every press of the Tab key.
+test("typing in the header's search field, or the Tab key through the header, leaves the text where it is", async ({ page }) => {
+  await withParts(page, "<p>Some words of the article.</p>".repeat(160));
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto(ARTICLE_PATH);
+    await page.evaluate("window.scrollTo(0, 2000)");
+    // By the mouse itself: a click of the locator may scroll.
+    const field = (await page.locator("#wl-search").boundingBox())!;
+    await page.mouse.click(field.x + 30, field.y + field.height / 2);
+    await expect(page.locator("#wl-search")).toBeFocused();
+    for (const key of ["r", "i", "Backspace", "ArrowLeft", "i", "Escape", "Tab", "Tab"]) {
+      await page.keyboard.press(key);
+      await page.waitForTimeout(80);
+      expect(await page.evaluate("scrollY"), `${key} at ${width}`).toBe(2000);
+    }
+  }
+});
+
 test("returns to the article after development login", async ({ page }) => {
   const errors = collectPageErrors(page);
   await page.goto(ARTICLE_PATH);

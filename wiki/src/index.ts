@@ -241,7 +241,10 @@ async function renderArticleBase(env: Env, row: ArticleRow): Promise<string> {
   // v26: the nav links LitGraph where it linked the Brain (the maintainer's decision of 2026-12-09).
   // v27: the header search leads on to the list of all articles, and its field is as wide as its hint
   // (engine/searchbox.ts): both are part of the cached page.
-  const cacheKey = `render:v27:${slug}:${row.version}`;
+  // v28: on a phone or a tablet no page is wider than the screen, a jump to a section stops below the sticky
+  // header, the list at the foot names only annotations that are highlighted nowhere (engine/page.ts), and
+  // script.js?v=11, where the first tap on a highlight opens its box.
+  const cacheKey = `render:v28:${slug}:${row.version}`;
   const cached = await env.RENDER_CACHE.get(cacheKey);
   if (cached) return cached;
 

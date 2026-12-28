@@ -2599,6 +2599,14 @@ test.describe("the article reader", () => {
     await expect(page.locator("#held .sidebar-list-content")).toBeVisible();
     await expect(page.locator("#held button")).toHaveCount(0);
     await expect(page.locator("#inner .sidebar-list-title-c > button")).toHaveText("show");
+    // On paper there is no button to press: every list is printed whole, and folded again on the screen.
+    await fold.click();
+    await page.emulateMedia({ media: "print" });
+    for (const id of ["#kinds", "#inner", "#held"]) await expect(page.locator(`${id} .sidebar-list-content`), id).toBeVisible();
+    await expect(fold).toBeHidden();
+    await page.emulateMedia({ media: "screen" });
+    await expect(links).toBeHidden();
+    await expect(fold).toBeVisible();
   });
 
   test("a side box that grows when one of its lists is opened takes room from the formulas beside it, which then scroll with a sign", async ({ page }) => {
@@ -2716,6 +2724,298 @@ test.describe("the article reader", () => {
       await still(page);
       expect(Math.abs((await shown(page, "#chosen"))[0].top - mark.top)).toBeLessThanOrEqual(2);
     }
+  });
+
+  test("a passage chosen on a tablet's wide side stays where it stands when the tablet is turned, and its sheet opens again unless it was closed by hand", async ({ page }) => {
+    const html = page.locator("html"), wide = { width: 1180, height: 820 }, high = { width: 820, height: 1180 };
+    await page.setViewportSize(wide);
+    await withParts(page, LONG.replace('<p id="long-12">', '<p id="long-12"><mark class="atl" data-p="9a01c0de" data-status="formalized" id="chosen">A gizmo weighs one.</mark> '));
+    await readAt(page, "chosen", 420);
+    await page.waitForTimeout(400);
+    const from = await page.evaluate("scrollY");
+    await page.locator("#chosen").click();
+    await expect(panelPassage(page)).toHaveAttribute("id", "atlr-pp-9a01c0de");
+    await still(page);
+    // In the wide window it is in the panel beside the text, and nothing has scrolled.
+    expect(await page.evaluate("scrollY")).toBe(from);
+    await expect(html).not.toHaveClass(/atlr-sheet-open/);
+    const below = () => page.evaluate(`document.getElementById("chosen").getBoundingClientRect().top - Number.parseFloat(document.body.style.getPropertyValue("--atlr-top"))`) as Promise<number>;
+    const stood = await below();
+    for (let i = 0; i < 2; i++) {
+      await page.setViewportSize(high);
+      await expect(html).toHaveClass(/atlr-sheet-open/);
+      await page.waitForTimeout(300);
+      await still(page);
+      expect(Math.abs(await below() - stood)).toBeLessThanOrEqual(3);
+      const [mark] = await shown(page, "#chosen"), sheet = (await page.locator(".atlr-panel").boundingBox())!;
+      expect(mark.bottom).toBeLessThanOrEqual(sheet.y);
+      await page.setViewportSize(wide);
+      await expect(html).not.toHaveClass(/atlr-sheet-open/);
+      await expect(panelPassage(page)).toBeVisible();
+      await page.waitForTimeout(300);
+      await still(page);
+      expect(Math.abs(await below() - stood)).toBeLessThanOrEqual(3);
+    }
+    // Closed by hand it stays closed, though the passage is chosen still.
+    await page.setViewportSize(high);
+    await expect(html).toHaveClass(/atlr-sheet-open/);
+    await page.locator("#atlr-close").click();
+    await expect(html).not.toHaveClass(/atlr-sheet-open/);
+    for (const size of [wide, high]) {
+      await page.setViewportSize(size);
+      await page.waitForTimeout(300);
+      await still(page);
+    }
+    await expect(html).not.toHaveClass(/atlr-sheet-open/);
+    await expect(page.locator("#chosen")).toHaveClass(/is-sel/);
+    // So does one whose list was hidden with its button on the wide side.
+    await page.setViewportSize(wide);
+    await page.locator("#chosen").click();
+    await page.locator("#atlr-panel-toggle").click();
+    await page.setViewportSize(high);
+    await page.waitForTimeout(300);
+    await still(page);
+    await expect(html).not.toHaveClass(/atlr-sheet-open/);
+  });
+
+  test("a tablet turned at a note does not lay the sheet over it, and turned back at the passage it opens the sheet unless that was closed", async ({ page }) => {
+    const html = page.locator("html"), wide = { width: 1180, height: 820 }, high = { width: 820, height: 1180 };
+    const turn = async (...sizes: { width: number; height: number }[]) => {
+      for (const size of sizes) {
+        await page.setViewportSize(size);
+        await page.waitForTimeout(300);
+        await still(page);
+      }
+    };
+    const choose = async () => {
+      await page.evaluate(`window.scrollBy(0, document.getElementById("chosen").getBoundingClientRect().top - 300)`);
+      await page.waitForTimeout(300);
+      await page.locator("#chosen").click();
+      await expect(page).toHaveURL(/#p-9a01c0de$/);
+      await still(page);
+    };
+    const follow = async () => {
+      await page.locator("#cite_ref-7 a").click();
+      await expect(page).toHaveURL(/#cite_note-7$/);
+      await page.waitForTimeout(400);
+    };
+    const back = async () => {
+      await page.goBack();
+      await expect(page).toHaveURL(/#p-9a01c0de$/);
+      await page.waitForTimeout(400);
+    };
+    // The place kept with the address goes along (250 ms after the last scroll), and what was closed is kept with it.
+    const readOn = async () => {
+      await wheelTick(page, 40);
+      await page.waitForTimeout(600);
+    };
+    await page.setViewportSize(wide);
+    await withParts(page, LONG.replace('<sup class="reference"', '<mark class="atl" data-p="9a01c0de" data-status="formalized" id="chosen">A gizmo weighs one.</mark><sup class="reference"'));
+    // Beside the panel nothing is closed: at the note no sheet, after Back it opens.
+    await choose();
+    await follow();
+    await turn(high);
+    await expect(html).not.toHaveClass(/atlr-sheet-open/);
+    await turn(wide);
+    await back();
+    await readOn();
+    await turn(high);
+    await expect(html).toHaveClass(/atlr-sheet-open/);
+    // Closed by hand, and then a note, followed beside the panel: it stays closed at the note and after Back.
+    await page.locator("#atlr-close").click();
+    await turn(wide);
+    await follow();
+    await turn(high);
+    await expect(html).not.toHaveClass(/atlr-sheet-open/);
+    await back();
+    await readOn();
+    await turn(wide, high);
+    await expect(html).not.toHaveClass(/atlr-sheet-open/);
+    // The page itself closes it to show a note: so too.
+    await choose();
+    await expect(html).toHaveClass(/atlr-sheet-open/);
+    await follow();
+    await expect(html).not.toHaveClass(/atlr-sheet-open/);
+    await turn(wide, high);
+    await expect(html).not.toHaveClass(/atlr-sheet-open/);
+    await back();
+    await turn(wide, high);
+    await expect(html).not.toHaveClass(/atlr-sheet-open/);
+  });
+
+  // The column is as wide at 1440px, beside the panel, as at 960px without it. The reader's place was noted in between.
+  test("a window made narrow by its edge and wide again keeps the line that is read, with a passage chosen too", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const plot = '<figure class="mw-default-size mw-halign-right" typeof="mw:File/Thumb" style="width:380px"><div style="width:380px;height:300px;background:#eee"></div><figcaption>A plot of the weights.</figcaption></figure>';
+    await withParts(page, LONG.replace('<p id="long-2">', `${plot}<p id="long-2">`).replace('<p id="long-5">', `${plot}<p id="long-5">`)
+      .replace('<p id="long-12">', '<p id="long-12"><mark class="atl" data-p="9a01c0de" data-status="formalized" id="chosen">A gizmo weighs one.</mark> '));
+    const below = () => page.evaluate(`document.getElementById("long-16").getBoundingClientRect().top - Number.parseFloat(document.body.style.getPropertyValue("--atlr-top"))`) as Promise<number>;
+    await readAt(page, "chosen", 340);
+    await page.locator("#chosen").click();
+    await expect(page).toHaveURL(/#p-9a01c0de$/);
+    await page.evaluate(`window.scrollBy(0, document.getElementById("long-16").getBoundingClientRect().top - 160)`);
+    await page.waitForTimeout(400);
+    const stood = await below();
+    const drag = async (from: number, to: number) => {
+      for (let width = from; width !== to; width += Math.sign(to - from) * 20) await page.setViewportSize({ width, height: 900 });
+      await page.setViewportSize({ width: to, height: 900 });
+      await page.waitForTimeout(400);
+      await still(page);
+    };
+    await drag(1440, 800);
+    await expect(page.locator("html")).toHaveClass(/atlr-sheet-open/);
+    expect(Math.abs(await below() - stood)).toBeLessThanOrEqual(3);
+    await drag(800, 1440);
+    expect(Math.abs(await below() - stood)).toBeLessThanOrEqual(3);
+  });
+
+  test("a large tablet turned where the column is as wide as before shows the passage above its sheet, and the way to its whole quote", async ({ page }) => {
+    await page.setViewportSize({ width: 1368, height: 912 });
+    const plot = '<figure class="mw-default-size mw-halign-right" typeof="mw:File/Thumb" style="width:380px"><div style="width:380px;height:300px;background:#eee"></div><figcaption>A plot of the weights.</figcaption></figure>';
+    await withParts(page, LONG.replace('<p id="long-2">', `${plot}<p id="long-2">`)
+      .replace('<p id="long-12">', `<p id="long-12"><mark class="atl" data-p="9a01c0de" data-status="formalized" id="chosen">${"A gizmo weighs one on every frame of it. ".repeat(12)}</mark> `));
+    const wide = await page.evaluate("document.getElementById('atlr-article').clientWidth");
+    await readAt(page, "chosen", 560);
+    await page.waitForTimeout(400);
+    await page.locator("#chosen").click({ position: { x: 20, y: 8 } });
+    await still(page);
+    await page.setViewportSize({ width: 912, height: 1368 });
+    await expect(page.locator("html")).toHaveClass(/atlr-sheet-open/);
+    await page.waitForTimeout(300);
+    await still(page);
+    expect(await page.evaluate("document.getElementById('atlr-article').clientWidth")).toBe(wide);
+    const [mark] = await shown(page, "#chosen"), sheet = (await page.locator(".atlr-panel").boundingBox())!;
+    expect(mark.top).toBeGreaterThanOrEqual(0);
+    expect(mark.top).toBeLessThan(sheet.y - 24);
+    await expect(page.locator("#atlr-pp-9a01c0de .atlr-more")).toBeVisible();
+  });
+
+  // A tab behind the one in front is told of no scroll until one goes to it, and of the window's new width in the same moment.
+  // The place kept was then the one before the jump: the top of the article, or the words that a note was followed from.
+  const DEAF = `addEventListener("scroll", (e) => e.stopImmediatePropagation(), true)`;
+  test("a passage opened by its address is in sight when the window has changed its width before the page heard of its own scroll", async ({ page }) => {
+    await withParts(page, LONG.replace('<p id="long-12">', '<p id="long-12"><mark class="atl" data-p="9a01c0de" data-status="formalized" id="chosen">A gizmo weighs one.</mark> '));
+    await page.addInitScript(DEAF);
+    for (const [from, to] of [[1440, 1100], [1440, 960], [820, 1180]]) {
+      await page.setViewportSize({ width: from, height: 900 });
+      await page.goto("about:blank");
+      await page.goto(`${MATRIX}#p-9a01c0de`);
+      await expect(page.locator("#chosen")).toHaveClass(/is-sel/);
+      const before = await topOf(page, "chosen");
+      await page.setViewportSize({ width: to, height: 900 });
+      await page.waitForTimeout(300);
+      await still(page);
+      expect(Math.abs(await topOf(page, "chosen") - before), `${from} to ${to}`).toBeLessThanOrEqual(60);
+    }
+  });
+
+  test("a note just followed is in sight when the window changes its width before the page heard of the jump", async ({ page }) => {
+    for (const [from, to] of [[1440, 960], [1180, 820], [820, 1180]]) {
+      await page.setViewportSize({ width: from, height: 900 });
+      await withParts(page, LONG);
+      await readAt(page, "cite_ref-7", 480);
+      await page.waitForTimeout(400);
+      await page.evaluate(DEAF);
+      await page.locator("#cite_ref-7 a").click();
+      await expect(page).toHaveURL(/#cite_note-7$/);
+      // Not in the first moment: the page notes the place in a task of its own after the click, and this one comes later.
+      await page.evaluate("new Promise((done) => setTimeout(done, 0))");
+      await page.setViewportSize({ width: to, height: 900 });
+      await page.waitForTimeout(300);
+      await still(page);
+      expect(await topOf(page, "cite_note-7"), `${from} to ${to}`).toBeGreaterThan(0);
+      expect(await topOf(page, "cite_note-7"), `${from} to ${to}`).toBeLessThan(900);
+    }
+  });
+
+  // With a key held down a note is followed in another tab, and here nothing has been left: neither the place to which a
+  // window made small and large again goes back, nor the sheet that a narrow one opened with the passage.
+  test("a note opened in another tab or window leaves the passage, its sheet and the place as they were", async ({ page, context }) => {
+    const words = LONG.replace('<p id="long-12">', '<p id="long-12"><mark class="atl" data-p="9a01c0de" data-status="formalized" id="chosen">A gizmo weighs one.</mark><sup class="reference" id="beside"><a href="#cite_note-7">[7]</a></sup> ');
+    for (const [width, height, key] of [[1100, 500, "ControlOrMeta"], [1100, 500, "Shift"], [960, 700, "ControlOrMeta"]] as const) {
+      const which = `${key} at ${width}`, sheet = page.locator("html.atlr-sheet-open");
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await withParts(page, words);
+      await readAt(page, "chosen", 700);
+      await page.waitForTimeout(400);
+      await page.locator("#chosen").click();
+      await still(page);
+      const stood = await topOf(page, "chosen");
+      await page.setViewportSize({ width, height });
+      await page.waitForTimeout(300);
+      await still(page);
+      const there = await topOf(page, "chosen");
+      expect(there, which).toBeLessThan(height - 100);
+      await expect(sheet, which).toHaveCount(width > 1000 ? 0 : 1);
+      const [other] = await Promise.all([context.waitForEvent("page"), page.locator("#beside a").click({ modifiers: [key] })]);
+      await other.close();
+      await page.waitForTimeout(200);
+      expect(await topOf(page, "chosen"), which).toBe(there);
+      await expect(sheet, which).toHaveCount(width > 1000 ? 0 : 1);
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.waitForTimeout(300);
+      await still(page);
+      expect(Math.abs(await topOf(page, "chosen") - stood), which).toBeLessThanOrEqual(2);
+    }
+    // Made narrow once more, or loaded anew there, the window shows the sheet again: nothing has closed it.
+    await page.setViewportSize({ width: 960, height: 700 });
+    await expect(page.locator("html")).toHaveClass(/atlr-sheet-open/);
+    await page.reload();
+    await expect(page.locator("html")).toHaveClass(/atlr-sheet-open/);
+  });
+
+  // Which key opens a tab is the system's: Cmd on Apple's, Ctrl on the others. The other of the two changes nothing there, and
+  // the note is followed here. (The browser of this test knows only its own system: so the click is made, and goes nowhere.)
+  for (const [system, platform, opens, follows] of [["a Mac", "MacIntel", "metaKey", "ctrlKey"], ["Windows", "Win32", "ctrlKey", "metaKey"]] as const) {
+    test(`on ${system} a note clicked with ${opens} or shiftKey leaves the sheet open, and with ${follows} it is followed here`, async ({ page }) => {
+      await page.addInitScript(`Object.defineProperty(navigator, "platform", { get: () => "${platform}" }); addEventListener("click", (e) => { if (!e.isTrusted) e.preventDefault(); });`);
+      await page.setViewportSize({ width: 960, height: 700 });
+      await withParts(page, LONG.replace('<p id="long-12">', '<p id="long-12"><mark class="atl" data-p="9a01c0de" data-status="formalized" id="chosen">A gizmo weighs one.</mark><sup class="reference" id="beside"><a href="#cite_note-7">[7]</a></sup> '));
+      await page.locator("#chosen").click();
+      const sheet = page.locator("html.atlr-sheet-open"), kept = () => page.evaluate("history.state && history.state.note || null");
+      await expect(sheet).toHaveCount(1);
+      for (const key of [opens, "shiftKey", follows]) {
+        await page.evaluate(`document.querySelector("#beside a").dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ${key}: true }))`);
+        await page.waitForTimeout(100);
+        await expect(sheet, key).toHaveCount(key === follows ? 0 : 1);
+        expect(await kept(), key).toBe(key === follows ? "beside" : null);
+      }
+    });
+  }
+
+  test("a phone turned where only a tall box at the side has something in it stays at the same part of that box", async ({ browser, baseURL }) => {
+    const page = await browser.newPage({ baseURL, viewport: { width: 915, height: 412 }, isMobile: true, hasTouch: true });
+    await page.route("https://upload.wikimedia.org/**", (route) => route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="300"/>' }));
+    // Pictures one below the other at the right, without a word beside them or in them: the rest of the column is blank.
+    const plots = Array.from({ length: 12 }, (_, i) => `<img id="plot-${i}" alt="" width="300" height="300" style="display:block" src="https://upload.wikimedia.org/wikipedia/commons/a/ab/Plot_${i}.svg">`).join("");
+    await withParts(page, `${LONG}<div class="floatright" style="float:right;clear:both;width:300px">${plots}</div><p style="clear:both">And the words go on.</p>`);
+    await page.evaluate(`window.scrollBy(0, document.getElementById("plot-8").getBoundingClientRect().top - 40)`);
+    await page.waitForTimeout(500);
+    const seen = () => page.evaluate(`[...document.querySelectorAll('[id^="plot-"]')].filter((it) => { const r = it.getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight; }).map((it) => it.id)`) as Promise<string[]>;
+    expect(await seen()).toContain("plot-8");
+    await page.setViewportSize({ width: 412, height: 915 });
+    await page.waitForTimeout(300);
+    await still(page);
+    expect(await seen()).toContain("plot-8");
+    const [plot] = await shown(page, "#plot-8");
+    expect(plot.top).toBeGreaterThan(-60);
+    expect(plot.top).toBeLessThan(420);
+    await page.close();
+  });
+
+  test("a phone turned where only a box of words at the right has something in it keeps the line that stood at the top", async ({ browser, baseURL }) => {
+    const page = await browser.newPage({ baseURL, viewport: { width: 915, height: 412 }, isMobile: true, hasTouch: true });
+    const rows = Array.from({ length: 60 }, (_, i) => `<p id="row-${i}" style="margin:0;line-height:50px">Row ${i}</p>`).join("");
+    await withParts(page, `${LONG}<div class="floatright" style="float:right;clear:both;width:300px">${rows}</div><p style="clear:both">And the words go on.</p>`);
+    await page.evaluate(`window.scrollBy(0, document.getElementById("row-30").getBoundingClientRect().top - 90)`);
+    await page.waitForTimeout(500);
+    const top = () => page.evaluate(`document.getElementById("row-30").getBoundingClientRect().top - Number.parseFloat(document.body.style.getPropertyValue("--atlr-top"))`) as Promise<number>;
+    const stood = await top();
+    await page.setViewportSize({ width: 412, height: 915 });
+    await page.waitForTimeout(300);
+    await still(page);
+    expect(Math.abs(await top() - stood)).toBeLessThanOrEqual(3);
+    await page.close();
   });
 
   test("hiding the passage list, or turning a phone, leaves what one is reading where it stands", async ({ page }) => {
@@ -2897,6 +3197,7 @@ test.describe("the article reader", () => {
     await page.setViewportSize({ width: 1000, height: 380 });
     await withParts(page, `${LONG}<p><mark class="atl" data-p="9a01c0de" data-status="formalized" id="last">A gizmo weighs one.</mark></p>`);
     await page.goto(`${MATRIX}#p-9a01c0de`);
+    await still(page);
     await page.reload();
     await expect.poll(async () => (await page.locator(".wl-header").boundingBox())!.y).toBeLessThan(-60);
     expect(await page.evaluate(`getComputedStyle(document.body).getPropertyValue("--atlr-top").trim()`)).toBe("0px");
@@ -3184,6 +3485,24 @@ test.describe("the article reader", () => {
     }
   });
 
+  test("in a dark contrast theme a drawing keeps the light ground that its black lines need", async ({ page }) => {
+    await page.route("https://upload.wikimedia.org/**", (route) => route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="120"><path d="M0 60H240" stroke="#000" stroke-width="4"/></svg>' }));
+    await withParts(page, '<p><img id="plot" alt="A plot of the gizmo" width="240" height="120" src="https://upload.wikimedia.org/wikipedia/commons/a/ab/Gizmo.svg">'
+      + '<img id="formula" class="mwe-math-fallback-image-inline" alt="x" width="12" height="12" src="https://upload.wikimedia.org/wikipedia/commons/a/ab/X.svg"></p>');
+    const ground = async (id: string) => (await shown(page, id))[0].ground;
+    // In the site's own themes the picture has the ground it had.
+    const usual = await ground("#plot");
+    for (const theme of ["light", "dark"] as const) {
+      await page.emulateMedia({ forcedColors: "active", colorScheme: theme });
+      expect(await ground("#plot"), theme).toBe("rgb(255, 255, 255)");
+      expect(await page.locator("#plot").evaluate((node) => (globalThis as unknown as { getComputedStyle(e: unknown): { forcedColorAdjust: string } }).getComputedStyle(node).forcedColorAdjust), theme).toBe("none");
+      // A formula's picture is no drawing: its colour is the text's.
+      expect(await ground("#formula"), theme).not.toBe("rgb(255, 255, 255)");
+    }
+    await page.emulateMedia({ forcedColors: "none", colorScheme: "light" });
+    expect(await ground("#plot")).toBe(usual);
+  });
+
   test("a highlight that shows all of its passage's words does not have them read a second time", async ({ page }) => {
     // The passage in two pieces, the second one a link's words, in place of the two the article has.
     let first = "";
@@ -3288,6 +3607,60 @@ test.describe("the article reader", () => {
     await expect.poll(look).toMatchObject({ hidden: true, stop: "0", fades: true });
     await more.click();
     await expect.poll(look).toEqual({ hidden: true, scrolls: "hidden", stop: null, fades: false, sheet: 0 });
+  });
+
+  test("in a quote cut to three lines a display formula's parts run on with the words, and stand by themselves once it is shown whole", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${MATRIX}#p-9a01c0de`);
+    const card = page.locator("#atlr-pp-9a01c0de"), quote = card.locator(".atlr-clamp .articles-quote"), more = card.locator(".atlr-more");
+    await expect(quote).toBeVisible();
+    // As the store's verified text is drawn (articles-math renderQuote): Safari ended the cut quote at a part that is a box of its own.
+    await quote.locator("mark").evaluate((node) => {
+      const part = (from: number) => `<span class="m-chunk">${Array.from({ length: 14 }, (_, i) => `<i>a</i><sub>${from + i}</sub>`).join(" + ")}</span>`;
+      (node as unknown as { innerHTML: string }).innerHTML = `The weights add up to <span class="articles-math-display"><span class="articles-math">${part(1)} ${part(15)}</span></span> on every frame of the gizmo.`;
+    });
+    // Another width, and the quote is measured anew.
+    await page.setViewportSize({ width: 380, height: 844 });
+    await expect(more).toBeVisible();
+    const drawn = () => quote.locator(".articles-math-display, .m-chunk").evaluateAll((nodes) =>
+      nodes.map((node) => (globalThis as unknown as { getComputedStyle(e: unknown): { display: string } }).getComputedStyle(node).display));
+    expect(await drawn()).toEqual(["inline", "inline", "inline"]);
+    await more.click();
+    expect(await drawn()).toEqual(["block", "inline-block", "inline-block"]);
+    await more.click();
+    expect(await drawn()).toEqual(["inline", "inline", "inline"]);
+  });
+
+  test("in Safari's engine a cut quote with a formula drawn from TeX is laid out a second time, and once more whenever its height changes by itself", async ({ page }) => {
+    await page.addInitScript("window.GestureEvent = function () {}");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${MATRIX}#p-9a01c0de`);
+    const quote = page.locator("#atlr-pp-9a01c0de .atlr-clamp .articles-quote"), more = page.locator("#atlr-pp-9a01c0de .atlr-more");
+    await expect(quote).toBeVisible();
+    await quote.evaluate((node) => {
+      (node as unknown as { innerHTML: string }).innerHTML = `The weights add up to <span class="articles-math"><i>a</i><sub>1</sub></span> ${"on every frame of the gizmo ".repeat(20)}`;
+    });
+    await page.evaluate(`window.again = 0; new MutationObserver((seen) => { window.again += seen.length; }).observe(document.querySelector("#atlr-pp-9a01c0de .atlr-clamp .articles-quote"), { attributes: true, attributeFilter: ["style"] })`);
+    const again = () => page.evaluate("window.again") as Promise<number>;
+    // Another width, and the quote is measured anew.
+    await page.setViewportSize({ width: 380, height: 844 });
+    await expect.poll(again).toBeGreaterThan(0);
+    await page.waitForTimeout(400);
+    // At rest it is left alone. (That engine lays the page out again by itself; here a style does it.)
+    const before = await again();
+    await page.waitForTimeout(400);
+    expect(await again()).toBe(before);
+    await page.addStyleTag({ content: "#atlr-pp-9a01c0de .articles-quote { line-height: 31px; }" });
+    await expect.poll(again).toBeGreaterThan(before);
+    await page.waitForTimeout(300);
+    const after = await again();
+    await page.waitForTimeout(400);
+    expect(await again()).toBe(after);
+    // Shown whole it is not cut.
+    await more.click();
+    await page.waitForTimeout(300);
+    await expect(more).toHaveText("Show less");
+    expect(await again()).toBe(after);
   });
 
   test("the way back to all passages is written out, however narrow the panel", async ({ page }) => {
@@ -3662,6 +4035,47 @@ test.describe("the article reader", () => {
       new MutationObserver((seen) => done(seen.some((it) => it.target === quote))).observe(quote, { attributes: true, attributeFilter: ["style"] });
       document.documentElement.setAttribute("data-theme", document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark");
       setTimeout(() => done(false), 3000); })`)).toBe(true);
+  });
+
+  test("in Safari's engine a determinant's bars are as high as its rows, and a bar or a hat stands close over its letter", async ({ page }) => {
+    await page.addInitScript("window.GestureEvent = function () {}");
+    const row = (...cells: number[]) => `<mtr>${cells.map((n) => `<mtd><mn>${n}</mn></mtd>`).join("")}</mtr>`;
+    const barred = (rows: string, more = "") => `<mrow data-mjx-texclass="INNER"><mo data-mjx-texclass="OPEN"${more}>|</mo><mtable>${rows}</mtable><mo data-mjx-texclass="CLOSE">|</mo></mrow>`;
+    const over = (body: string, sign: string) => `<mover>${body}<mo stretchy="false">${sign}</mo></mover>`;
+    // (A sign with no letter under it, first of all, must not keep the script from the rest.)
+    await withParts(page, `<p>${newMath(false, over("", "¯"))}</p><p id="two">${newMath(false, barred(row(1, 2) + row(3, 4)))}</p><p id="one">${newMath(false, barred(row(1, 2)))}</p>`
+      + `<p id="own">${newMath(false, barred(row(1, 2) + row(3, 4), ' minsize="3em"'))}</p>`
+      + `<p id="signs">${newMath(false, `${over("<mi>x</mi>", "¯")}<mo>+</mo>${over("<mi>p</mi>", "^")}<mo>+</mo>${over("<mi>q</mi>", "~")}`)}</p><p id="long">${newMath(false, over("<mrow><mi>A</mi><mi>B</mi></mrow>", "¯"))}</p>`);
+    // The font has no bar between one line and 1.9 em; one row needs none, and what the formula itself says is left.
+    const sizes = (id: string) => page.locator(`${id} mo[data-mjx-texclass]`).evaluateAll((nodes) => nodes.map((node) => (node as unknown as { getAttribute(n: string): string | null }).getAttribute("minsize")));
+    expect(await sizes("#two")).toEqual(["1.9em", "1.9em"]);
+    expect(await sizes("#one")).toEqual([null, null]);
+    expect(await sizes("#own")).toEqual(["3em", "1.9em"]);
+    // Only the ink moves down to the letter: no box changes. A bar over several letters stands where it did.
+    const tops = (id: string) => page.locator(`${id} mover > mo`).evaluateAll((nodes) => nodes.map((node) => (node as unknown as { style: { position: string; top: string } }).style).map((s) => [s.position, s.top]));
+    // (The keyboard's own hat has its ink lower than the font's, and its tilde stands close as it is.)
+    expect(await tops("#signs")).toEqual([["relative", "0.3em"], ["relative", "0.1em"], ["", ""]]);
+    expect(await tops("#long")).toEqual([["", ""]]);
+  });
+
+  test("in Safari's engine the marks are drawn anew when the system goes dark and when the browser brings the page back", async ({ page }) => {
+    await page.addInitScript("window.GestureEvent = function () {}");
+    // The reader has chosen a theme, so the page does not follow the system: only its layout is made anew.
+    await page.addInitScript('localStorage.setItem("wl-theme", "light")');
+    await page.emulateMedia({ colorScheme: "light" });
+    await withParts(page, `<p id="braced">${newMath(false, '<munder><mrow><mi>a</mi><mo>+</mo><mi>b</mi></mrow><mo id="brace">⏟</mo></munder>')}</p>`);
+    await page.waitForTimeout(500);
+    await page.evaluate(`window.drawn = 0; new MutationObserver((seen) => { if (seen.some((it) => [...it.addedNodes].some((node) => node.id === "brace"))) window.drawn += 1; })
+      .observe(document.getElementById("braced"), { childList: true, subtree: true })`);
+    await page.emulateMedia({ colorScheme: "dark" });
+    await expect.poll(() => page.evaluate("window.drawn")).toBe(1);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+    // An ordinary arrival needs nothing; the way back to a page that was kept does.
+    await page.evaluate(`window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: false }))`);
+    await page.waitForTimeout(200);
+    expect(await page.evaluate("window.drawn")).toBe(1);
+    await page.evaluate(`window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }))`);
+    await expect.poll(() => page.evaluate("window.drawn")).toBe(2);
   });
 
   test("a picture that comes late has the braces of the formulas drawn anew in Safari's engine", async ({ page }) => {

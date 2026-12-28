@@ -424,6 +424,8 @@ mark.atl[data-status="unresolved"] math, mark.atl[data-status="unresolved"] .mwe
   mark.atl:is(.is-off, [data-status="unresolved"]) { color: CanvasText; }
   html .atlr-article mark.atl:is(.is-off, [data-status="unresolved"]) a[href], html .atlr-article a[href] mark.atl:is(.is-off, [data-status="unresolved"]) { color: LinkText; }
   html .atlr-mbar { forced-color-adjust: none; background: Highlight; }
+  /* A picture keeps its light ground: on the black of a dark contrast theme its black lines were gone. */
+  .atlr-article img:not(.mwe-math-fallback-image-inline) { forced-color-adjust: none; background-color: #fff; }
   mark.atl math:not([display="block"]), mark.atl img.mwe-math-fallback-image-inline,
   mark.atl.is-sel math:not([display="block"]), mark.atl.is-sel img.mwe-math-fallback-image-inline {
     forced-color-adjust: none; background: Mark; color: MarkText; border-bottom: 1px var(--st-line) MarkText; margin-bottom: calc(-1px - var(--atl-foot, 0px)); }
@@ -562,7 +564,7 @@ mark.atl[data-status="unresolved"] math, mark.atl[data-status="unresolved"] .mwe
 .atlr-pp .articles-p-h:focus { outline: none; }
 .atlr-pp .articles-p-h:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .atlr-clamp:not(.is-open) .articles-quote { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
-.atlr-clamp:not(.is-open) .articles-math-display { display: inline; }
+.atlr-clamp:not(.is-open) :is(.articles-math-display, .m-chunk) { display: inline; }
 /* Three lines of tall formulas are a screen high. */
 .atlr-clamp:not(.is-open) .articles-quote { max-height: 9em; }
 /* Clamped, the panel shows the passage itself; the sentence around it (grey) comes with "Show
@@ -668,6 +670,8 @@ mark.atl[data-status="unresolved"] math, mark.atl[data-status="unresolved"] .mwe
   /* A formula kept in its line beside a box goes below the box on paper, where nothing scrolls. */
   .atlr-article .mwe-math-element-inline.atlr-wide { max-width: 100% !important; }
   .atlr-js .articles-foot { margin-bottom: 0; }
+  /* A folded side list is printed whole: its button is not on the paper. */
+  .atlr-article .sidebar-list-content[hidden] { display: block !important; }
 }
 @media (prefers-contrast: more) {
   .atlr-panel, .atlr-pp.articles-passage, .atlr-switch { border-color: var(--ink); }

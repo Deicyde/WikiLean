@@ -30,6 +30,19 @@
     });
   });
 
+  // ---- Jumps within the page ----
+  // A section, a footnote or the next stop of the Tab key comes into view below the sticky header, whose
+  // height depends on how its rows wrap (engine/page.ts gives the text's parts that much room above them).
+  const header = document.querySelector(".wl-header");
+  function clearHeader() {
+    document.documentElement.style.setProperty("--below-header", Math.ceil(header.getBoundingClientRect().height) + 12 + "px");
+  }
+  if (header) {
+    clearHeader();
+    if (typeof ResizeObserver === "function") new ResizeObserver(clearHeader).observe(header);
+    else window.addEventListener("resize", clearHeader);
+  }
+
   // ---- Hover tooltips ----
   // The tooltip pins in place once shown and accepts pointer events, so the
   // user can move into it to click the Mathlib link. A short hide-delay timer
@@ -256,6 +269,8 @@
     tooltip.style.visibility = "hidden";
     tooltip.style.left = "-9999px";
     tooltip.style.top = "0px";
+    // One taller than the window scrolls (engine/page.ts): each begins at its top.
+    tooltip.scrollTop = 0;
 
     const r = annoEl.getBoundingClientRect();
     const tw = tooltip.offsetWidth;
@@ -317,6 +332,21 @@
   // True while focus is being handed back to pinReturn: the wrap's focusin must not
   // reopen the tooltip that Escape just closed.
   let refocusing = false;
+  // The keyboard has just come to a highlight, and the browser moves the page for it. Safari tells of
+  // the focus first and moves the page afterwards (Chrome the other way round): the tooltip, placed by
+  // then, goes along, or it would lie over the words. (An open report form stays where it is.) And a
+  // mouse pointer that rests on the text says nothing in that moment: what the page brings under it, or
+  // takes away, would close the tooltip or open another's. The moment ends as soon as the focus goes on:
+  // the tooltip that is closing must not follow the page to the next stop, where it could come under the
+  // pointer and stay.
+  let focusedAt = -Infinity;
+  const justFocused = () => performance.now() - focusedAt < 300 && !!activeEl && activeEl.contains(document.activeElement);
+  window.addEventListener("scroll", () => {
+    if (justFocused() && !flagFormOpen) positionTooltip(activeEl);
+  }, { passive: true });
+  // A window or a tab that comes back gives its highlight the focus once more, right after this event. Nobody
+  // has come to it, and no page moves.
+  window.addEventListener("focus", () => setTimeout(() => { focusedAt = -Infinity; }));
 
   function returnFocus(el) {
     if (!el) return;
@@ -484,8 +514,8 @@
       });
     }
 
-    el.addEventListener("mouseenter", () => showTooltip(el, annos));
-    el.addEventListener("mouseleave", scheduleHide);
+    el.addEventListener("mouseenter", () => { if (!justFocused()) showTooltip(el, annos); });
+    el.addEventListener("mouseleave", () => { if (!justFocused()) scheduleHide(); });
     // focusin, not focus: it bubbles, so a link inside the wrap opens the tooltip too.
     // The key hint shows only for keyboard focus (:focus-visible), not for a click or tap.
     el.addEventListener("focusin", (e) => {
@@ -493,20 +523,31 @@
       let keyboard = false;
       try { keyboard = !!inner && e.target.matches(":focus-visible"); } catch (_) {}
       showTooltip(el, annos, keyboard);
+      // (A press, see wasOpen below, gives the focus too, but no page moves for it.)
+      if (wasOpen === null) focusedAt = performance.now();
     });
     el.addEventListener("focusout", scheduleHide);
+    // A tap sends mouseenter (and focusin) ahead of its click, and those open the tooltip already: whether
+    // the tap closes it goes by what was open when the finger came down. A click without a finger (a screen
+    // reader's, the Enter key's on a link inside) goes by what is open now.
+    const isOpen = () => activeEl === el && !tooltip.hidden;
+    let wasOpen = null;
+    el.addEventListener("pointerdown", () => { wasOpen = isOpen(); });
+    el.addEventListener("pointercancel", () => { wasOpen = null; });
     el.addEventListener("click", (e) => {
+      const close = wasOpen === null ? isOpen() : wasOpen;
+      wasOpen = null;
       if (!noHover) return; // hover devices: let the wrapped link navigate
       e.preventDefault();
       e.stopPropagation();
-      if (activeEl === el && !tooltip.hidden) hideTooltip();
+      if (close) hideTooltip();
       else showTooltip(el, annos);
     });
   });
 
   // Keep the tooltip visible while the cursor is over it (so the link is clickable).
   tooltip.addEventListener("mouseenter", cancelHide);
-  tooltip.addEventListener("mouseleave", scheduleHide);
+  tooltip.addEventListener("mouseleave", () => { if (!justFocused()) scheduleHide(); });
   // The same for focus: focus arriving in the tooltip keeps it open.
   tooltip.addEventListener("focusin", cancelHide);
 
