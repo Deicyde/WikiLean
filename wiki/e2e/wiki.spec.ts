@@ -177,8 +177,8 @@ async function withParts(page: Page, parts: string, path = ARTICLE_PATH): Promis
 }
 
 // The review of the live site of 2026-12-27. A tap sends mouseenter ahead of its click: the one opened the
-// highlight's box and the other closed it again, so the first tap seemed to do nothing. And two of five pages
-// were wider than a phone, whose box then stood beside the screen or was cut off.
+// highlight's box and the other closed it again, so the first tap seemed to do nothing. And about half of the
+// pages were wider than a phone, whose box then stood beside the screen or was cut off.
 //
 // #strip is the room beside a floated box that is as wide as a phone's: words must not run down it in pieces, nor a line of
 // its own, which could hold them, in a column a few letters wide.
@@ -213,6 +213,8 @@ for (const [device, width, height] of [["phone", 390, 844], ["tablet", 820, 1180
     expect(sizes.lines, "the words beside a floated box are whole").toEqual([1, 1, 1, 1]);
     expect(sizes.below, "a line of its own stands below the box").toBeGreaterThanOrEqual(0);
     const box = page.locator("#wl-tooltip");
+    // The tablet has a mouse too (see the next test). On Linux a browser without a window knows a mouse's place from the start.
+    if (device === "tablet") await page.mouse.move(3, 3);
     for (const highlight of [page.locator(".anno").first(), page.locator(".anno").last()]) {
       for (const round of ["at first", "again"]) {
         await highlight.tap();
@@ -222,8 +224,8 @@ for (const [device, width, height] of [["phone", 390, 844], ["tablet", 820, 1180
         expect(at.y, round).toBeGreaterThanOrEqual(0);
         expect(at.x + at.width, round).toBeLessThanOrEqual(width);
         expect(at.y + at.height, round).toBeLessThanOrEqual(height);
-        // It stays: the leaving finger's own mouse events do not close it.
-        await page.waitForTimeout(400);
+        // It stays: no mouse event that follows the tap closes it.
+        await page.waitForTimeout(600);
         await expect(box, round).toBeVisible();
         await highlight.tap();
         await expect(box, round).toBeHidden();
@@ -232,7 +234,8 @@ for (const [device, width, height] of [["phone", 390, 844], ["tablet", 820, 1180
     // A tap beside it closes it too, and the next one on the highlight opens it.
     await page.locator(".anno").first().tap();
     await expect(box).toBeVisible();
-    await page.locator("main h2").last().tap();
+    // (At the heading's left end: the box can lie over its middle, or so near it that the browser takes the tap for one on the box.)
+    await page.locator("main h2").last().tap({ position: { x: 4, y: 8 } });
     await expect(box).toBeHidden();
     await page.locator(".anno").first().tap();
     await expect(box).toBeVisible();
@@ -246,6 +249,85 @@ for (const [device, width, height] of [["phone", 390, 844], ["tablet", 820, 1180
     await page.close();
   });
 }
+
+// Where the browser knows the place of a mouse too, it tells the highlights of it again right after a tap, though nobody has
+// moved it: the box just opened closed by itself, or that of the highlight under the mouse took its place.
+test("on a tablet with a mouse a tap opens the box of its own highlight and keeps it, and a mouse that moves is heard at once", async ({ browser, baseURL }) => {
+  const page = await browser.newPage({ baseURL, viewport: { width: 820, height: 1180 }, isMobile: true, hasTouch: true });
+  await rejectExternalRequests(page);
+  // The second highlight stands far enough below the first that no box covers the other's words.
+  await withParts(page, `<style>main { padding-bottom: 2000px !important; } main h2 { margin-top: 300px !important; }</style>${"<p>Some words of the article.</p>".repeat(40)}`);
+  await page.goto(ARTICLE_PATH);
+  await page.evaluate(`window.scrollBy(0, document.querySelector(".anno").getBoundingClientRect().top - 400)`);
+  const box = page.locator("#wl-tooltip"), last = page.locator(".anno").last();
+  const [x, y] = await page.evaluate(`(() => { const r = document.querySelector(".anno").getClientRects()[0]; return [r.left + 8, r.top + r.height / 2]; })()`) as [number, number];
+  await page.mouse.move(x, y);
+  await expect(box).toBeVisible();
+  const underMouse = await box.innerText();
+  await last.tap();
+  await page.waitForTimeout(600);
+  await expect(box).toBeVisible();
+  expect(await box.innerText()).not.toBe(underMouse);
+  await last.tap();
+  await page.waitForTimeout(600);
+  await expect(box).toBeHidden();
+  // The mouse rests in the box, and the next tap opens another box elsewhere.
+  await last.tap();
+  await expect(box).toBeVisible();
+  const at = (await box.boundingBox())!;
+  await page.mouse.move(at.x + 12, at.y + at.height / 2);
+  await page.touchscreen.tap(x, y);
+  await page.waitForTimeout(600);
+  await expect(box).toBeVisible();
+  expect(await box.innerText()).toBe(underMouse);
+  const now = (await box.boundingBox())!;
+  expect(now.y + now.height, "the mouse is not in this one").toBeLessThan(at.y);
+  // Cancel in its report form goes back to it, as on a phone.
+  await box.locator(".tt-flag-link").first().tap();
+  await box.locator(".tt-flag-cancel").tap();
+  await page.waitForTimeout(600);
+  await expect(box).toBeVisible();
+  await page.touchscreen.tap(x, y);
+  await expect(box).toBeHidden();
+  // The mouse opens and closes the boxes as ever, and a click of it is not a tap.
+  await page.mouse.move(x, y - 70);
+  await page.mouse.move(x, y);
+  await expect(box).toBeVisible();
+  expect(await box.innerText()).toBe(underMouse);
+  await page.mouse.move(x, y - 70);
+  await expect(box).toBeHidden();
+  await page.mouse.click(x, y);
+  await expect(box).toBeHidden();
+  await page.mouse.click(x, y);
+  await expect(box).toBeVisible();
+  await page.mouse.move(x, y - 70);
+  await expect(box).toBeHidden();
+  // Where the mouse stirs while the finger is down, the box stays all the same.
+  const finger = await page.context().newCDPSession(page);
+  await finger.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+  await page.mouse.move(x + 1, y - 70);
+  await finger.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await page.waitForTimeout(600);
+  await expect(box).toBeVisible();
+  expect(await box.innerText()).toBe(underMouse);
+  await page.touchscreen.tap(x, y);
+  await expect(box).toBeHidden();
+  // What the wheel or a key brings under the mouse, opens as ever.
+  await page.mouse.wheel(0, 70);
+  await expect(box).toBeVisible();
+  expect(await box.innerText()).toBe(underMouse);
+  await page.mouse.move(x, y - 150);
+  await expect(box).toBeHidden();
+  await page.touchscreen.tap(x, y - 70);
+  await expect(box).toBeVisible();
+  await page.touchscreen.tap(x, y - 70);
+  await expect(box).toBeHidden();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await expect(box).toBeVisible();
+  expect(await box.innerText()).toBe(underMouse);
+  await page.close();
+});
 
 // The box was measured wider than the window has room for and squeezed when it was placed, so that it grew over the words
 // that were tapped, and the second tap met the box. A phone on its side cut the foot of a tall one off, out of reach.
@@ -304,6 +386,23 @@ test("with a mouse a click leaves a highlight's box open, and a wide picture has
   await expect(page.locator("#wl-tooltip")).toBeVisible();
   await page.locator(".anno").first().click();
   await expect(page.locator("#wl-tooltip")).toBeVisible();
+  // One elsewhere closes it (here without a pointer, so that neither the mouse nor the focus has left the highlight).
+  await page.locator("main h2").last().dispatchEvent("click");
+  await expect(page.locator("#wl-tooltip")).toBeHidden();
+});
+
+// Where the mouse is the first of the two, it says when a box closes, be it one that a finger has opened: as before.
+test("on a laptop whose screen is touched too, the box that a finger opened closes when the mouse moves on", async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 900 });
+  await page.goto(ARTICLE_PATH);
+  const finger = await page.context().newCDPSession(page), box = page.locator("#wl-tooltip");
+  const [x, y] = await page.evaluate(`(() => { const first = document.querySelector(".anno"); first.scrollIntoView({ block: "center" }); const r = first.getClientRects()[0]; new MutationObserver(() => { window.opened = true; }).observe(document.querySelector("#wl-tooltip"), { attributes: true }); return [r.left + 8, r.top + r.height / 2]; })()`) as [number, number];
+  await finger.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+  await finger.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await expect.poll(() => page.evaluate("window.opened === true"), { message: "the tap opened it" }).toBe(true);
+  await page.mouse.move(x, y - 150);
+  await page.mouse.move(x, y - 155);
+  await expect(box).toBeHidden({ timeout: 1500 });
 });
 
 // With a mouse the page itself moves sideways: its bar is at the window's foot, and that of the text would be at the
@@ -356,7 +455,8 @@ test("a jump to a section stops below the sticky header before the page's script
     await page.goto(`${ARTICLE_PATH}#Middle`);
     const under = await page.evaluate(`document.getElementById("Middle").getBoundingClientRect().top - document.querySelector(".wl-header").getBoundingClientRect().bottom`) as number;
     expect(under, `at ${width}`).toBeGreaterThanOrEqual(0);
-    expect(under, `at ${width}`).toBeLessThan(40);
+    // (The room is set for the highest header that a phone's fonts make. With those of a Linux machine it is a line lower.)
+    expect(under, `at ${width}`).toBeLessThan(width > 640 ? 40 : 80);
   }
 });
 
@@ -397,11 +497,12 @@ test("a highlight's box goes along when the page scrolls to the highlight after 
   await page.goto(ARTICLE_PATH);
   const words = page.locator(".anno[tabindex]").first(), box = page.locator("#wl-tooltip");
   await page.evaluate(`window.scrollBy(0, document.querySelector(".anno[tabindex]").getBoundingClientRect().top - 300)`);
-  for (const by of [-90, 90]) {
-    await page.evaluate(`(() => { const e = document.querySelector(".anno[tabindex]"); e.blur(); e.focus({ preventScroll: true }); window.scrollBy(0, ${by}); })()`);
+  for (const [by, bar] of [[-90, false], [90, false], [90, true]] as const) {
+    // (Where the Tab key comes from Safari's address bar, the highlight has the focus before the window, and the page moves a moment later.)
+    await page.evaluate(`(async () => { const e = document.querySelector(".anno[tabindex]"); e.blur(); e.focus({ preventScroll: true }); if (${bar}) { window.dispatchEvent(new Event("focus")); await new Promise((done) => setTimeout(done, 20)); } window.scrollBy(0, ${by}); })()`);
     await expect(box).toBeVisible();
     const apart = async () => { const w = (await words.boundingBox())!, b = (await box.boundingBox())!; return Math.round(b.y - w.y - w.height); };
-    await expect.poll(apart, { message: `moved by ${by}` }).toBe(8);
+    await expect.poll(apart, { message: `moved by ${by}${bar ? ", from the address bar" : ""}` }).toBe(8);
     // Whoever scrolls on leaves the box where it is, as with the mouse.
     await page.waitForTimeout(600);
     const stood = (await box.boundingBox())!.y;
@@ -441,7 +542,6 @@ test("a mouse pointer that rests on the text does not take the box from the high
   for (const [rests, by, before] of [["on a highlight, which leaves it", 0, true], ["where a highlight comes under it", -90, false], ["on the box of the highlight before", 60, true]] as const) {
     await page.mouse.move(2, 790);
     await page.evaluate(`document.activeElement.blur(); window.scrollBy(0, document.querySelector(".anno").getBoundingClientRect().top - 300)`);
-    await page.waitForTimeout(600); // (In the first moment after the focus the mouse itself would say nothing.)
     const at = (await first.boundingBox())!;
     await page.mouse.move(at.x + 8, at.y + 6 + by);
     if (by > 0) await focus(0, 0);
@@ -457,8 +557,8 @@ test("a mouse pointer that rests on the text does not take the box from the high
 
 // Whoever goes on quickly has left a highlight before that first moment is over, and the page moves for the next stop. The box
 // that was closing went along with the words; where it came under a resting pointer, it stayed, now and then over the words with
-// the focus. (The browser tells of the pointer with the next picture that it draws: hence one stop more.)
-test("the box of a highlight that the keyboard has left does not follow the page to the next stop, and closes", async ({ page }) => {
+// the focus. And Safari tells of a pointer that rests in the box only when the page has moved (here told by hand), which held it.
+test("the box of a highlight that the keyboard has left closes at once, before the page moves to the next stop", async ({ page }) => {
   await page.setViewportSize({ width: 820, height: 800 });
   await withParts(page, `<style>main { padding-bottom: 2000px !important; }</style>${'<p>Some <a href="#one">words</a> of the article.</p>'.repeat(40)}`);
   await page.goto(ARTICLE_PATH);
@@ -468,13 +568,76 @@ test("the box of a highlight that the keyboard has left does not follow the page
   await page.waitForTimeout(400);
   await page.evaluate(`document.querySelector(".anno").focus({ preventScroll: true })`);
   await expect(box).toBeVisible();
-  const stood = (await box.boundingBox())!.y;
   await page.waitForTimeout(80);
-  await page.evaluate(`(() => { document.querySelectorAll("main p a")[38].focus({ preventScroll: true }); window.scrollBy(0, 130); })()`);
+  expect(await page.evaluate(`(() => { document.querySelectorAll("main p a")[38].focus({ preventScroll: true }); window.scrollBy(0, 130); return document.querySelector("#wl-tooltip").hidden; })()`)).toBe(true);
   await page.waitForTimeout(80);
-  expect((await box.boundingBox())?.y ?? stood).toBe(stood);
-  await page.evaluate(`document.querySelectorAll("main p a")[39].focus({ preventScroll: true })`);
+  await page.evaluate(`document.querySelector("#wl-tooltip").dispatchEvent(new MouseEvent("mouseenter")); document.querySelectorAll("main p a")[39].focus({ preventScroll: true })`);
   await page.waitForTimeout(700);
+  await expect(box).toBeHidden();
+});
+
+// The press on "Report a problem" takes the focus from the highlight, and the box was about to close. Chrome gives the focus to the
+// link, which stopped it, Safari gives it to nobody: there the form was gone after a moment, and after a slow press the box itself,
+// before the click came. (What Safari does is done by hand here.)
+test("the report form stays open that the mouse has opened from the box of a highlight with the focus", async ({ page }) => {
+  await page.setViewportSize({ width: 820, height: 800 });
+  await page.goto(ARTICLE_PATH);
+  const box = page.locator("#wl-tooltip"), link = box.locator(".tt-flag-link").first();
+  for (const way of ["Chrome's", "Safari's", "Safari's, slowly"]) {
+    await page.mouse.move(2, 790);
+    await page.evaluate(`document.querySelector(".anno").focus()`);
+    await expect(link, way).toBeVisible();
+    if (way === "Chrome's") await link.click();
+    else if (way === "Safari's") await page.evaluate(`document.querySelector(".anno").blur(); document.querySelector("#wl-tooltip .tt-flag-link").click()`);
+    else {
+      await page.evaluate(`document.addEventListener("mousedown", (e) => { e.preventDefault(); document.activeElement.blur(); }, { once: true })`);
+      await link.click({ delay: 600 });
+    }
+    await page.waitForTimeout(600);
+    await expect(box.locator(".tt-flag-form"), way).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(box, way).toBeHidden();
+  }
+});
+
+// Whoever wanted to mark a name in the box lost the box: the press took the focus from the highlight.
+test("a press of the mouse on the words in the box leaves it open, until the mouse goes out of it", async ({ page }) => {
+  await page.setViewportSize({ width: 820, height: 800 });
+  await page.goto(ARTICLE_PATH);
+  const box = page.locator("#wl-tooltip"), words = box.locator(".tt-prov").first();
+  await page.mouse.move(2, 790);
+  await page.evaluate(`document.querySelector(".anno").focus()`);
+  await expect(words).toBeVisible();
+  await words.click({ delay: 600 });
+  expect(await page.evaluate("document.activeElement === document.body")).toBe(true);
+  await page.waitForTimeout(600);
+  await expect(box).toBeVisible();
+  await page.mouse.move(2, 790);
+  await expect(box).toBeHidden();
+});
+
+// The browser went on taking the mouse for pressed in the box, for good, when it had been pulled out of it until it closed and was
+// let go on a highlight. What the keyboard opened after that stayed open over the text.
+test("a mouse that was pressed in the box and let go on a highlight does not hold the next box open", async ({ page }) => {
+  await page.setViewportSize({ width: 820, height: 800 });
+  await page.goto(ARTICLE_PATH);
+  const first = page.locator(".anno").first(), box = page.locator("#wl-tooltip"), words = box.locator(".tt-prov").first();
+  const focus = () => page.evaluate(`document.querySelector(".anno").focus()`);
+  await page.mouse.move(2, 790);
+  await focus();
+  await words.hover();
+  await page.mouse.down();
+  await page.mouse.move(2, 790);
+  await expect(box).toBeHidden();
+  await first.hover();
+  await expect(box).toBeVisible();
+  await page.mouse.up();
+  await page.mouse.move(2, 790);
+  await expect(box).toBeHidden();
+  await page.evaluate("document.activeElement.blur()");
+  await focus();
+  await expect(box).toBeVisible();
+  await page.mouse.click(2, 790, { button: "right" });
   await expect(box).toBeHidden();
 });
 

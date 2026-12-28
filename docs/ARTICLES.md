@@ -2248,8 +2248,9 @@ list, which `?view=cards` always gives.
   otherwise drop below the box by itself and leave the column empty beside it.
 - **Safari.** WebKit leaves out more of MathML Core than Chromium, so in Safari alone, known by its
   `GestureEvent`, the script also (`fixSafariMath`) sets a thin space between two fractions, closes the gaps in a
-  word written letter by letter, joins a bar, hat, tilde or dot to the one letter under it (it stood as high as the
-  letter's exponent), or moves its ink down to a letter it cannot be joined to, gives the bars of a determinant of
+  word written letter by letter, joins a dot to the one letter under it, and under an exponent a bar, hat or tilde
+  too (it stood as high as the exponent), moves the ink of the other bars, hats and tildes down to their letter (the
+  keyboard's own `~` is low enough), gives the bars of a determinant of
   two rows or more a least height (the font has none between one line and 1.9em, and WebKit took the lower one),
   and takes a bracket out of a row of its own, where it did not stretch; and it puts a
   stretched bracket, bar or brace in anew after a change of theme (the page's or the system's), filter or panel, on
