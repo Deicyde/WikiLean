@@ -1615,8 +1615,8 @@
       tr.appendChild(el("td", "num", notChecked ? checked + " of " + shown + " checked" : checked));
       var libs = el("td", "num");
       if (!ids.length) {
-        // Not "none", which reads as "nothing was searched" — the opposite of what the
-        // reader says about the same article (articles-render.ts emptyLibraryCell).
+        // The server's words (articles-render.ts emptyLibraryCell). Neither "none" alone nor "0 of
+        // 48 searched": both read as "nothing was searched", the opposite of what the reader says.
         // An article with no passage with a status yet claims neither.
         if (checked === 0 && notChecked === 0) {
           var nothing = el("span", "articles-muted", "—");
@@ -1625,7 +1625,7 @@
         } else if (checked === 0) {
           libs.appendChild(el("span", "articles-muted", "not searched yet"));
         } else {
-          var searched = el("span", "articles-muted", "0 of " + universeLibraries + " searched");
+          var searched = el("span", "articles-muted", "none (" + universeLibraries + " searched)");
           searched.setAttribute("title", "Every library of the set was searched and none states a passage of this article");
           libs.appendChild(searched);
         }
@@ -1682,6 +1682,16 @@
       }
       return Number(tr.getAttribute("data-" + key)) || 0;
     };
+    // The last row shown says so itself: its counts stand above its bar (articles.css).
+    var last = null;
+    var markLast = function () {
+      var row = tbody.lastElementChild;
+      while (row && row.hidden) row = row.previousElementSibling;
+      if (row === last) return;
+      if (last) last.classList.remove("is-last");
+      if (row) row.classList.add("is-last");
+      last = row;
+    };
     var applySort = function () {
       var rows = Array.prototype.slice.call(tbody.querySelectorAll("tr"));
       rows.sort(function (a, b) {
@@ -1702,6 +1712,7 @@
         var mark = th.querySelector(".articles-sort-mark");
         if (mark) mark.textContent = on ? (sortDir === 1 ? "▲" : "▼") : "⇅";
       });
+      markLast();
     };
     heads.forEach(function (th) {
       var key = th.getAttribute("data-sort");
@@ -1718,9 +1729,9 @@
         // A name reads best from A; a measure reads best from the most.
         else { sortKey = key; sortDir = key === "title" ? 1 : -1; }
         applySort();
+        remember();
       });
     });
-    if (heads.length) applySort();
 
     // ---- the list's own filters (status and library) ----
     // Two facets, combined with AND, the same model an article page's chips use: a second
@@ -1780,6 +1791,7 @@
           tr.hidden = !ok;
           if (ok) shown += 1;
         });
+        markLast();
         matched = shown;
       }
       if (count) {
@@ -1795,31 +1807,62 @@
       if (total > tbody.querySelectorAll("tr").length && shards.length) loadAll(render);
       else render();
     };
+    // What is searched for, filtered and sorted by stays with the address: Back from an article finds the list as it was
+    // left, also when the browser has dropped the page meanwhile (Chrome does after ten minutes). The words are
+    // in the address itself, as when the form is sent, and the server answers them; the rest is beside it.
+    var remember = function () {
+      var q = input.value.trim();
+      // Safari sets the box back to its first value when it brings the page back.
+      input.defaultValue = q;
+      try {
+        history.replaceState({ status: active.status, library: active.library, sort: sortKey, dir: sortDir }, "",
+          location.pathname + (q ? "?q=" + encodeURIComponent(q) : ""));
+      } catch (e) { /* a sandboxed frame */ }
+    };
+    var press = function () {
+      listChips.forEach(function (c) {
+        var v = c.getAttribute("data-list"), i = v.indexOf(":");
+        c.setAttribute("aria-pressed", active[v.slice(0, i)] === v.slice(i + 1) ? "true" : "false");
+      });
+    };
+    var left = history.state || {};
+    heads.forEach(function (th) {
+      if (th.getAttribute("data-sort") !== left.sort) return;
+      sortKey = left.sort;
+      sortDir = left.dir === -1 ? -1 : 1;
+    });
+    if (heads.length) applySort();
+    listChips.forEach(function (chip) {
+      var v = chip.getAttribute("data-list"), i = v.indexOf(":"), kind = v.slice(0, i);
+      if ((kind === "status" || kind === "library") && left[kind] === v.slice(i + 1)) active[kind] = left[kind];
+    });
+    if (active.status || active.library) { press(); filterNow(); }
+    // Words in the address the server has answered already; the way back to the whole list belongs to them too.
+    else if (listClear && input.value.trim()) listClear.hidden = false;
     listChips.forEach(function (chip) {
       chip.addEventListener("click", function () {
         var value = chip.getAttribute("data-list"), cut = value.indexOf(":");
         var kind = value.slice(0, cut), id = value.slice(cut + 1);
         if (kind !== "status" && kind !== "library") return;
         active[kind] = active[kind] === id ? null : id;
-        listChips.forEach(function (c) {
-          var v = c.getAttribute("data-list"), i = v.indexOf(":");
-          c.setAttribute("aria-pressed", active[v.slice(0, i)] === v.slice(i + 1) ? "true" : "false");
-        });
+        press();
         filterNow();
+        remember();
       });
     });
     if (listClear) listClear.addEventListener("click", function () {
       active.status = null;
       active.library = null;
       input.value = "";
-      listChips.forEach(function (c) { c.setAttribute("aria-pressed", "false"); });
+      press();
       filterNow();
+      remember();
       input.focus();
     });
     var timer = null;
     input.addEventListener("input", function () {
       clearTimeout(timer);
-      timer = setTimeout(filterNow, 120);
+      timer = setTimeout(function () { filterNow(); remember(); }, 120);
     });
   }
 })();
