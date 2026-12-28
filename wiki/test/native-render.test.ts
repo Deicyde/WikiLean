@@ -79,4 +79,20 @@ describe('native article rendering', () => {
     expect(page).toContain('urn:formal:test');
     expect(page).not.toContain('private proof'); expect(page).not.toContain('private metadata');
   });
+  it('lists at the foot only the annotations that are highlighted nowhere', () => {
+    // The first is highlighted at one of its two places, so it is on the page though not every place was found.
+    const partly=item(); partly.unlinked.push({...source,location:{profile:ANCHOR_PROFILE,anchor:{section:'(lead)',snippet:'absent words'}}});
+    const lost=(label: string) => { const a=item(); a.label=label; at(a).location={profile:ANCHOR_PROFILE,anchor:{section:'(lead)',snippet:'absent words'}}; return a; };
+    const pageOf=(items: NativeItem[]) => {
+      const wrapped=wrapAnnotations(body,items.map(annotation),context);
+      return { matched: wrapped.matched, html: renderArticlePage({slug:'Test',displayTitle:'Test',wikipediaTitle:context.wikipediaTitle,revid:context.revid,body:wrapped.html,annotations:items.map(annotation),matched:wrapped.matched,wpHtml:body}) };
+    };
+    const highlighted=pageOf([partly]);
+    expect(highlighted.matched).toEqual([false]); expect(highlighted.html).toContain('data-anno-indices="0"');
+    expect(highlighted.html).not.toContain('not displayed');
+    const one=pageOf([partly,lost('Lost lemma')]).html;
+    expect(one).toContain('<summary>1 annotation whose location is not displayed</summary>');
+    expect(one).toContain('<li><strong>Lost lemma</strong>'); expect(one).not.toContain('<li><strong>Group</strong>');
+    expect(pageOf([lost('Lost lemma'),partly,lost('Lost theorem')]).html).toContain('<summary>2 annotations with locations not displayed</summary>');
+  });
 });

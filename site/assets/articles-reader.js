@@ -339,6 +339,12 @@
       mo.parentNode.parentNode.replaceChild(mo, mo.parentNode);
     });
     each(art.querySelectorAll("msup, msubsup"), function (node) { join(node.firstElementChild); });
+    // The font has no bar between one line and 1.9 em high: beside two low rows Safari takes the lower one.
+    each(art.querySelectorAll("mtable.atlr-barred"), function (table) {
+      if (table.children.length > 1) [table.previousElementSibling, table.nextElementSibling].forEach(function (bar) {
+        if (bar && bar.localName === "mo" && !bar.hasAttribute("minsize") && /^[|\u2016\u2223\u2225]$/.test(bar.textContent.trim())) bar.setAttribute("minsize", "1.9em");
+      });
+    });
     each(art.querySelectorAll("mover"), function (node) {
       if (art.contains(node) && node.lastElementChild && /^[\u02d9\u0307\u00a8\u0308]$/.test(node.lastElementChild.textContent.trim())) join(node);
     });
@@ -359,6 +365,14 @@
       word.textContent = (variantText(shown, letter.localName !== "mi" ? own : own !== "normal" && "italic") || shown) + signs;
       base.parentNode.replaceChild(word, base);
     }
+    // A bar or a hat over one letter floats a third of an em too high: only its ink is moved, no box. The keyboard's own
+    // signs have their ink lower: its hat floats a tenth too high, its tilde not at all.
+    each(art.querySelectorAll('mover > * + mo:last-child[stretchy="false"]'), function (mo) {
+      var sign = mo.textContent.trim();
+      if (Array.from(mo.previousElementSibling.textContent.trim()).length !== 1 || !JOINED[sign] || sign === "~") return;
+      mo.style.position = "relative";
+      mo.style.top = sign === "^" ? ".1em" : ".3em";
+    });
     each(art.querySelectorAll("mfrac"), function (node) {
       var next = after(node);
       if (next && inside(next).localName === "mfrac") thinSpace(next);
@@ -587,6 +601,11 @@
     watch.observe(document.body, { attributes: true, attributeFilter: ["class", "style"] });
     setTimeout(again, 0);
     window.addEventListener("load", function () { setTimeout(again, 150); });
+    // The system's change between light and dark lays the whole page out anew, too, though the page keeps its theme.
+    var night = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)");
+    if (night && night.addEventListener) night.addEventListener("change", again);
+    // So does the way back to a page that the browser has kept.
+    window.addEventListener("pageshow", function (e) { if (e.persisted) again(); });
   }
 
   // ---- a passage's words in the panel, as the text has them ----
@@ -914,11 +933,18 @@
       // At the left edge of the column, or further in where a picture stands there.
       var x = art.getBoundingClientRect().left + parseFloat(getComputedStyle(art).paddingLeft) + 3;
       for (var y = headerH + 8; !place && y < foot; y += 24) place = letterAt(x, y) || letterAt(x + 40, y) || letterAt(x + art.clientWidth / 2, y);
+      // Nothing but a tall box at the right: a letter of that.
+      for (y = headerH + 8; !place && y < foot; y += 24) place = letterAt(x + art.clientWidth * 0.8, y);
       // No letter in the whole window, because a picture fills it: then the same part of the picture.
       var box = !place && document.elementFromPoint(x + art.clientWidth / 2, headerH + 60);
+      // Beside a box at the edge the window is blank there, and a part of the whole article is no place: then the first picture in it.
+      if (box && (box.contains(art) || box.parentNode === art)) box = Array.prototype.find.call(art.querySelectorAll("img, .atlr-img-alt"), function (one) {
+        var q = one.getBoundingClientRect();
+        return q.height >= 24 && q.bottom > headerH + 8 && q.top < foot - 8;
+      }) || box;
       if (box && box.closest("#atlr-main, .atlr-foot")) {
         r = box.getBoundingClientRect();
-        place = { box: box, part: r.height ? (headerH + 60 - r.top) / r.height : 0 };
+        place = { box: box, part: r.height ? Math.max(0, Math.min(1, (headerH + 60 - r.top) / r.height)) : 0 };
       }
     }
     if (place) place.top = topOf(place) - headerH;
@@ -1112,6 +1138,9 @@
     try { history.replaceState(what, "", location.href); } catch (e) { /* a sandboxed frame */ }
   }
   function kept(name, type) { return !!history.state && typeof history.state[name] === type; }
+  // True after a sheet was closed, by hand or to show a note. A note followed beside the panel keeps false: there is a way
+  // back, but nothing was closed.
+  function closed() { return kept("shut", "boolean") && history.state.shut; }
   // The head's "See the N passages as a list" link (articles-reader.css .atlr-to-panel):
   // without this script it jumps to the panel, which is a block under the article; with
   // it the panel is a sheet, so the link opens the sheet instead of jumping nowhere.
@@ -1330,13 +1359,19 @@
     var a = target && target.closest ? target.closest('a[href^="#"]') : null;
     return !!a && !/^#p-/.test(a.getAttribute("href"));
   }
+  // With Shift held down, or with Cmd (Apple's systems) or Ctrl (the others), it opens in another window or tab, and
+  // nothing changes here.
+  var apple = /^(Mac|iP)/.test(navigator.platform);
+  function elsewhere(e) { return e.shiftKey || (apple ? e.metaKey : e.ctrlKey); }
   art.addEventListener("click", function (e) {
-    if (!isJump(e.target)) return;
+    if (!isJump(e.target) || elsewhere(e)) return;
     readerMoved = false;
     var note = e.target.closest("[id]");
     if (note === art || !art.contains(note)) note = null;
     var top = note && note.getBoundingClientRect().top;
-    keep({ y: window.pageYOffset, note: note && note.id, top: top, over: top - headerH, under: window.innerHeight - top, shut: true });
+    keep({ y: window.pageYOffset, note: note && note.id, top: top, over: top - headerH, under: window.innerHeight - top, shut: phone.matches || closed() });
+    // The browser jumps now: that is the reader's place, also where the window changes its width before the page hears of it.
+    setTimeout(noteAnew, 0);
   }, true);
   // The height at which the note comes back. In a window of another height (the phone turned) its old one may be past the
   // foot or under the header: there it keeps off them, by 80 px and 8 px, or by as little as it did before.
@@ -1361,7 +1396,7 @@
   var resting = null;
   window.addEventListener("scroll", function () {
     clearTimeout(resting);
-    resting = setTimeout(function () { if (readerMoved && kept("y", "number")) keep({ y: window.pageYOffset, shut: true }); }, 250);
+    resting = setTimeout(function () { if (readerMoved && kept("y", "number")) keep({ y: window.pageYOffset, shut: closed() }); }, 250);
   }, { passive: true });
   // The list follows the section the moment it changes; the address is written whenever it
   // differs from the section's, so it catches up on the next scroll if the change was first
@@ -1442,12 +1477,25 @@
     if (toCards) toCards.setAttribute("href", self + "?view=cards" + (/^#p-/.test(hash || "") ? hash : ""));
   }
   // Safari cuts a quote that holds a formula off at the height it takes the lines to have at first, through the last
-  // of them. Laid out a second time it ends below its third line.
+  // of them. Laid out a second time it ends below its third line. Now and then Safari lays the whole page out again by
+  // itself, and the quote is as at first: when its height is no longer the one it was left at, it is cut once more.
+  // (Not without end, should another Safari not hold still.)
+  var cutAt = 0, recuts = 0;
+  var quoteWatch = safari && typeof ResizeObserver === "function" && new ResizeObserver(function () {
+    setTimeout(function () {
+      var quote = current && quoteOf(current), high = quote ? quote.offsetHeight : 0;
+      if (high && Math.abs(high - cutAt) > 1 && !quote.closest(".is-open") && ++recuts < 20) clampText(current.el);
+    }, 0);
+  });
   function clampAnew(quote) {
-    if (!safari || !quote || !quote.querySelector("math")) return;
+    if (!safari || !quote || !quote.querySelector("math, .articles-math")) return;
     quote.style.webkitLineClamp = "4";
     void quote.offsetHeight;
     quote.style.webkitLineClamp = "";
+    cutAt = quote.offsetHeight;
+    if (!quoteWatch) return;
+    quoteWatch.disconnect();
+    quoteWatch.observe(quote);
   }
   // Shown whole, a quote with a long formula scrolls in its own box, as the formula does in the article, and not the
   // whole sheet with it.
@@ -1490,6 +1538,7 @@
       if (current.row) current.row.removeAttribute("aria-current");
     }
     current = p;
+    recuts = 0;
     p.marks.forEach(function (m) { m.classList.add("is-sel"); });
     // Beside the article the panel leaves out the passage's text, which is highlighted there.
     // A highlight the reader hides (inside a navigation box) does not count: its text is shown.
@@ -1516,11 +1565,14 @@
     if (opts.hash !== false) setHash("#p-" + p.hex);
     else if (toCards) toCards.setAttribute("href", self + "?view=cards#p-" + p.hex);
     openSheet();
+    if (!phone.matches) noteAnew();
     panel.scrollTop = 0;
     clampText(p.el);
     // articles.js makes a formula box wider than the panel focusable on resize.
     try { window.dispatchEvent(new Event("resize")); } catch (e) { /* old engines */ }
-    if (opts.scroll) scrollToPassage(p, opts.smooth);
+    // Noted at once: a tab behind the one in front hears of its own scroll only when one goes there, and if the window has
+    // changed its width by then, the place would still be the top of the article.
+    if (opts.scroll) { scrollToPassage(p, opts.smooth); if (!settling) noteAnew(); }
     else if (opts.reveal && p.marks.length) {
       // On a phone or in a narrow window the sheet must not cover the passage just chosen.
       var r = p.marks[0].getBoundingClientRect();
@@ -1585,7 +1637,7 @@
   art.addEventListener("click", function (e) {
     // The number of a note is followed and nothing else: to select its passage as well would scroll back to
     // the passage, and on a phone the sheet about it would lie over the note.
-    if (isJump(e.target)) { if (phone.matches) closeSheet(); return; }
+    if (isJump(e.target)) { if (phone.matches && !elsewhere(e)) closeSheet(); return; }
     var mark = markOf(e.target);
     if (!mark || mark.classList.contains("is-off")) return;
     var p = info[mark.getAttribute("data-p")];
@@ -2019,7 +2071,16 @@
   }
   window.addEventListener("resize", relayout);
   if (typeof ResizeObserver === "function") new ResizeObserver(relayout).observe(art);
-  if (phone.addEventListener) phone.addEventListener("change", function () { if (!phone.matches) closeSheet(); relayout(); });
+  if (phone.addEventListener) phone.addEventListener("change", function () {
+    // The column may be as wide on this side of the limit as on the other, but what stands above the text is not as high:
+    // the lines are somewhere else, as after any other turn (rewrap).
+    lastWidth = 0;
+    if (!phone.matches) closeSheet();
+    // Turned back: the passage chosen is still so, and the sheet shows it again. Not where the sheet was closed, or the
+    // list beside the article hidden, or where one is at a note, which it would lie over.
+    else if (current && /^#p-/.test(location.hash) && !closed() && !document.body.classList.contains("atlr-no-panel")) openSheet();
+    relayout();
+  });
 
   lastWidth = art.clientWidth;
   fitWide();

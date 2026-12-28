@@ -2165,8 +2165,10 @@ list, which `?view=cards` always gives.
   above the window's edge, because Chrome holds on to them when a phone is turned and would jump to the
   page's top without. The
   sheet quotes the selected passage, clamped to three lines (it covers half the screen); shown whole, a
-  quote with a formula wider than the sheet scrolls in its own box (`fitQuote`). A sheet closed by hand
-  stays closed when the page is loaded anew. The
+  quote with a formula wider than the sheet scrolls in its own box (`fitQuote`). A sheet closed by hand, or
+  by the page to show a note, stays closed when the page is loaded anew or a tablet is turned; any other opens again
+  with its passage when the window, wide for a while, is narrow again, unless the list was hidden meanwhile with its
+  button or the address names a note that was followed, which the sheet would lie over. The
   panel beside the article does not, since the passage is highlighted and scrolled into view
   there (a passage the revision leaves unmarked is quoted everywhere). Below 600px the header leaves
   out the search box and the "Articles" title link (the breadcrumb names it). Every
@@ -2216,7 +2218,8 @@ list, which `?view=cards` always gives.
   an icon stands on white, a little dimmed, unless Wikipedia marks it to be inverted. So do the kinds of small
   ones whose lines the dark ground swallowed (`LINES`: the graphs in the polytopes' tables, some portals'
   signs); the pieces of a Dynkin diagram are inverted, as those of a Coxeter diagram are. In a cell that is
-  itself light nothing is inverted.
+  itself light nothing is inverted. Under forced colours (Windows' contrast themes) every picture but a formula's
+  keeps a white ground, or a drawing's black lines would be lost on a black page.
 - **Formulas.** Each formula is its MathML, in STIX Two Math (or another font with an OpenType
   MATH table; Chromium's `math` family is Times on macOS, which stretches no bracket and
   enlarges no operator). `articles-reader.js` (`fixMath`) then draws in the page what MathML Core
@@ -2245,13 +2248,18 @@ list, which `?view=cards` always gives.
   otherwise drop below the box by itself and leave the column empty beside it.
 - **Safari.** WebKit leaves out more of MathML Core than Chromium, so in Safari alone, known by its
   `GestureEvent`, the script also (`fixSafariMath`) sets a thin space between two fractions, closes the gaps in a
-  word written letter by letter, joins a bar, hat, tilde or dot to the one letter under it (it stood as high as the
-  letter's exponent), and takes a bracket out of a row of its own, where it did not stretch; and it puts a
-  stretched bracket, bar or brace in anew after a change of theme, filter or panel, and whenever the lines break
+  word written letter by letter, joins a dot to the one letter under it, and under an exponent a bar, hat or tilde
+  too (it stood as high as the exponent), moves the ink of the other bars, hats and tildes down to their letter (the
+  keyboard's own `~` is low enough), gives the bars of a determinant of
+  two rows or more a least height (the font has none between one line and 1.9em, and WebKit took the lower one),
+  and takes a bracket out of a row of its own, where it did not stretch; and it puts a
+  stretched bracket, bar or brace in anew after a change of theme (the page's or the system's), filter or panel, on
+  the way back to a page the browser has kept, and whenever the lines break
   anew (another width, a picture that comes late; `restretch`), because WebKit draws it at the size of one line
   until the element is laid out again. The same change of an inherited
   style shrinks a brace, so how far a box fades is registered as not inherited (`@property`). A quote cut to three
-  lines ends after its first when its formulas are laid out again: it is measured anew after them (`clampText`).
+  lines ends after its first when its formulas are laid out again: it is measured anew after them (`clampText`), and
+  whenever its height changes by itself, as when WebKit lays the whole page out once more after a load (`quoteWatch`).
 - **Formulas in the panel.** A row shows the store's quote, its formulas drawn from their TeX. A quote is
   plain text, so one from the newer format, or one with a raised letter (`x<sup>2</sup>`, in a passage's
   verified text as well), has lost their shape: "raising 2 to the power of 3 gives 8: 23=8". The script
@@ -2308,15 +2316,20 @@ list, which `?view=cards` always gives.
   opened at, and a jump that follows a footnote or other in-page link from the text, keep that
   anchor until the reader moves again; the browser's Back then returns to the words the link was
   followed from, not to the section's heading, whose place is kept with the address (`history.state`: `y`,
-  `note`, `top`, `over` and `under` for the words, `shut` for a sheet
-  closed by hand); in a window of another height (a phone turned meanwhile) they stay clear of its header and its foot. A passage
-  chosen before is chosen still, and a phone's sheet, which closes when a note is followed, stays closed. When the
-  column changes its width (the panel hidden or shown, a phone turned) the lines break anew, so the first letter in
+  `note`, `top`, `over` and `under` for the words, `shut` for a phone's sheet: true once it was closed, by hand or to
+  show the note, false where the note was followed beside the panel); in a window of another height (a phone turned
+  meanwhile) they stay clear of its header and its foot. A passage
+  chosen before is chosen still, and a phone's sheet, which closes when a note is followed, stays closed. (A note opened
+  in another tab or window, with Shift or with the system's own key for it, Cmd or Ctrl, changes nothing here.) When the
+  column changes its width (the panel hidden or shown, a phone turned), or the window crosses 1000px, where the column
+  may be as wide as before and what stands above it is not as high, the lines break anew, so the first letter in
   the window, or the selected passage while it is on the screen, is put back where it stood (`notePlace`,
   `keepPlace`), unless the reader has scrolled on meanwhile. The place is noted all the way while the page rolls,
-  above and below the article too, and when a passage is chosen or a phone's sheet opens or closes, though nothing
-  rolls then; where a picture fills the window it is the same part of the picture, and where the words that stood
-  for a picture are gone, because it has come after all, nothing is put back. A passage
+  above and below the article too, and when a passage is chosen, a note followed or a phone's sheet opened or closed,
+  though nothing rolls then, or the page is in a tab behind and does not hear of it; where a picture fills the window
+  it is the same part of the picture, where the window shows nothing but
+  a box at the column's right edge it is a letter of that box, or its first picture there, and where the words that
+  stood for a picture are gone, because it has come after all, nothing is put back. A passage
   still on its way when a phone is turned arrives. A focused row whose section scrolls away hands focus to
   the heading. A section with no passage (or none the
   filter shows) offers buttons to the nearest sections before and after it that have one, and
@@ -2360,7 +2373,9 @@ list, which `?view=cards` always gives.
   page read where a picture fills the window.
 - **On paper.** Only the article is printed, over the whole width, without the header, the panel and the page's
   buttons, and dark on white whatever the theme: the script puts the page in the light theme for as long as the
-  browser prints. Nothing fades out there, since nothing scrolls, and the numbers of a small fraction lose their
+  browser prints. Nothing fades out there, since nothing scrolls, a folded list of a sidebar is printed whole, since
+  its button is not on the paper (where the sheet is wide enough for the sidebar, from 768px: A4 on its side, not
+  upright), and the numbers of a small fraction lose their
   ground: a browser that prints without grounds paints it white, over the fraction's bar.
 - **Security.** The revision is the builder-checked html (section 5); everything around it is
   escaped as on the card list. `articles-reader.js` fetches nothing, but for a picture of the revision that it asks
