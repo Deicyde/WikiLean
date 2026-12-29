@@ -705,6 +705,137 @@ test("what the script measures of the header changes no style inside a formula",
   expect(without.slice(1)).toEqual(measured.slice(1));
 });
 
+// For the same reason no new kind of wheel or pointer listener may come once a formula is laid out: Safari hands down, as a
+// style, which kinds the window and the highlights have. Chromium does not, so the calls are watched: what script.js adds, the
+// page's first script has put on the window before (engine/page.ts), as one that waits for the listener where the later one does.
+test("the script adds no kind of wheel or pointer listener that the window did not have before the text", async ({ page }) => {
+  await withParts(page, `<p>So ${FORMULA} holds.</p>`);
+  await page.addInitScript(`(() => {
+    const add = EventTarget.prototype.addEventListener; window.__kinds = [];
+    EventTarget.prototype.addEventListener = function (kind, does, how) {
+      // Above every formula, and where nothing is said the page does not wait there for a wheel or a moving finger.
+      const above = [window, document, document.documentElement, document.body].includes(this);
+      const passive = how?.passive ?? (above && /^(mouse)?wheel$|^touch(start|move)$/.test(kind));
+      if (/wheel|^(pointer|touch|gesture)/.test(kind)) window.__kinds.push({ kind, above, waits: !passive, late: !!document.querySelector("main") });
+      return add.call(this, kind, does, how);
+    };
+  })()`);
+  await page.goto(ARTICLE_PATH);
+  await page.locator(".anno").first().click();
+  await expect(page.locator("#wl-tooltip")).toBeVisible();
+  await page.keyboard.press("Escape");
+  const kinds = await page.evaluate("window.__kinds") as { kind: string; above: boolean; waits: boolean; late: boolean }[];
+  const early = kinds.filter((k) => !k.late && k.above), late = kinds.filter((k) => k.late);
+  expect(late.map((k) => k.kind)).toContain("wheel");
+  for (const k of late) {
+    expect(early.some((e) => e.kind === k.kind && (e.waits || !k.waits)), `${JSON.stringify(k)}: the page's first script needs it too (engine/page.ts)`).toBe(true);
+  }
+});
+
+// Whenever Safari works out all styles anew it draws the long and the tall signs small, and some of these moments tell the page
+// nothing. So it watches a formula of its own, puts all signs in anew when the size of that one changes, before the frame is
+// drawn, and nothing but the signs. (Chromium draws them right in any case: here the test says that this is Safari's engine,
+// and changes the size of that formula, which has its own again once its sign is put in anew.)
+test("in Safari's engine the signs of the formulas are put in anew when a formula that nobody sees changes its size, and for paper", async ({ page }) => {
+  const formula = `<math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mstyle displaystyle="true"><mover><mi>x</mi><mo>\u00af</mo></mover><mo>=</mo><mtable><mtr><mtd><mo>(</mo></mtd></mtr></mtable></mstyle></mrow></semantics></math>`;
+  await withParts(page, `<p id="alone">So ${formula} holds.</p><p id="deep">So <b>that <span class="mwe-math-element"><span>${formula}</span></span></b> holds.</p>`);
+  await page.addInitScript(`(() => {
+    const put = Node.prototype.insertBefore; window.__put = {}; window.__errors = [];
+    Node.prototype.insertBefore = function (node, next) {
+      const part = this.closest?.("#alone, #deep, #wl-watched"), what = part && part.id + " " + node.localName;
+      if (part) window.__put[what] = (window.__put[what] ?? 0) + 1;
+      if (part?.id === "wl-watched") part.querySelector("mi").style.fontSize = "";
+      return put.call(this, node, next);
+    };
+    addEventListener("error", (event) => window.__errors.push(event.message));
+  })()`);
+  const put = () => page.evaluate("window.__put") as Promise<Record<string, number>>;
+  const times = async (count: number, why: string) => {
+    const signs: Record<string, number> = count ? { "alone mo": 3 * count, "deep mo": 3 * count, "wl-watched mo": count } : {};
+    await expect.poll(put, { message: why }).toEqual(signs);
+    await page.waitForTimeout(300);
+    expect(await put(), `${why}, and no more than that`).toEqual(signs);
+  };
+  const stands = () => page.evaluate(`[document.documentElement.scrollWidth, document.documentElement.scrollHeight, ...[...document.querySelectorAll("#alone, #deep")].map((part) => part.innerHTML)]`);
+  const shrink = () => page.evaluate(`document.querySelector("#wl-watched mi").style.fontSize = "40px"`);
+  await page.goto(ARTICLE_PATH);
+  await page.emulateMedia({ media: "print" });
+  await page.emulateMedia({ media: "screen" });
+  await times(0, "any other engine leaves them alone");
+  await expect(page.locator("#wl-watched")).toHaveCount(0);
+  const stood = await stands();
+
+  await page.addInitScript("window.GestureEvent = function () {}");
+  await page.reload();
+  await times(1, "the page is there");
+  await expect(page.locator("#wl-watched")).toBeHidden();
+  expect(await page.evaluate(`[...document.querySelectorAll("#wl-watched *")].map((part) => [part.localName, ...part.getAttributeNames().filter((name) => name !== "style")].join(" "))`),
+    "an arrow over two letters: over one, or if it may not stretch, it could not shrink").toEqual(["math", "mover", "mrow", "mi", "mi", "mo"]);
+  await expect(page.locator("#wl-watched")).toHaveText("PQ\u2192");
+  expect(await page.evaluate(`[...document.querySelectorAll("#alone mo, #wl-watched mo")].map((sign) => getComputedStyle(sign).getPropertyValue("--below-header"))`),
+    "the header's height, which shrinks nothing in the text").toEqual(Array(4).fill("0px"));
+  // Words are marked up to a formula's last sign, backwards to its first one, and up to the place behind the second.
+  for (const [count, from, to] of [[2, "p.firstChild, 1", "p.querySelector('mtd mo').firstChild, 1"], [3, "p.lastChild, 3", "p.querySelector('mover mo').firstChild, 0"], [4, "p.firstChild, 1", "p.querySelector('mstyle'), 2"]] as const) {
+    const marked = () => page.evaluate(`(() => { const p = document.querySelector("#alone"), s = getSelection(), at = (node, end) => { const path = []; for (; node !== p; node = node.parentNode) path.unshift([...node.parentNode.childNodes].indexOf(node)); return path + ":" + end; };
+      return [at(s.anchorNode, s.anchorOffset), at(s.focusNode, s.focusOffset)]; })()`);
+    await page.evaluate(`(() => { const p = document.querySelector("#alone"); getSelection().setBaseAndExtent(${from}, ${to}); })()`);
+    const mark = await marked();
+    await shrink();
+    await times(count, "the formula that nobody sees has another size");
+    expect(await marked(), "what was marked").toEqual(mark);
+  }
+  // A message comes when the frame has been drawn.
+  expect(await page.evaluate(`new Promise((done) => requestAnimationFrame(() => {
+    document.querySelector("#wl-watched mi").style.fontSize = "40px";
+    const drawn = new MessageChannel(); drawn.port1.onmessage = () => done(window.__put["alone mo"]); drawn.port2.postMessage(0);
+  }))`), "before the frame is drawn").toBe(3 * 5);
+  await times(5, "in one frame");
+  // What is marked is marked anew only where that was lost: otherwise the caret would leave its field.
+  const field = (await page.locator("#wl-search").boundingBox())!;
+  await page.mouse.click(field.x + 30, field.y + field.height / 2);
+  await page.keyboard.type("ab");
+  await shrink();
+  await times(6, "with the caret in a field");
+  await page.keyboard.type("c");
+  await expect(page.locator("#wl-search")).toHaveValue("abc");
+  await page.emulateMedia({ media: "print" });
+  await times(7, "on paper");
+  await page.emulateMedia({ media: "screen" });
+  await times(8, "after printing");
+  expect(await stands(), "where they stood").toEqual(stood);
+  expect(await page.evaluate("window.__errors")).toEqual([]);
+});
+
+// What centres blocks as well as words is handed down to a formula's letters and signs, and Safari then centres each by itself,
+// with gaps between them. Chromium does not, but it hands the style down too.
+test("no letter of a formula is centred by itself in a table's title, a centred cell or a centred line", async ({ page }) => {
+  // The older pages' formulas have one part more around everything.
+  const older = FORMULA.replace("<mrow>", "<semantics><mrow>").replace("</mrow></math>", `</mrow><annotation encoding="application/x-tex">x</annotation></semantics></math>`);
+  expect(older).toMatch(/<math[^>]*><semantics><mrow>.*<\/mrow><annotation.*<\/semantics><\/math>/s);
+  await withParts(page, `<table><caption>So ${FORMULA}</caption><tr><td align="center">${older}</td></tr></table><center>${FORMULA}</center>`);
+  await page.goto(ARTICLE_PATH);
+  const aligned = (what: string) => page.evaluate(`[...document.querySelectorAll("main :is(caption, td[align], center)${what}")].map((part) => getComputedStyle(part).textAlign)`) as Promise<string[]>;
+  expect(await aligned(":has(math)"), "what is around the formulas").toEqual(Array(3).fill("-webkit-center"));
+  const parts = await aligned(" math :is(mi, mo)");
+  expect(parts.length).toBeGreaterThan(200);
+  expect([...new Set(parts)], "their letters and signs").toEqual(["start"]);
+});
+
+// The article's own style colours the text of a numbered equation that a link has led to. That reaches the signs of the formula
+// there and no other, so the page cannot notice how Safari draws them small.
+test("a numbered equation that a link has led to keeps the colour of its text", async ({ page }) => {
+  await withParts(page, `<style>.mw-parser-output table.numblk:target { color: rgb(1, 2, 3); background-color: rgb(207, 232, 253); }</style>`
+    + `<p><a id="go" href="#math_6">Equation 6</a></p><div class="mw-parser-output"><table class="numblk" id="math_6"><tr><td>${FORMULA}</td></tr></table></div>`);
+  await page.goto(ARTICLE_PATH);
+  const look = () => page.evaluate(`[getComputedStyle(document.querySelector("#math_6 mo")).color, getComputedStyle(document.querySelector("#math_6")).backgroundColor]`) as Promise<string[]>;
+  const [colour, ground] = await look();
+  await page.locator("#go").click();
+  await expect(page.locator("#math_6:target")).toHaveCount(1);
+  const [then, below] = await look();
+  expect(then).toBe(colour);
+  expect(below, "what shows which one it is").not.toBe(ground);
+});
+
 // The first form of the repair gave the room above a jump's end to the page (scroll-padding). The header's own field stands
 // in that room: with every letter typed there the page ran up, and with every press of the Tab key.
 test("typing in the header's search field, or the Tab key through the header, leaves the text where it is", async ({ page }) => {
