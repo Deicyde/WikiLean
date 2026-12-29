@@ -629,7 +629,7 @@ packages are) has `run/task.py` run stage 6b's own rule set over each document t
 passed before promoting it, and hand a refusal back to the worker like the gate's: a cut
 sealed as a statement set cannot lose a passage at export without leaving a hole.
 
-**Help for a cut (`run/cut_help.py`).** Around an inventory's calls the runner does three
+**Help for a cut (`run/cut_help.py`).** Around an inventory's calls the runner does four
 things with the gate's own functions, and none of them passes a document, adds a skip or
 writes a word of a statement:
 
@@ -638,6 +638,13 @@ writes a word of a statement:
 - before the ids, a refused start is moved left where one place only is right: over an
   opening bracket or an invisible character stuck to its first word, or over a label of at
   most four words that the gate reads as the start of the same sentence and no passage holds;
+- where the numbering step (`gate/passage_ids.py`) refuses a passage, the retry is told why.
+  The gate says only "span None" of it, so the reason takes that line's place, under the
+  passage's name (`passages[4]: …`): no space before its first word, with the start and the
+  `until` of a passage that may run on over that spot, and the passages it takes in, or that the
+  gate lets none; the same first 40 words as another passage, which is named too; an `until`
+  that is not on the layer. The other passages are numbered without it: two equal openings
+  would otherwise leave the whole document without ids, and hide every other refusal;
 - a retry is shown the refused passages alone, and writes `corrections.json`
   (`{"remove": […], "passages": […], "skips": […], "notes": "…"}`, naming entries as the
   refusals do), which the runner puts into the document it has, the notes after its own. Any
