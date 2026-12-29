@@ -247,7 +247,7 @@ class PlanTests(ExtractCase):
                                                                     "index/"))])
         gate = json.loads(files["gate/gate.json"])
         self.assertEqual((gate["mode"], gate["statement_cut_rule"], gate["span_end_rule"]),
-                         (vocab.MODE_INVENTORY, 4, 3))
+                         (vocab.MODE_INVENTORY, 5, 3))
         self.assertNotIn("index", gate)
         self.assertIsNone(gate["candidates_dir"])
         self.assertTrue(json.loads(files["run.json"])["work"]["export_check"])
@@ -256,7 +256,7 @@ class PlanTests(ExtractCase):
             "campaign": "run:ext-t-1",
             "statement_set": {"schema": vocab.STATEMENT_SET_SCHEMA,
                               "sourceset": {"id": "wpm-test", "manifest_sha256": ss_sha},
-                              "cut_rules": {"span_end_rule": 3, "statement_cut_rule": 4}}})
+                              "cut_rules": {"span_end_rule": 3, "statement_cut_rule": 5}}})
         # the prompts send the worker to nothing a cut does not stage
         system = files["prompts/worker-system.md"].decode("utf-8")
         self.assertIn("no candidates: this run hands out none", system)
@@ -330,7 +330,7 @@ class PlanTests(ExtractCase):
             (target / "gate" / "gate.json").write_text(json.dumps(gate), encoding="utf-8")
             problems = extract_mod.problems(target, {**manifest, "seal": {"campaign": "run:x"}})
         joined = "; ".join(problems)
-        for words in ("declaration index", "statement-cut rule 4", "campaign"):
+        for words in ("declaration index", "statement-cut rule 4 or 5", "campaign"):
             self.assertIn(words, joined)
         self.assertEqual(extract_mod.problems(target, {**manifest, "mode": "locate"}),
                          ["the package is a 'locate' package, not 'extract'"])
@@ -547,7 +547,7 @@ class SealTests(ClaimedCase):
         sealed = json.loads((self.workdir / "set" / "SEAL.json").read_text(encoding="utf-8"))
         self.assertEqual((sealed["schema"], sealed["campaign"], sealed["cut_rules"]),
                          (vocab.STATEMENT_SET_SCHEMA, "run:ext-t-1",
-                          {"span_end_rule": 3, "statement_cut_rule": 4}))
+                          {"span_end_rule": 3, "statement_cut_rule": 5}))
         self.assertEqual(sorted(sealed["files"]), sorted(
             ["sources.jsonl", *(f"statements/{s}.jsonl" for s in self.sources)]))
         # the submission preview runs the same contract over the captured bytes
@@ -587,6 +587,56 @@ class SealTests(ClaimedCase):
         code, out, err = self.main("--stage", "claim", "--mode", "locate", "--execute")
         self.assertEqual(code, 0)    # the fake hands out nothing for another mode
         self.assertIn("no package is free", out)
+
+
+class CutRuleTests(ClaimedCase):
+    """Statement-cut rules 4 and 5, from the plan to the intake check, over an article whose
+    theorem follows the words before it with no space, as Radon's theorem does."""
+
+    THEOREM = "Every flange fits exactly one sprocket."
+
+    def setUp(self):
+        body = ARTICLES[33, 44].replace(
+            f"<p>{self.THEOREM}</p>", "<p>The law of flanges states that:</p>"
+                                      f"<blockquote><p>{self.THEOREM}</p></blockquote>")
+        with patch.dict(ARTICLES, {(33, 44): body}):
+            super().setUp()
+        layer = self.sourceset / "sources" / sid(33, 44) / "layer.txt"
+        self.assertIn(f"states that:{self.THEOREM}", layer.read_text(encoding="utf-8"))
+        self.at = layer.read_text(encoding="utf-8").index(self.THEOREM)
+
+    def under(self, rule: int, *sources: str) -> None:
+        """Hand out a package planned under ``rule`` instead."""
+        with patch.object(extract_mod, "STATEMENT_CUT_RULE", rule):
+            self.api = FakeApi(self.envelope(sources=list(sources)).read_bytes())
+
+    def accepted(self) -> dict:
+        """The cut sealed, and its seal once the intake check has accepted it."""
+        self.cut()
+        code, out, err = self.seal()
+        self.assertEqual(code, 0, out + err)
+        outcome = verify_statements.verify(
+            self.workdir / "set", package_dir=self.workdir / "packages" / "ext-t-1",
+            received_at=CREATED, machine_id="agt-1")
+        self.assertIsInstance(outcome, verify_statements.Accepted, outcome)
+        return json.loads((self.workdir / "set" / "SEAL.json").read_text(encoding="utf-8"))
+
+    def test_under_rule_5_the_theorem_is_cut_sealed_and_accepted(self):
+        self.assertEqual(self.accepted()["cut_rules"]["statement_cut_rule"], 5)
+        rows = (self.workdir / "set" / "statements" / f"{sid(33, 44)}.jsonl").read_text(
+            encoding="utf-8").splitlines()
+        self.assertIn(self.at, [json.loads(row)["span"][0] for row in rows])
+
+    def test_a_package_planned_under_rule_4_is_still_cut_sealed_and_accepted_under_4(self):
+        self.under(4, sid(11, 22))
+        self.assertEqual(self.accepted()["cut_rules"]["statement_cut_rule"], 4)
+
+    def test_a_package_planned_under_rule_4_still_refuses_the_theorem(self):
+        self.under(4, *self.sources)
+        self.main("--stage", "claim", "--mode", "extract", "--execute")
+        code, out, err = self.main("--stage", "run", "--worker-command", self.stub())
+        self.assertEqual(code, run_package.EXIT_UNFINISHED, out + err)
+        self.assertIn("refused the cut of 1 article(s)", err)
 
 
 class IntakeTests(ClaimedCase):
@@ -1348,10 +1398,12 @@ class PublishWaveTests(ExtractCase):
         self.kit = self.tmp / "wave" / "publish-kit"
         self.expected = json.loads((self.kit / "expected.json").read_text(encoding="utf-8"))
         # the operator's checkout: main, the producer commit in it, and a validator pin whose
-        # verify_statements.py checks statement sets
+        # verify_statements.py checks statement sets, under this wave's cut rule
         co = self.checkout
         (co / "scripts" / "articles").mkdir(parents=True, exist_ok=True)
         (co / "scripts" / "articles" / "verify_statements.py").write_text("# --check-imports\n")
+        (co / "scripts" / "pipeline" / "contribute").mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(extract_mod.__file__, co / "scripts" / "pipeline" / "contribute" / "extract.py")
         for argv in (["checkout", "-q", "-B", "main"], ["add", "."], ["commit", "-q", "-m", "pin"]):
             subprocess.run(["git", "-C", str(co), *argv], check=True, capture_output=True)
         pin = subprocess.run(["git", "-C", str(co), "rev-parse", "HEAD"], check=True,
@@ -1541,18 +1593,28 @@ class PublishWaveTests(ExtractCase):
             (self.checkout / "wiki" / "scripts" / "backup-d1.sh").write_text("exit 0\n")
         cases.append(("a backup from an hour ago", backup_stale, "is not from the last ten minutes"))
 
-        def pin_without_statement_sets():
-            co = self.checkout
-            (co / "scripts" / "articles" / "verify_statements.py").write_text("# record sets only\n")
-            for argv in (["add", "scripts/articles/verify_statements.py"], ["commit", "-q", "-m", "old pin"]):
-                subprocess.run(["git", "-C", str(co), *argv], check=True, capture_output=True)
-            old = subprocess.run(["git", "-C", str(co), "rev-parse", "HEAD"], check=True,
-                                 capture_output=True, text=True).stdout.strip()
-            (co / "site" / "ops" / "intake-container" / "VALIDATOR_COMMIT").write_text(old + "\n")
-            (co / ".github" / "workflows" / "intake-validator.yml").write_text(
-                f"env:\n  VALIDATOR_COMMIT: {old}\n")
-        cases.append(("a pin that does not check statement sets", pin_without_statement_sets,
-                      "does not check statement sets"))
+        def pinned(statements, extract):
+            """Both pins at a commit of main whose two files read so."""
+            def move():
+                co = self.checkout
+                for name, text in (("scripts/articles/verify_statements.py", statements),
+                                   ("scripts/pipeline/contribute/extract.py", extract)):
+                    (co / name).write_text(text)
+                for argv in (["add", "scripts"], ["commit", "-q", "-m", "old pin"]):
+                    subprocess.run(["git", "-C", str(co), *argv], check=True, capture_output=True)
+                old = subprocess.run(["git", "-C", str(co), "rev-parse", "HEAD"], check=True,
+                                     capture_output=True, text=True).stdout.strip()
+                (co / "site" / "ops" / "intake-container" / "VALIDATOR_COMMIT").write_text(old + "\n")
+                (co / ".github" / "workflows" / "intake-validator.yml").write_text(
+                    f"env:\n  VALIDATOR_COMMIT: {old}\n")
+            return move
+        rule_4 = "SPAN_END_RULE = 3\nSTATEMENT_CUT_RULE = 4\n"
+        cases.append(("a pin that does not check statement sets",
+                      pinned("# record sets only\n", rule_4), "does not check statement sets"))
+        cases.append(("a pin from before this wave's cut rule", pinned("# --check-imports\n", rule_4),
+                      "takes packages of statement-cut rule 4 and this wave's run under rule 5"))
+        cases.append(("a pin that names no cut rule", pinned("# --check-imports\n", "# 5\n"),
+                      "takes packages of statement-cut rule (none) and this wave's"))
         for name, breaks, said in cases:
             with self.subTest(name=name):
                 saved = (dict(self.env), self.status, self.d1.read_text(), self.kit)

@@ -66,8 +66,9 @@ fetch.
 ## The sentence check (statement-cut rule 4, issue #172)
 
 A passage that starts inside a sentence where no rule of the cut starts one is a **gate
-finding** — rule 10, for a run whose `gate.json` names `statement_cut_rule: 4`, which is
-what `run/plan.py` now plans. Until it existed only the inventory prompt forbade those
+finding** — rule 10, for a run whose `gate.json` names `statement_cut_rule` 4 or 5.
+`run/plan.py` plans 5, which also lets a passage start at a paragraph with no space before
+it (docs/PIPELINE.md, stage 7). Until the check existed only the inventory prompt forbade those
 cuts, and sentences came out of a run as two to four passages, each with a status and
 links of its own for a claim no fragment states ("If x and y are integers," is not the
 zero-product law).

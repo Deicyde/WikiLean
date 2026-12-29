@@ -40,7 +40,7 @@ What it checks, in order, each refusal a stable code:
     8. ``cut_rules`` — the cut the set records, held to the gate's own rules on the same
        render: each ``In-text`` id and ``head_words`` recomputed by the head rule over
        the whole source, and statement-cut rule 10 (disjoint spans, bounded ends, the
-       compound shapes, one subject, and at rule 4 the sentence check);
+       compound shapes, one subject, and from rule 4 on the sentence check);
     9. ``statement_set`` again — the store builder's own check of the set
        (``build_store.build_statement_set``), so a set the store would refuse is refused
        here.
@@ -175,8 +175,9 @@ def cut_problems(statement_set, rendered: Path, rules: dict) -> list[str]:
         try:
             for row in rows:
                 heads.append(lt.check_start(view.head_map.head,
-                                            view.head_map.to_head(row["span"][0])))
-            ids = lt.assign_ids(view.head_map.head, heads)
+                                            view.head_map.to_head(row["span"][0]),
+                                            view.paragraph_starts))
+            ids = lt.assign_ids(view.head_map.head, heads, view.paragraph_starts)
         except lt.HeadError as exc:
             found.append(f"{sid}: {exc}")
             continue

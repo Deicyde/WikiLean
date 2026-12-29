@@ -55,9 +55,9 @@ bash "$K/publish-wave.sh" . "$D"                 # the checks again, then backup
    `publish_package.py --check`, and the reference script's bundle manifest is
    `{bundle}`;
 4. the two validator pins (`site/ops/intake-container/VALIDATOR_COMMIT` and the Actions
-   workflow's) are equal, on main, and check statement sets with this code's rules
-   (PR B, docs/INTAKE.md "Validator operations"; a cron checkout of the validator, if one still
-   runs, is checked by hand);
+   workflow's) are equal, on main, check statement sets and take packages of statement-cut
+   rule {cut_rule}, this wave's (docs/INTAKE.md "Validator operations"; a cron checkout of the
+   validator, if one still runs, is checked by hand);
 5. the site write brake is open, the bundle is live with universe `{universe}`, and no
    `ext-{wave}-` row is registered yet;
 6. the live Worker takes a claim naming `"mode":"extract"`: the pre-flight names this

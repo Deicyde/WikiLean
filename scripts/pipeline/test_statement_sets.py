@@ -916,9 +916,8 @@ class CommandTests(Temp):
         self.assertEqual(code, 0, buffer.getvalue())
         report = json.loads(buffer.getvalue())
         self.assertEqual(report["exported"], {"sources": 2, "statements": 8})
-        self.assertEqual(report["cut_rules"],
-                         {"span_end_rule": export_statements.DEFAULT_SPAN_END_RULE,
-                          "statement_cut_rule": export_statements.DEFAULT_STATEMENT_CUT_RULE})
+        # the rules a cut is planned under today; a cut of an older run names its own
+        self.assertEqual(report["cut_rules"], {"span_end_rule": 3, "statement_cut_rule": 5})
         st = statements_mod.read_set(out)
         self.assertEqual(st.seal["sourceset"]["id"], "ss-test")
         self.assertEqual(

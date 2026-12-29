@@ -373,13 +373,13 @@ class CutHelpTests(unittest.TestCase):
         blocks.insert(2, {**blocks[1], "span": [inner, blocks[1]["span"][1]]})
         self.article = self.rendered(layer, blocks)
 
-    def rendered(self, layer: str, blocks: list[dict]) -> cut_help.Article:
+    def rendered(self, layer: str, blocks: list[dict], cut_rule: int = 4) -> cut_help.Article:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         for name, value in (("layer.txt", layer), ("paragraphs.json", json.dumps(blocks)),
                             ("formulas.json", "[]")):
             (Path(tmp.name) / name).write_text(value, encoding="utf-8")
-        return cut_help.Article(Path(tmp.name))
+        return cut_help.Article(Path(tmp.name), cut_rule=cut_rule)
 
     def moved(self, *quotes: str) -> list[str]:
         document = {"passages": [{"quote": {"exact": q, "prefix": "", "suffix": ""}}
@@ -417,6 +417,53 @@ class CutHelpTests(unittest.TestCase):
         self.assertIn(f'- [{core}, {core + 23}] "The core of W is small.',
                       text.split("no space before")[1])
         self.assertNotIn("second book", text)
+
+    def test_from_cut_rule_5_the_notes_offer_what_rule_4_refused_for_a_missing_space(self):
+        page = _page((*self.PAGE, ("p", "References", "~A third book, out of print now.")))
+        article = self.rendered(*page, cut_rule=5)
+        self.assertEqual(cut_help.refused_starts(article), [])
+        text = cut_help.notes(article)
+        self.assertTrue(text.startswith(cut_help.NOTES_STUCK))
+        offered = text[len(cut_help.NOTES_STUCK):].split("\n---")[0]
+        self.assertEqual(offered, '- "The core of W is small."\n')
+        self.assertNotIn(cut_help.NOTES_GLUED, text)
+        # rule 4 refuses the same start, and its notes say so instead
+        before = cut_help.notes(self.rendered(*page))
+        self.assertNotIn(cut_help.NOTES_STUCK, before)
+        self.assertIn(cut_help.NOTES_GLUED, before)
+
+    def test_the_starts_offered_at_cut_rule_5_are_those_that_open_a_statement(self):
+        layer, blocks = _page((
+            ("p", "Widgets", "A widget is hot when"),
+            ("blockquote", "Widgets", "~its core is hot and"),
+            # the rest of a sentence, which the gate would take and which states nothing
+            ("p", "Widgets", "~then there is a gadget with"),
+            ("p", "Widgets", "~, as a rule, a round core."),
+            ("p", "Widgets", "~More generally, every sprocket is a widget."),
+            # an item is a unit of its own, whatever it opens with
+            ("li", "Widgets", "~the width of a widget is round;"),
+            ("li", "Widgets", "~It is red."),
+            ("li", "Widgets", "~One turns.Every other widget is at rest."),
+            ("dt", "Widgets", "Autonomous widget"),
+            ("dd", "Widgets", "~A widget is autonomous if it turns by itself."),
+            ("p", "Widgets", "The width of W is then"),
+            ("dd", "Widgets", "w = 2 r.")))
+        # the item that holds two paragraphs is offered whole, not as its first two words
+        at = layer.index("One turns.")
+        blocks.append({**blocks[7], "block": "p", "span": [at, at + len("One turns.")]})
+        article = self.rendered(layer, blocks, cut_rule=5)
+        text = cut_help.notes(article)
+        offered = text.split(cut_help.NOTES_STUCK)[1].split("\n---")[0]
+        self.assertEqual(offered.splitlines(), [f'- "{words}"' for words in (
+            "its core is hot and", "More generally, every sprocket is a widget.",
+            "the width of a widget is round;", "One turns.Every other widget is at rest.",
+            "A widget is autonomous if it turns by itself.")])
+        self.assertFalse(article.refuses_start(layer.index("then there is")))
+        # a definition offered as a start is not also called the display of the term before it
+        shown, own = (text.split(head)[1].split("**")[0] for head in
+                      (cut_help.NOTES_DISPLAYS, cut_help.NOTES_ENDS))
+        self.assertEqual(shown.strip(), '- "The width of W is then" | "w = 2 r."')
+        self.assertIn('- "Autonomous widget" | "A widget is autonomous if', own)
 
     def test_the_notes_name_a_start_after_a_citation_of_any_place_in_a_work(self):
         # each stands so after a citation mark in a real article; the gate reads the number as
@@ -477,6 +524,23 @@ class CutHelpTests(unittest.TestCase):
         self.assertEqual(list(found), [2])
         self.assertIn("the same words as passages[1]", found[2])
 
+    def test_a_missing_space_is_a_reason_under_cut_rule_4_alone(self):
+        words = "Every widget is " + "very " * 40 + "round."
+        page = _page((("p", "Widgets", words), ("p", "Widgets", "~One widget is at rest."),
+                      ("p", "Widgets", f"~{words}")))
+        cut = {"passages": [{"quote": {"exact": "Every widget is", "prefix": prefix}}
+                            for prefix in ("", "rest.")]
+               + [{"quote": {"exact": "One widget is"}}]}
+        first = cut["passages"][0]["quote"]
+        first["exact"], first["suffix"] = words, "One"
+        self.assertEqual({number: "no space between" in why for number, why in
+                          cut_help.unnumbered(cut, self.rendered(*page)).items()},
+                         {1: True, 2: True})
+        # rule 5 numbers both, and what still stops the one is its opening
+        found = cut_help.unnumbered(cut, self.rendered(*page, cut_rule=5))
+        self.assertEqual(list(found), [1])
+        self.assertIn("first 40 words are also the first of passages[0]", found[1])
+
     def test_a_correction_changes_what_it_names_and_nothing_else(self):
         def cut(exact, **more):
             return {"quote": {"exact": exact, "prefix": "", "suffix": ""}, **more}
@@ -517,6 +581,9 @@ class InventoryRunnerTests(unittest.TestCase):
     the worker and the gate, and these tests are what say it does.
     """
 
+    #: What the run is planned with beside today's rules.
+    PLAN: dict = {}
+
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
@@ -531,7 +598,7 @@ class InventoryRunnerTests(unittest.TestCase):
             run_id=fixture.INV_RUN, mode=vocab.MODE_INVENTORY, out=self.root,
             universe=self.ws.universe, manifest=self.ws.manifest,
             sources=self.ws.sources, entries={fixture.SOURCE: entry},
-            index=self.ws.index, render_prompts=True,
+            index=self.ws.index, render_prompts=True, **self.PLAN,
             task_documents=[{"task_id": self.task, "run_id": fixture.INV_RUN,
                              "mode": vocab.MODE_INVENTORY,
                              "documents": [{"source_id": fixture.SOURCE,
@@ -726,7 +793,7 @@ class InventoryRunnerTests(unittest.TestCase):
         self.assertTrue(record["gate"]["ok"], record["gate"]["output"])
 
     def test_refused_entries_of_any_shape_are_shown(self):
-        article = cut_help.Article(self.ws.sources / fixture.SOURCE)
+        article = cut_help.Article(self.ws.sources / fixture.SOURCE, cut_rule=5)
         quote = fixture.INVENTORY_PASSAGES[0]["quote"]
         document = {"passages": [{"quote": quote, "span": ["x"]}, "words", {"quote": {"exact": 3}}],
                     "skips": [None]}
@@ -749,7 +816,12 @@ class InventoryRunnerTests(unittest.TestCase):
 class UnnumberedCutTests(unittest.TestCase):
     """A cut the numbering step refuses. The gate says only "span None" there, of a passage or
     of all of them; the retry hears the step's own reason, by passage, and what works instead.
+
+    The run is one of statement-cut rule 4, which starts no passage at a paragraph with no
+    space before it.
     """
+
+    PLAN = {"statement_cut_rule": 4}
 
     #: Longer than the 40 words an id may be made of.
     TWICE = "Every widget is " + "very " * 40 + "round."
@@ -838,6 +910,35 @@ class UnnumberedCutTests(unittest.TestCase):
         self.assertIn("no space between", record["gate"]["output"])
         self.assertNotIn("span None", record["gate"]["output"])
         self.assertEqual(record["promoted"], [])
+
+
+class StuckParagraphTests(unittest.TestCase):
+    """The page of ``UnnumberedCutTests`` in a run of today's rules: a paragraph with no space
+    before it is offered to the worker, numbered, gated and promoted like any other."""
+
+    PLAN: dict = {}
+    PAGE, NAME = UnnumberedCutTests.PAGE, UnnumberedCutTests.NAME
+    setUp, rounds = UnnumberedCutTests.setUp, InventoryRunnerTests.rounds
+    passage = staticmethod(UnnumberedCutTests.passage)
+
+    def test_a_passage_may_start_at_each_and_the_first_prompt_says_so(self):
+        # the first cut, without what is wrong with it beside the missing spaces
+        passages = self.document["passages"]
+        self.document["passages"] = [*passages[:7], self.passage("Every finite gear is red."),
+                                     self.passage("Its core is hot.")]
+        record, prompts = self.rounds({self.NAME: self.document})
+        self.assertTrue(record["gate"]["ok"], record["gate"]["output"])
+        self.assertEqual(record["promoted"], [self.NAME])
+        starts = [passage["span"][0] for passage in
+                  json.loads((self.findings / self.NAME).read_text())["passages"]]
+        stuck = [self.layer[at:].split(".")[0] for at in starts
+                 if at and not self.layer[at - 1].isspace()]
+        self.assertEqual(stuck, ["A widget is a round sprocket", "Every red gadget is round",
+                                 "Every gear is finite"])
+        self.assertIn("is the start of a word even where `layer.txt` has no space", prompts[0])
+        offered = prompts[0].split(cut_help.NOTES_STUCK)[1].split("\n---")[0]
+        for words in stuck:
+            self.assertIn(f'- "{words}.', offered)
 
 
 class ChallengeRunnerTests(unittest.TestCase):

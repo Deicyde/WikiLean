@@ -24,12 +24,12 @@ live: [PIPELINE.md](PIPELINE.md) stage 2 (`scripts/pipeline/keys.py`).
 want the first tasks they pick up to be extractions tasks … The tagging to Lean libraries
 can come after."). The coordinator publishes **extraction packages** through the claims
 API (`mode: "extract"`, `scripts/pipeline/contribute/extract.py`): a planned inventory run
-of a few articles with their fetched bytes, its gate at statement-cut rule 4. The
-contributor's machine renders the bytes against the pins, runs the cut article by
-article through the gate, and holds every gated cut to this format's own rule set
-before keeping it (`run/task.py`'s export check, so the seal drops nothing); then it
-seals the set (`extract.seal`, through `export_statements.build_set` with the
-package's pins) and checks it with `scripts/articles/verify_statements.py` — the
+of a few articles with their fetched bytes, its gate at statement-cut rule 5 (4 in a
+package planned before rule 5). The contributor's machine renders the bytes against the
+pins, runs the cut article by article through the gate, and holds every gated cut to this
+format's own rule set before keeping it (`run/task.py`'s export check, so the seal drops
+nothing); then it seals the set (`extract.seal`, through `export_statements.build_set`
+with the package's pins) and checks it with `scripts/articles/verify_statements.py` — the
 function the intake validator runs again on the upload, against the same package, which
 it fetches by the sha the claims API recorded ([INTAKE.md](INTAKE.md), "Statement
 sets"). That check re-renders the package's bytes and recomputes, besides everything
@@ -115,7 +115,8 @@ nothing shared reads it.
 
 `cut_rules` is a record of the run, not a demand on the reader: a set sealed from an
 older cut names that cut's rules. The writer's defaults are today's,
-`span_end_rule: 3` and `statement_cut_rule: 4` (the sentence check of issue #172).
+`span_end_rule: 3` and `statement_cut_rule: 5` (the sentence check of issue #172, and a
+start at every paragraph's first character, PIPELINE.md stage 7).
 
 ### `sources.jsonl`
 
@@ -359,7 +360,7 @@ python3 scripts/pipeline/export_statements.py \
     --inventory <corpus>/inv-1 --sourceset <dir> [--sourceset-id <id>] \
     --out <set> --set-id <token> --campaign run:inv-1 \
     --producer-commit <40 hex> --created <ISO-Z> \
-    [--span-end-rule 3] [--statement-cut-rule 4] [--source <id> ...] [--report <file>]
+    [--span-end-rule 3] [--statement-cut-rule 5] [--source <id> ...] [--report <file>]
 
 # Read one back: the seal, the rules, and every span against the pinned render.
 python3 scripts/pipeline/statements.py --statement-set <set> --sources <dir>/sources

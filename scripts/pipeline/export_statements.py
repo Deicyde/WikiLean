@@ -44,7 +44,7 @@ Usage::
     python3 scripts/pipeline/export_statements.py --inventory <harvested cut dir> \\
         --sourceset <dir> [--sourceset-id <id>] --out <dir> --set-id <token> \\
         --campaign <token> --producer-commit <40 hex> --created <ISO-Z> \\
-        [--span-end-rule 3] [--statement-cut-rule 4] [--source <id> ...] [--report <file>]
+        [--span-end-rule 3] [--statement-cut-rule 5] [--source <id> ...] [--report <file>]
 
 Exit codes: 0 every statement exported, 1 some were refused (the set holds the rest),
 2 the inputs were refused before anything was written, 3 the writer failed.
@@ -71,10 +71,11 @@ import vocab  # noqa: E402
 
 EXPORT_REPORT_SCHEMA = "wikilean.pipeline.export-statements/1"
 #: The cut rules this pipeline runs under today (``run.plan``'s defaults): span-end rule
-#: 3 and statement-cut rule 4, the rule 10 of issue #172. A set sealed from an older run
-#: names that run's rules instead — the seal records them, it does not impose them.
+#: 3 and statement-cut rule 5, the sentence check of issue #172 and a start at every
+#: paragraph's first character. A set sealed from an older run names that run's rules
+#: instead — the seal records them, it does not impose them.
 DEFAULT_SPAN_END_RULE = 3
-DEFAULT_STATEMENT_CUT_RULE = 4
+DEFAULT_STATEMENT_CUT_RULE = 5
 
 
 class StatementExportProblem(ValueError):

@@ -162,8 +162,9 @@ never judged. Then, in order:
   refused as missing. The verdict's `submission.omitted` repeats the list;
 - `spans` — every span, quote and key against the package's own bytes, rendered by the
   frozen renderer, and the restatements held to the quote cap against that layer;
-- `cut_rules` — the head rule's ids recomputed and statement-cut rule 10 (disjoint
-  spans, bounded ends, compound shapes, one subject, the sentence check) on that render;
+- `cut_rules` — under the rules the seal names, which must be the package's: the head
+  rule's ids recomputed and gate rule 10 (disjoint spans, bounded ends, compound shapes,
+  one subject, the sentence check) on that render;
 - `statement_set` again — the store builder's own check (`build_statement_set`).
 
 The contributor's seal runs the same function before anything is sent. Gate rule 8,
@@ -326,6 +327,12 @@ Cloudflare Container, the Actions workflow and the ffmain cron each lease jobs f
 same queue, and one at an older pin reads a statement set's `statements/` files as
 paths a record set may not hold and rejects it (`envelope`) — and a rejection is final.
 Move all three to the new pin, or stop the ones that cannot be moved, first.
+
+**The same order holds for a new statement-cut rule** (`contribute/extract.py`,
+`STATEMENT_CUT_RULES`): a pin that does not know a package's rule rejects every set of it
+(`package`). Merge the rule, move the pins to a commit that has it, and only then publish
+packages planned under it. Sets of the older rules stay accepted. A wave kit's
+`publish-wave.sh` stops while the two pins do not take the wave's rule.
 
 ```sh
 gh workflow run intake-validator.yml --repo Deicyde/WikiLean   # a run now, not in five minutes

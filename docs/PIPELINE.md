@@ -369,6 +369,23 @@ rest of the time writing one compound passage with a conjunct per structure. The
 records predate the check, and `gate/audit_sentences.py` measures an exported record set
 against it without re-running anything.
 
+**Statement-cut rule 5 — a paragraph starts a passage with no space before it.** The layer
+puts no space where one element ends and the next begins, so a paragraph, a list item or a
+theorem box can follow the text before it as if it were the rest of its last word ("…in
+1921, states that:Any set of d + 2 points…"). Up to rule 4 the gate read its first character
+as the inside of a word, and no passage could start there: the article on Radon's theorem
+could not hold the theorem. From rule 5 on, the first character of every block of
+`paragraphs.json` starts a word (`locate_text.paragraph_starts`), for `passage_ids.py`, for
+rule 2 and for the intake's check alike. Nothing else moves: not the layer, the renderer or
+its finders, not the id of a start, which is made of the words from the start on, not an end,
+and not rule 10. So what passes under rule 4 passes under rule 5 with the same ids and spans.
+Rule 10's sentence check reads one outermost block at a time, so the gate also takes a
+paragraph that goes on with a sentence after a display ("then there is …"), as rule 4 does
+where a space stands before it; the notes in the worker's prompt offer no such start
+(`run/cut_help.py`). A run keeps the rule its `gate.json` names: an extraction package
+planned under 4 is still run, sealed and accepted under 4 (`contribute/extract.py`,
+`STATEMENT_CUT_RULES`).
+
 **Judgment rules 5 — a challenge verdict faces the relation rules (issue #175).** Until
 rules 5 the whole challenge branch of rule 9 was `rule9_verdict`: a `confirm` owed a
 non-empty witness and nothing else, so every relation rule the challenge prompt states —
@@ -590,7 +607,7 @@ differences from formal-companion's worth stating:
 
 - **No conditional arms.** formal-companion's templates carry `{{#if}}` blocks for the rule
   versions a plan may run under; WikiLean's are written for the one set its gate enforces —
-  span-end rule 3, statement-cut rule 4, judgment rules 5 — and a change of rule is a change
+  span-end rule 3, statement-cut rule 5, judgment rules 5 — and a change of rule is a change
   of prompt in the same commit as the gate.
 - **The judgment rules are one text.** R1 to R7, the policy defaults and the readings live in
   `prompts/judgment-rules.md.part`, which both the locate and the challenge prompt render.
@@ -634,7 +651,9 @@ things with the gate's own functions, and none of them passes a document, adds a
 writes a word of a statement:
 
 - the prompt ends with the places of this article where the gate refuses a start or an end
-  that looks right on the page, and with the starts to check a draft for;
+  that looks right on the page, and with the starts to check a draft for; in a run of
+  statement-cut rule 5 it also lists, as starts, the paragraphs and items with no space
+  before them, but for one that goes on with the sentence before it;
 - before the ids, a refused start is moved left where one place only is right: over an
   opening bracket or an invisible character stuck to its first word, or over a label of at
   most four words that the gate reads as the start of the same sentence and no passage holds;
@@ -652,9 +671,9 @@ writes a word of a statement:
   is what the retry asks for when a refusal names no passage, skip or paragraph (a wrong
   header field) or when the refused cut has no passage.
 
-The prompt allows one skip that drops a statement: of a paragraph the layer has no space
-before, where no passage can start. The worker writes it, never the runner, with that reason,
-and names the statement in `notes`.
+In a run of statement-cut rule 4 the prompt allows one skip that drops a statement: of a
+paragraph the layer has no space before, where no passage can start. The worker writes it,
+never the runner, with that reason, and names the statement in `notes`.
 
 The text is the runner's, added to the package's pinned prompt as the refusal list always
 was, so it reaches packages already published, and this help by itself moves no package or

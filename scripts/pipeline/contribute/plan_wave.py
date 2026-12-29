@@ -272,14 +272,16 @@ def kit(out: Path, wave: str, built: list[dict], bundle_dir: Path) -> Path:
                          ("BUNDLE", first["bundle_sha256"]),
                          ("UNIVERSE", first["universe_sha256"]),
                          ("COMMIT", built[0]["commit"]), ("FIRST", built[0]["run_id"]),
-                         ("LAST", built[-1]["run_id"])):
+                         ("LAST", built[-1]["run_id"]),
+                         ("CUT_RULE", str(extract_mod.STATEMENT_CUT_RULE))):
         script = script.replace(f"@{token}@", value)
     (target / "publish-wave.sh").write_text(script, encoding="utf-8")
     (target / "publish-wave.sh").chmod(0o755)
     (target / "README.md").write_text(KIT_README.format(
         wave=wave, count=len(built), bundle=first["bundle_sha256"],
         universe=first["universe_sha256"], commit=built[0]["commit"],
-        first=built[0]["run_id"], last=built[-1]["run_id"]), encoding="utf-8")
+        first=built[0]["run_id"], last=built[-1]["run_id"],
+        cut_rule=extract_mod.STATEMENT_CUT_RULE), encoding="utf-8")
     sums = sorted(p for p in target.rglob("*") if p.is_file())
     (target / "SHA256SUMS").write_text("".join(
         f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(target).as_posix()}\n"

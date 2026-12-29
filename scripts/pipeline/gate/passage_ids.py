@@ -78,7 +78,8 @@ def place(document: dict, view: "gate.SourceView", *, span_end_rule: int) -> dic
             continue
         try:
             head_start = lt.check_start(view.head_map.head,
-                                        view.head_map.to_head(hits[0]))
+                                        view.head_map.to_head(hits[0]),
+                                        view.paragraph_starts)
         except (lt.HeadError, ValueError) as exc:
             unplaced.append({"at": number, "quote": exact[:80], "why": str(exc)})
             continue
@@ -87,7 +88,8 @@ def place(document: dict, view: "gate.SourceView", *, span_end_rule: int) -> dic
     if not rows:
         return {"placed": [], "unplaced": unplaced}
     try:
-        ids = lt.assign_ids(view.head_map.head, [head for _n, _p, _s, head in rows])
+        ids = lt.assign_ids(view.head_map.head, [head for _n, _p, _s, head in rows],
+                            view.paragraph_starts)
     except lt.HeadError as exc:
         raise Unplaceable(f"the head rule cannot key this document's passages: {exc}") \
             from None
