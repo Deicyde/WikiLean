@@ -336,10 +336,23 @@ worker.write(worker.write_dir / ("%s.json" % source_id), json.dumps(document, so
 """
 
 
+def _page(rows: tuple) -> tuple[str, list[dict]]:
+    """The layer and the paragraphs of ``(block, section, text)`` rows: a text that starts with
+    "~" follows the last with no space, and one with no block, a caption, is no paragraph."""
+    layer, blocks = "", []
+    for kind, section, text in rows:
+        layer += "" if text.startswith("~") or not layer else " "
+        text = text.lstrip("~")
+        if kind:
+            blocks.append({"block": kind, "section": [section], "math": False,
+                           "span": [len(layer), len(layer) + len(text)]})
+        layer += text
+    return layer, blocks
+
+
 class CutHelpTests(unittest.TestCase):
     """``cut_help``: the gate's reading of a page, on the shapes real first cuts tripped on."""
 
-    #: (block, section, text); a text that starts with "~" follows the last with no space
     PAGE = (
         ("p", "Widgets", "A widget is round. (Every round widget is \u2060sprocketed\u2060.)"),
         ("li", "Widgets", "Set theory Every widget has a core."),
@@ -355,21 +368,18 @@ class CutHelpTests(unittest.TestCase):
     )
 
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        layer, blocks = "", []
-        for kind, section, text in self.PAGE:
-            layer += "" if text.startswith("~") or not layer else " "
-            text = text.lstrip("~")
-            blocks.append({"block": kind, "section": [section], "math": False,
-                           "span": [len(layer), len(layer) + len(text)]})
-            layer += text
+        layer, blocks = _page(self.PAGE)
         inner = layer.index("Every widget")       # the item's own nested item
         blocks.insert(2, {**blocks[1], "span": [inner, blocks[1]["span"][1]]})
+        self.article = self.rendered(layer, blocks)
+
+    def rendered(self, layer: str, blocks: list[dict]) -> cut_help.Article:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
         for name, value in (("layer.txt", layer), ("paragraphs.json", json.dumps(blocks)),
                             ("formulas.json", "[]")):
             (Path(tmp.name) / name).write_text(value, encoding="utf-8")
-        self.article = cut_help.Article(Path(tmp.name))
+        return cut_help.Article(Path(tmp.name))
 
     def moved(self, *quotes: str) -> list[str]:
         document = {"passages": [{"quote": {"exact": q, "prefix": "", "suffix": ""}}
@@ -408,6 +418,18 @@ class CutHelpTests(unittest.TestCase):
                       text.split("no space before")[1])
         self.assertNotIn("second book", text)
 
+    def test_the_notes_name_a_start_after_a_citation_of_any_place_in_a_work(self):
+        # each stands so after a citation mark in a real article; the gate reads the number as
+        # the sentence's last word, and goes on
+        for place in ("23", "9\u201311", "Cor. 1", "p. 94", "pp.179\u201380", "\u00a73.5",
+                      "Def. 1.4.13", "Ch. IV \u00a71.9", "Examples 2 and 3", "xv, 28"):
+            with self.subTest(place):
+                article = self.rendered(*_page((
+                    ("p", "Widgets", f"He proved that W is round.[8]: {place} He also proved "
+                                     "(Corollary 2) that W is red."),)))
+                self.assertEqual([start for start, _ in cut_help.refused_starts(article)],
+                                 [article.layer.index("He also")])
+
     def test_the_check_the_prompt_gives_is_the_gates_own_rule(self):
         for sentence, start, refused in (
                 ("As W is finite, its core is round.", "its core", True),
@@ -428,6 +450,32 @@ class CutHelpTests(unittest.TestCase):
                  for part in cut_help.NOTES_CHECK.split("opens with")[1:]]
         self.assertEqual(named, [set(cut_help.lt.REASON_OPENERS),
                                  set(cut_help.lt.HYPOTHESIS_OPENERS)])
+
+    def test_items_stuck_to_each_other_run_on_from_one_start(self):
+        article = self.rendered(*_page((
+            ("", "", "Kinds of widget"), ("li", "Widgets", "~One is red."),
+            ("li", "Widgets", "~One is hot. It is small."),
+            ("li", "Widgets", "~None is hot. It is small."))))
+        layer, first = article.layer, ("One is red", "One is hot", "None is hot")
+        why = cut_help.unnumbered(
+            {"passages": [{"quote": {"exact": words}} for words in first]}, article)
+        for number, end in enumerate((layer.index("One is hot"), layer.index("None"), len(layer))):
+            start, until = re.search('start at "(.*?)" and end with the `until` "(.*?)"',
+                                     why[number]).groups()
+            self.assertTrue(layer.startswith(start), start)
+            # an `until` ends the passage where its words first stand
+            self.assertEqual(layer.index(until) + len(until), end, until)
+            self.assertEqual(re.findall(r"passages\[(\d)\]", why[number]),
+                             [str(joined) for joined in range(number)])
+
+    def test_one_start_given_twice_is_one_passage(self):
+        cut = {"passages": [{"quote": {"exact": words}} for words in (
+            "The size of W", "A widget is", "A widget is round.", "no such words", "W is")]
+            + [{"quote": None}, {}]}
+        # the gate says itself which quote is nowhere, in several places or missing
+        found = cut_help.unnumbered(cut, self.article)
+        self.assertEqual(list(found), [2])
+        self.assertIn("the same words as passages[1]", found[2])
 
     def test_a_correction_changes_what_it_names_and_nothing_else(self):
         def cut(exact, **more):
@@ -696,6 +744,100 @@ class InventoryRunnerTests(unittest.TestCase):
         got = passage_ids.run(other / "gate" / "gate.json", [], write=True)
         self.assertEqual(got["mode"], vocab.MODE_LOCATE)
         self.assertIn("only an inventory", got["skipped"])
+
+
+class UnnumberedCutTests(unittest.TestCase):
+    """A cut the numbering step refuses. The gate says only "span None" there, of a passage or
+    of all of them; the retry hears the step's own reason, by passage, and what works instead.
+    """
+
+    #: Longer than the 40 words an id may be made of.
+    TWICE = "Every widget is " + "very " * 40 + "round."
+    PAGE = (
+        ("", "", "A widget seen from above."),
+        ("p", "Widgets", "~A widget is a round sprocket."),
+        ("p", "Widgets", f"{TWICE} Its core is small."),
+        ("li", "Gadgets", "Every gadget is red."),
+        ("li", "Gadgets", "~Every red gadget is round."),
+        ("p", "Gears", "A gear is a gadget."),
+        ("p", "Gears", "~Every gear is finite. Every finite gear is red."),
+        ("p", "Gears", f"{TWICE} Its core is hot."),
+    )
+    NAME = f"{fixture.SOURCE}.json"
+
+    rounds = InventoryRunnerTests.rounds
+
+    def setUp(self):
+        self.layer, paragraphs = _page(self.PAGE)
+        source = mock.patch.multiple(fixture, LAYER=self.layer, FORMULAS=[], FINDERS=[],
+                                     PARAGRAPHS=[{**row, "math": True} for row in paragraphs])
+        source.start()
+        self.addCleanup(source.stop)
+        InventoryRunnerTests.setUp(self)
+        self.document = {**fixture.good_inventory_document(), "skips": [], "passages": [
+            self.passage("A widget is a round sprocket."),
+            self.passage("Every widget is very", prefix="sprocket. "),
+            self.passage("Its core is small."),
+            self.passage("Every gadget is red."),
+            self.passage("Every red gadget is round."),
+            self.passage("A gear is a gadget."),
+            self.passage("Every gear is finite."),
+            self.passage("Every finite gear is red.", until="no such words"),
+            self.passage("Every widget is very", prefix="red. "),
+            self.passage("Its core is hot.", scope="expository", prominence="central")]}
+
+    @staticmethod
+    def passage(exact: str, prefix: str = "", **more) -> dict:
+        return {"quote": {"exact": exact, "prefix": prefix, "suffix": ""}, "section": [],
+                "fragment": None, "passage_kind": "theorem", "prominence": "supporting",
+                "scope": "formal_math", "statement": "A restatement.", "concept": None,
+                "finder": "model", **more}
+
+    def test_the_retry_hears_why_each_passage_has_no_number_and_what_works(self):
+        record, prompts = self.rounds({self.NAME: self.document}, {"corrections.json": {
+            # each as the refusal of the passage says
+            "remove": [f"passages[{number}]" for number in (0, 3, 4, 6, 7, 8, 9)],
+            "passages": [
+                self.passage("A widget seen from above.", until="round sprocket."),
+                self.passage("Every gadget is red.", until="red gadget is round."),
+                self.passage("Every finite gear is red."), self.passage("Its core is hot.")],
+            "notes": "left out: every gear is finite"}})
+        self.assertIn("share their first 40 words", record["attempts"][0]["ids"]["output"])
+        turn = prompts[1][len(prompts[0]):]
+        self.assertNotIn("span None", turn)
+        gears = self.layer.index("Every gear is finite.")
+        for number, *told in (
+                (0, 'no space between "A widget seen from above." and "A widget is a round',
+                 'start at "A widget seen from above." and end with the `until` '
+                 '"is a round sprocket.", and keep the statement'),
+                (4, 'no space between', 'start at "Every gadget is red." and end with the `until` ',
+                 "takes in passages[3]"),
+                (6, 'no space between', "a later sentence of the paragraph at "
+                                        f"[{gears}, {gears + 47}]"),
+                (7, "`until` 'no such words' is not on the layer"),
+                (8, "first 40 words", "passages[1]")):
+            line, = re.findall(rf"^  rule 2: .*\.json: passages\[{number}\]: (.*)", turn, re.M)
+            for words in told:
+                self.assertIn(words, line)
+        # what a joined passage ends with is seen where the retry shows the passage
+        self.assertIn('its text "Every red gadget is round."\n', turn)
+        # the refusal the two equal openings hid names its passage, and comes in the same turn
+        self.assertRegex(turn, "In-text #[0-9a-f]+: a passage scoped 'expository' is supporting")
+        self.assertIn("corrections.json", turn)
+        self.assertTrue(record["gate"]["ok"], record["gate"]["output"])
+        self.assertEqual(record["promoted"], [self.NAME])
+
+    def test_a_passage_with_no_number_stays_in_the_document_and_costs_the_others_none(self):
+        record, _prompts = self.rounds({self.NAME: self.document})
+        written = json.loads((self.findings / self.NAME).read_text())
+        self.assertEqual([p["quote"] for p in written["passages"]],
+                         [p["quote"] for p in self.document["passages"]])
+        self.assertEqual([number for number, passage in enumerate(written["passages"])
+                          if not set(cut_help.DERIVED) & set(passage)], [0, 4, 6, 7, 8])
+        # the client that calls the model itself builds its retry from this record
+        self.assertIn("no space between", record["gate"]["output"])
+        self.assertNotIn("span None", record["gate"]["output"])
+        self.assertEqual(record["promoted"], [])
 
 
 class ChallengeRunnerTests(unittest.TestCase):

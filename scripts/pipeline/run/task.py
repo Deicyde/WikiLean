@@ -19,7 +19,10 @@ One task, in order:
    the page (:func:`cut_help.notes`);
 3. **the ids** — for an inventory, ``gate/passage_ids.py`` puts each quote on the layer
    and fills ``item``, ``head_words`` and ``span``. Mechanical, and never the model's.
-   Before it, a refused start with one right place is moved there (:func:`cut_help.repair`);
+   Before it, a refused start with one right place is moved there (:func:`cut_help.repair`).
+   Where it refuses a passage, the others are numbered without that one
+   (:func:`number_the_rest`), and the retry hears its reason (:func:`cut_help.unnumbered`)
+   where the gate can only say "span None";
 4. **the gate** — ``gate/verify_locate.py``, out of tree, by absolute path, as the
    run's own validation call so the watchdog's gate-failure rule and the harvest's
    receipt both see it. **The runner runs it. The worker never did and never could;**
@@ -255,6 +258,26 @@ def _inventory(path: Path) -> dict | None:
         isinstance(document.get(key) or [], list) for key in ("passages", "skips")) else None
 
 
+def number_the_rest(root: Path, task_id: str, path: Path, document: dict,
+                    why: dict[int, str]) -> dict:
+    """Key a cut without the passages ``why`` names, which stay in it with no id or span.
+
+    Two equal openings leave every passage of the document without an id, and one whose
+    ``until`` is nowhere still ends the passage before it. With them set aside the gate
+    judges the others as they are, so that one retry hears of everything that is wrong.
+    """
+    passages = document["passages"]
+    _write_document(path, {**document, "passages": [
+        {} if number in why else passage for number, passage in enumerate(passages)]})
+    ran = run_passage_ids(root, task_id)
+    keyed = json.loads(path.read_text(encoding="utf-8"))
+    for number in why:
+        keyed["passages"][number] = {key: value for key, value in passages[number].items()
+                                     if key not in cut_help.DERIVED}
+    _write_document(path, keyed)
+    return {"without": sorted(why), **ran}
+
+
 def take_corrections(path: Path, draft: tuple[Path, str] | None,
                      article: "cut_help.Article | None") -> tuple[str, list[str]]:
     """Put a retry's ``corrections.json`` into the document the gate refused.
@@ -356,13 +379,19 @@ def run_task(*, root: Path, task_id: str, sources: Path, candidates: Path | None
             gate = step["gate"]
             continue
         only = workdir_mod.documents(root, task_id)[0] if len(step["documents"]) == 1 else None
+        why: dict[int, str] = {}
         if mode == vocab.MODE_INVENTORY:
             document = _inventory(only) if only and article else None
             if document and (moved := cut_help.repair(document, article)):
                 _write_document(only, document)
                 step["starts_moved"] = moved
             step["ids"] = run_passage_ids(root, task_id)
+            if document and step["ids"]["exit"]:
+                why = cut_help.unnumbered(document, article)
+            if why:
+                step["ids_again"] = number_the_rest(root, task_id, only, document, why)
         gate = run_gate(root, task_id)
+        gate["output"] = cut_help.explained(gate["output"], why)
         if gate["ok"] and checked:
             refused = export_refusals(root, task_id, Path(sources))
             step["export"] = {"ok": not refused, "refused": len(refused)}
