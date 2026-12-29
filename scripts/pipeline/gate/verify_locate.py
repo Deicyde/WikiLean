@@ -24,7 +24,9 @@ names its rule:
    checker where it is importable); a coverage claim sits on a located passage and names
    at least two of its ``hasPart`` locations with a note of the worker's own;
 2. every quote matches exactly once on the source's layer, at its passage's span start
-   and inside the span; its ``In-text #<hex>`` is the hash of that start's head (an
+   and inside the span; that start is a word's, or, at ``statement_cut_rule`` 5, a
+   paragraph's with or without a space before it (:func:`locate_text.paragraph_starts`);
+   its ``In-text #<hex>`` is the hash of that start's head (an
    inventory's ids recomputed over all its passages at once, a locate or challenge
    document's passages exactly the task's frozen ones); a passage without ``until`` ends
    where the run's ``span_end_rule`` ends it; and the document's ``source_sha``,
@@ -65,7 +67,7 @@ names its rule:
     formula; a span runs past its block only within the bound the rule allows;
     ``conjuncts`` are none or 2 to 5 with a ``shape`` of the closed list, on a
     ``formal_math`` passage; a passage scoped out is ``supporting``; at most one
-    ``formal_math`` passage of a source is ``prominence: subject``; and, at rule 4, no
+    ``formal_math`` passage of a source is ``prominence: subject``; and, from rule 4 on, no
     passage starts inside a sentence but where a rule of the cut starts one
     (:func:`rule10_sentences`, issue #172).
 
@@ -240,7 +242,7 @@ class GateConfig:
         self.max_locations = self._count("max_locations", 5)
         self.min_absence_queries = self._count("min_absence_queries", 3)
         self.span_end_rule = self._rule("span_end_rule", lt.SPAN_END_RULES, 1)
-        self.statement_cut_rule = self._rule("statement_cut_rule", (0, 1, 2, 3, 4), 0)
+        self.statement_cut_rule = self._rule("statement_cut_rule", (0, 1, 2, 3, 4, 5), 0)
         self.judgment_rules = self._rule("judgment_rules", (0, 1, 2, 3, 4, 5), 0)
         self.inventory_run = str((data.get("inventory") or {}).get("run_id") or "")
         self.challenged_runs = [str(r) for r in data.get("challenged_runs") or []]
@@ -316,6 +318,9 @@ class SourceView:
         self.finders = self._optional("finders.json")
         self.head_map = lt.HeadMap(self.layer, self.formulas)
         self.blocks = lt.Blocks(self.layer, self.paragraphs, self.formulas)
+        #: where this run's cut rule starts a passage with no space before it
+        self.paragraph_starts = lt.paragraph_starts(self.head_map, self.blocks,
+                                                    cut_rule=cfg.statement_cut_rule)
 
     def _text(self, name: str) -> str:
         path = self.dir / name
@@ -645,7 +650,8 @@ def rule2_passages(doc: dict, where: str, cfg: GateConfig, view: SourceView,
                                    f"ends at {span[1]}")
             continue
         try:
-            head_start = lt.check_start(view.head_map.head, view.head_map.to_head(start))
+            head_start = lt.check_start(view.head_map.head, view.head_map.to_head(start),
+                                        view.paragraph_starts)
         except lt.HeadError as exc:
             problems.add(2, where, f"{item}: {exc}")
             continue
@@ -661,7 +667,8 @@ def _rule2_ids(doc: dict, where: str, view: SourceView, rows: list[tuple[str, in
     """Recompute every id of the document together, and the end of a passage with no
     ``until`` under the run's span-end rule (which needs every start)."""
     try:
-        ids = lt.assign_ids(view.head_map.head, [head for _item, _start, head in rows])
+        ids = lt.assign_ids(view.head_map.head, [head for _item, _start, head in rows],
+                            view.paragraph_starts)
     except lt.HeadError as exc:
         problems.add(2, where, str(exc))
         return

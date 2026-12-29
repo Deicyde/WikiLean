@@ -113,7 +113,8 @@ def _inventory_passages(extra: int | None = None) -> list[dict]:
                      "number": 4})
         rows.sort(key=lambda row: row["start"])
     starts = sorted(row["start"] for row in rows)
-    ids = lt.assign_ids(head_map.head, [head_map.to_head(row["start"]) for row in rows])
+    ids = lt.assign_ids(head_map.head, [head_map.to_head(row["start"]) for row in rows],
+                        lt.paragraph_starts(head_map, blocks, cut_rule=5))
     out = []
     for row, (_at, digest, words) in zip(rows, ids):
         after = [start for start in starts if start > row["start"]]
@@ -414,6 +415,57 @@ class TextLayerTests(unittest.TestCase):
         self.assertIn(lt.formula_token("S = W"), head_map.head)
         with self.assertRaises(lt.HeadError):
             head_map.to_head(FORMULAS[0]["span"][0] + 1)
+
+    def test_from_cut_rule_5_a_paragraph_starts_a_word_whatever_stands_before_it(self):
+        """The layer puts no space where an element ends, so a paragraph may follow a caption,
+        and an item the item before it, as if it were the rest of the last word."""
+        texts = ("A widget, w = 2r.", "Any widget is round.", "One turns.", "One stops, so it rests.")
+        layer, spans = "", []
+        for text in texts:
+            spans.append([len(layer), len(layer) + len(text)])
+            layer += text
+        formulas = [{"span": [10, 16], "alttext": "w = 2r"}]
+        head_map = lt.HeadMap(layer, formulas)
+        # the item holds the last text as a paragraph of its own
+        blocks = lt.Blocks(layer, [{"block": "p", "span": spans[1]},
+                                   {"block": "li", "span": [spans[2][0], spans[3][1]]},
+                                   {"block": "p", "span": spans[3]}], formulas)
+        starts = [start for start, _end in spans[1:]]
+        heads = [head_map.to_head(start) for start in starts]
+        self.assertNotEqual(heads, starts)      # the formula before them is a token up there
+        for rule in range(5):
+            self.assertEqual(lt.paragraph_starts(head_map, blocks, cut_rule=rule), frozenset())
+        allowed = lt.paragraph_starts(head_map, blocks, cut_rule=5)
+        self.assertEqual(allowed, frozenset(heads))
+        for start, head in zip(starts, heads):
+            with self.assertRaisesRegex(lt.HeadError, "inside a word"):
+                lt.check_start(head_map.head, head)
+            self.assertEqual(lt.check_start(head_map.head, head, allowed), head)
+            with self.assertRaisesRegex(lt.HeadError, "inside a word"):
+                lt.check_start(head_map.head, head + 1, allowed)
+            # an id is made of the words from the start on: a space before it changes nothing
+            spaced = lt.HeadMap(layer[:start] + " " + layer[start:], formulas)
+            self.assertEqual(lt.hex_at(head_map.head, head, 12, allowed),
+                             lt.hex_at(spaced.head, head + 1, 12))
+        self.assertEqual([at for at, _hex, _words in lt.assign_ids(head_map.head, heads, allowed)],
+                         heads)
+        # the item's first passage would run to the item's end, and ends where the next starts
+        for following, end in ((None, len(layer)), (starts[2], starts[2])):
+            self.assertEqual(lt.passage_end(layer, blocks, starts[1], "One turns", None, rule=3,
+                                            next_start=following, formulas=formulas), end)
+
+    def test_a_block_that_begins_in_a_formula_or_a_sentence_is_no_new_start(self):
+        layer = "Powers: y = xThey turn a widget."
+        formulas = [{"span": [8, 13], "alttext": "y = x"}]
+        inner = layer.index("They")
+        blocks = lt.Blocks(layer, [{"block": "li", "span": [0, len(layer)]},
+                                   {"block": "p", "span": [10, 13]},
+                                   {"block": "p", "span": [inner, len(layer)]}], formulas)
+        head_map = lt.HeadMap(layer, formulas)
+        self.assertEqual(lt.paragraph_starts(head_map, blocks, cut_rule=5),
+                         {0, head_map.to_head(inner)})
+        # a word starts there, and the sentence check (rule 10) still refuses the passage
+        self.assertTrue(blocks.cuts_a_sentence(inner))
 
     def test_the_whitespace_rule_is_the_repositorys_own(self):
         import anchor_resolve
@@ -843,6 +895,37 @@ class EachRuleFiresTests(unittest.TestCase):
             fixture.set_gate(statement_cut_rule=3)
             code, text = fixture.run()
             self.assertEqual(code, gate.EXIT_OK, text)
+            # and those after it keep it
+            fixture.set_gate(statement_cut_rule=5)
+            code, text = fixture.run()
+            self.assertEqual(code, gate.EXIT_REJECTED, text)
+            self.assertIn("inside a sentence", text)
+
+    def test_rule2_takes_a_paragraph_with_no_space_before_it_from_cut_rule_5(self):
+        """The good cut, on the source with no space between its first two paragraphs."""
+        at = PARAGRAPHS[1]["span"][0]
+
+        def moved(rows):
+            return [{**row, "span": [x - (x >= at) for x in row["span"]]} for row in rows]
+        with tempfile.TemporaryDirectory() as other, mock.patch.multiple(
+                sys.modules[__name__], LAYER=LAYER[:at - 1] + LAYER[at:],
+                PARAGRAPHS=moved(PARAGRAPHS), FORMULAS=moved(FORMULAS)):
+            self.assertIn("a widget.Every sprocket", LAYER)
+            fixture = Fixture(Path(other), mode=vocab.MODE_INVENTORY)
+            doc = {**good_inventory_document(), "passages": _inventory_passages()}
+            fixture.write(doc)
+            for rule, code in ((4, gate.EXIT_REJECTED), (5, gate.EXIT_OK)):
+                fixture.set_gate(statement_cut_rule=rule)
+                got, text = fixture.run()
+                self.assertEqual(got, code, text)
+                self.assertEqual("inside a word" in text, rule == 4, text)
+            # one letter on is the inside of a word under every rule
+            late = doc["passages"][1]
+            late["quote"]["exact"], late["span"][0] = late["quote"]["exact"][1:], late["span"][0] + 1
+            fixture.write(doc)
+            got, text = fixture.run()
+            self.assertEqual(got, gate.EXIT_REJECTED, text)
+            self.assertIn("inside a word", text)
 
 
 class ChallengeVerdictTests(unittest.TestCase):

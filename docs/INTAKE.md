@@ -162,8 +162,9 @@ never judged. Then, in order:
   refused as missing. The verdict's `submission.omitted` repeats the list;
 - `spans` — every span, quote and key against the package's own bytes, rendered by the
   frozen renderer, and the restatements held to the quote cap against that layer;
-- `cut_rules` — the head rule's ids recomputed and statement-cut rule 10 (disjoint
-  spans, bounded ends, compound shapes, one subject, the sentence check) on that render;
+- `cut_rules` — under the rules the seal names, which must be the package's: the head
+  rule's ids recomputed and gate rule 10 (disjoint spans, bounded ends, compound shapes,
+  one subject, the sentence check) on that render;
 - `statement_set` again — the store builder's own check (`build_statement_set`).
 
 The contributor's seal runs the same function before anything is sent. Gate rule 8,

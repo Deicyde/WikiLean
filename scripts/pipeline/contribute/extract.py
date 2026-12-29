@@ -11,9 +11,10 @@ its own, ``mode: "extract"``, claimed through the same claims API:
 
 **What the package carries, and what it does not.** One planned inventory run of a few
 articles (``cut.plan_inventory``): its tasks, its prompts, its staged gate with
-``statement_cut_rule`` 4 (the sentence check, rule 10) and each article's fetched bytes
-at ``sources/<sid>/source.raw.html``, which the contributor renders against the pins
-before anything is staged (``work.render_sources``). No candidates, no declaration
+``statement_cut_rule`` 5 (the sentence check, rule 10, and a start at every paragraph)
+and each article's fetched bytes at ``sources/<sid>/source.raw.html``, which the
+contributor renders against the pins before anything is staged
+(``work.render_sources``). No candidates, no declaration
 index, no search corpus and no harvested inventory: a cut searches nothing, so a
 contributor downloads no index bundle for one. The claims API still records a bundle
 for every package (``contrib_packages.bundle_sha256`` is NOT NULL); an extraction
@@ -58,9 +59,12 @@ import vocab  # noqa: E402
 
 #: The package mode the claims API records (``contrib_packages.mode``).
 MODE = "extract"
-#: The rules every extraction package's gate runs under, and that its set is sealed under.
+#: The rules an extraction package is planned under: its gate's, and its set's seal's.
 SPAN_END_RULE = 3
-STATEMENT_CUT_RULE = 4
+STATEMENT_CUT_RULE = 5
+#: The statement-cut rules a package may name. One planned under 4 carries a gate that knows
+#: no 5; it is still run, sealed and checked, under 4.
+STATEMENT_CUT_RULES = (4, STATEMENT_CUT_RULE)
 #: How many articles one package holds at most by default; plan_wave.py also caps a
 #: package at 60,000 characters of layer. Measured on WikiLean's own machine: four articles, 49,000
 #: characters, took 16 min 50 s and $4.60 at API prices ($0.09 per 1,000 characters), so a
@@ -176,9 +180,11 @@ def problems(directory: Path, manifest: dict) -> list[str]:
                      f"../{package_mod.SOURCES}")
     rules = {"span_end_rule": gate.get("span_end_rule"),
              "statement_cut_rule": gate.get("statement_cut_rule")}
-    if rules != {"span_end_rule": SPAN_END_RULE, "statement_cut_rule": STATEMENT_CUT_RULE}:
+    if rules["span_end_rule"] != SPAN_END_RULE \
+            or rules["statement_cut_rule"] not in STATEMENT_CUT_RULES:
         found.append(f"the gate runs under {rules}, and an extraction package's under "
-                     f"span-end rule {SPAN_END_RULE} and statement-cut rule {STATEMENT_CUT_RULE}")
+                     f"span-end rule {SPAN_END_RULE} and statement-cut rule "
+                     f"{' or '.join(map(str, STATEMENT_CUT_RULES))}")
     files = manifest.get("files") or {}
     sources = [str(pin.get("source_id")) for pin in manifest.get("sources") or []]
     unshipped = [sid for sid in sources if package_mod.raw_path(sid) not in files]

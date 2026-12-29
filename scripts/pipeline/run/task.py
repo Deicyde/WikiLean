@@ -186,6 +186,12 @@ def export_check(root: Path) -> bool:
     return isinstance(work, dict) and work.get("export_check") is True
 
 
+def cut_rule(root: Path) -> int:
+    """The statement-cut rule this run's own gate holds a cut to (``gate/gate.json``)."""
+    config = json.loads((Path(root) / "gate" / "gate.json").read_text(encoding="utf-8"))
+    return int(config.get("statement_cut_rule") or 0)
+
+
 def export_refusals(root: Path, task_id: str, sources: Path) -> list[str]:
     """Every passage of the task's documents that stage 6b would refuse, by name.
 
@@ -335,7 +341,8 @@ def run_task(*, root: Path, task_id: str, sources: Path, candidates: Path | None
     # an inventory task names one source, which is what a correction corrects
     article = None
     if mode == vocab.MODE_INVENTORY and len(staged["sources"]) == 1:
-        article = cut_help.Article(Path(sources) / staged["sources"][0])
+        article = cut_help.Article(Path(sources) / staged["sources"][0],
+                                   cut_rule=cut_rule(root))
         base += cut_help.notes(article)
     corrections = workdir_mod.findings_dir(root, task_id) / cut_help.CORRECTIONS
     corrections.unlink(missing_ok=True)      # an interrupted call's

@@ -70,7 +70,7 @@ Write `<source-id>.json`, one per source of the task, into `{{findings_dir}}/<yo
  "notes": "free text, at most 2,000 characters"}
 ```
 
-- `quote.exact` **starts the passage**: copy its first words character for character from `layer.txt` (not from `text.txt`). Add a `prefix`/`suffix` of a few words only when `exact` alone occurs more than once. A passage must start at a word, and never inside a formula.
+- `quote.exact` **starts the passage**: copy its first words character for character from `layer.txt` (not from `text.txt`). Add a `prefix`/`suffix` of a few words only when `exact` alone occurs more than once. A passage must start at a word, and never inside a formula. The first character of a paragraph, a list item or a theorem box is the start of a word even where `layer.txt` has no space before it ("…a widget is round.Every gadget…"): quote from that character on.
 - `conjuncts` are `{"id": "c1", "text": "…"}` objects with exactly those two keys, the ids `c1`, `c2`, … in order with no gap; each `text` is one line of at most {{max_conjunct_chars}} characters in your own words, never more than {{quote_max_words}} consecutive words of the article. `shape` is one of {{compound_shapes}}.
 - **Write no `item`, no `head_words` and no `span`**, and leave the keys out altogether rather than writing a placeholder. An id is a hash of the passage's first words on the layer and a span is a pair of code-point offsets into it: the **runner** derives all three from your quote, before the gate, with the rule the gate checks. Your part is the quote, and a quote that does not occur exactly once on the layer is what makes a passage unplaceable — so copy it off `layer.txt`, character for character.
 

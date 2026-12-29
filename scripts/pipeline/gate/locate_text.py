@@ -11,7 +11,9 @@ machine with nothing importable, so they live here, stdlib-only, beside the gate
    both ways; a layer offset inside a formula has no head offset and is refused.
 2. **The passage id** of a head start: the frozen rule, here as :func:`hex_at` and
    :func:`assign_ids`. It is frozen in the strongest sense — it is the ``item`` of every
-   record of every sealed set, so a change here renames every passage ever judged.
+   record of every sealed set, so a change here renames every passage ever judged. Where
+   a passage may start is no part of it: :func:`check_start` says that, and
+   :func:`paragraph_starts` adds the paragraphs from statement-cut rule 5 on.
 3. **The quote**: :func:`find_quote` gives every layer offset where ``exact`` occurs with
    ``prefix`` immediately before it and ``suffix`` immediately after. A gate accepts
    exactly one. Matching is on the layer's own characters — no normalisation at all —
@@ -202,22 +204,27 @@ def _is_white(ch: str) -> bool:
     return normalize_text(ch) == ""
 
 
-def check_start(head: str, start: int) -> int:
-    """``start`` if it is the first character of a word of ``head``; else :class:`HeadError`."""
+def check_start(head: str, start: int, paragraphs: frozenset[int] = frozenset()) -> int:
+    """``start`` if it is the first character of a word of ``head``; else :class:`HeadError`.
+
+    A word starts after white space, and at each head offset in ``paragraphs``
+    (:func:`paragraph_starts`) whatever stands before it.
+    """
     if isinstance(start, bool) or not isinstance(start, int):
         raise HeadError(f"a passage start must be a character offset, not {start!r}")
     if not 0 <= start < len(head):
         raise HeadError(f"passage start {start} is outside the head text (0..{len(head) - 1})")
     if _is_white(head[start]):
         raise HeadError(f"passage start {start} is whitespace, not the start of a word")
-    if start > 0 and not _is_white(head[start - 1]):
+    if start > 0 and not _is_white(head[start - 1]) and start not in paragraphs:
         raise HeadError(f"passage start {start} is inside a word, not the start of one")
     return start
 
 
-def head_at(head: str, start: int, limit: int = MAX_HEAD_WORDS) -> list[str]:
+def head_at(head: str, start: int, limit: int = MAX_HEAD_WORDS,
+            paragraphs: frozenset[int] = frozenset()) -> list[str]:
     """Up to ``limit`` normalised words of ``head`` from ``start``."""
-    check_start(head, start)
+    check_start(head, start, paragraphs)
     if limit < 1:
         return []
     size = _WINDOW
@@ -239,16 +246,18 @@ def head_hex(words: Sequence[str]) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:8]
 
 
-def hex_at(head: str, start: int, head_words: int) -> str:
+def hex_at(head: str, start: int, head_words: int,
+           paragraphs: frozenset[int] = frozenset()) -> str:
     """Re-hash the first ``head_words`` words from ``start``: the gate's re-check."""
     if isinstance(head_words, bool) or not isinstance(head_words, int) or head_words < 1:
         raise HeadError(f"head_words must be a positive word count, not {head_words!r}")
     if head_words > MAX_HEAD_WORDS:
         raise HeadError(f"head_words {head_words} is over the cap of {MAX_HEAD_WORDS}")
-    return head_hex(head_at(head, start, head_words))
+    return head_hex(head_at(head, start, head_words, paragraphs))
 
 
-def assign_ids(head: str, starts: Iterable[int]) -> list[tuple[int, str, int]]:
+def assign_ids(head: str, starts: Iterable[int],
+               paragraphs: frozenset[int] = frozenset()) -> list[tuple[int, str, int]]:
     """``[(start, hex, head_words)]`` for ALL of one source's passages, in the order given.
 
     Each head is the shortest of 12..40 words no other passage of the source starts
@@ -259,12 +268,12 @@ def assign_ids(head: str, starts: Iterable[int]) -> list[tuple[int, str, int]]:
     offsets = list(starts)
     seen: dict[int, int] = {}
     for index, start in enumerate(offsets):
-        check_start(head, start)
+        check_start(head, start, paragraphs)
         if start in seen:
             raise HeadError(f"passage start {start} is given twice (passages {seen[start]} "
                             f"and {index})")
         seen[start] = index
-    words = [head_at(head, start) for start in offsets]
+    words = [head_at(head, start, paragraphs=paragraphs) for start in offsets]
     chosen: list[int | None] = [None] * len(offsets)
     for count in range(HEAD_WORDS, MAX_HEAD_WORDS + 1):
         pending = [i for i, value in enumerate(chosen) if value is None]
@@ -1266,6 +1275,33 @@ class Blocks:
     def formula_starts_at(self, offset: int) -> bool:
         i = bisect_right(self._formula_starts, offset) - 1
         return i >= 0 and self.formulas[i][0] == offset
+
+
+#: The statement-cut rule from which a paragraph's first character may start a passage
+#: whatever stands before it.
+CUT_RULE_PARAGRAPH_STARTS = 5
+
+
+def paragraph_starts(head_map: HeadMap, blocks: Blocks, *, cut_rule: int) -> frozenset[int]:
+    """The head offsets where a run of statement-cut rule ``cut_rule`` may start a passage
+    though no white space stands before them: every block's first character from rule 5 on,
+    and none before it.
+
+    The layer puts no space where one element ends and the next begins, so a paragraph, a
+    list item or a theorem box may follow a caption, a display or another paragraph as if
+    it were the rest of its last word ("…a widget is round.Every gadget…").
+    ``paragraphs.json`` says where each begins. A block that begins inside a formula
+    begins no word.
+    """
+    if cut_rule < CUT_RULE_PARAGRAPH_STARTS:
+        return frozenset()
+    starts = set()
+    for block in blocks.blocks:
+        try:
+            starts.add(head_map.to_head(block.start))
+        except HeadError:
+            continue
+    return frozenset(starts)
 
 
 def _is_blocks(value: object) -> bool:
