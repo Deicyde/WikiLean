@@ -1398,10 +1398,12 @@ class PublishWaveTests(ExtractCase):
         self.kit = self.tmp / "wave" / "publish-kit"
         self.expected = json.loads((self.kit / "expected.json").read_text(encoding="utf-8"))
         # the operator's checkout: main, the producer commit in it, and a validator pin whose
-        # verify_statements.py checks statement sets
+        # verify_statements.py checks statement sets, under this wave's cut rule
         co = self.checkout
         (co / "scripts" / "articles").mkdir(parents=True, exist_ok=True)
         (co / "scripts" / "articles" / "verify_statements.py").write_text("# --check-imports\n")
+        (co / "scripts" / "pipeline" / "contribute").mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(extract_mod.__file__, co / "scripts" / "pipeline" / "contribute" / "extract.py")
         for argv in (["checkout", "-q", "-B", "main"], ["add", "."], ["commit", "-q", "-m", "pin"]):
             subprocess.run(["git", "-C", str(co), *argv], check=True, capture_output=True)
         pin = subprocess.run(["git", "-C", str(co), "rev-parse", "HEAD"], check=True,
@@ -1591,18 +1593,28 @@ class PublishWaveTests(ExtractCase):
             (self.checkout / "wiki" / "scripts" / "backup-d1.sh").write_text("exit 0\n")
         cases.append(("a backup from an hour ago", backup_stale, "is not from the last ten minutes"))
 
-        def pin_without_statement_sets():
-            co = self.checkout
-            (co / "scripts" / "articles" / "verify_statements.py").write_text("# record sets only\n")
-            for argv in (["add", "scripts/articles/verify_statements.py"], ["commit", "-q", "-m", "old pin"]):
-                subprocess.run(["git", "-C", str(co), *argv], check=True, capture_output=True)
-            old = subprocess.run(["git", "-C", str(co), "rev-parse", "HEAD"], check=True,
-                                 capture_output=True, text=True).stdout.strip()
-            (co / "site" / "ops" / "intake-container" / "VALIDATOR_COMMIT").write_text(old + "\n")
-            (co / ".github" / "workflows" / "intake-validator.yml").write_text(
-                f"env:\n  VALIDATOR_COMMIT: {old}\n")
-        cases.append(("a pin that does not check statement sets", pin_without_statement_sets,
-                      "does not check statement sets"))
+        def pinned(statements, extract):
+            """Both pins at a commit of main whose two files read so."""
+            def move():
+                co = self.checkout
+                for name, text in (("scripts/articles/verify_statements.py", statements),
+                                   ("scripts/pipeline/contribute/extract.py", extract)):
+                    (co / name).write_text(text)
+                for argv in (["add", "scripts"], ["commit", "-q", "-m", "old pin"]):
+                    subprocess.run(["git", "-C", str(co), *argv], check=True, capture_output=True)
+                old = subprocess.run(["git", "-C", str(co), "rev-parse", "HEAD"], check=True,
+                                     capture_output=True, text=True).stdout.strip()
+                (co / "site" / "ops" / "intake-container" / "VALIDATOR_COMMIT").write_text(old + "\n")
+                (co / ".github" / "workflows" / "intake-validator.yml").write_text(
+                    f"env:\n  VALIDATOR_COMMIT: {old}\n")
+            return move
+        rule_4 = "SPAN_END_RULE = 3\nSTATEMENT_CUT_RULE = 4\n"
+        cases.append(("a pin that does not check statement sets",
+                      pinned("# record sets only\n", rule_4), "does not check statement sets"))
+        cases.append(("a pin from before this wave's cut rule", pinned("# --check-imports\n", rule_4),
+                      "takes packages of statement-cut rule 4 and this wave's run under rule 5"))
+        cases.append(("a pin that names no cut rule", pinned("# --check-imports\n", "# 5\n"),
+                      "takes packages of statement-cut rule (none) and this wave's"))
         for name, breaks, said in cases:
             with self.subTest(name=name):
                 saved = (dict(self.env), self.status, self.d1.read_text(), self.kit)

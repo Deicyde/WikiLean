@@ -17,8 +17,9 @@ planned inventory run of one to six articles and at most 60,000 characters of la
 (`plan_wave.py --articles`, `--max-package-text`; an article over `--max-article-text`,
 60,000, waits for a wave planned for it),
 shipped with each article's fetched bytes, its prompts rendered for a run that stages no
-candidates and no search corpus, and its gate at statement-cut rule 4 (the sentence
-check). It carries no index and no inventory, and its contributor downloads no bundle.
+candidates and no search corpus, and its gate at statement-cut rule 5 (the sentence
+check, and a start at every paragraph). It carries no index and no inventory, and its
+contributor downloads no bundle.
 
 ```bash
 # the coordinator: one package, or a wave of them with the kit that publishes it

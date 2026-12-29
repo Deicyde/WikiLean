@@ -432,6 +432,39 @@ class CutHelpTests(unittest.TestCase):
         self.assertNotIn(cut_help.NOTES_STUCK, before)
         self.assertIn(cut_help.NOTES_GLUED, before)
 
+    def test_the_starts_offered_at_cut_rule_5_are_those_that_open_a_statement(self):
+        layer, blocks = _page((
+            ("p", "Widgets", "A widget is hot when"),
+            ("blockquote", "Widgets", "~its core is hot and"),
+            # the rest of a sentence, which the gate would take and which states nothing
+            ("p", "Widgets", "~then there is a gadget with"),
+            ("p", "Widgets", "~, as a rule, a round core."),
+            ("p", "Widgets", "~More generally, every sprocket is a widget."),
+            # an item is a unit of its own, whatever it opens with
+            ("li", "Widgets", "~the width of a widget is round;"),
+            ("li", "Widgets", "~It is red."),
+            ("li", "Widgets", "~One turns.Every other widget is at rest."),
+            ("dt", "Widgets", "Autonomous widget"),
+            ("dd", "Widgets", "~A widget is autonomous if it turns by itself."),
+            ("p", "Widgets", "The width of W is then"),
+            ("dd", "Widgets", "w = 2 r.")))
+        # the item that holds two paragraphs is offered whole, not as its first two words
+        at = layer.index("One turns.")
+        blocks.append({**blocks[7], "block": "p", "span": [at, at + len("One turns.")]})
+        article = self.rendered(layer, blocks, cut_rule=5)
+        text = cut_help.notes(article)
+        offered = text.split(cut_help.NOTES_STUCK)[1].split("\n---")[0]
+        self.assertEqual(offered.splitlines(), [f'- "{words}"' for words in (
+            "its core is hot and", "More generally, every sprocket is a widget.",
+            "the width of a widget is round;", "One turns.Every other widget is at rest.",
+            "A widget is autonomous if it turns by itself.")])
+        self.assertFalse(article.refuses_start(layer.index("then there is")))
+        # a definition offered as a start is not also called the display of the term before it
+        shown, own = (text.split(head)[1].split("**")[0] for head in
+                      (cut_help.NOTES_DISPLAYS, cut_help.NOTES_ENDS))
+        self.assertEqual(shown.strip(), '- "The width of W is then" | "w = 2 r."')
+        self.assertIn('- "Autonomous widget" | "A widget is autonomous if', own)
+
     def test_the_notes_name_a_start_after_a_citation_of_any_place_in_a_work(self):
         # each stands so after a citation mark in a real article; the gate reads the number as
         # the sentence's last word, and goes on
@@ -490,6 +523,23 @@ class CutHelpTests(unittest.TestCase):
         found = cut_help.unnumbered(cut, self.article)
         self.assertEqual(list(found), [2])
         self.assertIn("the same words as passages[1]", found[2])
+
+    def test_a_missing_space_is_a_reason_under_cut_rule_4_alone(self):
+        words = "Every widget is " + "very " * 40 + "round."
+        page = _page((("p", "Widgets", words), ("p", "Widgets", "~One widget is at rest."),
+                      ("p", "Widgets", f"~{words}")))
+        cut = {"passages": [{"quote": {"exact": "Every widget is", "prefix": prefix}}
+                            for prefix in ("", "rest.")]
+               + [{"quote": {"exact": "One widget is"}}]}
+        first = cut["passages"][0]["quote"]
+        first["exact"], first["suffix"] = words, "One"
+        self.assertEqual({number: "no space between" in why for number, why in
+                          cut_help.unnumbered(cut, self.rendered(*page)).items()},
+                         {1: True, 2: True})
+        # rule 5 numbers both, and what still stops the one is its opening
+        found = cut_help.unnumbered(cut, self.rendered(*page, cut_rule=5))
+        self.assertEqual(list(found), [1])
+        self.assertIn("first 40 words are also the first of passages[0]", found[1])
 
     def test_a_correction_changes_what_it_names_and_nothing_else(self):
         def cut(exact, **more):

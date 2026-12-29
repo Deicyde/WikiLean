@@ -467,6 +467,20 @@ class TextLayerTests(unittest.TestCase):
         # a word starts there, and the sentence check (rule 10) still refuses the passage
         self.assertTrue(blocks.cuts_a_sentence(inner))
 
+    def test_the_sentence_check_reads_one_outermost_block_with_a_space_before_it_or_none(self):
+        """After a display, a paragraph that goes on with the sentence is a start of its own to
+        the gate: it was one before rule 5 where a space stands before it."""
+        for space in ("", " "):
+            layer = f"A widget has{space}w = 2r{space}when it turns."
+            formula = layer.index("w = 2r")
+            last = layer.index("when it")
+            formulas = [{"span": [formula, formula + 6], "alttext": "w = 2r"}]
+            blocks = lt.Blocks(layer, [{"block": "p", "span": [0, 12]},
+                                       {"block": "math", "span": formulas[0]["span"]},
+                                       {"block": "p", "span": [last, len(layer)]}], formulas)
+            self.assertTrue(blocks.continues(blocks.block_at(last)))
+            self.assertFalse(blocks.cuts_a_sentence(last))
+
     def test_the_whitespace_rule_is_the_repositorys_own(self):
         import anchor_resolve
 

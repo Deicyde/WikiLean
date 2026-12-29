@@ -257,12 +257,18 @@ def refused_starts(article: Article) -> list[tuple[int, int]]:
 
 def stuck_starts(article: Article) -> list[tuple[int, int]]:
     """``[(start, end)]``: each paragraph or item the page shows where the gate starts a passage
-    though no space stands before it. None before statement-cut rule 5, which refuses them."""
-    layer = article.layer
+    though no space stands before it. None before statement-cut rule 5, which refuses them.
+
+    A plain paragraph that goes on with the sentence before it ("then there is a widget",
+    after a display) is left out: the gate would take it, and it states nothing by itself."""
+    blocks, layer = article.blocks, article.layer
     # the outermost block at a start comes first in the gate's list
-    ends = {block.start: block.end for block in reversed(article.blocks.blocks)}
-    return [(start, end) for start, end in sorted(ends.items())
-            if start and not layer[start - 1].isspace() and len(layer[start:end].split()) > 3
+    found = {block.start: block for block in reversed(blocks.blocks)}
+    return [(start, block.end) for start, block in sorted(found.items())
+            if start and not layer[start - 1].isspace()
+            and len(layer[start:block.end].split()) > 3
+            and not (set(block.kinds) == {lt.CONTINUATION_BLOCK}
+                     and (layer[start] in lt.SEPARATOR_MARKS or blocks.continues(block)))
             and not article.uncut(start) and not article.refuses_start(start)]
 
 
@@ -302,16 +308,18 @@ def notes(article: Article) -> str:
         parts += [NOTES_GLUED, *(
             "- " + (f"[{start}, {ends[start]}] " if start in ends else "")
             + f"{article.words(start, start + 200)}\n" for start in glued)]
-    runs = refused_runs(article)
-    # an indented line ("dd") is, on the page, the display of the sentence before it
-    lines = {(block.start, block.end) for block in article.blocks.blocks if block.kind == "dd"}
+    runs, stuck = refused_runs(article), stuck_starts(article)
+    # an indented line ("dd") is, on the page, the display of the sentence before it, unless
+    # it is offered as a start: then it is the definition of the term before it
+    lines = {(block.start, block.end) for block in article.blocks.blocks
+             if block.kind == "dd"} - set(stuck)
     for text, some in ((NOTES_DISPLAYS, [run for run in runs if run[2:] in lines]),
                        (NOTES_ENDS, [run for run in runs if run[2:] not in lines])):
         if some:
             parts += [text, *(f"- {article.words(a, b, last=True)} | {article.words(c, d)}\n"
                               for a, b, c, d in some)]
-    stuck = [f"- {article.words(a, b)}\n" for a, b in stuck_starts(article)]
-    return "".join([NOTES_STUCK, *stuck] if stuck else []) \
+    offered = [f"- {article.words(a, b)}\n" for a, b in stuck]
+    return "".join([NOTES_STUCK, *offered] if offered else []) \
         + "".join(parts if found or runs else []) + NOTES_CHECK
 
 

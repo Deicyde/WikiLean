@@ -28,6 +28,7 @@ BUNDLE=@BUNDLE@
 UNIVERSE=@UNIVERSE@
 COMMIT=@COMMIT@
 FIRST=@FIRST@
+CUT_RULE=@CUT_RULE@
 
 die() { echo "publish-wave: stopped: $*" >&2; exit 1; }
 step() { echo "== $*"; }
@@ -100,7 +101,7 @@ done < "$K/envelopes.tsv"
 [ "$(shasum -a 256 "$REFERENCE_MANIFEST" | cut -d' ' -f1)" = "$BUNDLE" ] || die "the reference script's bundle manifest is not $BUNDLE"
 [ "$(shasum -a 256 "$K/bundle/MANIFEST.json" | cut -d' ' -f1)" = "$BUNDLE" ] || die "the kit's bundle manifest is not $BUNDLE"
 
-step "4. the validator pin: both pins equal, on main, and checking statement sets"
+step "4. the validator pin: both pins equal, on main, checking statement sets of cut rule $CUT_RULE"
 pin=$(tr -d '[:space:]' < "$CHECKOUT/site/ops/intake-container/VALIDATOR_COMMIT")
 flow=$(sed -n 's/^  VALIDATOR_COMMIT: \([0-9a-f]\{40\}\)$/\1/p' "$CHECKOUT/.github/workflows/intake-validator.yml")
 [ "$pin" = "$flow" ] || die "the Container's VALIDATOR_COMMIT ($pin) is not the workflow's ($flow)"
@@ -110,6 +111,13 @@ pinned=$(git -C "$CHECKOUT" show "$pin:scripts/articles/verify_statements.py" 2>
 case "$pinned" in
   *--check-imports*) ;;
   *) die "the validator pin $pin does not check statement sets as this kit's code does (PR B, docs/INTAKE.md)" ;;
+esac
+# intake refuses, for good, every set of a package whose statement-cut rule its pin does not know
+rules=$(git -C "$CHECKOUT" show "$pin:scripts/pipeline/contribute/extract.py" 2>/dev/null \
+  | sed -n 's/^STATEMENT_CUT_RULES\{0,1\} = //p' | tr -cs '0-9' ' ') || rules=
+case " $rules " in
+  *" $CUT_RULE "*) ;;
+  *) die "the validator pin $pin takes packages of statement-cut rule ${rules:-(none) }and this wave's run under rule $CUT_RULE: move both pins first (docs/INTAKE.md, Validator operations)" ;;
 esac
 echo "   pin $pin (a cron checkout of the validator, if one still runs, is checked by hand: docs/INTAKE.md)"
 

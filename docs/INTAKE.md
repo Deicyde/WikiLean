@@ -328,6 +328,12 @@ same queue, and one at an older pin reads a statement set's `statements/` files 
 paths a record set may not hold and rejects it (`envelope`) — and a rejection is final.
 Move all three to the new pin, or stop the ones that cannot be moved, first.
 
+**The same order holds for a new statement-cut rule** (`contribute/extract.py`,
+`STATEMENT_CUT_RULES`): a pin that does not know a package's rule rejects every set of it
+(`package`). Merge the rule, move the pins to a commit that has it, and only then publish
+packages planned under it. Sets of the older rules stay accepted. A wave kit's
+`publish-wave.sh` stops while the two pins do not take the wave's rule.
+
 ```sh
 gh workflow run intake-validator.yml --repo Deicyde/WikiLean   # a run now, not in five minutes
 python3 scripts/articles/intake_worker.py --once   # by hand: one queued job, or idle

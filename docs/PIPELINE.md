@@ -378,10 +378,13 @@ could not hold the theorem. From rule 5 on, the first character of every block o
 `paragraphs.json` starts a word (`locate_text.paragraph_starts`), for `passage_ids.py`, for
 rule 2 and for the intake's check alike. Nothing else moves: not the layer, the renderer or
 its finders, not the id of a start, which is made of the words from the start on, not an end,
-and not rule 10, which still refuses a block that goes on with the sentence before it. So
-what passes under rule 4 passes under rule 5 with the same ids and spans. A run keeps the
-rule its `gate.json` names: an extraction package planned under 4 is still run, sealed and
-accepted under 4 (`contribute/extract.py`, `STATEMENT_CUT_RULES`).
+and not rule 10. So what passes under rule 4 passes under rule 5 with the same ids and spans.
+Rule 10's sentence check reads one outermost block at a time, so the gate also takes a
+paragraph that goes on with a sentence after a display ("then there is …"), as rule 4 does
+where a space stands before it; the notes in the worker's prompt offer no such start
+(`run/cut_help.py`). A run keeps the rule its `gate.json` names: an extraction package
+planned under 4 is still run, sealed and accepted under 4 (`contribute/extract.py`,
+`STATEMENT_CUT_RULES`).
 
 **Judgment rules 5 — a challenge verdict faces the relation rules (issue #175).** Until
 rules 5 the whole challenge branch of rule 9 was `rule9_verdict`: a `confirm` owed a
@@ -649,7 +652,8 @@ writes a word of a statement:
 
 - the prompt ends with the places of this article where the gate refuses a start or an end
   that looks right on the page, and with the starts to check a draft for; in a run of
-  statement-cut rule 5 it also lists the paragraphs with no space before them, as starts;
+  statement-cut rule 5 it also lists, as starts, the paragraphs and items with no space
+  before them, but for one that goes on with the sentence before it;
 - before the ids, a refused start is moved left where one place only is right: over an
   opening bracket or an invisible character stuck to its first word, or over a label of at
   most four words that the gate reads as the start of the same sentence and no passage holds;
