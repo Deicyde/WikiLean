@@ -69,8 +69,7 @@ describe("the cached pages", () => {
     const h = setup();
     const moved: Array<[path: string, key: string, before: string[]]> = [
       [`/${SLUG}`, `render:v28:${SLUG}:1`, ["render:v26:", "render:v27:"]],
-      ["/", "page:home:v19", ["page:home:v17", "page:home:v18"]],
-      ["/about", "page:about:v9", ["page:about:v8"]],
+      ["/about", "page:about:v10", ["page:about:v8", "page:about:v9"]],
       ["/stats", "page:stats:v14", ["page:stats:v12", "page:stats:v13"]],
       ["/wikifunctions", "page:wikifunctions:v7", ["page:wikifunctions:v6"]],
       ["/wikifunctions/verify", "page:wikifunctions-verify:v7", ["page:wikifunctions-verify:v6"]],
@@ -84,6 +83,16 @@ describe("the cached pages", () => {
       const keys = [...h.renderCache.store.keys()];
       for (const prefix of before) expect(keys.some((k) => k.startsWith(prefix)), prefix).toBe(false);
     }
+  });
+
+  it("the homepage caches data only and always renders the current navigation", async () => {
+    const h = setup();
+    for (let visit = 0; visit < 2; visit++) {
+      const head = header(await (await get(h.env, "/")).text());
+      expect(head.match(ARTICLES_HREF)).toHaveLength(1);
+      expect(head.match(LITGRAPH_HREF)).toHaveLength(1);
+    }
+    expect([...h.renderCache.store.keys()].filter((k) => k.startsWith("page:home:"))).toEqual(["page:home:v21"]);
   });
 
   it("the old /articles directory key is retired and nothing writes it", async () => {

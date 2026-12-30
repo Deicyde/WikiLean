@@ -21,6 +21,7 @@
 import type { Context, Hono } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { getUser, requireRole, type AuthUser } from "./auth.js";
+import { litgraphDestination } from "./litgraph-lookup.js";
 import { editLimitKey } from "./agents.js";
 import type { Env } from "./env.js";
 import { libraryInfo, type UniverseLibrary } from "./libraries.js";
@@ -42,9 +43,11 @@ import {
   articlesMessagePage,
   articlesReaderPage,
   articlesUniversePage,
+  basisLocation,
   foldTitle,
   hasRecords,
   pageNeedsTurnstile,
+  passageHex,
   plainHead,
   type DashboardRow,
 } from "./articles-render.js";
@@ -701,21 +704,12 @@ export async function articlesSummaryFor(env: Env, wikipediaTitle: string): Prom
   }
 }
 
-// ---- the home page's example ------------------------------------------------
+// ---- home page annotations -------------------------------------------------
 //
-// The landing page shows one real passage beside the Lean declaration that
-// formalizes it, and the build's own totals (home.ts landingPage). Nothing here is
-// written in the repository: every word comes from the published store, and when the
-// store is unbound, unpublished or unreadable the home page simply leaves the block
-// out. The choice is deterministic — the published build's first index shard, its
-// article with the most formalized passages (ties by page id), that article's first
-// formalized passage and that passage's best-ranked location — so two renders of one
-// build agree, and the page's KV entry is the same bytes for everyone.
-
-export interface ArticlesExample {
-  articles: number;
-  passages: number;
-  formalized: number;
+// Refreshes and dice rolls share a small sample, never a fixed selection. Bound
+// the cold read even as the store grows. Keep different articles in rotation
+// instead of letting one long article fill the page's entire sample.
+export interface AnnotationExample {
   title: string;
   href: string;
   revision: number;
@@ -725,45 +719,78 @@ export interface ArticlesExample {
   relation: string;
 }
 
-function exampleFrom(current: ArticlesCurrent, entry: IndexEntry, article: ArticlesArticle): ArticlesExample | null {
-  const passages = Array.isArray(article.passages) ? article.passages : [];
-  const passage = passages.find((p) => p?.status === "formalized" && Array.isArray(p.locations) && p.locations.length > 0);
-  const loc = passage?.locations?.[0];
-  if (!passage || !loc || typeof loc.declaration !== "string" || loc.declaration === "") return null;
-  const quote = plainHead(passage, 220);
-  if (!quote) return null;
-  // "passages checked" is what the home page says, so the passages nothing has
-  // checked — those with no status, and phase 1's statements — are not in it.
-  const whole = (value: unknown) => (Number.isSafeInteger(value) ? (value as number) : 0);
-  const unchecked = whole(current.counts?.by_status?.unresolved) + whole(current.counts?.by_status?.not_checked);
-  const total = whole(current.counts?.passages);
-  return {
-    articles: Number(current.counts?.articles) || 0,
-    passages: Math.max(0, total - unchecked),
-    formalized: Number(current.counts?.by_status?.formalized) || 0,
-    title: String(article.title ?? entry.title),
-    href: articlesHref(article.pageid, String(article.title ?? entry.title)),
-    revision: Number(article.revision) || 0,
-    quote,
-    declaration: loc.declaration,
-    library: libraryInfo(loc.repo, null).short,
-    relation: String(loc.relation ?? ""),
-  };
+export interface HomeExamples {
+  articles: number;
+  passages: number;
+  formalized: number;
+  annotations: AnnotationExample[];
 }
 
-export async function articlesExample(env: Env): Promise<ArticlesExample | null> {
+// Partial Fisher–Yates. Never shuffle the reader's shared index arrays in place.
+function sample<T>(items: readonly T[], limit: number): T[] {
+  const pool = items.slice();
+  const n = Math.min(limit, pool.length);
+  for (let i = 0; i < n; i++) {
+    const j = i + Math.floor(Math.random() * (pool.length - i));
+    [pool[i], pool[j]] = [pool[j], pool[i]];
+  }
+  return pool.slice(0, n);
+}
+
+function articleExamples(article: ArticlesArticle): AnnotationExample[] {
+  const rule = statusRuleOf(article);
+  const examples = new Map<string, AnnotationExample>();
+  if (!article.title || !Array.isArray(article.passages)) return [];
+  for (const passage of article.passages) {
+    // One declaration must justify the claim. A coverage bundle needs several,
+    // and the top-ranked link can be weaker than the actual basis.
+    if (passage?.status !== "formalized" || passage.coverage?.basis) continue;
+    const hex = passageHex(passage);
+    const loc = basisLocation(passage, "formalized", rule);
+    if (!hex || !loc || typeof loc.declaration !== "string" || !loc.declaration.trim()) continue;
+    const quote = plainHead(passage, 220).replace(/([.?!])…$/, "$1");
+    // This small preview is plain text. Leave excerpts requiring a TeX
+    // renderer in the reader, where their formulas are typeset correctly.
+    if (!quote || /\\[a-zA-Z]+/.test(quote)) continue;
+    examples.set(hex, {
+      title: article.title,
+      href: articlesHref(article.pageid, article.title) + `#p-${hex}`,
+      revision: article.revision,
+      quote,
+      declaration: loc.declaration,
+      library: libraryInfo(loc.repo, null).short,
+      relation: String(loc.relation ?? ""),
+    });
+  }
+  return sample([...examples.values()], 3);
+}
+
+export async function articlesExamples(env: Env): Promise<HomeExamples | null> {
   const reader = articlesReader(env);
   if (!reader) return null;
   try {
     const current = await loadCurrent(reader);
     if (!current) return null;
-    const shard = publishedShards(current)[0];
-    const entries = shard === undefined ? null : await loadIndexShard(reader, shard);
-    const best = (entries ?? []).filter((entry) => Number(entry.formalized) > 0)
-      .sort((a, b) => Number(b.formalized) - Number(a.formalized) || a.pageid - b.pageid)[0];
-    if (!best) return null;
-    const article = await loadArticle(reader, best.pageid);
-    return article ? exampleFrom(current, best, article) : null;
+    const shards = sample(publishedShards(current), 3);
+    const groups = await Promise.all(shards.map((shard) => loadIndexShard(reader, shard)));
+    const ids = new Set(groups.flatMap((group) => group ?? [])
+      .filter((entry) => entry.formalized > 0 && entry.pageid > 0).map((entry) => entry.pageid));
+    const picked = await Promise.allSettled(sample([...ids], 6).map(async (id) => {
+      const article = await loadArticle(reader, id);
+      return article?.pageid === id ? articleExamples(article) : [];
+    }));
+    const annotations = picked.flatMap((result) => result.status === "fulfilled" ? result.value : []);
+    if (!annotations.length) return null;
+    // "Passages checked" excludes the unresolved and not-yet-checked statements.
+    const whole = (value: unknown) => Number.isSafeInteger(value) ? value as number : 0;
+    const counts = current.counts;
+    const unchecked = whole(counts?.by_status?.unresolved) + whole(counts?.by_status?.not_checked);
+    return {
+      articles: whole(counts?.articles),
+      passages: Math.max(0, whole(counts?.passages) - unchecked),
+      formalized: whole(counts?.by_status?.formalized),
+      annotations,
+    };
   } catch (error) {
     console.error(JSON.stringify({ event: "articles-example-error", msg: String(error) }));
     return null;
@@ -1354,6 +1381,28 @@ export function registerArticlesRoutes(app: Hono<{ Bindings: Env }>): void {
     // A build of statement sets alone has searched nothing: the page says so rather than
     // explaining what a "not found" in it would mean.
     return articlesHtml(c, articlesUniversePage(universe, buildSearched(current)));
+  }));
+
+  // Resolve only published pages and locations, using the same anonymous read budget
+  // as article views. No third-party request is made while rendering a WikiLean page.
+  app.get("/articles/litgraph/:pageid", (c) => storeGuard(c, false, { route: "litgraph" }, async () => {
+    const reader = articlesReader(c.env);
+    if (!reader) return notConfiguredHtml(c);
+    if (!(await readAllowed(c, "articles-read"))) {
+      return limitedHtml(c, "Too many requests", "Too many requests from this address in a minute.", "Try again shortly.");
+    }
+    const pageid = parsePageid(c.req.param("pageid"));
+    const key = c.req.query("location");
+    if (pageid === null || (key !== undefined && !SHA_RE.test(key))) return c.notFound();
+    if (!(await loadCurrent(reader))) return notConfiguredHtml(c, NOT_PUBLISHED);
+    const article = await loadArticle(reader, pageid);
+    if (!article || article.pageid !== pageid) return c.notFound();
+    const location = key && arrayOf(article.passages).flatMap((p) => arrayOf(p?.locations))
+      .find((loc) => loc?.location_key === key);
+    if (key && !location) return c.notFound();
+    const destination = await litgraphDestination(article, location || undefined);
+    c.header("Cache-Control", "no-store");
+    return c.redirect(destination, 302);
   }));
 
   // An article view takes the read budget before it reads the store or D1.

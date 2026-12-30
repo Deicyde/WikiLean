@@ -118,7 +118,9 @@ describe("the Worker over the builder's own mixed store", () => {
     const h = built();
     const html = await (await get(h.env, "/")).text();
     // 13 passages less the 6 unchecked and the 1 with no status.
-    expect(html).toContain("4 articles · 6 passages checked · 4 formalized (67%).");
+    expect(html).toContain("<b>4</b> articles");
+    expect(html).toContain("<b>6</b> passages checked");
+    expect(html).toContain("<b>4</b> formalized");
   });
 
   it("gives the cut article its counts line, the statements' noun and the About fold's cut", async () => {

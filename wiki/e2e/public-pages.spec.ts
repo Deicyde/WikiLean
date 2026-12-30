@@ -1,5 +1,5 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 test.beforeEach(async ({ page }) => {
   await page.route("**/*", async (route) => {
@@ -68,6 +68,110 @@ test("a new visitor can reach an article and find the contribution instructions"
   await expect(signIn.first()).toHaveAttribute("href", "/login?returnTo=%2Fcontribute");
   await expect(signIn.nth(1)).toHaveAttribute("href", "/login");
   expect(graphRequests).toEqual([]);
+});
+
+// Each of the three single-declaration examples in the fixture store has its own
+// passage address. The fourth formalization needs two parts and cannot stand alone.
+const examples = new Map([
+  ["/articles/1001/Widget_lemma#p-3fa91c07", {
+    title: "Widget lemma", revision: 2002, quote: "every finite widget admits a spanning gadget",
+    declaration: "Widget.exists_spanning_gadget",
+  }],
+  ["/articles/1003/Gadget_(mathematics)#p-7d2c9e10", {
+    title: "Gadget (mathematics)", revision: 2004, quote: "a gadget is a widget together with a chosen basepoint",
+    declaration: "Gadget",
+  }],
+  ["/articles/1003/Gadget_(mathematics)#p-c93b0d58", {
+    title: "Gadget (mathematics)", revision: 2004,
+    quote: "Moreover, the gadgets on a widget correspond bijectively to all its vertices.",
+    declaration: "Gadget.equivVertex",
+  }],
+]);
+
+async function currentAnnotation(page: Page) {
+  const current = page.locator(".example-current");
+  const context = current.getByRole("link", { name: "See in context" });
+  await expect(context).toBeVisible();
+  const href = await context.getAttribute("href") ?? "";
+  const annotation = examples.get(href);
+  if (!annotation) throw new Error(`Unexpected annotation address ${href}`);
+  await expect(current.locator("h2 a")).toHaveAttribute("href", href);
+  await expect(current.locator("h2 a")).toHaveText(annotation.title);
+  await expect(current.locator("blockquote mark")).toHaveText(annotation.quote);
+  await expect(current.locator("figcaption")).toContainText(String(annotation.revision));
+  await expect(current.locator("code")).toHaveText(annotation.declaration);
+  return { href, title: annotation.title, context };
+}
+
+test("home search filters articles by title and the example links to its exact passage", async ({ page }) => {
+  await page.goto("/");
+  const search = page.getByRole("searchbox", { name: "Search articles by title" });
+  await search.fill("Widget");
+  await search.press("Enter");
+  await expect(page).toHaveURL(/\/articles\?q=Widget$/);
+  await expect(page.locator("#articles-q")).toHaveValue("Widget");
+  await expect(page.locator("#articles-list").getByRole("link", { name: "Widget lemma" })).toBeVisible();
+  await page.goto("/");
+  const { href, title, context } = await currentAnnotation(page);
+  await context.click();
+  await expect(page).toHaveURL(href);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(title);
+  await expect(page.locator(new URL(page.url()).hash)).toBeVisible();
+});
+
+test("refresh and dice use every annotation before repeating, without reloading on a roll", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  await page.goto("/");
+  await page.getByRole("link", { name: "Random annotation" }).click();
+  await expect(page.getByRole("button", { name: "Roll again" })).toBeInViewport();
+  const first = await currentAnnotation(page);
+  await page.reload();
+  const second = await currentAnnotation(page);
+  expect(second.href).not.toBe(first.href);
+  const requests: string[] = [];
+  page.on("request", request => requests.push(request.url()));
+  const roll = page.getByRole("button", { name: "Roll again" });
+  await expect(page.locator(".example-current")).toHaveAttribute("aria-live", "polite");
+  await roll.focus();
+  await page.keyboard.press("Enter");
+  await expect(roll).toBeFocused();
+  const third = await currentAnnotation(page);
+  expect(new Set([first.href, second.href, third.href])).toEqual(new Set(examples.keys()));
+  await roll.click();
+  expect((await currentAnnotation(page)).href).not.toBe(third.href);
+  expect(await page.locator("html").evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+  expect(requests).toEqual([]);
+});
+
+test("home works with scripts off and hides inactive illustration controls", async ({ browser, baseURL }) => {
+  const page = await browser.newPage({ javaScriptEnabled: false, baseURL });
+  try {
+    await page.goto("/");
+    await expect(page.getByRole("link", { name: "Read Sphere" })).toBeVisible();
+    await expect(page.locator(".plate-controls")).toBeHidden();
+    await currentAnnotation(page);
+    await expect(page.locator(".example button")).toBeHidden();
+    await page.getByRole("searchbox", { name: "Search articles by title" }).fill("Widget");
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    await expect(page.locator("#articles-list").getByRole("link", { name: "Widget lemma" })).toBeVisible();
+  } finally {
+    await page.close();
+  }
+});
+
+test("illustration buttons cycle through linked articles in both directions", async ({ page }) => {
+  await page.goto("/");
+  const current = page.locator(".plates figure:visible a");
+  await expect(current).toHaveAttribute("href", "/articles/27859/Sphere");
+  const next = page.getByRole("button", { name: "Next illustration" });
+  await next.click();
+  await expect(current).toHaveAttribute("href", "/articles/26513034/Pythagorean_theorem");
+  await next.click();
+  await expect(current).toHaveAttribute("href", "/articles/59038/Fourier_series");
+  await next.click();
+  await expect(current).toHaveAccessibleName("Read Sphere");
+  await page.getByRole("button", { name: "Previous illustration" }).click();
+  await expect(current).toHaveAccessibleName("Read Fourier series");
 });
 
 test("an owner can enable laptop contributions without editing an article", async ({ page, context, baseURL }) => {

@@ -216,3 +216,12 @@ export function litgraphDeclHref(repo: string, declaration: string): string | nu
   if (!token || !name.trim()) return null;
   return nodeHref(`decl:${token}:${name}`);
 }
+
+// The reader links to a lookup, not an unverified fragment. A missing location
+// key must never turn a declaration link into the article's link.
+export function litgraphReaderHref(pageid: number, location?: string): string | null {
+  if (!Number.isSafeInteger(pageid) || pageid < 1 || pageid > 2 ** 31) return null;
+  const base = `/articles/litgraph/${pageid}`;
+  if (location === undefined) return base;
+  return /^[0-9a-f]{64}$/.test(location) ? `${base}?location=${location}` : null;
+}

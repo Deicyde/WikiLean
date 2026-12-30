@@ -85,7 +85,7 @@ describe("handled errors that still answer 200 log at error level", () => {
     const { error, log } = consoleSpies();
     const res = await get(h.env, "/");
     expect(res.status).toBe(200);
-    expect(await res.text()).not.toContain("What a link looks like");
+    expect(await res.text()).not.toContain('<section class="example"');
     expect(lines(error, "articles-example-error")).toEqual([
       JSON.stringify({ event: "articles-example-error", msg: "Error: R2 down" }),
     ]);

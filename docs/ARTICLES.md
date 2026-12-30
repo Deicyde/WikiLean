@@ -80,7 +80,7 @@ would collide with every invariant at once. The plane avoids that:
 |---|---|
 | Writes `articles.annotations` and bumps `version` | Never writes annotations; its only D1 table is `atlas_feedback` |
 | 256 KB cap per article (`MAX_ANNOTATIONS_BYTES`) and 500 items | No cap: one static object per article |
-| `EDIT_LIMITER` on every write, 30/min | Feedback writes take `EDIT_LIMITER`; a dashboard search, an article page and its two JSON views take the per-IP anonymous read budget (section 7); other reads are not limited, and index shards and the WikiLean slug lookup are cached per isolate |
+| `EDIT_LIMITER` on every write, 30/min | Feedback writes take `EDIT_LIMITER`; a dashboard search, an article page, its LitGraph links and its two JSON views take the per-IP anonymous read budget (section 7); other reads are not limited, and index shards and the WikiLean slug lookup are cached per isolate |
 | Item identity: 12-hex ids, `findMatch` re-pairing, `findLostHuman` 422 | No identity coupling: keyed by Wikipedia page id and the producer's `location_key` |
 | The nightly moderation job reviews and may rewrite items | The nightly never reads or writes the store, so it cannot overwrite it |
 | `articles.revid` advances only with re-anchored annotations | The store pins its own revision per article and never moves `articles.revid` |
@@ -1610,6 +1610,7 @@ rollback or drop deleted, and its page then answers 404. This is the same as aft
 | `GET /articles[?q=]` | dashboard: totals by status, by library (complete and incomplete locations), by WikiProject importance; article list with the libraries holding each article, searched server-side through the index shards (every article on one page, up to 6,000 rows: section 8). A `q` search takes the anonymous read budget of `/api/brain/*` and `/mcp` (per IP, an IPv6 client by its /64 (`limiterIp`), `MCP_LIMITER` else `BRAIN_API_LIMITER`, 120/min, key `articles-q:<ip>`) and answers 429 over it | none (HTML, like other pages) |
 | `GET /articles/:pageid[/:slug]` | one article: the reader (section 8) when the store has its marked revision (`--reader-html`) and its bytes are the ones its view names, else the card list; the slug is cosmetic. Takes the article read budget (below) | none |
 | `GET /articles/:pageid[/:slug]?view=cards` | the card list, with the view switch when the article has a reader | none |
+| `GET /articles/litgraph/:pageid[?location=]` | redirect to LitGraph for a published article or one of its stored location keys. Takes the article read budget | `no-store` |
 | `GET /articles/universe/:sha` | the universe's libraries, commits and exclusions | none |
 | `GET /api/articles/current` | `current.json`; takes the meta budget (below) | `public, max-age=60` |
 | `GET /api/articles/article/:pageid` | the view model; takes the article read budget | `public, max-age=300` |
@@ -1632,9 +1633,19 @@ the plane's `X-Robots-Tag` middleware skips by name, and the old graph stack's b
 `/api/atlas` and `/atlas_data.json`, which keep the plain 404 they have answered since
 2026-08-04.
 
+**LitGraph links.** The reader makes no graph request when it renders. On a click, the
+Worker reads the article from the store. An unknown page or location key gets a 404 before any
+external request. Only the fixed LitGraph origin receives requests, with redirects disabled.
+The Worker checks its current release, manifest and up to two CRC32 node shards within a single
+3.5-second deadline. Shards are capped at 2 MiB before and after decompression. Article links
+prefer an exact page ID, then the title. Declaration links prefer the exact declaration, then
+the library. When neither node is verified, the link opens a LitGraph search. This matters
+because a missing node still returns the explorer with HTTP 200. Its fragment never reaches
+the HTTP server.
+
 **The article read budget.** An article page reads its view model, its universe and its
 marked revision from the store, hashes the revision and renders it; its two JSON views serve the
-view model and the records. The three share one anonymous budget per client, kept like a `q`
+view model and the records. These routes and the LitGraph lookup share one anonymous budget per client, kept like a `q`
 search's but under its own key, `articles-read:<ip>` (per IP, an IPv6 client by its /64;
 `MCP_LIMITER` else `BRAIN_API_LIMITER`, 120 a minute). It is taken before any store or D1
 read. Over it, a page answers 429 with the plane's "Too many requests" page and a JSON view
@@ -1793,13 +1804,19 @@ so a screen reader read it twice), a screen reader reads the row's whole text, w
 stylesheet only clips, and a keyboard focus unfolds the excerpt in place. On a phone the
 panel is the bottom sheet it always was, and a row stays one line there too.
 
-The home page (`wiki/src/home.ts`) shows one real example — a passage of a real article
-beside the Lean declaration that formalizes it — and the published build's own totals, both
-read from the store at request time (`articles.ts` `articlesExample`, chosen
-deterministically: the first index shard, its article with the most formalized passages,
-that article's first formalized passage, its best-ranked location). Nothing of it is written
-in the repository, and an unbound, unpublished or unreadable store simply leaves the block
-out.
+The home page (`wiki/src/home.ts`) searches article titles through the dashboard's
+`/articles?q=…` form. Its three diagrams link to the corresponding articles.
+`articlesExamples` samples up to three published index shards, six articles in total,
+and three distinct formalized passages per article. Each example points to its
+`#p-<hex>` anchor and shows the single declaration that justifies its status.
+Multi-part claims and excerpts that need TeX rendering stay in the full reader.
+
+The five-minute KV entry (`page:home:v21`) holds the sample and its counts. Every
+request draws a random example, including with JavaScript disabled. When more
+than one example is available the browser enables **Roll again**. Reloads and
+rolls prefer an unseen passage and a different article when possible. The
+browser remembers passages in this tab only. A roll requires no network call.
+Without a usable sample the example and counts are omitted.
 
 What follows describes the pieces themselves; where it says "strip", the pieces now sit in
 the head and the About fold above.
@@ -1831,14 +1848,15 @@ the head and the About fold above.
   (`quote_capped`) is followed, after its closing quotation mark, by an ellipsis. The meta
   line names the campaign, or for a run outside any campaign, the runs ("run L with
   challenge run C, outside any campaign").
-- **Passage block.** Since 2026-12-09 a passage is laid out as the Formal Companions viewer lays
-  out a selected item, in the card list and in the reader's panel alike, so that nothing on it
-  is said twice. Under a "Passages" heading, one `<h3>` per passage: its kind ("Theorem", or
-  "Passage" for an empty kind, which the builder refuses anyway, so a heading is never empty), with
-  a bar beside it in the status's colour and stroke (solid, dashed, dotted, double), and one
-  muted line under it (`articles-p-meta`): the status in words with its glyph, "§ section" and
-  "subject of the article" for a subject passage (or "main statement" for a central one), with
-  real " · " between them. In the card list the heading is named by its kind and this line
+- **Passage block.** Each passage has its own `<h3>`. The reader gives priority to a
+  unique Wikipedia term explicitly linked in bold inside the selection. Both the reader
+  and the card list use the article title for a single subject passage and otherwise
+  show the highlighted words, including short formulas. A missing or unsuitable
+  excerpt falls back to a section or article name with the passage number.
+  The status bar uses colour and stroke (solid, dashed, dotted, double). The muted
+  line below the heading (`articles-p-meta`) gives the status with its glyph, the kind
+  (such as "Theorem"), the section and any subject or central prominence.
+  In the card list the heading is named by its text and this line
   together (`aria-labelledby="p-h-<hex> p-m-<hex>"`), as the panel's section is, so a screen
   reader's list of headings tells the passages apart (fix pass 4). No pill. A statement no library has been searched for leaves the
   status out of the line, because the "Not checked yet" box under it says so (section 9a); a
@@ -2017,8 +2035,9 @@ the head and the About fold above.
   on a central or subject passage, a seeded sample of the supporting ones at its rates, and the
   totals: on an article page counted from the page, on the dashboard from `rechecked`). A model
   id never breaks across lines at its hyphens. Without it the folds say that the record set does
-  not record the model or the operator rather than naming any. No voting data is shown:
-  Confirm/Report shows only the reader's own verdict.
+  not record the model or the operator rather than naming any. For a passage with a
+  published link open to review, the panel explains that Confirm/Report displays the
+  reader's own verdict. Vote totals are never shown.
 - **Passage text.** A store built with `--passage-text` shows each passage with a checked entry
   in full, centrally, in place of its quote (`data-quote="full"`): prose and citation markers as
   the revision states them, every formula drawn once from its TeX (a display formula on a line
