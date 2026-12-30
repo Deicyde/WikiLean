@@ -173,25 +173,23 @@ test("a survived coverage claim names its parts under 'Formalized by 2 parts tog
   await expect(claim.getByRole("listitem").first()).toBeVisible();
 });
 
-// A passage's title is its kind, and the one line under it says its status, its section and
-// its standing, with real dots between them, read as they are seen (2026-12-09).
-test("a passage's title is its kind, and its one line says its status, section and standing", async ({ page }) => {
+test("passage headings name the subject or the selected words, with kind and status in the metadata", async ({ page }) => {
   await page.goto(WIDGET);
-  await expect(page.locator("#p-91aa02de .articles-p-meta")).toHaveText("∅Not formalized · Definitions · main statement");
-  await expect(page.locator("#p-3fa91c07 .articles-p-meta")).toHaveText("✓Formalized · Statement · subject of the article");
-  // The heading is named by its kind and its line together (fix pass 4, nit 5), as the panel's
-  // section is, so a list of headings tells the passages apart; the status's glyph is not read.
-  await expect(page.locator("#p-91aa02de h3")).toHaveAccessibleName("Definition Not formalized · § Definitions · main statement");
-  await expect(page.locator("#p-3fa91c07 h3")).toHaveAccessibleName("Theorem Formalized · § Statement · subject of the article");
+  await expect(page.locator("#p-91aa02de .articles-p-meta")).toHaveText("∅Not formalized · Definition · Definitions · main statement");
+  await expect(page.locator("#p-3fa91c07 .articles-p-meta")).toHaveText("✓Formalized · Theorem · Statement · subject of the article");
+  await expect(page.locator("#p-91aa02de h3")).toHaveText("A widget is balanced if every gadget has equal weight");
+  await expect(page.locator("#p-3fa91c07 h3")).toHaveText("Widget lemma");
+  await expect(page.locator("#p-91aa02de h3")).toHaveAccessibleName("A widget is balanced if every gadget has equal weight Not formalized · Definition · § Definitions · main statement");
+  await expect(page.locator("#p-3fa91c07 h3")).toHaveAccessibleName("Widget lemma Formalized · Theorem · § Statement · subject of the article");
   await expect(page.locator("#p-91aa02de")).toMatchAriaSnapshot(`
-    - heading "Definition Not formalized · § Definitions · main statement" [level=3]
+    - heading "A widget is balanced if every gadget has equal weight Not formalized · Definition · § Definitions · main statement" [level=3]
   `);
-  await expect(page.getByRole("heading", { level: 3, name: /^Theorem / })).toHaveCount(2);
+  await expect(page.getByRole("heading", { level: 3, name: /^Theorem / })).toHaveCount(0);
   // The status is in words; its colour is the bar's, never alone.
   await expect(page.locator("#p-91aa02de .articles-p-head")).toHaveCSS("border-left-style", "double");
   await expect(page.locator("#p-3fa91c07 .articles-p-head")).toHaveCSS("border-left-style", "solid");
   await page.goto(GADGET);
-  await expect(page.locator("#p-7d2c9e10 .articles-p-meta")).toHaveText("✓Formalized · subject of the article");
+  await expect(page.locator("#p-7d2c9e10 .articles-p-meta")).toHaveText("✓Formalized · Definition · subject of the article");
 });
 
 // The export quotes at most a passage's first 12 words; a capped head ends in
@@ -1399,10 +1397,8 @@ test.describe("the article reader", () => {
     await expect(page).toHaveURL(new RegExp(`${WIDGET}#p-3fa91c07$`));
     const shown = panelPassage(page);
     await expect(shown).toHaveAttribute("id", "atlr-pp-3fa91c07");
-    // The viewer's selected item (2026-12-09): the kind as the title, the status in words with
-    // the section and standing on one line, and nothing else above the declarations.
-    await expect(shown.locator("h3")).toHaveText("Theorem");
-    await expect(shown).toHaveAccessibleName("Theorem Formalized · § Statement · subject of the article");
+    await expect(shown.locator("h3")).toHaveText("Widget lemma");
+    await expect(shown).toHaveAccessibleName("Widget lemma Formalized · Theorem · § Statement · subject of the article");
     await expect(shown.locator(".articles-pill, .articles-lib, .articles-commit:visible, .articles-rel")).toHaveCount(0);
     // Beside the article the passage is highlighted, so the panel does not quote it again.
     await expect(shown.locator(".articles-quote")).toBeHidden();
@@ -1411,7 +1407,7 @@ test.describe("the article reader", () => {
     await expect(shown.locator(".articles-why")).toBeHidden();
     const card = shown.locator(".articles-card").first();
     await expect(card.locator(".articles-decl-line")).toHaveText("Widget.exists_spanning_gadget");
-    await expect(card.locator(".articles-card-links a")).toHaveText(["View in source ↗ (opens Mathlib at commit bcb35bd, lines 612–640)", "LitGraph ↗ (opens Widget.exists_spanning_gadget in LitGraph)"]);
+    await expect(card.locator(".articles-card-links a")).toHaveText(["View in source ↗ (opens Mathlib at commit bcb35bd, lines 612–640)", "LitGraph ↗ (opens Widget.exists_spanning_gadget or its library in LitGraph)"]);
     await expect(card.locator(".articles-card-words")).toHaveText("");
     await expect(shown.locator(".articles-card").nth(1).locator(".articles-card-words")).toHaveText("close match");
     await expect(card.locator(".articles-card-detail")).toBeHidden();
@@ -1663,6 +1659,15 @@ test.describe("the article reader", () => {
     await page.keyboard.press("Escape");
     await expect(page.locator("#atlr-index")).toBeVisible();
     await expect(page.locator('#atlr-article mark.atl[data-p="91aa02de"][role=button]')).toBeFocused();
+  });
+
+  test("on a phone a selected definition names the actual passage and wraps within the panel", async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 780 });
+    await page.goto(`${WIDGET}#p-91aa02de`);
+    const heading = panelPassage(page).locator("h3");
+    await expect(heading).toBeVisible();
+    await expect(heading).toHaveText("A widget is balanced if every gadget has equal weight");
+    expect(await heading.evaluate((h) => h.scrollWidth <= h.clientWidth && h.getBoundingClientRect().right <= h.ownerDocument.documentElement.clientWidth)).toBe(true);
   });
 
   test("a #p- link opens the reader on its passage, and an unknown one says so", async ({ page }) => {
@@ -4129,7 +4134,7 @@ test.describe("the article reader", () => {
       /^Wikipedia revision 2002, pinned/,
       /^Searched 5 Lean libraries, pinned 2026-10-17.* Linked here: Batteries df6f786, .*Mathlib bcb35bd, TauCeti 7a3642b\.$/,
       "A language model found these links; the runs are named under More about this page.",
-      /^Data: view model \(JSON\) · Literature Links records \(JSONL\) · annotated article on WikiLean · Open in LitGraph\.$/,
+      /^Data: view model \(JSON\) · Literature Links records \(JSONL\) · annotated article on WikiLean · Explore in LitGraph\.$/,
     ]);
     const more = fold.locator("#articles-about-more");
     await expect(more).not.toHaveAttribute("open", "");
@@ -4138,7 +4143,7 @@ test.describe("the article reader", () => {
     await expect(more.locator("h3")).toHaveText(["The article", "What the colours mean", "How these links were made", "How the text is shown"]);
     await expect(more.locator("#articles-central")).toBeVisible();
     // Every link the fold and the panel's data line had is still on the page.
-    for (const href of ["/api/articles/article/1001", "/api/articles/records/1001", "https://litgraph.jackmccarthy.org/#/n/page:enwiki:1001",
+    for (const href of ["/api/articles/article/1001", "/api/articles/records/1001", "/articles/litgraph/1001",
       "/articles/universe/0e6efcaae05b9aee11c90b919b55052636ee2932901127ea571268dc3a8d6a25", "#p-3fa91c07", `${WIDGET}?view=cards`]) {
       expect(await page.locator(`a[href="${href}"]`).count(), href).toBeGreaterThan(0);
     }

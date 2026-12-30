@@ -30,8 +30,7 @@ describe("public entry pages", () => {
   it("the home and About pages point at LitGraph, not the Brain", async () => {
     const h = setup();
     const home = await (await get(h.env, "/")).text();
-    expect(home).toContain('<section><h2>See the whole graph</h2><p>LitGraph joins WikiLean’s links with papers, Lean libraries, ' +
-      'reference databases and Wikidata in one graph.</p><a href="https://litgraph.jackmccarthy.org/">Open LitGraph →</a></section>');
+    expect(home).toContain('href="https://litgraph.jackmccarthy.org/">Open LitGraph</a>');
     expect(home).not.toContain("Explore the connections");
     expect(home).not.toContain('href="/brain"');
     const about = await (await get(h.env, "/about")).text();
@@ -45,14 +44,17 @@ describe("public entry pages", () => {
 
   it("replaces cached landing and About pages from the retired workflow", async () => {
     const h = setup();
-    await h.renderCache.put("page:home:v12", "old landing without the example");
+    await h.renderCache.put("page:home:v20", "old landing with a fixed example");
     await h.renderCache.put("page:about:v4", "old entry shell");
-    for (const [path, key] of [["/", "page:home:v19"], ["/about", "page:about:v9"]]) {
-      const first = await (await get(h.env, path)).text();
-      expect(first).toContain("<!doctype html>");
-      expect(h.renderCache.store.get(key)).toBe(first);
-      expect(await (await get(h.env, path)).text()).toBe(first);
-    }
+    const home = await (await get(h.env, "/")).text();
+    expect(home).toContain("<!doctype html>");
+    // Cache the absence of a store, not a visitor's chosen HTML.
+    expect(h.renderCache.store.get("page:home:v21")).toBe("null");
+    expect(await (await get(h.env, "/")).text()).toBe(home);
+    const about = await (await get(h.env, "/about")).text();
+    expect(about).toContain("<!doctype html>");
+    expect(h.renderCache.store.get("page:about:v10")).toBe(about);
+    expect(await (await get(h.env, "/about")).text()).toBe(about);
   });
 
   it("keeps sign-in, the reader, agents and the research notice; drops the old command list", async () => {

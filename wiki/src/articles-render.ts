@@ -43,9 +43,9 @@
 
 import { SITE_TOOLS } from "./site-nav.js";
 import { contextStrip, siteHeader, THEME_BOOTSTRAP } from "./site-shell.js";
-import { htmlEscape } from "./engine/html.js";
-import { litgraphDeclHref, litgraphPageHref } from "./litgraph.js";
-import { passageTextHtml, quoteFragment, quoteSegments, renderQuote } from "./articles-math.js";
+import { htmlEscape, htmlUnescape } from "./engine/html.js";
+import { litgraphDeclHref, litgraphReaderHref } from "./litgraph.js";
+import { mathHtml, passageTextHtml, quoteFragment, quoteSegments, renderQuote } from "./articles-math.js";
 import { SEARCHBOX_CSS, SEARCHBOX_HTML, SEARCHBOX_SCRIPT } from "./engine/searchbox.js";
 import type { AuthUser } from "./auth.js";
 import type {
@@ -1091,7 +1091,12 @@ ${opts.indexable ? "" : `<meta name="robots" content="noindex">\n`}<meta name="d
 ${opts.canonical ? `<link rel="canonical" href="${attr(opts.canonical)}">\n` : ""}${THEME_BOOTSTRAP}
 <link rel="stylesheet" href="${STYLE_CSS}">
 <link rel="stylesheet" href="${ARTICLES_CSS}">
-${opts.readerCss ? `<link rel="stylesheet" href="${ARTICLES_READER_CSS}">\n` : ""}<style>${SEARCHBOX_CSS}</style>
+${opts.readerCss ? `<link rel="stylesheet" href="${ARTICLES_READER_CSS}">\n` : ""}<style>${SEARCHBOX_CSS}
+.articles-p-head .articles-p-h { overflow-wrap: anywhere; text-wrap: pretty; font-size: 1.3rem; line-height: 1.24; }
+.articles-p-h .articles-math { white-space: normal; }
+.articles-p-foot .articles-review-hint { margin: 0; font: var(--t-xs)/1.45 var(--sans); color: var(--muted); }
+.articles-p-foot .articles-fb-signin { font-weight: 600; }
+</style>
 </head>
 <body class="articles-body${opts.bodyClass ? ` ${attr(opts.bodyClass)}` : ""}" data-wl-status="${attr(statusData(opts.statuses))}">
 ${opts.skip ? `${opts.skip}\n` : ""}${siteHeader({
@@ -1314,6 +1319,7 @@ export interface OverlayView {
 }
 
 interface CardContext {
+  pageid: number;
   libs: Map<string, LibraryView>;
   user: AuthUser | null;
   verdicts: Map<string, string>;
@@ -1331,6 +1337,7 @@ interface CardContext {
   // Each passage's full text as HTML (with the sentence around it, when it is only
   // part of one), or null where the page shows the quote.
   texts: Map<ArticlesPassage, PassageView | null>;
+  headings: Map<ArticlesPassage, string>;
   // The article reader's URL when the store has the marked revision (--reader-html), and the
   // card list's: each card-list passage links to its place in the article, and each panel
   // passage to its card.
@@ -1859,12 +1866,13 @@ function locationCard(m: MergedLocation, ctx: CardContext, passageKey = ""): str
   // The declaration's node in LitGraph, beside its source link; a community card,
   // which names no place in the source, has neither (litgraph.ts).
   const declarationName = String(loc.declaration ?? "");
-  const graph = community ? null : litgraphDeclHref(info.repo, declarationName);
+  const graph = !community && litgraphDeclHref(info.repo, declarationName)
+    ? litgraphReaderHref(ctx.pageid, loc.location_key ?? "") : null;
   const links = [
     src ? `<a class="articles-src" href="${attr(src)}" rel="noopener" target="_blank">View in source<span aria-hidden="true"> ↗</span>` +
       `<span class="articles-sr"> (opens ${text(info.name)} at commit ${text(short)}, ${text(lines)})</span></a>` : "",
-    graph ? `<a class="articles-litgraph" href="${attr(graph)}" rel="noopener">LitGraph<span aria-hidden="true"> ↗</span>` +
-      `<span class="articles-sr"> (opens ${text(declarationName)} in LitGraph)</span></a>` : "",
+    graph ? `<a class="articles-litgraph" href="${attr(graph)}" rel="noopener nofollow" title="Explore this declaration or its library in LitGraph">LitGraph<span aria-hidden="true"> ↗</span>` +
+      `<span class="articles-sr"> (opens ${text(declarationName)} or its library in LitGraph)</span></a>` : "",
   ].filter(Boolean).join("");
   const proofBadge = `<span class="articles-ps${proof.alert ? " is-alert" : ""}" data-proof="${attr(loc.proof_status)}" title="${attr(capital(proof.phrase))}">${text(proof.label)}</span>`;
   // An unfinished or axiom-dependent proof is a warning, not a detail: it stays in the head, in
@@ -1968,7 +1976,7 @@ function setAside(passage: ArticlesPassage): boolean {
 }
 
 // The passage's anchor (#p-<hex>), from its item "In-text #<hex>"; "" if malformed.
-function passageHex(passage: ArticlesPassage): string {
+export function passageHex(passage: ArticlesPassage): string {
   return /#([0-9a-f]{8,16})$/.exec(String(passage.item ?? ""))?.[1] ?? "";
 }
 
@@ -2051,6 +2059,72 @@ export function plainHead(passage: Pick<ArticlesPassage, "quote" | "text" | "quo
   return words !== "" && quoteCapped(passage) && !head.endsWith(ELLIPSIS) ? `${head}${ELLIPSIS}` : head;
 }
 
+// A Wikipedia definition can explicitly name a term with a bold internal link.
+// Read only those links immediately around a marked term in the verified revision.
+// Ordinary references are not labels. If two names compete, keep the excerpt.
+function markedTerms(html: string): Map<string, string> {
+  const names = new Map<string, string>();
+  const linked = /(<b>)?<a ([^>]+)>(<b>)?<mark class="atl" data-p="([0-9a-f]{8,16})"/g;
+  for (const [, outer, attrs, inner, hex] of html.matchAll(linked)) {
+    if ((!outer && !inner) || !/(?:^| )href="https:\/\/en\.wikipedia\.org\/wiki\//.test(attrs)) continue;
+    const raw = /(?:^| )title="([^"]+)"/.exec(attrs)?.[1];
+    if (!raw) continue;
+    const name = htmlUnescape(raw).trim();
+    if (!name || /^(?:theorem|definition|statement|proof|lemma|proposition)$/i.test(name)) continue;
+    names.set(hex, names.has(hex) && names.get(hex) !== name ? "" : name);
+  }
+  return names;
+}
+
+// The view has no per-passage name field. Its single subject is the article's named
+// concept. Elsewhere use the highlighted words themselves, without the surrounding
+// sentence, the machine paraphrase, or a Lean name that might only be a partial match.
+// Render short formulas intact. A long display belongs in the quote, not the heading.
+function passageHeading(p: ArticlesPassage, title: string, index: number, soleSubject: boolean, full: boolean): string {
+  const max = 68;
+  const name = String(title ?? "").trim();
+  if (soleSubject && name) return text(clip(name, max));
+  const segments = full && p.text ? p.text.segments : quoteSegments(String(p.quote?.exact ?? ""), quoteCapped(p))
+    .map((s) => s.kind === "text" ? { text: s.text } : { tex: s.complete ? s.tex : null });
+  let html = "", remaining = max, more = !full && quoteCapped(p);
+  for (const segment of segments) {
+    if ("ref" in segment) continue;
+    if ("tex" in segment) {
+      if (!segment.tex || "cut" in segment || segment.tex.length > Math.min(32, remaining)) {
+        more = true;
+        break;
+      }
+      html += mathHtml(segment.tex);
+      remaining -= segment.tex.length;
+    } else {
+      let words = segment.text.replace(/[\s\u200b-\u200d\u2060\ufeff]+/g, " ");
+      if (!html) {
+        words = words.trimStart();
+        // Capitalise prose, never a lone variable such as x.
+        if (/^(a|an|the|each|every|for|if|let|all|any|there|in)\s/.test(words)) words = capital(words);
+      }
+      // Some stored segments omit the space between a formula and the next word.
+      if (html.endsWith("</span>") && /^\p{L}{2}/u.test(words)) words = " " + words;
+      if (words.length > remaining) {
+        if (remaining >= 20) html += text(clip(words, remaining));
+        more = true;
+        break;
+      }
+      html += text(words);
+      remaining -= words.length;
+    }
+  }
+  html = html.trim();
+  if (!html || (more && html.length < 5)) {
+    // A section called "Definitions" would put the generic label right back.
+    const section = list(p.section).map((s) => String(s ?? "").trim()).reverse().find(
+      (s) => s && !/^(?:lead|introduction|(?:definition|theorem|statement|lemma|proposition|proof|example)s?)$/i.test(s),
+    );
+    return text(clip(section || name || "Passage", max) + " · " + index);
+  }
+  return more && !html.endsWith(ELLIPSIS) ? html + ELLIPSIS : html;
+}
+
 // What the reader's script reads off a panel passage (data attributes, so it never parses
 // HTML): its lead declaration, the library that holds it, how many more, the relation, the
 // libraries an absence searched, and its first words.
@@ -2086,8 +2160,8 @@ export function contributionAsk(verdict: boolean, tag: boolean, unsearched: bool
 // hidden section the reader's script shows when the passage is selected (`panel` true). Both
 // are the same card, laid out as the Formal Companions viewer lays out a selected passage
 // (2026-12-09), so that nothing on it is said twice:
-//   - a title, the passage's kind, with a bar beside it in the status's colour and stroke, and
-//     under it one muted line: the status in words, "§ section", and "subject of the article"
+//   - the subject or passage excerpt, with a bar beside it in the status's colour and stroke,
+//     and a muted line naming the status, kind, "§ section", and "subject of the article"
 //     (or "main statement") when it is one. Colour is never the only signal: the words say it;
 //   - "More detail", closed: the status sentence, the absence's search, the prominence, and in
 //     each card its library, module, lines, commit, proof status, note, attribution and
@@ -2129,18 +2203,16 @@ function passageBlock(passage: ArticlesPassage, article: ArticlesArticle, ctx: C
   const standing = subject ? "subject of the article" : prominence === "central" ? PROMINENCE_WORD.central : "";
   // A statement nothing has searched leaves its status out of the line: the box under it says
   // "Not checked yet" in words already (and the title's bar in its pattern), so it is said once.
+  const kind = capital(String(passage.kind ?? "").trim());
   const meta = [
     status === "not_checked" && sealedStatus === "not_checked" ? "" :
       `<span class="articles-p-st" data-status="${status}"><span class="articles-ico" aria-hidden="true">${STATUS[status].icon}</span>${text(STATUS[status].label)}</span>`,
+    kind ? `<span class="articles-p-type">${text(kind)}</span>` : "",
     section ? `<span class="articles-section">${text(section)}</span>` : "",
     standing ? `<span class="articles-standing">${text(standing)}</span>` : "",
   ].filter(Boolean).join(" · ");
-  // The heading is the passage's kind, never empty (a store's empty kind reads "Passage"). In
-  // the panel its section is named by the heading and the line together; in the card list,
-  // where a screen reader's list of headings would otherwise be "Theorem", "Theorem", …, the
-  // heading itself is.
-  const kind = capital(String(passage.kind ?? "").trim()) || "Passage";
-  parts.push(`<div class="articles-p-head"><h3 class="articles-p-h"${panel ? ` id="atlr-pp-h-${hex}" tabindex="-1"` : ` id="p-h-${hex}" aria-labelledby="p-h-${hex} p-m-${hex}"`}>${text(kind)}</h3>` +
+  // The two ids keep the specific name and its status together for assistive technology.
+  parts.push(`<div class="articles-p-head"><h3 class="articles-p-h"${panel ? ` id="atlr-pp-h-${hex}" tabindex="-1"` : ` id="p-h-${hex}" aria-labelledby="p-h-${hex} p-m-${hex}"`}>${ctx.headings.get(passage)}</h3>` +
     `<p class="articles-p-meta" id="${panel ? "atlr-pp-m" : "p-m"}-${hex}">${meta}</p></div>`);
   // The merged status is labelled as merged, and the published one is said
   // beside it, so a reader always knows which they are looking at (§2.8). It stays in view.
@@ -2277,7 +2349,8 @@ function passageBlock(passage: ArticlesPassage, article: ArticlesArticle, ctx: C
   // Signed out, it is the passage's one sign-in link, which comes back to this passage
   // (#p-…), as the reader selects it and the card list scrolls to it (articles-reader.js keeps
   // the class's links pointing there). Either way, every card used to repeat it.
-  const cta = contributionAsk(liveShown.some((m) => m.origin !== "community"),
+  const canReview = liveShown.some((m) => m.origin !== "community");
+  const cta = contributionAsk(canReview,
     taggable(passage, ctx), sealedStatus === "not_checked", liveShown.length > 0);
   const bundleParts = liveShown.filter((m) => m.loc.relation === BUNDLE_PART_RELATION
     && typeof m.loc.pair_key === "string" && m.loc.pair_key !== "");
@@ -2287,6 +2360,9 @@ function passageBlock(passage: ArticlesPassage, article: ArticlesArticle, ctx: C
   // it opens the form itself: one press, not a fold and then a button inside it.
   const forms = `${bundle}${tagForm(passage, ctx, !rows && !bundle)}`;
   const foot: string[] = [];
+  if (panel && canReview) {
+    foot.push(`<p class="articles-review-hint">Does the Lean code match? Only your vote appears here.</p>`);
+  }
   if (ctx.user && (rows || forms)) {
     foot.push(`<details class="articles-act"><summary>${text(cta?.control ?? "Edit the links…")}</summary>` +
       (rows ? `<ul class="articles-act-list">${rows}</ul>` : "") + forms + `</details>`);
@@ -2472,12 +2548,16 @@ function articleParts(input: ArticlePageInput) {
   const nUnread = all.length - passages.length;
   // Each passage's verified full text (--passage-text), rendered once; null shows the quote.
   const texts = new Map(passages.map((passage) => [passage, passageView(passage)] as const));
+  const subjectsInView = passages.filter(isSubject);
+  const headings = new Map(passages.map((p, index) => [p, passageHeading(
+    p, article.title, index + 1, subjectsInView.length === 1 && isSubject(p), texts.get(p) != null,
+  )]));
   const ctx: CardContext = {
-    libs, user, verdicts, loginHref: `/login?returnTo=${encodeURIComponent(selfHref)}`,
+    pageid: count(article.pageid), libs, user, verdicts, loginHref: `/login?returnTo=${encodeURIComponent(selfHref)}`,
     overlay: input.overlay ?? null,
     campaign: String(article.campaign ?? ""), seal, statusRule, runs,
     signatures: supplements?.signatures && typeof supplements.signatures === "object" ? supplements.signatures : null,
-    texts,
+    texts, headings,
     ...(readerHref ? { readerHref, cardsHref: `${readerHref}?view=cards` } : {}),
   };
   const summary = article.summary;
@@ -2546,7 +2626,7 @@ function articleParts(input: ArticlePageInput) {
   // The article's subject passages, named in the About fold with a link to each: the
   // passage in full where the store has its text, else the quote, whose capped head ends
   // with the ellipsis after the closing quotation mark, outside the quote.
-  const subjects = passages.filter(isSubject).map((passage) => {
+  const subjects = subjectsInView.map((passage) => {
     const hex = passageHex(passage);
     const whole = texts.get(passage) ?? null;
     const exact = whole !== null
@@ -2591,14 +2671,14 @@ function articleParts(input: ArticlePageInput) {
     ? `<p>Quotes show at most the first ${QUOTE_MAX_WORDS} words of a passage (the record format's quotation cap; a formula's MathML text counts toward it). A … after the highlighted quote means the passage continues; “Read it in context on Wikipedia” shows the rest. Hover a formula for its TeX.</p>`
     : "";
   // The article's own node in LitGraph (litgraph.ts).
-  const graph = litgraphPageHref(count(article.pageid));
+  const graph = litgraphReaderHref(count(article.pageid));
   // The library versions in one line: the commit of each library this page links, by name.
   const linked = [...libs.values()].filter((view) => summary.by_library?.[view.id] && view.commit)
     .sort(byName).map((view) => `${text(view.info.name)} <code title="${attr(`commit ${view.commit}`)}">${text(sha7(view.commit ?? ""))}</code>`);
   const versions = linked.length ? ` Linked here: ${linked.join(", ")}.` : "";
   const elsewhere = [
     ...(wikileanSlug ? [`<a href="/${attr(encodeURIComponent(wikileanSlug))}">annotated article on WikiLean</a>`] : []),
-    ...(graph ? [`<a class="articles-litgraph" href="${attr(graph)}" rel="noopener">Open in LitGraph</a>`] : []),
+    ...(graph ? [`<a class="articles-litgraph" href="${attr(graph)}" rel="noopener nofollow" title="Open the article in LitGraph or search by title">Explore in LitGraph</a>`] : []),
   ];
   // The fold says only what a reader needs to trust the page: the pinned revision, the libraries
   // and their versions, how preliminary the links are, and the data. The rest (the counts, what
@@ -2813,6 +2893,11 @@ export function articlesReaderPage(input: ArticlePageInput & { html: string }): 
   const parts = articleParts({ ...input, readerHref: selfHref });
   const { ctx, n, counts, statusRow, libraryChips, about, description, overlayRow, agreement, unchecked, noun, statuses } = parts;
   const passages = readingOrder(parts.passages, html);
+  const terms = markedTerms(html);
+  for (const passage of passages) {
+    const name = terms.get(passageHex(passage));
+    if (name) ctx.headings.set(passage, text(clip(name, 68)));
+  }
   const placed = new Set<string>();
   for (const m of html.matchAll(/<mark class="atl" data-p="([0-9a-f]{8,16})"/g)) placed.add(m[1]);
   const nCentral = passages.filter((p) => p.prominence === "subject" || p.prominence === "central").length;
