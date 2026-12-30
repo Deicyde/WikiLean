@@ -1805,15 +1805,18 @@ stylesheet only clips, and a keyboard focus unfolds the excerpt in place. On a p
 panel is the bottom sheet it always was, and a row stays one line there too.
 
 The home page (`wiki/src/home.ts`) searches article titles through the dashboard's
-`/articles?q=…` form. Its three diagrams link to the corresponding articles. Without
-JavaScript, search and the first diagram still work. The counts and one example come
-from the published store. The example links directly to the selected passage by its
-`#p-<hex>` anchor. To keep cache fills to a single index shard and article,
-`articlesExample` prefers the introductory article on functions (1830142) when it has
-a formalized passage in the first shard. Otherwise it picks the article with the most
-formalized passages there, breaking ties by page ID. It shows the first formalized
-passage and its top location. An unbound, unpublished or unreadable store leaves
-the example and totals out.
+`/articles?q=…` form. Its three diagrams link to the corresponding articles.
+`articlesExamples` samples up to three published index shards, six articles in total,
+and three distinct formalized passages per article. Each example points to its
+`#p-<hex>` anchor and shows the single declaration that justifies its status.
+Multi-part claims and excerpts that need TeX rendering stay in the full reader.
+
+The five-minute KV entry (`page:home:v21`) holds the sample and its counts. Every
+request draws a random example, including with JavaScript disabled. When more
+than one example is available the browser enables **Roll again**. Reloads and
+rolls prefer an unseen passage and a different article when possible. The
+browser remembers passages in this tab only. A roll requires no network call.
+Without a usable sample the example and counts are omitted.
 
 What follows describes the pieces themselves; where it says "strip", the pieces now sit in
 the head and the About fold above.

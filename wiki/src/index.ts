@@ -51,7 +51,7 @@ import { registerRepoRoutes } from "./repos.js";
 import { AGENT_MODEL_MAX, AGENT_PENDING_PER_ARTICLE, AGENT_PENDING_TOTAL, editLimitKey, registerAgentRoutes } from "./agents.js";
 import { registerNativeMigrationRoutes } from "./native-migration-api.js";
 import { registerCompanionRoutes } from "./companion.js";
-import { articlesExample, articlesHref, articlesSitemapPages, articlesSummaryFor, registerArticlesRoutes } from "./articles.js";
+import { articlesExamples, articlesHref, articlesSitemapPages, articlesSummaryFor, registerArticlesRoutes } from "./articles.js";
 import { articlesSummaryBox } from "./articles-render.js";
 import {
   NATIVE_SCHEMA_VERSION, isNativeItem, validateNativeItems,
@@ -599,24 +599,18 @@ async function runGuardedArticleBatch(
 // build-public.ts excludes the old static entry pages so assets cannot shadow
 // these routes. The sitemap still reads D1; public entry copy does not.
 // Public entry pages do not query a corpus or load the graph on arrival.
-// The one store read on this page is articlesExample: one passage of a real article
-// beside the Lean declaration that formalizes it, plus the published build's totals.
-// It never throws, and an unbound or unpublished store simply leaves the block out.
+// v21 caches a small sample of published annotations and their counts for five
+// minutes. Choose the visible annotation on every request, even without scripts.
+// No user selection, cookies or browsing history enter the shared KV value.
 app.get("/", async (c) => {
-  // v16: the home page's one example is the whole sentence the store carries, not the
-  // quote, which the record format caps at twelve words (the UX audit of 2026-12-02, B1).
-  // v17: style.css?v=13.
-  // v18: the nav links LitGraph where it linked the Brain (the maintainer's decision of 2026-12-09),
-  // and "See the whole graph" replaces "Explore the connections".
-  // v19: the contribution box in two short sentences, agents first, and the shared page style's
-  // command blocks (wider to their command, wrapping at any width, a Copy button's style) (2026-12-10).
-  // v20: search, illustrated articles and a direct link to the published example.
-  const cacheKey = "page:home:v20";
+  const cacheKey = "page:home:v21";
   const cached = await c.env.RENDER_CACHE.get(cacheKey);
-  if (cached) return c.html(cached);
-  const html = landingPage(await articlesExample(c.env));
-  await c.env.RENDER_CACHE.put(cacheKey, html, { expirationTtl: 300 });
-  return c.html(html);
+  const examples = cached === null ? await articlesExamples(c.env) : JSON.parse(cached);
+  if (cached === null) {
+    await c.env.RENDER_CACHE.put(cacheKey, JSON.stringify(examples), { expirationTtl: 300 });
+  }
+  c.header("Cache-Control", "private, no-cache");
+  return c.html(landingPage(examples));
 });
 
 app.get("/contribute", (c) => c.html(contributePage()));

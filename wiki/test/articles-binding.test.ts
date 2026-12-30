@@ -284,9 +284,56 @@ describe("without the ARTICLES binding", () => {
     expect(rich).toContain("<b>2</b> articles");
     expect(rich).toContain("<b>6</b> passages checked");
     expect(rich).toContain("<b>4</b> formalized");
-    // It read the publish switch, one index shard and that one article, and nothing else.
-    expect(bucket.gets.filter((key) => key.startsWith("articles/v1/articles/"))).toEqual(["articles/v1/articles/1001.json"]);
+    expect(rich).toContain("Roll again");
+    expect(rich).toContain("#p-7d2c9e10");
+    expect(rich).toContain("#p-c93b0d58");
+    expect(rich).not.toContain("#p-a41f6c2e"); // A bundle needs two parts.
+    expect(bucket.gets.filter((key) => key.startsWith("articles/v1/articles/")).sort()).toEqual([
+      "articles/v1/articles/1001.json", "articles/v1/articles/1003.json",
+    ]);
     expect(bucket.gets).toContain("articles/v1/current.json");
+    expect(bucket.gets.length).toBeLessThanOrEqual(10);
+    const reads = bucket.gets.length;
+    const choices = JSON.parse(present.renderCache.store.get("page:home:v21")!).annotations;
+    expect(new Set(choices.map((e: { href: string }) => e.href)).size).toBe(3);
+    // Even without scripts, a warm cache still allows a new selection.
+    const random = vi.spyOn(Math, "random");
+    try {
+      for (const n of [0, 0.99]) {
+        random.mockReturnValue(n);
+        const response = await get(present.env, "/");
+        expect(response.headers.get("Cache-Control")).toContain("no-cache");
+        const current = (await response.text()).split('<template id="other-annotations">')[0];
+        const choice = choices[Math.floor(n * choices.length)];
+        expect(current).toContain(choice.href);
+        expect(current.match(/<article>/g)).toHaveLength(1);
+      }
+    } finally {
+      random.mockRestore();
+    }
+    expect(bucket.gets).toHaveLength(reads);
+  });
+
+  it("uses the formalization basis, deduplicates anchors and omits dice for a single valid annotation", async () => {
+    const h = setup();
+    const files = articlesFixtureFiles();
+    files.delete("articles/v1/articles/1003.json");
+    const key = "articles/v1/articles/1001.json";
+    const article = JSON.parse(files.get(key)!);
+    const passage = article.passages[0];
+    passage.basis = passage.locations[0].location_key;
+    passage.locations.unshift({ ...passage.locations[0], declaration: "Misleading", location_key: "x" });
+    passage.quote.exact = "</template><img src=x>";
+    article.passages = [passage, passage, { ...passage, item: "no anchor" },
+      { ...passage, item: "In-text #01234567", text: { segments: [{ tex: "\\mathbb{R}" }] } }];
+    files.set(key, JSON.stringify(article));
+    bindArticles(h.env, files);
+    const html = await (await get(h.env, "/")).text();
+    expect(html).toContain("Widget.exists_spanning_gadget");
+    expect(html).toContain("&lt;/template&gt;&lt;img src=x&gt;");
+    expect(html).not.toContain("Misleading");
+    expect(html).not.toContain("Roll again");
+    expect(html).not.toContain('<template id="other-annotations">');
   });
 
   it("the feedback export, which reads only D1, still answers the pipeline bearer", async () => {

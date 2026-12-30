@@ -3,14 +3,14 @@
 // one exception: the home page shows ONE real example (a passage of a real article
 // beside the Lean declaration that formalizes it) and the published build's own
 // totals, both read from the articles store at request time (articles.ts
-// articlesExample) and never written in this repository. No store, no block.
+// articlesExamples) and never written in this repository. No store, no block.
 import { htmlEscape } from "./engine/html.js";
 import { LITGRAPH_URL } from "./litgraph.js";
 import { HOME_STYLE } from "./home-design.js";
 import { HOME_FIGURES } from "./home-figures.js";
 import { SITE_TOOLS } from "./site-nav.js";
 import { siteHeader, THEME_BOOTSTRAP, themeToggleScript } from "./site-shell.js";
-import type { ArticlesExample } from "./articles.js";
+import type { AnnotationExample, HomeExamples } from "./articles.js";
 
 export interface SitemapRow { slug: string; updatedAt: number }
 // One reader page of the formalization plane, as articlesHref() builds its path.
@@ -96,14 +96,12 @@ const EXAMPLE_RELATION: Record<string, string> = {
   relatedMatch: "states something related",
 };
 
-// A published example opens the passage itself. Its link and every figure in the
-// count line come from the same reader build. Never fill a missing store with zeros.
-function exampleBlock(example: ArticlesExample | null): string {
-  if (!example) return "";
+// One passage and its evidence travel together, including both deep links.
+function annotationCard(example: AnnotationExample): string {
   const relation = EXAMPLE_RELATION[example.relation] ?? "matches this";
-  return `<section class="example" aria-labelledby="example-h">
+  return `<article>
 <div class="example-head">
-  <h2 id="example-h"><a href="${esc(example.href)}">${esc(example.title)}</a></h2>
+  <h2><a href="${esc(example.href)}">${esc(example.title)}</a></h2>
   <a class="route" href="${esc(example.href)}">See in context</a>
 </div>
 <div class="example-pair">
@@ -116,10 +114,68 @@ function exampleBlock(example: ArticlesExample | null): string {
     <p class="note">${esc(example.library)} — ${esc(relation)}</p>
   </div>
 </div>
+</article>`;
+}
+
+// Only the visible example is in the document. The alternatives are inert, and
+// the button appears only when there is another valid passage and JS is running.
+function exampleBlock(examples: AnnotationExample[]): string {
+  if (!examples.length) return "";
+  const selected = Math.floor(Math.random() * examples.length);
+  const others = examples.filter((_, i) => i !== selected);
+  return `<section class="example" aria-labelledby="example-h">
+<div class="example-tools">
+  <span id="example-h">${others.length ? "Random annotation" : "Featured annotation"}</span>
+  ${others.length ? ROLL_BUTTON : ""}
+</div>
+<div class="example-current" id="annotation" aria-live="polite" aria-atomic="true">${annotationCard(examples[selected])}</div>
+${others.length ? `<template id="other-annotations">${others.map(annotationCard).join("")}</template>${ROLL_SCRIPT}` : ""}
 </section>`;
 }
 
-export function landingPage(example: ArticlesExample | null = null): string {
+const ROLL_BUTTON = `<button type="button" id="roll-annotation" aria-controls="annotation" hidden>
+<svg aria-hidden="true" width="23" height="23" viewBox="0 0 24 24" fill="currentColor">
+  <g transform="rotate(-15 12 12)">
+    <rect x="3" y="3" width="18" height="18" rx="3.5" stroke="currentColor" stroke-width="1.6" fill="none"/>
+    <circle cx="7.6" cy="7.6" r="1.55"/><circle cx="16.4" cy="7.6" r="1.55"/>
+    <circle cx="12" cy="12" r="1.55"/><circle cx="7.6" cy="16.4" r="1.55"/><circle cx="16.4" cy="16.4" r="1.55"/>
+  </g>
+</svg>Roll again</button>`;
+
+// Track only the current sample in this tab. Prefer another article when
+// possible, and exhaust the unseen passages before starting the next cycle.
+const ROLL_SCRIPT = `<script>(function(){
+  const current = document.getElementById("annotation");
+  const button = document.getElementById("roll-annotation");
+  const cards = [current.firstElementChild, ...document.getElementById("other-annotations").content.children];
+  const href = card => card.querySelector(".route").getAttribute("href");
+  const article = url => url.split("#")[0];
+  const key = "wl-home-annotations";
+  let seen = [];
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(key));
+    if (Array.isArray(saved)) seen = saved.filter(url => cards.some(card => href(card) === url));
+  } catch {}
+  function draw() {
+    const previous = seen[seen.length - 1] || "";
+    let choices = cards.filter(card => !seen.includes(href(card)));
+    if (!choices.length) {
+      seen = [];
+      choices = cards.filter(card => href(card) !== previous);
+    }
+    const fresh = choices.filter(card => article(href(card)) !== article(previous));
+    if (fresh.length) choices = fresh;
+    const next = choices[Math.floor(Math.random() * choices.length)];
+    if (next !== current.firstElementChild) current.replaceChildren(next);
+    seen.push(href(next));
+    try { sessionStorage.setItem(key, JSON.stringify(seen)); } catch {}
+  }
+  draw();
+  button.addEventListener("click", draw);
+  button.hidden = false;
+})();</script>`;
+
+export function landingPage(example: HomeExamples | null = null): string {
   const count = (n: number) => n.toLocaleString("en-US");
   const scope = example ? `${count(example.articles)} articles` : "articles";
   const totals = example ? `<p>
@@ -138,12 +194,12 @@ export function landingPage(example: ArticlesExample | null = null): string {
       <input type="search" id="find-title" name="q" maxlength="200" placeholder="Search ${scope}" autocomplete="off">
       <button type="submit">Search</button>
     </form>
-    <p class="quick">Try <a href="/articles/23666/Prime_number">Prime number</a><a href="/articles/32370/Vector_space">Vector space</a><a href="/articles/4321/Binary_tree">Binary tree</a></p>
+    <p class="quick">Try <a href="/articles/23666/Prime_number">Prime number</a><a href="/articles/32370/Vector_space">Vector space</a>${example && example.annotations.length > 1 ? '<a href="#example-h">Random annotation<span aria-hidden="true"> ↓</span></a>' : '<a href="/articles/4321/Binary_tree">Binary tree</a>'}</p>
   </div>
   ${HOME_FIGURES}
 </div>
 <div class="collection">${totals}<a class="route" href="/articles">Browse articles</a></div>
-${exampleBlock(example)}
+${exampleBlock(example?.annotations ?? [])}
 <div class="paths">
   <section><h2>Check a match</h2><p>Lean checks the proof. Readers check whether it says what the article says. Sign in to confirm a link or report a mismatch.</p><a class="route" href="/contribute">How to contribute</a></section>
   <section><h2>Follow the references</h2><p>Explore connections between papers, Lean libraries and the Wikipedia articles indexed by LitGraph.</p><a class="route" href="${LITGRAPH_URL}">Open LitGraph</a></section>

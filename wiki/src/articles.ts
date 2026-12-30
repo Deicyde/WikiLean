@@ -43,6 +43,7 @@ import {
   articlesMessagePage,
   articlesReaderPage,
   articlesUniversePage,
+  basisLocation,
   foldTitle,
   hasRecords,
   pageNeedsTurnstile,
@@ -703,21 +704,12 @@ export async function articlesSummaryFor(env: Env, wikipediaTitle: string): Prom
   }
 }
 
-// ---- the home page's example ------------------------------------------------
+// ---- home page annotations -------------------------------------------------
 //
-// The landing page shows one real passage beside the Lean declaration that
-// formalizes it, and the build's own totals (home.ts landingPage). Nothing here is
-// written in the repository: every word comes from the published store, and when the
-// store is unbound, unpublished or unreadable the home page simply leaves the block
-// out. Prefer the introductory article on functions when in the first shard.
-// Otherwise pick the article with the most formalized passages, ties by page id.
-// Use the first formalized passage and its top location. This stays deterministic
-// and reads only one index shard and one article per cache fill.
-
-export interface ArticlesExample {
-  articles: number;
-  passages: number;
-  formalized: number;
+// Refreshes and dice rolls share a small sample, never a fixed selection. Bound
+// the cold read even as the store grows. Keep different articles in rotation
+// instead of letting one long article fill the page's entire sample.
+export interface AnnotationExample {
   title: string;
   href: string;
   revision: number;
@@ -727,47 +719,78 @@ export interface ArticlesExample {
   relation: string;
 }
 
-function exampleFrom(current: ArticlesCurrent, entry: IndexEntry, article: ArticlesArticle): ArticlesExample | null {
-  const passages = Array.isArray(article.passages) ? article.passages : [];
-  const passage = passages.find((p) => p?.status === "formalized" && Array.isArray(p.locations) && p.locations.length > 0);
-  const loc = passage?.locations?.[0];
-  if (!passage || !loc || typeof loc.declaration !== "string" || loc.declaration === "") return null;
-  const quote = plainHead(passage, 220).replace(/([.?!])…$/, "$1");
-  if (!quote) return null;
-  // "passages checked" is what the home page says, so the passages nothing has
-  // checked — those with no status, and phase 1's statements — are not in it.
-  const whole = (value: unknown) => (Number.isSafeInteger(value) ? (value as number) : 0);
-  const hex = passageHex(passage);
-  const unchecked = whole(current.counts?.by_status?.unresolved) + whole(current.counts?.by_status?.not_checked);
-  const total = whole(current.counts?.passages);
-  return {
-    articles: Number(current.counts?.articles) || 0,
-    passages: Math.max(0, total - unchecked),
-    formalized: Number(current.counts?.by_status?.formalized) || 0,
-    title: String(article.title ?? entry.title),
-    href: articlesHref(article.pageid, String(article.title ?? entry.title)) + (hex ? `#p-${hex}` : ""),
-    revision: Number(article.revision) || 0,
-    quote,
-    declaration: loc.declaration,
-    library: libraryInfo(loc.repo, null).short,
-    relation: String(loc.relation ?? ""),
-  };
+export interface HomeExamples {
+  articles: number;
+  passages: number;
+  formalized: number;
+  annotations: AnnotationExample[];
 }
 
-export async function articlesExample(env: Env): Promise<ArticlesExample | null> {
+// Partial Fisher–Yates. Never shuffle the reader's shared index arrays in place.
+function sample<T>(items: readonly T[], limit: number): T[] {
+  const pool = items.slice();
+  const n = Math.min(limit, pool.length);
+  for (let i = 0; i < n; i++) {
+    const j = i + Math.floor(Math.random() * (pool.length - i));
+    [pool[i], pool[j]] = [pool[j], pool[i]];
+  }
+  return pool.slice(0, n);
+}
+
+function articleExamples(article: ArticlesArticle): AnnotationExample[] {
+  const rule = statusRuleOf(article);
+  const examples = new Map<string, AnnotationExample>();
+  if (!article.title || !Array.isArray(article.passages)) return [];
+  for (const passage of article.passages) {
+    // One declaration must justify the claim. A coverage bundle needs several,
+    // and the top-ranked link can be weaker than the actual basis.
+    if (passage?.status !== "formalized" || passage.coverage?.basis) continue;
+    const hex = passageHex(passage);
+    const loc = basisLocation(passage, "formalized", rule);
+    if (!hex || !loc || typeof loc.declaration !== "string" || !loc.declaration.trim()) continue;
+    const quote = plainHead(passage, 220).replace(/([.?!])…$/, "$1");
+    // This small preview is plain text. Leave excerpts requiring a TeX
+    // renderer in the reader, where their formulas are typeset correctly.
+    if (!quote || /\\[a-zA-Z]+/.test(quote)) continue;
+    examples.set(hex, {
+      title: article.title,
+      href: articlesHref(article.pageid, article.title) + `#p-${hex}`,
+      revision: article.revision,
+      quote,
+      declaration: loc.declaration,
+      library: libraryInfo(loc.repo, null).short,
+      relation: String(loc.relation ?? ""),
+    });
+  }
+  return sample([...examples.values()], 3);
+}
+
+export async function articlesExamples(env: Env): Promise<HomeExamples | null> {
   const reader = articlesReader(env);
   if (!reader) return null;
   try {
     const current = await loadCurrent(reader);
     if (!current) return null;
-    const shard = publishedShards(current)[0];
-    const entries = shard === undefined ? null : await loadIndexShard(reader, shard);
-    const eligible = (entries ?? []).filter((entry) => Number(entry.formalized) > 0);
-    const best = eligible.find((entry) => entry.pageid === 1830142) ?? eligible
-      .sort((a, b) => Number(b.formalized) - Number(a.formalized) || a.pageid - b.pageid)[0];
-    if (!best) return null;
-    const article = await loadArticle(reader, best.pageid);
-    return article ? exampleFrom(current, best, article) : null;
+    const shards = sample(publishedShards(current), 3);
+    const groups = await Promise.all(shards.map((shard) => loadIndexShard(reader, shard)));
+    const ids = new Set(groups.flatMap((group) => group ?? [])
+      .filter((entry) => entry.formalized > 0 && entry.pageid > 0).map((entry) => entry.pageid));
+    const picked = await Promise.allSettled(sample([...ids], 6).map(async (id) => {
+      const article = await loadArticle(reader, id);
+      return article?.pageid === id ? articleExamples(article) : [];
+    }));
+    const annotations = picked.flatMap((result) => result.status === "fulfilled" ? result.value : []);
+    if (!annotations.length) return null;
+    // "Passages checked" excludes the unresolved and not-yet-checked statements.
+    const whole = (value: unknown) => Number.isSafeInteger(value) ? value as number : 0;
+    const counts = current.counts;
+    const unchecked = whole(counts?.by_status?.unresolved) + whole(counts?.by_status?.not_checked);
+    return {
+      articles: whole(counts?.articles),
+      passages: Math.max(0, whole(counts?.passages) - unchecked),
+      formalized: whole(counts?.by_status?.formalized),
+      annotations,
+    };
   } catch (error) {
     console.error(JSON.stringify({ event: "articles-example-error", msg: String(error) }));
     return null;
