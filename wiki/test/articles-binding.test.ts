@@ -154,6 +154,7 @@ const SAMPLE_PATHS: Record<string, string> = {
   "/api/review/:owner/:repo/:pr": "/api/review/octo/widgets/1",
   "/articles/:pageid{[0-9]+}": `/articles/${WIDGET_PAGEID}`,
   "/articles/:pageid{[0-9]+}/:slug": `/articles/${WIDGET_PAGEID}/Widget_lemma`,
+  "/articles/litgraph/:pageid": `/articles/litgraph/${WIDGET_PAGEID}`,
   "/articles/universe/:sha": `/articles/universe/${FIXTURE_UNIVERSE_SHA}`,
   "/decl/:name": "/decl/Nat.Prime",
   "/queue/:db": "/queue/lmfdb",
@@ -258,7 +259,7 @@ describe("without the ARTICLES binding", () => {
   });
 
   // The one page outside the plane that reads the store: the home page's example.
-  it("the home page is the old page without the binding, and gains one real example with it", async () => {
+  it("home always has search and only shows verified counts and an example with the binding", async () => {
     const absent = setup();
     const present = setup();
     const bucket = bindArticles(present.env);
@@ -268,17 +269,21 @@ describe("without the ARTICLES binding", () => {
     expect([...without.headers]).toEqual([...withIt.headers]);
     const plain = await without.text();
     const rich = await withIt.text();
-    // No store, no block — and nothing else on the page moves.
-    expect(plain).not.toContain("What a link looks like");
-    expect(plain).toContain("Connect mathematics");
-    expect(rich).toContain(`<h2 id="example-h">What a link looks like</h2>`);
+    for (const page of [plain, rich]) expect(page).toContain('role="search" method="get" action="/articles"');
+    expect(plain).not.toContain('<section class="example"');
+    expect(plain).not.toContain("passages checked");
+    expect(plain).toContain('placeholder="Search articles"');
+    expect(rich).toContain('<section class="example" aria-labelledby="example-h">');
     // Every word of the block is the store's: a real article, its pinned revision, the
     // passage's own words and the Lean declaration that formalizes it.
-    expect(rich).toContain(`<a href="/articles/1001/Widget_lemma">Widget lemma</a>, Wikipedia revision 2002`);
+    expect(rich).toContain(`<a href="/articles/1001/Widget_lemma#p-3fa91c07">Widget lemma</a>`);
+    expect(rich).toContain("Wikipedia revision 2002");
     expect(rich).toContain("<code>Widget.exists_spanning_gadget</code>");
     expect(rich).toContain("every finite widget admits a spanning gadget");
     expect(rich).toContain("Mathlib — states this exactly");
-    expect(rich).toContain("2 articles · 6 passages checked · 4 formalized (67%).");
+    expect(rich).toContain("<b>2</b> articles");
+    expect(rich).toContain("<b>6</b> passages checked");
+    expect(rich).toContain("<b>4</b> formalized");
     // It read the publish switch, one index shard and that one article, and nothing else.
     expect(bucket.gets.filter((key) => key.startsWith("articles/v1/articles/"))).toEqual(["articles/v1/articles/1001.json"]);
     expect(bucket.gets).toContain("articles/v1/current.json");

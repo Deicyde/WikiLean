@@ -610,7 +610,8 @@ app.get("/", async (c) => {
   // and "See the whole graph" replaces "Explore the connections".
   // v19: the contribution box in two short sentences, agents first, and the shared page style's
   // command blocks (wider to their command, wrapping at any width, a Copy button's style) (2026-12-10).
-  const cacheKey = "page:home:v19";
+  // v20: search, illustrated articles and a direct link to the published example.
+  const cacheKey = "page:home:v20";
   const cached = await c.env.RENDER_CACHE.get(cacheKey);
   if (cached) return c.html(cached);
   const html = landingPage(await articlesExample(c.env));
@@ -671,7 +672,8 @@ app.get("/about", async (c) => {
   // and the page says WikiLean's links feed LitGraph.
   // v9: short sections, each claim said once, and the shared page style's command blocks
   // (wider to their command, wrapping at any width, a Copy button's style) (2026-12-10).
-  const cacheKey = "page:about:v9";
+  // v10: the shared public shell no longer embeds home-only example styles.
+  const cacheKey = "page:about:v10";
   const cached = await c.env.RENDER_CACHE.get(cacheKey);
   if (cached) return c.html(cached);
   const html = aboutPage();

@@ -6,6 +6,8 @@
 // articlesExample) and never written in this repository. No store, no block.
 import { htmlEscape } from "./engine/html.js";
 import { LITGRAPH_URL } from "./litgraph.js";
+import { HOME_STYLE } from "./home-design.js";
+import { HOME_FIGURES } from "./home-figures.js";
 import { SITE_TOOLS } from "./site-nav.js";
 import { siteHeader, THEME_BOOTSTRAP, themeToggleScript } from "./site-shell.js";
 import type { ArticlesExample } from "./articles.js";
@@ -52,17 +54,6 @@ p,ol,ul { max-width:var(--measure); }
 .paths { display:grid; grid-template-columns:1fr 1fr; gap:var(--s6); border-top:1px solid var(--line); margin-top:var(--s7); }
 .paths h2 { margin-top:var(--s5); }
 .note { color:var(--muted); font:var(--t-s)/1.55 var(--sans); }
-/* One real example from the published store: the passage, then the Lean declaration
-   that formalizes it (the Lean code leads the card, as it does in the reader). */
-.example { border-top:1px solid var(--line); margin-top:var(--s7); max-width:74ch; }
-.example h2 { margin-top:var(--s5); font-size:var(--t-s); font-family:var(--sans); font-weight:700; letter-spacing:.08em; text-transform:uppercase; color:var(--faint); }
-.example-pair { display:grid; grid-template-columns:1fr 1fr; gap:var(--s5); align-items:start; }
-.example-text { margin:0; }
-.example-text blockquote { margin:0; padding:0 0 0 var(--s3); border-left:2px solid var(--line-strong); font-family:var(--serif); font-size:var(--t-md); line-height:1.55; }
-.example-text figcaption { margin-top:var(--s2); color:var(--muted); font:var(--t-xs)/1.5 var(--sans); }
-.example-card { padding:var(--s3) var(--s4); border:1px solid var(--line); border-radius:3px; background:var(--surface); }
-.example-card code { display:block; font:600 var(--t-s)/1.4 var(--mono); overflow-wrap:anywhere; }
-.example-card .note { margin:var(--s2) 0 0; font-size:var(--t-xs); }
 li { margin:var(--s2) 0; }
 /* A command to copy, on Contribute: one per line, each with a Copy button where the browser can
    copy (contributePage's script adds it). At any width a long command wraps inside its box rather
@@ -78,8 +69,8 @@ footer { max-width:var(--page); margin:auto; border-top:1px solid var(--line); p
 footer p { margin:var(--s1) 0; }
 .skip { position:absolute; left:var(--s4); top:-100px; z-index:200; padding:var(--s2) var(--s3); background:var(--surface); border:2px solid var(--accent); border-radius:4px; }
 .skip:focus { top:var(--s2); }
-@media(max-width:680px) { main { padding:var(--s6) var(--s4) var(--s6); } .paths, .example-pair { grid-template-columns:1fr; } .paths { gap:0; } }
-${path === "/contribute" ? CONTRIBUTE_STYLE : ""}</style>
+@media(max-width:680px) { main { padding:var(--s6) var(--s4) var(--s6); } .paths { grid-template-columns:1fr; } .paths { gap:0; } }
+${path === "/contribute" ? CONTRIBUTE_STYLE : path === "/" ? HOME_STYLE : ""}</style>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -105,40 +96,57 @@ const EXAMPLE_RELATION: Record<string, string> = {
   relatedMatch: "states something related",
 };
 
-// One real passage beside its Lean declaration, and the build's own totals. Every
-// value is the store's; an unavailable store leaves the whole block out.
+// A published example opens the passage itself. Its link and every figure in the
+// count line come from the same reader build. Never fill a missing store with zeros.
 function exampleBlock(example: ArticlesExample | null): string {
   if (!example) return "";
   const relation = EXAMPLE_RELATION[example.relation] ?? "matches this";
-  const share = example.passages > 0 ? Math.round((100 * example.formalized) / example.passages) : 0;
-  return `
-<section class="example" aria-labelledby="example-h">
-<h2 id="example-h">What a link looks like</h2>
+  return `<section class="example" aria-labelledby="example-h">
+<div class="example-head">
+  <h2 id="example-h"><a href="${esc(example.href)}">${esc(example.title)}</a></h2>
+  <a class="route" href="${esc(example.href)}">See in context</a>
+</div>
 <div class="example-pair">
-<figure class="example-text">
-<blockquote>${esc(example.quote)}</blockquote>
-<figcaption>From <a href="${esc(example.href)}">${esc(example.title)}</a>, Wikipedia revision ${esc(String(example.revision))}</figcaption>
-</figure>
-<div class="example-card">
-<code>${esc(example.declaration)}</code>
-<p class="note">${esc(example.library)} — ${esc(relation)}</p>
+  <figure class="example-text">
+    <blockquote><mark>${esc(example.quote)}</mark></blockquote>
+    <figcaption>Wikipedia revision ${esc(String(example.revision))}</figcaption>
+  </figure>
+  <div class="example-card">
+    <code>${esc(example.declaration)}</code>
+    <p class="note">${esc(example.library)} — ${esc(relation)}</p>
+  </div>
 </div>
-</div>
-<p class="note">${esc(String(example.articles))} articles · ${esc(String(example.passages))} passages checked · ${esc(String(example.formalized))} formalized (${esc(String(share))}%).</p>
 </section>`;
 }
 
 export function landingPage(example: ArticlesExample | null = null): string {
-  return publicPage("Connect mathematics to Lean", "/", "Find Lean formalizations of Wikipedia mathematics, check the matches, and contribute missing links.", `
-<h1>Connect mathematics<br>to Lean.</h1>
-<p class="lead">Read a mathematical statement. Find its formalization. Help make the connection clearer for the next reader.</p>
-<p>WikiLean links passages in Wikipedia’s mathematics articles to declarations in Lean libraries. Every match is something you can inspect, question, and improve.</p>
-<div class="actions"><a class="button" href="/articles">Browse articles</a><a href="/contribute">Start contributing →</a></div>
-<p class="note">Matches are preliminary. A Lean proof checks the formal statement; people still need to check that it matches the article.</p>
+  const count = (n: number) => n.toLocaleString("en-US");
+  const scope = example ? `${count(example.articles)} articles` : "articles";
+  const totals = example ? `<p>
+    <span><b>${count(example.articles)}</b> articles</span>
+    <span><b>${count(example.passages)}</b> passages checked</span>
+    <span><b>${count(example.formalized)}</b> formalized</span>
+  </p>` : "";
+  return publicPage("Wikipedia, with proofs in Lean", "/", "Search Wikipedia articles for mathematical statements and see how they match formal proofs in Lean.", `
+<div class="opening">
+  <div>
+    <h1>Wikipedia, with<br><em>proofs in Lean.</em></h1>
+    <p class="intro">Choose a highlighted statement in a Wikipedia article to see the Lean code behind it and how closely the two match.</p>
+    <form class="find-article" role="search" method="get" action="/articles">
+      <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="1.7" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/></svg>
+      <label class="vh" for="find-title">Search articles by title</label>
+      <input type="search" id="find-title" name="q" maxlength="200" placeholder="Search ${scope}" autocomplete="off">
+      <button type="submit">Search</button>
+    </form>
+    <p class="quick">Try <a href="/articles/23666/Prime_number">Prime number</a><a href="/articles/32370/Vector_space">Vector space</a><a href="/articles/4321/Binary_tree">Binary tree</a></p>
+  </div>
+  ${HOME_FIGURES}
+</div>
+<div class="collection">${totals}<a class="route" href="/articles">Browse articles</a></div>
 ${exampleBlock(example)}
 <div class="paths">
-<section><h2>Improve a link</h2><p>Run your own agent, or confirm, report and add links by hand. Edits are public and attributed.</p><a href="/contribute">How to contribute</a></section>
-<section><h2>See the whole graph</h2><p>LitGraph joins WikiLean’s links with papers, Lean libraries, reference databases and Wikidata in one graph.</p><a href="${LITGRAPH_URL}">Open LitGraph →</a></section>
+  <section><h2>Check a match</h2><p>Lean checks the proof. Readers check whether it says what the article says. Sign in to confirm a link or report a mismatch.</p><a class="route" href="/contribute">How to contribute</a></section>
+  <section><h2>Follow the references</h2><p>Explore connections between papers, Lean libraries and the Wikipedia articles indexed by LitGraph.</p><a class="route" href="${LITGRAPH_URL}">Open LitGraph</a></section>
 </div>`);
 }
 

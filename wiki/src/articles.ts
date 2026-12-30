@@ -21,6 +21,7 @@
 import type { Context, Hono } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { getUser, requireRole, type AuthUser } from "./auth.js";
+import { litgraphDestination } from "./litgraph-lookup.js";
 import { editLimitKey } from "./agents.js";
 import type { Env } from "./env.js";
 import { libraryInfo, type UniverseLibrary } from "./libraries.js";
@@ -45,6 +46,7 @@ import {
   foldTitle,
   hasRecords,
   pageNeedsTurnstile,
+  passageHex,
   plainHead,
   type DashboardRow,
 } from "./articles-render.js";
@@ -707,10 +709,10 @@ export async function articlesSummaryFor(env: Env, wikipediaTitle: string): Prom
 // formalizes it, and the build's own totals (home.ts landingPage). Nothing here is
 // written in the repository: every word comes from the published store, and when the
 // store is unbound, unpublished or unreadable the home page simply leaves the block
-// out. The choice is deterministic — the published build's first index shard, its
-// article with the most formalized passages (ties by page id), that article's first
-// formalized passage and that passage's best-ranked location — so two renders of one
-// build agree, and the page's KV entry is the same bytes for everyone.
+// out. Prefer the introductory article on functions when in the first shard.
+// Otherwise pick the article with the most formalized passages, ties by page id.
+// Use the first formalized passage and its top location. This stays deterministic
+// and reads only one index shard and one article per cache fill.
 
 export interface ArticlesExample {
   articles: number;
@@ -730,11 +732,12 @@ function exampleFrom(current: ArticlesCurrent, entry: IndexEntry, article: Artic
   const passage = passages.find((p) => p?.status === "formalized" && Array.isArray(p.locations) && p.locations.length > 0);
   const loc = passage?.locations?.[0];
   if (!passage || !loc || typeof loc.declaration !== "string" || loc.declaration === "") return null;
-  const quote = plainHead(passage, 220);
+  const quote = plainHead(passage, 220).replace(/([.?!])…$/, "$1");
   if (!quote) return null;
   // "passages checked" is what the home page says, so the passages nothing has
   // checked — those with no status, and phase 1's statements — are not in it.
   const whole = (value: unknown) => (Number.isSafeInteger(value) ? (value as number) : 0);
+  const hex = passageHex(passage);
   const unchecked = whole(current.counts?.by_status?.unresolved) + whole(current.counts?.by_status?.not_checked);
   const total = whole(current.counts?.passages);
   return {
@@ -742,7 +745,7 @@ function exampleFrom(current: ArticlesCurrent, entry: IndexEntry, article: Artic
     passages: Math.max(0, total - unchecked),
     formalized: Number(current.counts?.by_status?.formalized) || 0,
     title: String(article.title ?? entry.title),
-    href: articlesHref(article.pageid, String(article.title ?? entry.title)),
+    href: articlesHref(article.pageid, String(article.title ?? entry.title)) + (hex ? `#p-${hex}` : ""),
     revision: Number(article.revision) || 0,
     quote,
     declaration: loc.declaration,
@@ -759,7 +762,8 @@ export async function articlesExample(env: Env): Promise<ArticlesExample | null>
     if (!current) return null;
     const shard = publishedShards(current)[0];
     const entries = shard === undefined ? null : await loadIndexShard(reader, shard);
-    const best = (entries ?? []).filter((entry) => Number(entry.formalized) > 0)
+    const eligible = (entries ?? []).filter((entry) => Number(entry.formalized) > 0);
+    const best = eligible.find((entry) => entry.pageid === 1830142) ?? eligible
       .sort((a, b) => Number(b.formalized) - Number(a.formalized) || a.pageid - b.pageid)[0];
     if (!best) return null;
     const article = await loadArticle(reader, best.pageid);
@@ -1354,6 +1358,28 @@ export function registerArticlesRoutes(app: Hono<{ Bindings: Env }>): void {
     // A build of statement sets alone has searched nothing: the page says so rather than
     // explaining what a "not found" in it would mean.
     return articlesHtml(c, articlesUniversePage(universe, buildSearched(current)));
+  }));
+
+  // Resolve only published pages and locations, using the same anonymous read budget
+  // as article views. No third-party request is made while rendering a WikiLean page.
+  app.get("/articles/litgraph/:pageid", (c) => storeGuard(c, false, { route: "litgraph" }, async () => {
+    const reader = articlesReader(c.env);
+    if (!reader) return notConfiguredHtml(c);
+    if (!(await readAllowed(c, "articles-read"))) {
+      return limitedHtml(c, "Too many requests", "Too many requests from this address in a minute.", "Try again shortly.");
+    }
+    const pageid = parsePageid(c.req.param("pageid"));
+    const key = c.req.query("location");
+    if (pageid === null || (key !== undefined && !SHA_RE.test(key))) return c.notFound();
+    if (!(await loadCurrent(reader))) return notConfiguredHtml(c, NOT_PUBLISHED);
+    const article = await loadArticle(reader, pageid);
+    if (!article || article.pageid !== pageid) return c.notFound();
+    const location = key && arrayOf(article.passages).flatMap((p) => arrayOf(p?.locations))
+      .find((loc) => loc?.location_key === key);
+    if (key && !location) return c.notFound();
+    const destination = await litgraphDestination(article, location || undefined);
+    c.header("Cache-Control", "no-store");
+    return c.redirect(destination, 302);
   }));
 
   // An article view takes the read budget before it reads the store or D1.

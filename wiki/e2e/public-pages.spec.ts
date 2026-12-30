@@ -70,6 +70,49 @@ test("a new visitor can reach an article and find the contribution instructions"
   expect(graphRequests).toEqual([]);
 });
 
+test("home search filters articles by title and the example links to its exact passage", async ({ page }) => {
+  await page.goto("/");
+  const search = page.getByRole("searchbox", { name: "Search articles by title" });
+  await search.fill("Widget");
+  await search.press("Enter");
+  await expect(page).toHaveURL(/\/articles\?q=Widget$/);
+  await expect(page.locator("#articles-q")).toHaveValue("Widget");
+  await expect(page.locator("#articles-list").getByRole("link", { name: "Widget lemma" })).toBeVisible();
+  await page.goto("/");
+  await page.getByRole("link", { name: "See in context" }).click();
+  await expect(page).toHaveURL(/\/articles\/1001\/Widget_lemma#p-3fa91c07$/);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Widget lemma");
+});
+
+test("home works with scripts off and hides inactive illustration controls", async ({ browser, baseURL }) => {
+  const page = await browser.newPage({ javaScriptEnabled: false, baseURL });
+  try {
+    await page.goto("/");
+    await expect(page.getByRole("link", { name: "Read Sphere" })).toBeVisible();
+    await expect(page.locator(".plate-controls")).toBeHidden();
+    await page.getByRole("searchbox", { name: "Search articles by title" }).fill("Widget");
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    await expect(page.locator("#articles-list").getByRole("link", { name: "Widget lemma" })).toBeVisible();
+  } finally {
+    await page.close();
+  }
+});
+
+test("illustration buttons cycle through linked articles in both directions", async ({ page }) => {
+  await page.goto("/");
+  const current = page.locator(".plates figure:visible a");
+  await expect(current).toHaveAttribute("href", "/articles/27859/Sphere");
+  const next = page.getByRole("button", { name: "Next illustration" });
+  await next.click();
+  await expect(current).toHaveAttribute("href", "/articles/26513034/Pythagorean_theorem");
+  await next.click();
+  await expect(current).toHaveAttribute("href", "/articles/59038/Fourier_series");
+  await next.click();
+  await expect(current).toHaveAccessibleName("Read Sphere");
+  await page.getByRole("button", { name: "Previous illustration" }).click();
+  await expect(current).toHaveAccessibleName("Read Fourier series");
+});
+
 test("an owner can enable laptop contributions without editing an article", async ({ page, context, baseURL }) => {
   await context.addCookies([{ name: "wl_dev_user", value: "u-patroller", url: baseURL! }]);
   await page.goto("/agents");

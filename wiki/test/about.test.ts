@@ -30,8 +30,7 @@ describe("public entry pages", () => {
   it("the home and About pages point at LitGraph, not the Brain", async () => {
     const h = setup();
     const home = await (await get(h.env, "/")).text();
-    expect(home).toContain('<section><h2>See the whole graph</h2><p>LitGraph joins WikiLean’s links with papers, Lean libraries, ' +
-      'reference databases and Wikidata in one graph.</p><a href="https://litgraph.jackmccarthy.org/">Open LitGraph →</a></section>');
+    expect(home).toContain('href="https://litgraph.jackmccarthy.org/">Open LitGraph</a>');
     expect(home).not.toContain("Explore the connections");
     expect(home).not.toContain('href="/brain"');
     const about = await (await get(h.env, "/about")).text();
@@ -47,7 +46,7 @@ describe("public entry pages", () => {
     const h = setup();
     await h.renderCache.put("page:home:v12", "old landing without the example");
     await h.renderCache.put("page:about:v4", "old entry shell");
-    for (const [path, key] of [["/", "page:home:v19"], ["/about", "page:about:v9"]]) {
+    for (const [path, key] of [["/", "page:home:v20"], ["/about", "page:about:v10"]]) {
       const first = await (await get(h.env, path)).text();
       expect(first).toContain("<!doctype html>");
       expect(h.renderCache.store.get(key)).toBe(first);

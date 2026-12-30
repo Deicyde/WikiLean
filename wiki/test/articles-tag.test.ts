@@ -934,7 +934,7 @@ describe("the reader shows the merge", () => {
     const at = html.search(/<article class="articles-card[^"]* is-removed"/);
     expect(at).toBeGreaterThan(-1);
     const card = html.slice(at, html.indexOf("</article>", at));
-    expect(card).toContain(`href="https://litgraph.jackmccarthy.org/#/n/decl:Mathlib:${P0.locations[0].declaration}"`);
+    expect(card).toContain(`href="/articles/litgraph/${WIDGET_PAGEID}?location=${P0.locations[0].location_key}"`);
   });
 
   it("a signed-out reader is offered sign-in, not a form", async () => {

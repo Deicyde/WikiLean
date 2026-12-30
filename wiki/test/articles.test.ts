@@ -869,13 +869,13 @@ describe("articles pages with the fixture store", () => {
     // One h3 per passage with a status: the conjecture has none, so it is set aside until read.
     expect(html.match(/<h3 class="articles-p-h" id="p-h-[0-9a-f]{8}"/g)).toHaveLength(3);
     expect(html).not.toContain('id="p-0c4d77b1"');
-    // A passage's title is its kind; the one muted line under it says its status in words,
+    // The title names the passage. The muted line under it gives its status and kind,
     // its section and, for the article's subject, that it is (2026-12-09). Real dots separate
     // them, so the line reads as it looks. The block's class marks the subject too, and a
     // "Subject" row in the About fold links it.
-    expect(html).toContain('<div class="articles-p-head"><h3 class="articles-p-h" id="p-h-3fa91c07" aria-labelledby="p-h-3fa91c07 p-m-3fa91c07">Theorem</h3>' +
+    expect(html).toContain('<div class="articles-p-head"><h3 class="articles-p-h" id="p-h-3fa91c07" aria-labelledby="p-h-3fa91c07 p-m-3fa91c07">Widget lemma</h3>' +
       '<p class="articles-p-meta" id="p-m-3fa91c07">' +
-      '<span class="articles-p-st" data-status="formalized"><span class="articles-ico" aria-hidden="true">✓</span>Formalized</span> · ' +
+      '<span class="articles-p-st" data-status="formalized"><span class="articles-ico" aria-hidden="true">✓</span>Formalized</span> · <span class="articles-p-type">Theorem</span> · ' +
       '<span class="articles-section">Statement</span> · <span class="articles-standing">subject of the article</span></p></div>');
     expect(html).toContain('<li class="articles-passage is-subject" id="p-3fa91c07" data-status="formalized" data-sealed="formalized" data-prominence="subject"');
     expect(html.match(/class="articles-passage is-subject"/g)).toHaveLength(1);
@@ -883,9 +883,9 @@ describe("articles pages with the fixture store", () => {
     // The record's prominence reads in plain words ("central" is the store's token, not a
     // word a reader meets); the token itself stays in data-prominence. A supporting passage
     // says so only in its More detail.
-    expect(html).toContain('<h3 class="articles-p-h" id="p-h-91aa02de" aria-labelledby="p-h-91aa02de p-m-91aa02de">Definition</h3>' +
+    expect(html).toContain('<h3 class="articles-p-h" id="p-h-91aa02de" aria-labelledby="p-h-91aa02de p-m-91aa02de">A widget is balanced if every gadget has equal weight</h3>' +
       '<p class="articles-p-meta" id="p-m-91aa02de"><span class="articles-p-st" data-status="not_formalized">' +
-      '<span class="articles-ico" aria-hidden="true">∅</span>Not formalized</span> · <span class="articles-section">Definitions</span> · ' +
+      '<span class="articles-ico" aria-hidden="true">∅</span>Not formalized</span> · <span class="articles-p-type">Definition</span> · <span class="articles-section">Definitions</span> · ' +
       '<span class="articles-standing">main statement</span></p>');
     expect(html).toContain('<p class="articles-prominence">A supporting passage of the article.</p>');
     expect(html).toContain('<li class="articles-passage" id="p-5b0e44a1" data-status="statement_only" data-sealed="statement_only" data-prominence="supporting"');
@@ -1004,19 +1004,21 @@ describe("articles pages with the fixture store", () => {
   // src/litgraph.ts: the article's node in its About fold, and every located Lean end's node
   // beside its source link, on the reader, its card list and a page without a marked revision.
   it("links the article and each located declaration to LitGraph, in the same tab", async () => {
-    const node = "https://litgraph.jackmccarthy.org/#/n/";
+    const node = `/articles/litgraph/${WIDGET_PAGEID}`;
     const reader = setup();
     bindArticles(reader.env, articlesReaderFiles());
     const pages: Array<[Harness, string]> = [[reader, WIDGET_PATH], [reader, `${WIDGET_PATH}?view=cards`], [bound(), WIDGET_PATH]];
     for (const [h, path] of pages) {
       const html = await (await get(h.env, path)).text();
-      expect(html, path).toContain(` · <a class="articles-litgraph" href="${node}page:enwiki:${WIDGET_PAGEID}" rel="noopener">Open in LitGraph</a>.</li>`);
-      expect(html, path).toContain(`<a class="articles-litgraph" href="${node}decl:Mathlib:Widget.exists_spanning_gadget" rel="noopener">LitGraph` +
-        `<span aria-hidden="true"> ↗</span><span class="articles-sr"> (opens Widget.exists_spanning_gadget in LitGraph)</span></a></span></div>`);
-      // FormalFrontier/WidgetTheory is not in LitGraph's registry: gh:<owner>/<repo>, lower case.
-      expect(html, path).toContain(`href="${node}decl:gh:formalfrontier/widgettheory:WidgetTheory.spanning_gadget_exists"`);
-      expect(html, path).toContain(`href="${node}decl:TauCeti:TauCeti.Widget.gadget_count_le_rank"`);
-      expect(html, path).toContain(`href="${node}decl:Batteries:Batteries.Weighted.IsBalanced"`);
+      expect(html, path).toContain(` · <a class="articles-litgraph" href="${node}" rel="noopener nofollow" title="Open the article in LitGraph or search by title">Explore in LitGraph</a>.</li>`);
+      expect(html, path).toContain(`<a class="articles-litgraph" href="${node}?location=${MATHLIB_KEY}" rel="noopener nofollow" title="Explore this declaration or its library in LitGraph">LitGraph` +
+        `<span aria-hidden="true"> ↗</span><span class="articles-sr"> (opens Widget.exists_spanning_gadget or its library in LitGraph)</span></a></span></div>`);
+      for (const passage of fixtureArticle().passages) {
+        for (const location of passage.locations) {
+          expect(html, path).toContain(`href="${node}?location=${location.location_key}"`);
+        }
+      }
+      expect(html).not.toContain("litgraph.jackmccarthy.org/#/n/");
       // Four cards and the article: no other link, and none opens a new tab.
       const links = [...html.matchAll(/<a class="articles-litgraph"[^>]*>/g)].map((m) => m[0]);
       expect(links, path).toHaveLength(5);
@@ -1034,11 +1036,11 @@ describe("articles pages with the fixture store", () => {
     const html = await (await get(h.env, WIDGET_PATH)).text();
     expect(html).toContain(" · no source link</p>");
     expect(html).not.toContain("Widget.exists_spanning_gadget\"");
-    expect(html.match(/#\/n\/decl:/g)).toHaveLength(3);
-    expect(html).toContain(`href="https://litgraph.jackmccarthy.org/#/n/page:enwiki:${WIDGET_PAGEID}"`);
+    expect(html.match(/\/articles\/litgraph\/1001\?location=/g)).toHaveLength(3);
+    expect(html).toContain(`href="/articles/litgraph/${WIDGET_PAGEID}"`);
   });
 
-  it("a ' in a declaration is escaped in its LitGraph href", async () => {
+  it("a declaration containing a quote stays out of the lookup URL", async () => {
     const h = setup();
     const files = articlesFixtureFiles();
     const article = JSON.parse(files.get(`articles/v1/articles/${WIDGET_PAGEID}.json`)!);
@@ -1046,14 +1048,11 @@ describe("articles pages with the fixture store", () => {
     files.set(`articles/v1/articles/${WIDGET_PAGEID}.json`, JSON.stringify(article));
     bindArticles(h.env, files);
     const html = await (await get(h.env, WIDGET_PATH)).text();
-    expect(html).toContain(`href="https://litgraph.jackmccarthy.org/#/n/decl:Mathlib:Widget.foo&#x27;"`);
+    expect(html).toContain(`href="/articles/litgraph/${WIDGET_PAGEID}?location=${MATHLIB_KEY}"`);
     expect(html).not.toContain(`decl:Mathlib:Widget.foo'`);
   });
 
-  // Fix pass 4, nit 5: in the card list a passage's heading is named by its kind and its line
-  // together, as the panel's section is, so a screen reader's list of headings says which
-  // theorem each is, not "Theorem" again. The two ids are the passage's own and unique.
-  it("names each card-list heading by its kind and its line, with unique ids", async () => {
+  it("names each card-list heading by its subject or excerpt and its line, with unique ids", async () => {
     const h = bound();
     const html = await (await get(h.env, WIDGET_PATH)).text();
     const heads = [...html.matchAll(/<h3 class="articles-p-h" id="p-h-([0-9a-f]{8})" aria-labelledby="p-h-\1 p-m-\1">[^<]+<\/h3><p class="articles-p-meta" id="p-m-\1">/g)];
@@ -1065,10 +1064,7 @@ describe("articles pages with the fixture store", () => {
     }
   });
 
-  // Fix pass 4, nit 6: a heading is never empty. The builder refuses an empty kind, but the
-  // renderer does not rely on it: an empty or blank one reads "Passage", in the card list and
-  // in the reader's panel, which focuses that heading on select.
-  it("an empty kind renders the heading Passage, in the card list and the panel", async () => {
+  it("a blank kind leaves the subject heading intact in both views", async () => {
     for (const kind of ["", "   "]) {
       for (const reader of [false, true]) {
         const h = setup();
@@ -1081,18 +1077,84 @@ describe("articles pages with the fixture store", () => {
         bindArticles(h.env, files);
         const html = await (await get(h.env, WIDGET_PATH)).text();
         const id = reader ? "atlr-pp-h-3fa91c07" : "p-h-3fa91c07";
-        expect(html, `${JSON.stringify(kind)} reader ${reader}`).toMatch(new RegExp(`<h3 class="articles-p-h" id="${id}"[^>]*>Passage</h3>`));
+        expect(html, `${JSON.stringify(kind)} reader ${reader}`).toMatch(new RegExp(`<h3 class="articles-p-h" id="${id}"[^>]*>Widget lemma</h3>`));
         expect(html, `${JSON.stringify(kind)} reader ${reader}`).not.toMatch(/<h3 class="articles-p-h"[^>]*>\s*<\/h3>/);
       }
     }
   });
 
+  it("uses the selected words, even with two subjects, no section, inline math, or a capped quote", async () => {
+    for (const reader of [false, true]) {
+      const h = setup();
+      const files = reader ? articlesReaderFiles() : articlesFixtureFiles();
+      const key = `articles/v1/articles/${WIDGET_PAGEID}.json`;
+      const article = JSON.parse(files.get(key)!);
+      const [first, second, third] = article.passages;
+      second.prominence = "subject";
+      // A source's emended or paraphrased statement is never a heading.
+      first.statement = "A machine paraphrase";
+      first.quote.exact = "each <widget> & its gadget";
+      first.quote_capped = true;
+      third.section = [];
+      third.quote.exact = "the weight g {\\displaystyle g} is finite";
+      files.set(key, JSON.stringify(article));
+      bindArticles(h.env, files);
+      const html = await (await get(h.env, WIDGET_PATH)).text();
+      const titles = [...html.matchAll(/<h3 class="articles-p-h"[^>]*>(.*?)<\/h3>/g)].map((m) => m[1]);
+      expect(titles).toHaveLength(3);
+      expect(titles).toContain("Each &lt;widget&gt; &amp; its gadget…");
+      expect(titles).toContain('The weight <span class="articles-math" title="TeX: g"><i>g</i></span> is finite');
+      expect(titles.find((t) => t.startsWith("Moreover,"))).toMatch(/gadgets of a widget .*…$/);
+      expect(titles.join(" ")).not.toContain("A machine paraphrase");
+    }
+  });
+
+  it("uses the bold Wikipedia term on a marked passage, ignoring citations and ambiguous names", async () => {
+    const link = (title: string) => `<a href="https://en.wikipedia.org/wiki/Gadget" class="mw-redirect" title="${title}" target="_blank" rel="noopener noreferrer">` +
+      '<mark class="atl" data-p="91aa02de" data-status="not_formalized">balanced</mark></a>';
+    const bold = `<b>${link("Balance &amp; weights")}</b>`;
+    for (const [marks, name] of [
+      [bold + link("Weight"), "Balance &amp; weights"],
+      [`<b>${link("&lt;em&gt;Term&lt;/em&gt;")}</b>`, "&lt;em&gt;Term&lt;/em&gt;"],
+      [bold + `<b>${link("Gadget")}</b>`, "A widget is balanced if every gadget has equal weight"],
+    ]) {
+      const h = setup();
+      const files = articlesReaderFiles();
+      const key = `articles/v1/articles/${WIDGET_PAGEID}.json`;
+      const article = JSON.parse(files.get(key)!);
+      const reader = readerHtml().replace("Following Smith, ", marks);
+      article.reader.sha256 = createHash("sha256").update(reader).digest("hex");
+      article.reader.bytes = Buffer.byteLength(reader);
+      files.set(key, JSON.stringify(article));
+      files.set(`articles/v1/reader/${WIDGET_PAGEID}.html`, reader);
+      bindArticles(h.env, files);
+      const html = await (await get(h.env, WIDGET_PATH)).text();
+      expect(html.match(/id="atlr-pp-h-91aa02de"[^>]*>(.*?)<\/h3>/)?.[1]).toBe(name);
+    }
+  });
+
+  it("keeps formula-only and missing excerpts identifiable without broken TeX or empty headings", async () => {
+    const h = setup();
+    const files = articlesFixtureFiles();
+    const key = `articles/v1/articles/${WIDGET_PAGEID}.json`;
+    const article = JSON.parse(files.get(key)!);
+    article.passages[1].quote.exact = "x {\\displaystyle " + "x".repeat(190) + "}";
+    article.passages[1].section = ["Bounds", "Theorem"];
+    article.passages[2].quote.exact = "";
+    article.passages[2].section = ["Definitions"];
+    files.set(key, JSON.stringify(article));
+    bindArticles(h.env, files);
+    const html = await (await get(h.env, WIDGET_PATH)).text();
+    expect(html).toContain('>Bounds · 2</h3>');
+    expect(html).toContain('>Widget lemma · 3</h3>');
+  });
+
   it("a lead passage (section []) that is the article's subject renders without a section", async () => {
     const h = bound();
     const html = await (await get(h.env, `/articles/${GADGET_PAGEID}/Gadget_(mathematics)`)).text();
-    expect(html).toContain('<h3 class="articles-p-h" id="p-h-7d2c9e10" aria-labelledby="p-h-7d2c9e10 p-m-7d2c9e10">Definition</h3>' +
+    expect(html).toContain('<h3 class="articles-p-h" id="p-h-7d2c9e10" aria-labelledby="p-h-7d2c9e10 p-m-7d2c9e10">Gadget (mathematics)</h3>' +
       '<p class="articles-p-meta" id="p-m-7d2c9e10"><span class="articles-p-st" data-status="formalized">' +
-      '<span class="articles-ico" aria-hidden="true">✓</span>Formalized</span> · <span class="articles-standing">subject of the article</span></p>');
+      '<span class="articles-ico" aria-hidden="true">✓</span>Formalized</span> · <span class="articles-p-type">Definition</span> · <span class="articles-standing">subject of the article</span></p>');
     const lead = html.slice(html.indexOf('id="p-7d2c9e10"'), html.indexOf('<li class="articles-passage', html.indexOf('id="p-7d2c9e10"')));
     expect(lead.length).toBeGreaterThan(0);
     expect(lead).not.toContain("articles-section");
@@ -4106,6 +4168,7 @@ describe("the article reader", () => {
     const link = `<p class="articles-login"><a class="articles-fb-signin" href="/login?returnTo=${encodeURIComponent(`${WIDGET_PATH}#p-3fa91c07`)}">` +
       "Sign in to confirm or report a link</a></p>";
     expect(panel).toContain(link);
+    expect(panel).toContain("Only your vote appears here.");
     // At the foot: after the cards, before the panel's own links.
     expect(panel.indexOf(link)).toBeGreaterThan(panel.lastIndexOf('class="articles-card"'));
     expect(panel.indexOf(link)).toBeLessThan(panel.indexOf('<p class="atlr-links">'));
@@ -4123,6 +4186,7 @@ describe("the article reader", () => {
     const signedIn = section(await (await get(h.env, WIDGET_PATH, { user: "u-human" })).text(), "3fa91c07");
     expect(signedIn).not.toContain("Sign in to");
     expect(signedIn).not.toContain("atlr-cta");
+    expect(signedIn).toContain("Only your vote appears here.");
     expect(signedIn.match(/<details class="articles-act">/g)).toHaveLength(1);
     expect(signedIn).toContain('<details class="articles-act"><summary>Confirm or report…</summary><ul class="articles-act-list">' +
       '<li class="articles-act-row"><p class="articles-act-name"><code class="articles-decl"><span class="articles-ns">Widget.<wbr></span>' +
@@ -4423,6 +4487,8 @@ describe("the article reader on a statement-only article", () => {
     expect(signedInAsks.length).toBeGreaterThan(0);
     for (const ask of signedInAsks) expect(ask).toBe("Add the first Lean declaration…");
     expect(signedIn).not.toContain("atlr-cta");
+    expect(signedIn).not.toContain("Only your vote appears here.");
+    expect(html).not.toContain("Only your vote appears here.");
     expect(html).toContain('<link rel="stylesheet" href="' + ARTICLES_READER_CSS + '">');
   });
 
