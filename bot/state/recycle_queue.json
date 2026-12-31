@@ -1,28 +1,44 @@
 [
  {
-  "qid": "Q474715",
-  "file": "Mathlib/Order/Defs/PartialOrder.lean",
+  "qid": "Q50698",
+  "file": "Mathlib/Algebra/Polynomial/Eval/Defs.lean",
   "verdicts": {
-   "SnirBroshi": "approve",
-   "Deicyde": "reject"
+   "SnirBroshi": "reject",
+   "vihdzp": "reject"
   },
   "reason": "maintainer rejected/revised",
-  "notes": [
-   {
-    "login": "Deicyde",
-    "status": "reject",
-    "text": "This should be Q1069998 instead"
-   }
-  ],
-  "decl": "PartialOrder",
+  "notes": [],
+  "decl": "Polynomial.IsRoot",
   "triage": {
    "decision": "requeue",
-   "reason": "Reviewer indicates the QID is a mismatch for PartialOrder and should be Q1069998 instead, a concrete fixable retarget.",
-   "suggested_decl": "PartialOrder",
-   "suggested_qid": "Q1069998",
-   "fix_hint": "Retag PartialOrder in Mathlib/Order/Defs/PartialOrder.lean with QID Q1069998 instead of Q474715.",
-   "decl_exists": true,
-   "qid_exists": true
+   "reason": "LLM call failed; defaulting to requeue",
+   "_error": ""
+  }
+ },
+ {
+  "qid": "Q2627013",
+  "file": "Mathlib/Analysis/InnerProductSpace/Positive.lean",
+  "verdicts": {},
+  "reason": "no review",
+  "notes": [],
+  "decl": "ContinuousLinearMap.IsPositive",
+  "triage": {
+   "decision": "requeue",
+   "reason": "LLM call failed; defaulting to requeue",
+   "_error": ""
+  }
+ },
+ {
+  "qid": "Q6073574",
+  "file": "Mathlib/Topology/Irreducible.lean",
+  "verdicts": {},
+  "reason": "no review",
+  "notes": [],
+  "decl": "irreducibleComponents",
+  "triage": {
+   "decision": "requeue",
+   "reason": "LLM call failed; defaulting to requeue",
+   "_error": ""
   }
  },
  {
@@ -49,6 +65,19 @@
    "suggested_qid": "Q605807",
    "suggested_decl": null,
    "fix_hint": "\"Random graph\" is too broad. We should instead tag with Q605807 (Erdős–Rényi model) since this is the `G(V,p)` model described by `binomialRandom`. See: https://en.wikipedia.org/wiki/Erd%C5%91s%E2%80%"
+  }
+ },
+ {
+  "qid": "Q638328",
+  "file": "Mathlib/Dynamics/Flow.lean",
+  "decl": null,
+  "from_corrections": true,
+  "triage": {
+   "decision": "requeue",
+   "reason": "reviewer named a more specific QID (Q630385)",
+   "suggested_qid": "Q630385",
+   "suggested_decl": null,
+   "fix_hint": "Is there also a QID for \"flow\" specifically? Because then that would be more appropriate."
   }
  },
  {
@@ -114,6 +143,19 @@
    "suggested_qid": "Q24743362",
    "suggested_decl": "SimpleGraph.induce",
    "fix_hint": "Can we add both following @SnirBroshi's suggestion? [= also tag SimpleGraph.induce (Maps.lean) with Q24743362; recorded manually 2026-08-23 so the ask survives queue regeneration — the original triage"
+  }
+ },
+ {
+  "qid": "Q474715",
+  "file": "Mathlib/Order/Defs/PartialOrder.lean",
+  "decl": null,
+  "from_corrections": true,
+  "triage": {
+   "decision": "requeue",
+   "reason": "reviewer named a more specific QID (Q1069998)",
+   "suggested_qid": "Q1069998",
+   "suggested_decl": null,
+   "fix_hint": "This should be Q1069998 instead"
   }
  }
 ]
