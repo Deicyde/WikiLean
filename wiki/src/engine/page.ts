@@ -190,6 +190,13 @@ export function renderArticlePage(input: PageInput): string {
 (function(){try{var s=localStorage.getItem("wl-theme");
 var t=s==="dark"||s==="light"?s:(window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light");
 document.documentElement.dataset.theme=t;}catch(e){}})();
+/* Safari hands down to every element, as a style, which kinds of wheel and pointer listeners the window and the
+   elements around it have, and whether the page waits for them. A kind that comes once the page is laid out changes
+   the style of the formulas, and Safari then draws a tall bracket at the size of one letter. So every kind that
+   script.js adds, to the window or to a highlight, is on the window before the first formula: as one that waits
+   where script.js has one that waits. */
+["wheel","pointermove"].forEach(function(kind){addEventListener(kind,function(){},{capture:true,passive:true});});
+["pointerdown","pointercancel"].forEach(function(kind){addEventListener(kind,function(){},true);});
 </script>
 <link rel="stylesheet" href="/assets/style.css?v=13">
 <style>
@@ -249,6 +256,12 @@ main *, body > aside *, .wl-attribution * { scroll-margin-top: var(--below-heade
    tall bracket at the size of one letter as soon as any does. So a formula that scrolls by itself, which is a stop of
    the Tab key, has the room of a phone's header at every width (275px with a long title). */
 main math { --below-header: 0px; scroll-margin-top: 290px; }
+/* In a table's title, and in what <td align="center"> or <center> centres, Safari centres every letter and sign of a
+   formula by itself: gaps open between them, wider ones each time the formula is laid out again. */
+main math > * { text-align: start; }
+/* The article's own style gives a numbered equation that a link has led to another text colour, and Safari then draws
+   its signs small. It keeps the colour of the text around it; its ground shows which one it is. */
+main .mw-parser-output table.numblk:target { color: inherit; background-color: rgba(110,154,223,.3); }
 ${SEARCHBOX_CSS}</style>
 </head>
 <body class="show-all">
@@ -338,6 +351,42 @@ document.addEventListener("keydown",function(e){if(e.key==="Escape"&&!p.hidden){
 </script>
 ${SEARCHBOX_SCRIPT}
 <script src="/assets/script.js?v=11"></script>
+<script>
+/* As soon as Safari works out the styles anew after the page is laid out, it draws a bar, an arrow or a bracket that
+   spans an expression at the size of one letter: with the theme, when the width crosses 640px, when a tab that came in
+   behind is first shown, when the window goes to another display, when macOS says that memory is short. Put in anew, the
+   sign spans its expression. (Only the signs: a formula on a line of its own that is taken out of a highlight and put in
+   again leaves an empty piece of the highlight behind, one more each time. GestureEvent is in Safari's engine only.) */
+if ("GestureEvent" in window && "ResizeObserver" in window) (function () {
+  function again() {
+    var mark = getSelection(), from = mark.anchorNode, start = mark.anchorOffset, to = mark.focusNode, end = mark.focusOffset;
+    document.querySelectorAll("main mo, #wl-watched mo").forEach(function (mo) { mo.parentNode.insertBefore(mo, mo.nextSibling); });
+    // What is marked stays marked, and up to the same sign.
+    if (from && (mark.anchorNode !== from || mark.anchorOffset !== start || mark.focusNode !== to || mark.focusOffset !== end))
+      mark.setBaseAndExtent(from, start, to, end);
+  }
+  // Some of these moments tell the page nothing (memory, another display), and a list of the others would always miss one.
+  // So it watches one more formula, which nobody sees or hears: when the arrow there shrinks, as all the others do, the
+  // size of that formula changes, and the page knows before anything is drawn. (Nor does the header's height reach that
+  // formula, as with those of the text: "main math" above.)
+  var watched = document.createElement("div"), formula, right;
+  watched.id = "wl-watched"; watched.style.cssText = "--below-header:0px;position:absolute;top:0;left:0;visibility:hidden";
+  watched.innerHTML = "<math><mover><mrow><mi>P</mi><mi>Q</mi></mrow><mo>&rarr;</mo></mover></math>";
+  document.body.appendChild(watched); formula = watched.firstChild;
+  function size() { var box = formula.getBoundingClientRect(); return box.width + " " + box.height; }
+  // (The first call has no size to compare with and puts all signs in anew: the tab may have been shown for the first time
+  // while the page was still coming in.)
+  var watch = new ResizeObserver(function () {
+    if (size() === right) return;
+    watch.disconnect(); again(); right = size();   // (not watched meanwhile: that would be a loop, and an error)
+    setTimeout(function () { watch.observe(formula); });
+  });
+  watch.observe(formula);
+  // On paper nothing can be watched, but there the page is told beforehand (not of a second layout for the same paper,
+  // after an option of the print dialog is changed).
+  var paper = matchMedia("print"); if (paper.addEventListener) paper.addEventListener("change", again);
+})();
+</script>
 </body>
 </html>
 `;
